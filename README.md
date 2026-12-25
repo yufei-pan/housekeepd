@@ -474,8 +474,9 @@ no Dismiss, and neither does a hog (the model decides whether its case pushes) o
 clears); a look you opened at a warn or a fail, and a detector's case, take Dismiss on the case, and the finding
 stays.
 
-**Expected.** On a security case, **Expected** (or `hk case <id> expected`) marks its item fine from then on. On a
-group it marks all of them, and a later new one still alerts.
+**Expected.** On a security case, **Expected** (or `hk case <id> expected`) marks its item fine from then on, and takes
+back an alert of its case that has not gone out yet. On a group it marks all of them, and a later new one still alerts. The
+item's card runs again 10 seconds after your last such tap, so many in a row run it once.
 
 **Resolve.** When you or Claude fixed what a case is about, tap **Resolve** (or `hk resolve <id> [reason]`). On a case
 about a finding (a failing check, a security item, a hog) it runs that finding's check on its host now, and the case

@@ -518,6 +518,60 @@ def test_after_an_outage_the_phones_last_word_is_true(tmp_path, then_clears):
         ntfy.stop()
 
 
+@pytest.mark.parametrize("how", ["another number", "through a warn", "another finding"])
+def test_a_resolved_is_matched_to_its_newer_fail_by_what_they_are_about(tmp_path, how):
+    """The newer fail reads otherwise (`resets in 5d0h`, then `4d20h`), and is a finding of its own, or the same one after a
+    warn: its push went out, so the "Resolved" still waiting would read as its end. Another finding's fail ends nothing."""
+    from hkcore.notify import Notifier
+    sent, down = [], []
+
+    def send(url, title, *a, **kw):
+        if down:
+            raise PushError("ntfy unreachable: x")
+        sent.append(title)
+
+    engine = make_engine(tmp_path)
+    notifier = engine.notifier = engine.cases.notifier = Notifier(engine.store, engine.config, clock=engine.clock, send=send)
+    line = "fail [quota] the quota resets in %s"
+    try:
+        fail_twice(engine, "vps", line % "5d0h")
+        notifier.pump(engine.clock.t)
+        down.append(1)
+        if how == "through a warn":
+            feed(engine, "host", "vps", [line.replace("fail", "warn") % "5d0h"])
+        else:
+            cleared(engine)
+        notifier.pump(engine.clock.t)    # the "Resolved" fails, and retries on a clock of its own
+        [resolved] = [p for p in engine.store.unsent_pushes() if p["kind"] == "resolved"]
+        engine.store.update_push(resolved["id"], next_try=engine.clock.t + 3600)
+        down.clear()
+        fail_twice(engine, "vps", line % "4d20h" if how != "another finding" else FRPS)
+        notifier.pump(engine.clock.t)
+        engine.clock.t += 3600
+        notifier.pump(engine.clock.t)
+        news = ["vps: the quota resets in 5d0h", "vps: the quota resets in 4d20h"]
+        assert sent == (news if how != "another finding" else
+                        [news[0], "vps: frps.service failed", "Resolved: " + news[0]])
+    finally:
+        engine.close()
+        engine.store.close()
+
+
+def test_an_expected_tap_withdraws_the_alerts_that_still_wait(engine):
+    """ntfy was away, or the window held them: nine alerts of findings just marked Expected went out in a summary. What
+    else its case pushes (Claude's question, say) still goes, and so does another case's alert."""
+    from hkcore.notify import Notifier
+    engine.notifier = engine.cases.notifier = Notifier(engine.store, engine.config, clock=engine.clock)
+    case = new_listener_pushed(engine)
+    engine.store.queue_push("security", "hub: one more", "b", 4, engine.clock.t, case_id=case["id"])    # its group grew
+    engine.store.queue_push("prompt", "hub: Claude asks", "b", 4, engine.clock.t, case_id=case["id"])
+    engine.store.queue_push("security", "hub: another", "b", 4, engine.clock.t, case_id=case["id"] + 1)
+    engine.mark_expected(case["id"], engine.clock.t)
+    rows = engine.store._dicts("SELECT kind, status FROM pushes ORDER BY id")
+    assert [(r["kind"], r["status"]) for r in rows] == [("security", "cancelled"), ("security", "cancelled"),
+                                                        ("prompt", "queued"), ("security", "queued")]
+
+
 def test_warn_and_note_never_push(engine):
     for _ in range(4):
         feed(engine, "updates", "gpu1", ["warn [update] daily update failed", "note [reboot] reboot pending"])

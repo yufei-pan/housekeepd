@@ -460,11 +460,18 @@ class Store:
         rows = self._query("SELECT status FROM pushes WHERE id=?", (push_id,))
         return rows[0][0] if rows else None
 
-    def overtaken(self, push_id: int, title: str) -> bool:
-        """Whether a fail's push queued after push `push_id` has gone out (alone or in a summary) with the title that
-        `title`, a "Resolved: <title>", ends."""
-        return bool(self._query("SELECT 1 FROM pushes WHERE kind='fail' AND status IN ('sent', 'merged') AND id > ? "
-                                "AND 'Resolved: ' || title = ? LIMIT 1", (push_id, title)))
+    def cancel_case_pushes(self, case_id: int, kind: str) -> None:
+        """Marks each push of this kind that the case queued and that still waits `cancelled`."""
+        self._write("UPDATE pushes SET status='cancelled' WHERE case_id=? AND kind=? AND status='queued'", (case_id, kind))
+
+    def overtaken(self, push_id: int, case_id) -> bool:
+        """Whether an alert queued after push `push_id` about the finding of case `case_id` has gone out, alone or in a
+        summary. A finding that comes back has a case of its own with the same ident, so the ident ties them, never a
+        title: it may hold a number that moves ("resets in 5d0h")."""
+        return bool(self._query(
+            "SELECT 1 FROM cases was JOIN cases c ON c.ident = was.ident AND c.host = was.host AND c.source = was.source "
+            "JOIN pushes p ON p.case_id = c.id WHERE was.id = ? AND was.source = 'finding' AND p.id > ? "
+            "AND p.kind IN ('fail', 'security') AND p.status IN ('sent', 'merged') LIMIT 1", (case_id, push_id)))
 
     def update_push(self, push_id: int, **fields) -> None:
         _check_fields("update_push", fields, PUSH_FIELDS)

@@ -1643,18 +1643,20 @@ class Engine:
         if self.notifier is not None and row["push_id"] is not None:
             if self.notifier.withdraw(row["push_id"]) not in ("sent", "merged"):
                 return True
-        return bool(self._push("resolved", tool, host, text, since))
+        return bool(self._push("resolved", tool, host, text, since, row["case_id"]))
 
-    def _push(self, kind, tool, host, text, since):
+    def _push(self, kind, tool, host, text, since, case_id):
         """Queues a push: its id (True when there is no notifier), or None (logged) when the notifier fails. A
-        failed push never greys a card."""
+        failed push never greys a card. `case_id`, the case whose alert this ends, says what it is about
+        (Notifier._stale)."""
         if self.notifier is None:
             return True
         title = "%s%s: %s" % ("Resolved: " if kind == "resolved" else "", host, text)
         at = datetime.datetime.fromtimestamp(since, self.zone).strftime("%H:%M")
         lines = ["%s · since %s" % (self._card_title(tool, host), at), self.config.page_url]
         try:
-            return self.notifier.queue(kind, title, "\n".join(x for x in lines if x), PRIORITY[kind]) or True
+            return self.notifier.queue(kind, title, "\n".join(x for x in lines if x), PRIORITY[kind],
+                                       case_id=case_id) or True
         except Exception as e:
             self._log("queueing a %s push" % kind, e)
             return None

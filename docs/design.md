@@ -1510,7 +1510,9 @@ the server's: a case's page and `hk` don't carry it.
 
 **Expected.** A tap on a security case stores its item as expected in the `items` table. The engine passes the
 host's expected keys to the tool in its `expected` param on every run, and the tool counts them like a line of its
-list. Undo removes the item. On a group it marks every current member and closes the row and case quietly. A later new
+list. Undo removes the item. The case's alerts that still wait to go out (ntfy away, the window full) are cancelled
+(`CaseBook.expected`); what else the case pushed (Claude's question, a fix's result) still goes. On a group it marks every
+current member and closes the row and case quietly. A later new
 member is a new item: a new case and a push. Undo by the group's key forgets all its expected members. `hk expected`
 takes either key. On a closed group case the tap marks only what that case listed, and it isn't offered while another case
 owns the group's open row. A member undone on its open case rejoins with no second push: that case told it.
@@ -2939,8 +2941,10 @@ it; the scout reviews it, through `listeners:<host>`.
 - A failed send is tried again after 1, 2, 4, 8 and 16 minutes, then every 16 minutes until it goes out or is withdrawn
   (its finding cleared, its prompt answered): an outage of three hours makes a push late, never lost. A waiting push that
   would no longer be true is cancelled instead (`Notifier._stale`): a "Resolved" whose thing failed again and whose new
-  fail's push got out first (each push retries on a clock of its own, so it would read as that one's end), and the day's
-  "alerts now wait" line once its midnight has passed. Only
+  alert got out first (each push retries on a clock of its own, so it would read as that one's end), and the day's
+  "alerts now wait" line once its midnight has passed. Which thing a push is about is its case (`pushes.case_id`; a
+  "Resolved" has the case whose alert it ends): two cases of one finding have the same host and ident, whatever their
+  words (`Store.overtaken`), as a title can hold a number that moves. Only
   ntfy's own word ends one: a 401 or 403 at once (`refused`), another 4xx but a 429 when the delays have run out
   (`failed`), and the digest's `failed` counts those. A redirect is no sent push (`llm._NoRedirect`: it isn't followed),
   and a URL that no request can go to is a failed try whose words don't quote it, since its path is the topic.

@@ -409,7 +409,7 @@ class Notifier:
             # The same thing failed again and that push got out first (each push retries on a clock of its own): this
             # one would read as that fail's end. Judged here, not when the fail is queued: a fail that clears before it
             # gets out is cancelled itself, and then this is still the phone's news
-            return self.store.overtaken(p["id"], p["title"])
+            return self.store.overtaken(p["id"], p["case_id"])
         return p["kind"] == "held" and p["created"] < self._midnight(now)    # its "until midnight" is over
 
     def pump(self, now):
