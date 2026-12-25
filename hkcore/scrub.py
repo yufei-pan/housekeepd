@@ -41,11 +41,13 @@ _KEY_RUN = re.compile(r"[A-Za-z0-9]{12,}")
 SCHEME = r'[a-z][a-z0-9+.\-]{0,31}://'
 VC = r'''[^\s"'\\`,;()\[\]{}<>|&\x00]'''                  # a value char: stops at quotes, escapes and code punctuation
 VAL = rf'''(?!{SCHEME})(?![$<*%./~=:]){VC}{{8,}}+'''
-# Right after VAL's group: a name before `(` is a call and no value, so a match that has this group is dropped (_spans).
-# Refused in the pattern itself, each `pw:` of a long `pw:pw:pw:...(` read on to the `(` and failed there.
+# Right after VAL's group: a name before `(` is a call and no value, so a match that has this group is dropped (_spans),
+# and many names in one run are read once.
 CALL = r'(\()?'
 SEP = r'''(?:\\*["'])?[ \t]*(?:=>|:=|[:=])[ \t]*(?:\\*["'])?'''
-KEYWORD = (r'''(?:(?:(?<![A-Za-z])|(?<=\\[nrt]))(?<!--- )(?i:pass|pwd|pw)|(?i:password|passwd|passphrase|secret|token|api[_\-]?key|'''
+# The letters that one of the words can start with, looked at first (the long s is an `s` to a case-blind pattern): a place
+# that none can start at then costs one test.
+KEYWORD = (r'''(?=[aAcCpPsS\u017ftT])(?:(?:(?<![A-Za-z])|(?<=\\[nrt]))(?<!--- )(?i:pass|pwd|pw)|(?i:password|passwd|passphrase|secret|token|api[_\-]?key|'''
            r'''apikey|access[_\-]?key|secret[_\-]?key|private[_\-]?key|auth[_\-]?key|authkey|credential|cookie))s?''')
 QUOTED_KEY = KEYWORD + r'''["']?[ \t]*(?:=>|:=|[:=])[ \t]*'''  # then a value in quotes, taken whole
 PLACEHOLDERS = {'pass', 'password', 'passwd', 'pw', 'pwd', 'secret', 'token', 'pass123'}
@@ -190,7 +192,9 @@ VALUE_RULES = [  # (name, pattern, check); group 1 is the secret, a match with a
     ('key-value', QUOTED_KEY + r"""'((?![$<{*%\[])[^\s'\\]{8,200})'""", mixed),
     ('key-value', KEYWORD + SEP + '(' + VAL + ')' + CALL, mixed),
     ('password-word', r'''(?:(?<![A-Za-z])|(?<=\\[nrt]))(?i:password)[ \t]+(?:\\*["'])?(''' + VAL + ')' + CALL, mixed),  # .netrc, SQL
-    ('nextcloud-app-password', r'(?:(?<![A-Za-z0-9\-])|(?<=\\[nrt]))([A-Za-z0-9]{5}(?:-[A-Za-z0-9]{5}){4})(?![A-Za-z0-9\-])',
+    # Its first dash is looked for first, so a place that has none costs one test.
+    ('nextcloud-app-password',
+     r'(?=[A-Za-z0-9]{5}-)(?:(?<![A-Za-z0-9\-])|(?<=\\[nrt]))([A-Za-z0-9]{5}(?:-[A-Za-z0-9]{5}){4})(?![A-Za-z0-9\-])',
      nc_app_password),
 ]
 
