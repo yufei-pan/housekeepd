@@ -1396,6 +1396,12 @@ def judge_ssds(health):
     return j
 
 
+def update_running(states):
+    """The host's update run is at work (`states`: {unit: State}): a container that isn't up is not judged then."""
+    upd = states.get("update.service")
+    return bool(upd and upd.active in ("activating", "active"))
+
+
 def judge_units(host_name, failed, states, core, containers=None):
     """Failed units, core units that are stopped, missing or crash-looping, tailscaled and core containers.
     failed: {unit: its LOAD column (parse_failed)}; states: {unit: State (a plain (LoadState, ActiveState) tuple works
@@ -1440,8 +1446,7 @@ def judge_units(host_name, failed, states, core, containers=None):
     if ts_bad:
         j.add("fail", "tailscaled", "tailscaled is %s" % cell(ts.active, 20))
         j.restart_button(host_name, "tailscaled.service", "tailscaled")
-    upd = states.get("update.service")
-    updating = bool(upd and upd.active in ("activating", "active"))
+    updating = update_running(states)
     for name, running in sorted((containers or {}).items()):
         if running is False and not updating:
             j.add("fail", "container:" + name, "%s is not running" % cell(name, 80))
@@ -1767,6 +1772,11 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     for mount, u in sorted(unread.items()):    # its fill, inodes (and an XFS's stop) are not known: not gone
         for key in u.keys:
             report.unknown(key, u.words.unknown)
+    if update_running(states or {}):    # not judged then: a fail from before the update holds, and none opens
+        for cname, up in sorted(cont.items()):
+            if up is False:
+                report.unknown("container:" + cname,
+                               "%s is not up, and is not judged while the update runs" % cell(cname, 80))
     for mount in errors_unknown:    # its count is not known: an open `fserrors:` finding holds, and none opens
         report.unknown("fserrors:" + mount, "%s: its error count (errors_count) could not be read" % cell(mount, 80))
     for dev, state in sorted(ssd.items()):    # no health read, asleep or no answer: an open fail holds

@@ -2497,6 +2497,41 @@ def test_containers_are_asked_in_one_inspect_and_only_a_running_one_is_up():
     assert host.collect_containers([], fake_run({}, calls)) == {} and len(calls) == 1    # none watched: nothing asked
 
 
+def test_a_container_down_before_the_update_keeps_its_finding_through_it(tmp_path, monkeypatch):
+    """Through the real Engine. While update.service runs, a container that isn't up is not judged: one that was down
+    before holds (no "Resolved", no second push), and one the update has down to recreate it opens nothing."""
+    monkeypatch.setenv("HK_HOST", "web1")
+    engine = make_engine(tmp_path / "engine")
+
+    def run(status, update, times):
+        for _ in range(times):
+            out = io.StringIO()
+            table = {("systemctl", "list-units"): (0, "", ""),
+                     ("systemctl", "show"): (0, "Id=update.service\nLoadState=loaded\nActiveState=%s\n" % update, ""),
+                     ("docker",): (0, "/web-app %s\n" % status, "")}
+            assert host.main([], root=tmp_path, run=fake_run(table), interval=0, out=out) == 0
+            feed(engine, "host", "web1", [], extra=out.getvalue())
+        return parse(out.getvalue())
+
+    try:
+        run("running", "inactive", 1)
+        assert run("exited", "activating", 3).unknown != {} and open_idents(engine) == set()    # being recreated
+        run("restarting", "inactive", 2)    # a crash loop is not up
+        wait(engine)
+        assert open_idents(engine) == {"container:web-app"} and kinds(engine) == ["fail"]
+        assert run("exited", "activating", 4).unknown == {
+            "container:web-app": "web-app is not up, and is not judged while the update runs"}
+        assert run("running", "activating", 1).unknown == {}    # up again while the update still runs: it may close
+        run("exited", "activating", 3)
+        run("exited", "inactive", 2)
+        assert open_idents(engine) == {"container:web-app"} and kinds(engine) == ["fail"]
+        run("running", "inactive", 2)
+        assert open_idents(engine) == set() and kinds(engine) == ["fail", "resolved"]
+    finally:
+        engine.close()
+        engine.store.close()
+
+
 def test_container_only_a_real_answer_counts():
     def one(rc, out="", err=""):
         return host.collect_containers(["c"], fake_run({("docker",): (rc, out, err)}))["c"]

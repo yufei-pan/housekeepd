@@ -255,6 +255,8 @@ gets no line, so its fail closes.
 --type container`, so a docker that hangs costs it one 10 s timeout and not one a name. A container is up only where its
 `.State.Status` is `running`: one in a restart loop reads `restarting`, though its `.State.Running` is true. A name
 docker has no container of is not running; no answer (a dead daemon, a timeout) is unknown, and the run exits 3.
+While `update.service` runs, a container that is not up is not judged: the run says `unknown [container:<name>]`, so a
+fail from before the update holds through it and none opens for one the update is recreating.
 
 **An NVMe drive's lifetime writes.** The host card writes `nvme_written_bytes.<name>` for each NVMe controller whose
 SMART log (`nvme smart-log`, read every run for the health columns) holds a Data Units Written count that reads as a
