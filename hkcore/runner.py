@@ -233,9 +233,11 @@ def _pump(stream, sink, stop):
     """Feeds sink.piece() each line of stream (a line longer than sink.limit in sink.limit pieces) until EOF
     or `stop` is set, then closes the stream: a straggler still writing gets SIGPIPE instead of blocking."""
     fd, buf = stream.fileno(), b""
+    ready = select.poll()    # not select(), which refuses a file number of 1024 and up (the unit's LimitNOFILE is higher)
+    ready.register(fd, select.POLLIN)
     try:
         while not stop.is_set():
-            if not select.select([fd], [], [], 0.1)[0]:
+            if not ready.poll(100):    # ms
                 continue
             chunk = os.read(fd, 1 << 16)
             if not chunk:

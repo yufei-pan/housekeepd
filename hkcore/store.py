@@ -423,6 +423,10 @@ class Store:
         rows = self._dicts("SELECT * FROM events WHERE id=?", (event_id,))
         return rows[0] if rows else None
 
+    def events_of(self, client: str, since: float) -> int:
+        """How many events the client has sent since then."""
+        return self._query("SELECT count(*) FROM events WHERE client=? AND ts >= ?", (client, since))[0][0]
+
     def events(self, since: float) -> list:
         return self._dicts("SELECT * FROM events WHERE ts >= ? ORDER BY ts, id", (since,))
 

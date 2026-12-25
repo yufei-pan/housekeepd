@@ -402,6 +402,25 @@ def test_daemon_bad_config_exits_with_the_reason(tmp_path):
     assert r.returncode == 2 and "digest_at" in r.stderr and "Traceback" not in r.stderr
 
 
+def test_a_process_name_that_is_not_utf8_is_read_at_a_stop():
+    """The kernel cuts a name at 15 bytes, which can fall inside a character."""
+    child = subprocess.Popen([sys.executable, "-c", "import sys; open('/proc/self/comm', 'wb').write(b'caf\\xc3'); "
+                                                    "print('named', flush=True); sys.stdin.read()"],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert child.stdout.readline() == b"named\n"
+        assert child.pid in [pid for pid, _ in _daemon_module()._descendants(os.getpid())]
+    finally:
+        child.communicate()
+
+
+def test_the_start_makes_the_token_known_to_the_redaction(tmp_path):
+    token = _daemon_module().write_token(tmp_path / "cli.token")
+    assert token == (tmp_path / "cli.token").read_text() and len(token) >= 32
+    config = Config(cli_secret=token, triage_key="the-triage-key")
+    assert config.secrets() == ("the-triage-key", token) and token not in repr(config)
+
+
 def test_a_second_daemon_leaves_the_live_one_alone(daemon):
     make_tool(daemon.tools, "calm", 'title = "Calm"\ncard = true\nhost = "hub"\n', CALM)
     daemon.start()

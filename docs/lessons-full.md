@@ -2633,3 +2633,43 @@ entries go last, in the same commit as the change:
   carry the reason, show them as its reason fields would be shown. This is 2026-11-05 "A label from outside is data, not
   a name", for a label that is missing, and RULES' "An absence counts as evidence only when the source was asked and
   answered".
+
+## 2026-12-24 A health answer speaks for the work, and says what is wrong
+- Changed: `/api/health` answers 200 `{"ok": true}` only while housekeepd does its work: its scheduler ticks, a run has
+  reached some host within 10 minutes, and its pushes go out. Otherwise it is a 503 with `{"ok": false, "why": "<words>"}`,
+  the words computed at the server (`Engine.health`), and `/api/self` gives the housekeepd card the same words and the
+  last error (`pushes.failing`). hk-watchdog, on another host with its own way to ntfy, pushes that `why` once and the
+  end once ("housekeepd works again"; it was "is back"). A failed push is tried again every 16 minutes until it goes out
+  or is withdrawn; `failed` is left for a push ntfy itself keeps answering 4xx for. A redirect is no sent push, in the
+  notifier and in the watchdog. The watchdog exits 1 when it can't save its state, and the day's first held push sends
+  one line that says alerts now wait on the page.
+- Why we had to change: on 2026-12-13 every push of the hub failed for three hours. The retries ended after 31 minutes,
+  so the four alerts of that time were dropped, and nothing said so: `/api/health` read only the scheduler's clock, which
+  ticked on, and the digest that counts failed pushes is itself a push. A probe found the same silence with every run
+  ending "cannot start".
+- Original design was wrong because: health was taken to mean "the process is alive", which is what is easy to read from
+  inside, and the thing that watches it from outside could tell only that much. The one channel that tells the user of
+  trouble was also the only one that could tell of its own failure. A retry limit was written for a short outage, with
+  nothing for a long one but a count.
+- Lesson: a health answer is true only while the program does what it is for, judged by its results (something was
+  reached, something was delivered), never by a loop that still turns; and it names what is wrong, in words a stranger
+  may read, so whoever watches it can pass them on. A channel that carries alerts needs a second one, elsewhere, that
+  says when it is broken. An alert waits out an outage however long, and ends only when it is delivered or no longer true.
+
+## 2026-12-24 A caller who isn't let in costs one answer
+- Changed: a refused caller is answered before its body is read, and the connection ends within a second; only a caller we
+  know may have us wait for its body. Each listener holds at most 128 connections and answers one more with a 503, and the unit
+  sets `LimitNOFILE`. After a chunked body the connection closes. The CLI token counts only on the socket itself: a
+  request that carries `Tailscale-User-Login` or `X-Forwarded-For` is never `cli`, and the token is a value the redaction
+  knows. The journal holds at most 200 characters of a refused
+  request's line, and http.server's own errors answer the status's phrase only. A client's events are bounded at 500 in 24
+  hours (429). When the loopback listener's port is taken, the daemon runs without it and says so.
+- Why we had to change: a review of the whole asked what a request costs before we know who sent it. The page, the pushes
+  and the tool runs share one process, its threads and its files, with everyone who can reach its doors.
+- Original design was wrong because: it asked who may act, and gave that a careful answer, but not what a caller may cost
+  before it has been asked. The cap on connections had been taken out on 2026-11-07, under "no limit until there is a
+  problem", from the count of the one client the listener is for, not of everyone who can reach it.
+- Lesson: decide who is asking before spending anything on the request, and give a refusal nothing but its answer: no
+  wait for the rest, no copy of what was sent. Bound what everyone who can reach a door may hold at once, by what the
+  known callers need, apart from the files and threads the main work runs on. An optional part that can't start is
+  reported and tried again, never a reason for the whole not to start.

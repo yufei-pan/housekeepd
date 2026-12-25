@@ -2487,7 +2487,7 @@ records the user's own word (an answer to a question waiting for them), where an
 could otherwise write that word for them. The web layer knows who asks (`_user`): `page` is the configured login on a
 `page_devices` device, `cli` the CLI token, which every `hk` on the host sends. The login is checked first: a request
 with the page's login from a listed device is the page's even if it carries the token too, and one whose login is
-refused falls through to the token check (`cli` with a valid token). `hk` sends no login header.
+refused is refused, token or not. `hk` sends no login header.
 - **At load** (`toolspec`): it needs `changes = true` or `needs_confirm = true`. Neither is ever scheduled (a scheduled
   run never passes the door), and a page run of either takes the page's one confirm and carries the run code
   (`Engine.tool_needs_code`). `auto` beside it makes a broken tool, as for `person_only`.
@@ -2889,8 +2889,8 @@ it; the scout reviews it, through `listeners:<host>`.
 
 ### Secrets
 
-`Config.secrets()` is the one known set: the triage key, every event token, and every value in the files under
-`secret_paths`. Every redaction point takes it as `scrub.redact`'s `known` (pushes and the digest, stored case and
+`Config.secrets()` is the one known set: the triage key, every event token, the CLI token this start wrote
+(`Config.cli_secret`), and every value in the files under `secret_paths`. Every redaction point takes it as `scrub.redact`'s `known` (pushes and the digest, stored case and
 conversation lines, the triage model's door and its tool arguments, the first message of a Claude Code session and
 the scout's, and the API's door), so a value added there needs no new call site. `scrub.redact` and the notes view
 are one pipeline (`scrub._hidden`): every rule (the three private-key rules, the known values, the pieces a cut left, the
@@ -3152,7 +3152,8 @@ characters of its request line (`LOG_LINE_MAX`, cut after a whole piece: the red
 
 **Who may act as the user:**
 
-- a request with the CLI token, a file only root can read, which `hk` sends; or
+- a request with the CLI token, a file only root can read, which `hk` sends, on the socket itself: one that carries
+  `Tailscale-User-Login` or `X-Forwarded-For` came through the proxy, where the token counts for nothing; or
 - one whose `Tailscale-User-Login` is `user_login` and whose last `X-Forwarded-For` entry (the device serve saw) is
   in `page_devices`.
 
@@ -3413,7 +3414,8 @@ Dismiss of a note whose capture had settled leaves a Claude turn on it running, 
 Claude on a closed capture is what the button is for), and so does a Dismiss of any case closed already.
 
 **Events.** `POST /api/events` takes a bearer token from `[tokens]`; the token's key names the client. The event is
-stored and opens a capture case. If it cannot be stored the sender gets an error and can push on its own. A `host`
+stored and opens a capture case. If it cannot be stored the sender gets an error and can push on its own, and so it does
+past `EVENTS_DAY_MAX` (500) events of one client in 24 hours (429): a sender gone wrong doesn't fill the store. A `host`
 the payload itself sends must be a configured host or a plain name (letters, digits, `.`, `_`, `-`, up to 64);
 anything else is stored under the host `unknown` with the sent text in the case's evidence, so no header ever prints
 free text. The client's own name, a key in the config's `[tokens]`, is trusted, and is the default host.

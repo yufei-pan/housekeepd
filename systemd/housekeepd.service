@@ -12,6 +12,10 @@ StateDirectory=housekeepd
 StateDirectoryMode=0700
 Environment=HOME=/root
 Nice=5
+# Open files. The runs: one on each thread of the two pools, a thread a core each, and up to 8 files while it starts (its
+# three pipes, both ends, and Popen's own): 2,048 on 128 cores. The two listeners: 128 connections each. The store, the
+# images and Claude's pipes: under 100. systemd's 1,024 would be used up on a large host.
+LimitNOFILE=4096
 
 [Install]
 WantedBy=multi-user.target

@@ -47,6 +47,8 @@ DEBOUNCE_RUNS = 2
 UNREACHABLE_AFTER_S = 180
 #   three 60 s runs: it filtered the one-run blips and let every real outage (373 s and longer) through
 EVENT_KEEP_S = 86400
+EVENTS_DAY_MAX = 500    # events one client may bring in 24 h, then TooManyEvents: over three times the busiest real day (138,
+# 2026-12-23), and at 194 KB in the store for the largest event, kept 30 days, under 3 GB a client
 EVENT_HOST = re.compile(r"[A-Za-z0-9._-]{1,64}")    # a host name an event may bring that nobody configured
 
 GREY = "hk:grey"
@@ -201,6 +203,10 @@ class HoldRefused(ValueError):
     def __init__(self, code, words):
         super().__init__(words)
         self.code = code
+
+
+class TooManyEvents(Exception):
+    """A client past EVENTS_DAY_MAX (429): its event is not taken, so it says so itself, as for any refusal."""
 
 
 class Stopping(Exception):
@@ -1688,7 +1694,8 @@ class Engine:
         """An event (a firewatcher capture): stored, shown as a note for EVENT_KEEP_S, and a capture case opened,
         which triage judges and which pushes within WAIT_S by the rules (cases.py); nothing is pushed here. When it
         cannot be stored this raises, so the sender is told and pushes it itself. `always_notify` (older senders:
-        `push`) says the capture always pushes; `excerpt` is the capture's text, cut at EXCERPT_MAX bytes."""
+        `push`) says the capture always pushes; `excerpt` is the capture's text, cut at EXCERPT_MAX bytes. A client past
+        EVENTS_DAY_MAX is refused the same way (TooManyEvents), so a sender gone wrong doesn't fill the store."""
         if not isinstance(payload, dict):
             raise ValueError("an event is a JSON object")
         title = payload.get("title")
@@ -1727,6 +1734,8 @@ class Engine:
         excerpt = scrub.cut(fields["excerpt"], EXCERPT_MAX, self.config.secrets())
         stored = {k: v for k, v in payload.items() if k != "excerpt"}    # the excerpt is kept on the case
         with self._lock:
+            if self.store.events_of(client, now - 86400) >= EVENTS_DAY_MAX:
+                raise TooManyEvents("%s has sent %d events in 24 h: push this one yourself" % (client, EVENTS_DAY_MAX))
             eid = self.store.add_event(now, client, source, host, title, fields["body"], always, stored)
             fid = self.store.upsert_finding(source, host, "event:%d" % eid, key="event:%d" % eid, level="note",
                                             text=title, now=now, seen_streak=1, missing_streak=0,

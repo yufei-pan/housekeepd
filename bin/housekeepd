@@ -41,8 +41,9 @@ def log(message):
 
 
 def write_token(path):
-    """A fresh random CLI token, 0600, replaced atomically."""
+    """Writes a fresh random CLI token, 0600, replaced atomically; returns it."""
     path = Path(path)
+    token = secrets.token_urlsafe(32)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = token_temp(path)
     try:
@@ -51,10 +52,11 @@ def write_token(path):
         pass
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     with os.fdopen(fd, "w") as f:
-        f.write(secrets.token_urlsafe(32))
+        f.write(token)
     # replaces it whole, so a running `hk` reads the old token or the new one, never an empty file. No fsync: the token is
     # under /run (tmpfs), written fresh at every start before anything reads it, so no restart relies on this rename
     os.replace(tmp, path)
+    return token
 
 
 def clean_out(out_dir, store, now, max_bytes=OUT_MAX_BYTES):
@@ -126,10 +128,10 @@ def _descendants(root):
         if not name.isdigit():
             continue
         try:
-            text = Path("/proc", name, "stat").read_text()
+            text = Path("/proc", name, "stat").read_bytes()    # bytes: the kernel cuts a name in mid-character
         except OSError:
             continue
-        fields = text[text.rindex(")") + 2:].split()    # fields[1] is the ppid, fields[2] the pgid
+        fields = text[text.rindex(b")") + 2:].split()    # fields[1] is the ppid, fields[2] the pgid
         children.setdefault(int(fields[1]), []).append((int(name), int(fields[2])))
     found, todo = [], [root]
     while todo:
@@ -259,7 +261,7 @@ def main(argv=None):
         signal.signal(sig, lambda *_: stop.set())
 
     try:
-        loaded(config.cli_token, lambda: write_token(config.cli_token))
+        config.cli_secret = loaded(config.cli_token, lambda: write_token(config.cli_token))    # redacted from here on
         here = next((h.name for h in hosts if h.local), None)
         loaded(config.out_dir, lambda: Path(config.out_dir).mkdir(parents=True, exist_ok=True))
         loaded(config.db, lambda: Path(config.db).parent.mkdir(parents=True, exist_ok=True))
