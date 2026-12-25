@@ -2491,12 +2491,16 @@ class AgentRunner:
         return turn and case.get("agent_state") == "running" and not self.store.open_prompts(case["id"])
 
     def view(self, case, cut=False):
-        """The `agent` part of a case's detail. `resume_cmd` is built here and nowhere else. `cut` is a detail polled with
-        `after`: its prompts are cut like the status's; whoever reads one fetches the detail whole."""
+        """The `agent` part of a case's detail. `resume_cmd` is built here and nowhere else, and is empty while a turn's
+        process has the session: run then, it would be a second writer of one conversation, and a later resume could miss
+        what one of them wrote. `cut` is a detail polled with `after`: its prompts are cut like the status's; whoever
+        reads one fetches the detail whole."""
         why = self.off_reason()
         session = case.get("agent_session") or ""
         limit, limit_text = self._limit_part(case)
-        resume = "cd %s && claude --resume %s" % (shlex.quote(str(self.config.agent_cwd)), session) if session else ""
+        idle = case.get("agent_state") not in (*LIVE_STATES, "closing")
+        resume = "cd %s && claude --resume %s" % (shlex.quote(str(self.config.agent_cwd)), session) if session and idle \
+            else ""
         live = self._live(case["id"])
         return {"enabled": not why, "why": why, "state": case.get("agent_state") or "", "session": session,
                 "resume_cmd": resume, "prompts": self._prompts(case["id"], cut),

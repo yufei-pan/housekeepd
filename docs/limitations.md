@@ -203,14 +203,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: terminal turns need to show on the page.
 - Approved: 2026-11-04, "Accept, write it down (Recommended)".
 
-### Resuming in a terminal during a page turn gives the session two writers
-- Kind: known limitation.
-- What the operator sees: two processes write one session, and one branch may be missed on a later resume. The page
-  shows when a turn is running.
-- Why: housekeepd cannot stop a person resuming a session by hand.
-- Revisit when: this is seen to lose an exchange.
-- Approved: 2026-11-04, "Accept, write it down (Recommended)".
-
 ### A reply can be lost if Claude Code is killed outright the moment it starts on it
 - Kind: known limitation.
 - What the operator sees: their reply is on the case, and Claude never acts on it. Saying it again works. It takes

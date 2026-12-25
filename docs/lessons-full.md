@@ -2653,3 +2653,14 @@ entries go last, in the same commit as the change:
 - Lesson: list what a program reads at its start, and declare each source on every start, not only the strictest kind. In
   a message to it, say who is speaking in the fields it has for that, one speaker a message: the receiver weighs a request
   by who made it, and a quote inside the user's message is the user's to it, whatever the text around it says.
+
+## 2026-12-24 An offer the server words goes while it would do harm
+- Changed: a case's `agent.resume_cmd` is empty while a turn's process has the session (`running`, `waiting`, `closing`),
+  not only when there is no session.
+- Why we had to change: the page showed the command that resumes a conversation in a terminal during a turn too, where it
+  starts a second writer of one transcript, and a known limitation said so. `hk tui` had a rule of its own that offered
+  another command during a turn.
+- Original design was wrong because: the limitation was written about a person resuming by hand, which housekeepd can't
+  stop; that the page itself offered the command at that moment was not looked at.
+- Lesson: where a limitation says "don't do this now", look first at who offers it. A command the server builds is empty
+  while running it would clash with what is going on, so every client is right without a rule of its own.

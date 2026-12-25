@@ -3519,7 +3519,9 @@ from `status.agent`: with the agent off, only `why`; otherwise one box, made onc
 Otherwise a reply box from the start (typed words may say what to do, and start a conversation), with
 `Look into it` (`{case, look: true}`) beside it while there is no session and no turn (not on a suggestion, where it would
 be a second way to start Claude that doesn't accept the idea; the reply box covers asking first); Stop in
-`queued`, `running`, `waiting`, `closing` and `limited`; `limit_text`; and `resume_cmd`, shown as the server built it.
+`queued`, `running`, `waiting`, `closing` and `limited`; `limit_text`; and `resume_cmd`, shown as the server built it (empty with
+no session, and while a turn's process has it, `running`, `waiting` or `closing`: a second Claude Code beside it would write
+the same transcript).
 
 **The Claude Code sessions.** `Engine.status` adds `claude` from `sessions.status_part`, read on every call: one source
 for the page's strip (`renderClaude`, which keeps each unchanged chip's element through `syncChildren`, so a tap that
@@ -3968,7 +3970,7 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   new-tab --name "case N" -- ...`): during a turn, or one due once a limit lifts (`agent.state` queued, running,
   waiting, closing or limited), `hk ask --case N`, which follows the turn and never writes to it; between turns the
   server's own "In a terminal:" command, `resume_cmd`, which is the conversation itself (docs/limitations.md: turns
-  taken in a terminal, and resuming during a page turn). A case with neither has no such tap. Each is run in the user's
+  taken in a terminal). A case with neither has no such tap. Each is run in the user's
   own interactive shell, `$SHELL -ic '<command>'` (`/bin/sh` without `SHELL`, which reads no rc file unless `ENV` is
   set), as a tab opened by hand runs a command: a tab's command gets the zellij server's environment, not the
   caller's, and the shell's rc file (`~/.bashrc` for bash, read by `-i`) is where what `hk` and `claude` need is set

@@ -328,7 +328,8 @@ Claude's text arrives as it is written, and the page follows it only while you a
 it stays put. The tool it is running shows as `Running: <command> (3 min)`, and each finished tool is a folded line with
 its output on the timeline. While a turn has shown nothing yet (Claude is thinking), the page and `hk ask` say `Claude
 is working…`. **Stop** ends the turn, or what is queued or waiting out a limit; the case shows the limit in the server's
-words, and so does the ask box. The line `In a terminal: …` is the command that resumes the conversation. With the agent
+words, and so does the ask box. The line `In a terminal: …` is the command that resumes the conversation; it goes while a
+turn runs, since two at once on one conversation would lose part of it. With the agent
 off, the home page's box and a case page's conversation part show only the reason why. The page asks for what is new
 every 1.5 s during a turn (every 15 s out of limit), and what you are typing, where the cursor is and how far you have
 scrolled all stay.
@@ -1511,7 +1512,6 @@ Each is explained in `docs/limitations.md`.
   off-limits path. A turn that clears the whole environment (`env -i`, `sudo`), or posts to `/api/run` itself with the
   CLI token it can read, reaches housekeepd as if you had typed it.
 - Turns taken in a terminal with `claude --resume` are in Claude's session, but not in the case's timeline.
-- Resuming in a terminal during a page turn gives the session two writers, and a later resume may miss one branch.
 - On a bad network, a Send whose answer the page didn't hear and then a second Send sends the same words twice (two
   cases from the home box); a double tap alone doesn't.
 - In a case's fold of a triage tool's output, or of a Resolve check's run, a planted line can draw a coloured span or a

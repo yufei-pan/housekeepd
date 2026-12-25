@@ -1624,6 +1624,22 @@ def test_resume_cmd_is_built_once_with_its_folder(tmp_path, fake, clock):
     r.store.close()
 
 
+def test_no_resume_cmd_while_a_turn_has_the_session(runner, fake, clock, gate):
+    """Run beside a turn, the command would be a second writer of one session: the page shows it between turns only."""
+    play(fake, [{"ask": BASH, "output": "ok"}] + GOOD + [{"wait_file": str(gate)}])
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    view = lambda: runner.view(row(runner, cid))
+    assert state(runner, cid) == "waiting" and view()["session"] and view()["resume_cmd"] == ""
+    runner.answer(prompt_id=p["id"], allow=True, who="page", now=clock.t)
+    assert state(runner, cid) == "running" and view()["resume_cmd"] == ""
+    in_closing(runner, clock, cid)
+    assert view()["resume_cmd"] == ""    # the process is still there
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert view()["resume_cmd"].endswith("claude --resume %s" % view()["session"])
+
+
 def test_close_ends_live_processes_and_writes_nothing_after(tmp_path, fake, clock):
     r = make_runner(tmp_path, fake.path, clock)
     play(fake, [{"text": "one"}])    # in the middle of its turn until the close
@@ -1968,6 +1984,7 @@ def test_a_turn_has_no_mcp_tool_unless_the_sites_command_gives_a_server_back(run
 
 
 def test_a_tools_name_shows_its_bidi_characters_as_escapes_on_the_page_the_push_and_in_hk(runner, fake, clock):
+    with_a_server(runner, fake)
     cid, prompt = prompting(runner, fake, clock, {"tool": "mcp__x__" + ODD, "input": {"path": "/srv/a"}})
     name = "mcp__x__" + ODD_SHOWN
     say = "Claude wants to use %s on %s" % (name, runner._here)
