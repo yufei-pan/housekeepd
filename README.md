@@ -870,7 +870,8 @@ marked seeded and not reviewed.
                              next line and each digest say so
     hk tool enable <name>    turn it back on, due at once (also: on)
     hk tool propose <folder> [--replaces TOOL]...   send a tool for review (what Claude Code runs; nothing runs until
-                             you approve). Its name must be new; --replaces turns that repo tool off when approved
+                             you approve). An approved tool's own name again is a new version of it; a repo tool's
+                             name is refused: a new name with --replaces turns that one off when approved
     hk tool approve <proposal>   install exactly what was reviewed (<proposal> is the proposal's number, not the
                              case's: `hk case <case>` shows the review and says which)
     hk tool reject <proposal> [reason...]   say no; Claude Code is told not to propose it again unless asked
