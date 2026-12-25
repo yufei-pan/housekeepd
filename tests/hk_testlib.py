@@ -533,6 +533,9 @@ class FakeEngine:
         run = self.runs.get(name)
         return bool(run is not None and (run.changes or run.needs_confirm))
 
+    def run_in_turn(self, case_id, *asked, **how):
+        return self.run_now(*asked, case=case_id, **how)
+
     def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, by_hand, confirm=False, case=None,
                 page=False):
         from hkcore.runner import RunResult

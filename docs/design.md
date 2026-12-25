@@ -2555,8 +2555,12 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
 - **What qualifies.** The fix was the card's own button for its finding (source `card`, never the model's), on the
   finding's own host, with a tool that says `auto = true`, giving no value to a param marked `auto = false` (an Upgrade
   now's `release`), and its result was `worked` (not `not confirmed`). It came
-  from a case's fix button, or from the home page's run of a finding's button (`/api/run` with `for: {tool, host,
-  key}`, checked against the finding's current buttons; the run itself goes ahead either way).
+  from a case's fix button, from the home page's run of a finding's button (`/api/run` with `for: {tool, host,
+  key}`, checked against the finding's current buttons; the run itself goes ahead either way), or from a Claude turn's `hk
+  run` (`/api/run` with the `case` hk sends) that is the current button of that case's own open finding
+  (`Engine.run_in_turn`: the same check, made before the run, as the card runs again after it). There the offer is on the case
+  and in the safe list, with no push of its own, and the turn's answer doesn't name it. A fix the user had Claude make was never
+  learned before, so the same unit failed again and waited for them again.
 - **The rule** is five values compared exactly: the host, the card tool, the finding's key, the fix tool and the
   button's own arguments in canonical form (`toolspec.canonical_args`, not `resolve_args`, so a tool that gains an
   optional param keeps its entries matching). It is never a pattern, and there is no way to write one by hand.

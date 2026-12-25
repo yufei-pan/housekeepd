@@ -400,7 +400,8 @@ in"). `hk list` says `page only`.
 **The safe list.** When a card's own fix button worked, with a tool that says `auto = true`, the result push offers
 that exact rule with one more button, **Do this automatically next time**, and says it in one line: "From now on,
 on vps: when the host card finds `app.service failed`, Restart app.service, at most once a day." The case page shows
-the same offer, and so does the home page after you run a finding's button there. One tap approves it, from a
+the same offer, and so does the home page after you run a finding's button there. When Claude makes that very fix with
+`hk run` in a turn on the finding's case, the case page shows the offer too. One tap approves it, from a
 `page_devices` device, once, within 24 hours. A model's fix never gets an offer. `GET /api/safe` lists the entries
 and the open offers; an entry can be paused, resumed or removed (`/api/safe/entry/<id>/pause`), and `hk` (as root)
 can approve an open offer by its id (`/api/safe/offer/<id>/approve`): `hk safe` lists them, `hk safe pause 3`,

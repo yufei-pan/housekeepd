@@ -1535,9 +1535,10 @@ class _Handler(BaseHTTPRequestHandler):
                     # `by_hand` as sent, and `case`, which names a Claude turn's run (hk sends HK_CASE): the door reads
                     # the two (`Engine.run_now`: a person_only tool runs for either; a restart that is no fix, only
                     # by hand with no case)
-                    r = self.server.engine.run_now(tool.strip(), (host or "").strip() or None, args, flags["detail"],
-                                                   out, by_hand=flags["by_hand"], confirm=flags["confirm"], case=case,
-                                                   page=page)
+                    asked = (tool.strip(), (host or "").strip() or None, args, flags["detail"], out)
+                    how = {"by_hand": flags["by_hand"], "confirm": flags["confirm"], "page": page}
+                    r = (self.server.engine.run_now(*asked, **how) if case is None
+                         else self.server.engine.run_in_turn(case, *asked, **how))
                     offer = None
                 else:
                     r, offer = self.server.engine.run_from_finding(tool.strip(), (host or "").strip() or None, args,
