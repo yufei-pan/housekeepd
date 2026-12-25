@@ -5962,32 +5962,89 @@ def test_an_unknown_line_opens_nothing_and_a_printed_finding_wins_over_it(engine
     assert row_of(engine, "host", "vps", "disk:/srv/fuse")["missing_streak"] == 0
 
 
-def test_resolve_when_the_check_could_not_look_at_the_key_says_so_in_the_tools_words(engine):
-    """A Resolve check whose run says it could not look at the case's key answers `unknown` with the tool's words, and
-    the case stays open."""
+def test_an_unknown_line_may_stand_for_every_key_of_a_prefix_that_has_a_slash(engine):
+    """`<prefix>:*/*`, for a tool that can't name what it could not look at: every open finding of that prefix with a
+    `/` after it holds. Another prefix's, and a key with no `/`, closes as usual, and the line opens nothing."""
+    target = "warn [tunnel:127.0.0.1/6543] a tunnel publishes 127.0.0.1:6543"
+    others = ["warn [tunnel:no-list] no tunnel list", "warn [tunnel:unknown:frpc] targets not known", DISK_FAIL]
+    for _ in range(2):
+        feed(engine, "host", "vps", [target, "warn [tunnel:::1/22] a tunnel publishes [::1]:22"] + others)
+    for _ in range(4):
+        feed(engine, "host", "vps", ["unknown [tunnel:*/*] no tunnel's config could be read"])
+    assert open_idents(engine) == {"tunnel:127.0.0.1/6543", "tunnel:::1/22"}
+    assert {r["missing_streak"] for r in open_rows(engine)} == {0}
+    for _ in range(2):
+        feed(engine, "host", "vps", [])
+    assert open_idents(engine) == set()
+
+
+@pytest.mark.parametrize("key, other", [
+    ("disk:/srv/a*", "disk:/srv/ab"), ("disk:/srv/a?b", "disk:/srv/axb"), ("disk:/srv/*", "disk:/srv/b"),
+    ("disk:/srv/[a", "disk:/srv/a"), ("disk:/a\\b", "disk:/ab"), ("disk:/srv/a b)", "disk:/srv/a b"),
+    ("tunnel:::1/22", "tunnel:::1/2")])
+def test_a_key_that_holds_a_patterns_character_names_only_itself(key, other):
+    """A mount's path may hold any of them: the line holds that key and no other."""
+    from hkcore.blocks import parse
+    from hkcore.engine import _could_not_tell_about
+    read = parse(status_block(["unknown [%s] why" % key]))
+    assert list(read.unknown) == [key] and _could_not_tell_about(key, "", read) == "why"
+    assert _could_not_tell_about(other, "", read) == ""
+
+
+@pytest.mark.parametrize("line, why", [(UNREAD, "/srv/fuse did not answer"),
+                                       ("unknown [disk:/srv/fuse]", "it could not look at disk:/srv/fuse")],
+                         ids=["the tool's words", "no words"])
+def test_resolve_when_only_the_keys_own_line_is_in_the_way_closes_on_the_persons_word(engine, line, why):
+    """No run will call a finding gone while its tool says it could not look at it, so the person does: the case closes
+    by word, the finding with it, no "Resolved" goes out and the turn stops. A later run that sees it raises it anew."""
+    stops = []
+    engine.agent.stop_turn = lambda case_id, reason, now: stops.append((case_id, reason))
     fail_twice(engine, "vps", DISK_FAIL)
     [case] = engine.store.cases(limit=10)
+    engine.runner.script[("host", "vps")] = status_block([line])
+    answer = engine.resolve_case(case["id"], engine.clock.t, "took it out")
+    words = "host on vps could not tell: %s; closed on your word" % why
+    assert answer == {"check": "unknown", "words": words, "closed": "resolved by the user: took it out",
+                      "run": answer["run"]}
+    assert open_idents(engine) == set() and kinds(engine) == ["fail"] and stops == [(case["id"], "resolved")]
+    assert _check_line(engine, case)["text"] == "the user's check: %s; the user said: took it out" % words
+    assert [ln["text"] for ln in engine.store.lines(case["id"]) if ln["kind"] == "resolved"] == ["by the user"]
+    fail_twice(engine, "vps", DISK_FAIL)
+    [again] = [c for c in engine.store.cases(limit=10) if c["closed"] is None]
+    assert again["id"] != case["id"] and kinds(engine) == ["fail", "fail"]
+
+
+def test_resolve_on_an_own_look_at_a_finding_the_check_could_not_look_at_ends_both(engine):
+    feed(engine, "host", "vps", ["warn [disk:/srv/fuse] /srv/fuse at 91%"])
+    cid = engine.finding_case(row_of(engine, "host", "vps", "disk:/srv/fuse")["id"], engine.clock.t)
     engine.runner.script[("host", "vps")] = status_block([UNREAD])
+    answer = engine.resolve_case(cid, engine.clock.t)
+    assert answer["words"] == "host on vps could not tell: /srv/fuse did not answer; closed on your word"
+    assert answer["closed"] == "resolved by the user" and open_idents(engine) == set()
+
+
+@pytest.mark.parametrize("lines, exit, check", [([UNREAD, DISK_FAIL], 0, "still"), ([UNREAD, DISK_FAIL], 3, "still"),
+                                                ([UNREAD], 3, "unknown"), ([], 3, "unknown")],
+                         ids=["shown", "shown on an incomplete run", "incomplete, with the line", "incomplete"])
+def test_resolve_keeps_the_case_where_the_finding_shows_or_the_run_could_not_tell(engine, lines, exit, check):
+    """The person's word ends only what nothing else can: a finding the run prints, or a run that could not tell at all,
+    answers as before."""
+    fail_twice(engine, "vps", DISK_FAIL)
+    [case] = engine.store.cases(limit=10)
+    engine.runner.script[("host", "vps")] = result("host", "vps", engine.clock.t, status_block(lines), exit=exit)
     answer = engine.resolve_case(case["id"], engine.clock.t)
-    assert (answer["check"], answer["words"], answer["closed"]) == (
-        "unknown", "host on vps could not tell: /srv/fuse did not answer", None)
-    assert engine.store.case(case["id"])["closed"] is None and row_of(engine, "host", "vps", "disk:/srv/fuse")
-    assert "resolved" not in kinds(engine)
-    engine.runner.script[("host", "vps")] = status_block(["unknown [disk:/srv/fuse]", "unknown [inodes:/srv/fuse] x"])
-    answer = engine.resolve_case(case["id"], engine.clock.t)    # no words: the server's own
-    assert answer["words"] == "host on vps could not tell: it could not look at disk:/srv/fuse"
-    engine.runner.script[("host", "vps")] = status_block([UNREAD, DISK_FAIL])    # printed too: still there
-    assert engine.resolve_case(case["id"], engine.clock.t)["check"] == "still"
+    assert (answer["check"], answer["closed"]) == (check, None) and "on your word" not in answer["words"]
+    assert engine.store.case(case["id"])["closed"] is None and open_idents(engine) == {"disk:/srv/fuse"}
 
 
 def test_resolve_after_a_newer_run_that_could_not_look_at_the_key_says_so(engine):
     """A Resolve check during which a scheduled run was applied reads that run: its `unknown` line for the case's key
-    answers `unknown`, in words that name the run read after the check."""
+    answers `unknown`, in words that name the run read after the check, and the person's word ends it."""
     fail_twice(engine, "vps", DISK_FAIL)
     [case] = engine.store.cases(limit=10)
     engine.runner = _During(engine, _newer_run(engine, [UNREAD]), status_block([]))
     answer = engine.resolve_case(case["id"], engine.clock.t)
     assert answer["check"] == "unknown"
     assert answer["words"] == ("a run of host on vps that read the host after the check could not tell: "
-                               "/srv/fuse did not answer")
-    assert open_idents(engine) == {"disk:/srv/fuse"} and "resolved" not in kinds(engine)
+                               "/srv/fuse did not answer; closed on your word")
+    assert open_idents(engine) == set() and "resolved" not in kinds(engine)

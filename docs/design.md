@@ -121,8 +121,8 @@ timeout, and reports the run's rusage on stderr. Output is capped at 1 MiB.
 
 Exit codes: 0 is a whole run; 3 means one of the tool's sources did not answer (findings it printed count, but
 none closes for being missing); 124 is a timeout; 255 from ssh is an unreachable host. Anything else fails the run.
-A run can also say, per key, that it could not look at one thing (`unknown [<key>] <why>`, "The markdown stream"):
-that key's open finding holds, and the rest of the run counts as whole.
+A run can also say, per key or pattern of keys, that it could not look at one thing (`unknown [<key>] <why>`, "The
+markdown stream"): that key's open finding holds, and the rest of the run counts as whole.
 
 **The host card's disks** (`tools/host/run`, `collect_disks`). Each measured mount's fill is read by a child process
 of its own (`ask_fill`: the tool's own interpreter, `sys.executable`, `-I -S -c <ASK> <mount point> <major:minor>`,
@@ -243,6 +243,20 @@ one keeps it, the kept name's series goes on with the keeper's fill:
   under the name (in path order, so often the other mount's: `/root` sorts after `/`, `/srv/a_b` after `/srv/a/b`).
   Where those sit below the keeper's own fill, its series steps up, and for up to 6 h `disk-trend` can print a false
   "fills in about N h" for the keeper where it is at 80% or more.
+
+**An SSD that can't be read.** SMART health is read with `smartctl -n standby,3`, so a disk that sleeps is never woken
+for it: it answers with exit status 3 (`SSD_ASLEEP`), as does one whose question about the power mode fails, which
+smartctl takes for asleep. It gives no health then, and neither does a disk that can't be opened, fails the command,
+or has no smartctl to ask it: for every SSD that reads neither ok nor fail the run says `unknown [smart:<disk>]`, so a
+`smart:` fail that is open holds until the disk reads ok, and nothing is drawn for a healthy one. A disk that was pulled
+gets no line, so its fail closes.
+
+**A watched container.** The host card asks docker about all of a host's watched containers in one `docker inspect
+--type container`, so a docker that hangs costs it one 10 s timeout and not one a name. A container is up only where its
+`.State.Status` is `running`: one in a restart loop reads `restarting`, though its `.State.Running` is true. A name
+docker has no container of is not running; no answer (a dead daemon, a timeout) is unknown, and the run exits 3.
+While `update.service` runs, a container that is not up is not judged: the run says `unknown [container:<name>]`, so a
+fail from before the update holds through it and none opens for one the update is recreating.
 
 **An NVMe drive's lifetime writes.** The host card writes `nvme_written_bytes.<name>` for each NVMe controller whose
 SMART log (`nvme smart-log`, read every run for the health columns) holds a Data Units Written count that reads as a
@@ -527,18 +541,22 @@ it doesn't know:
   listener list: the tool can't say which listener is published, so one finding says what one per listener would, and its
   words don't change from run to run. One finding, one push. An Expected tap on it covers that program's state for any
   reason (a different why later is the same key), never a real target's key, so a later real publication still pushes.
-  The run stays whole: a new host takes its baseline as usual, and a `tunnel:<address>/<port>` finding still open when
-  the state starts (its config stops reading) closes after two runs and comes back amber, with no push, when the config
-  reads again (docs/limitations.md, "An open tunnel finding closes when the tunnel's targets stop being readable"). The
-  process list or the addresses not read is exit 3 with `note [tunnels]`.
+  The run stays whole: a new host takes its baseline as usual, and it says `unknown [tunnel:*/*]` ("Closing"), so a
+  `tunnel:<address>/<port>` finding still open when the state starts (its config stops reading) holds for as long as it
+  lasts, since frp may still publish it, and closes in the usual way once the targets are read again without it. The
+  tool can't name the old targets, so it names them all by the form `tunnel:*/*`; its `/` leaves out the states' own
+  keys (`tunnel:unknown:<program>`, `tunnel:no-list`), which have none and are known on every run, so each of those
+  closes when its state ends, whatever another program's is. While the state lasts a Resolve on a target's finding
+  answers that the check could not tell and closes it on the person's word ("A check"), and an Expected tap closes it
+  too. The process list or the addresses not read is exit 3 with `note [tunnels]`.
   With no tunnel-programs list (missing or unreadable) the card raises one security warn, `tunnel:no-list` ("the
   tunnel-programs list (_lib/tunnel-programs.txt) is missing or unreadable, so what a tunnel publishes here isn't
   reviewed"; no `/`, so no target's key, and no `unknown:`, so no program's), beside the line all three cards give it (the CVE watch in its detail). It
   pushes once when it is new after the host's baseline; on a new host it is in the baseline (amber, no push). An
-  Expected tap covers it, and so does a list with no name in it. The run stays whole, and no target is read: a
-  `tunnel:<address>/<port>` finding open when the list goes closes after two runs, as for a config that stops reading,
-  while frp may still publish it (a cause in the approved entry above, the user's pick of 2026-11-12, "Accept both
-  (Recommended)"). `tunnel:unknown` doesn't push then, since no program is looked at; `tunnel:no-list` pushes, once.
+  Expected tap covers it, and so does a list with no name in it. The run stays whole, and no target is read: it says
+  `unknown [tunnel:*/*]` too, so a `tunnel:<address>/<port>` finding open when the list goes holds until the list is
+  back, as for a config that stops reading. `tunnel:unknown` doesn't push then, since no program is looked at;
+  `tunnel:no-list` pushes, once.
 - The watch reads the config files, not what frpc runs. When a file its reading took in (the `-c` file and each
   included file it read) changed after the program started, the Security card says so in a line, "Tunnel config
   changed since the tunnel started, so what runs may differ (a restart clears this line, a reload doesn't): <program>
@@ -611,7 +629,10 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   unpackaged Go binary is a Go question that was not answered, so that host exits 3 until Go answers. With the control
   answering, a release silent is only that release, and one silent image filling a request is no outage. Ubuntu's canary
   needs 2 hits (24.10 has 1). Then a kept container's release goes on the `no feed for the OS of:` line and the run goes
-  on; the host's own ecosystem silent is not answered. Not asked is `--detail`'s section, labels first, with every
+  on, with an `unknown` line for each of the container's two group keys (**Groups**, below), so an open finding on it
+  holds: a CVE that was not asked about is not one that went. A kept container whose package list isn't there or can't be
+  read (`no package list: <name>`) gets the same two lines, on every run, for they are the tool's only way to say it
+  (it keeps no state). The host's own ecosystem silent is not answered. Not asked is `--detail`'s section, labels first, with every
   label and name, none cut; the card's capped line went with the card's info lines (2026-12-08). The summary counts
   it: `Asked N of M` the packages it leaves out, and `N more not asked` beside it every other thing it names (a label
   with a number counts that number, any other label one for each thing it names, a path one; `not_asked_lines` keeps
@@ -1174,9 +1195,10 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   synonyms). The info string may add a kind (`security`, `hog`, `detector`), `hold=`, `known=`, `again=` and the bare word
   `group`, for `security` only: the block's first line is then its head, `<level> [<group key>] <words>`, and the rest
   are its members. A line `unknown [<key>] <why>` (`Report.unknown`; the word in any case, the words optional) is no
-  finding: the tool says it could not look at that key. `parse()` puts it in `Parsed.unknown`, never in the findings or
-  the bad lines, and nothing draws it (`md.js` reads it the same way); see "Closing" for what the engine does with it.
-  Without a key it is a bad line.
+  finding: the tool says it could not look at that key, or, for the form `<prefix>:*/*` (`tunnel:*/*`), at any key of
+  that prefix with a `/` after it. `parse()` puts it in `Parsed.unknown`, never in the findings or the bad lines, and
+  nothing draws it (`md.js` reads it the same way); see "Closing" for what the engine does with it. Without a key it is
+  a bad line.
 - `metrics`: `<name> <number>` lines, stored as history.
 - `chart`: JSON, either a history chart (metrics from the store) or data the tool computed.
 - `log`: lines shown as they are, in a box.
@@ -1424,6 +1446,10 @@ markdown goes through `blocks.parse()`, and its findings are matched against the
   ask the run's answer alone): a key the tool says it could not look at (a mount the host card could not read) holds its
   open finding as an incomplete run would, for that finding alone (no miss, no close, a check answers `unknown` with the
   tool's words, or "it could not look at <key>" when the line has none), and the rest of the run counts as whole. The
+  line's key names one finding, itself; the one other form, `<prefix>:*/*`, stands for every finding of that prefix
+  with a `/` after it, for a tool that can't name the keys it could not look at: the Security card prints
+  `unknown [tunnel:*/*]` while a tunnel's targets aren't known. A `*` or a `?` in any other key (a mount's path) is
+  only itself. The
   key is a finding's own: a group's key holds the group's row, and its members with it, when the run prints none of them
   (a run that prints one makes the group a printed finding, and its unprinted members follow the run-wide answer alone);
   the key of one member of a group holds nothing, as no shipped tool prints `unknown` for one. A finding the run prints
@@ -1454,7 +1480,7 @@ no open security finding, `again=<level|hide>` says what it shows as: `hide` dro
 a plain finding at that level, `kind=""`: amber, no case and no push, closing when it clears. With no `again` word it
 shows as `known=` says, so `security` (`known=warn`) keeps its listeners amber on their return, and `logins` and `setuid`
 (`known=hide`) drop a returning address or file: a login address seen once must not turn amber on every return. A tool whose
-absence can be a blind spot (`cve`: a release OSV has nothing for goes silent, the finding closes, the release comes back)
+returning item is still a problem (`cve`: a stopped container's finding closes, and its CVE is there again when it starts)
 has `known=hide` and prints `again=warn`. A `known` item shows at its `known` level and an expected
 one not at all, whatever `again` says. The card's markdown (`status`' `sections[].markdown`, which the page and `hk` both draw) leaves
 out the line of an item the baseline rules that way (`_ruling`, shared with the findings), so no row is amber that the verdict does not count; the count in the
@@ -1539,7 +1565,8 @@ so a fixed security matter reads `resolved by the user` and not `dismissed`, whi
 "not a problem". The daily look closes an attention item too, but never a security one (below). Kinds: `rule`,
 `detector`, `hog`, `finding` and `security` from a finding are checked while their finding is open and its tool can run.
 What the word never closes: a finding's case, which closes when its finding clears (so for `events`, such as logins, and
-a tool that can't run now, it has no Resolve), unless it is a person's own look; and a security case before it has
+a tool that can't run now, it has no Resolve), unless it is a person's own look or a check could not look at its finding
+("A check", below); and a security case before it has
 pushed (it pushes first, as for Dismiss). `tool` (Approve or Reject), `scout`, `suggestion` (Accept, task, Dismiss:
 their own words, which the scout reads) and the daily look itself (`look`, ident `daily`) have none. A case with no
 Resolve that might be expected to have one says why: `detail`'s `resolve_why` is the refusal's own words and the page
@@ -1564,8 +1591,9 @@ still open after it (`still`, or `unknown`), it closes by the word as well (`Cas
 which keeps the reason; the close reason `resolved by the user[: <reason>]`), its turn stops out of the locks as with no
 check, and the answer's words end `; the finding stays on its card until <tool> stops reporting it` (the answer keeps
 `check`; `closed` says it closed: the page shows the words in amber, then `Closed: resolved by the user.`; `hk` prints
-`(closed: resolved by the user)` and exits 1, since the check found the finding still there or could not tell). Closing
-it hides nothing: the finding is no note, so `note_dismissed` never reads it, and it stays on its card and in the count,
+`(closed: resolved by the user)` and exits 1, since the check found the finding still there or could not tell). Where
+only the finding's `unknown` line was in the way, the finding closes with it ("A check"); otherwise closing it hides
+nothing: the finding is no note, so `note_dismissed` never reads it, and it stays on its card and in the count,
 with no Dismiss on its row (`Engine._dismisses`; `dismiss_finding` refuses a warn's or a fail's row first, by
 `note_refused`, whatever its case takes). `Engine._observe` opens a rule case for a `fail` that has passed the debounce
 whatever case the row links, and `open_for_finding` looks only at open cases, so a rule or security case opens and
@@ -1621,7 +1649,11 @@ failed, timed out or didn't reach the host, or one that was incomplete (exit 3) 
 the finding, is `unknown` and changes nothing (while housekeepd stops, every check is `unknown`, "housekeepd is
 stopping": `apply` applied nothing), and so is one that says it could not look at the finding's key and doesn't print
 it (`unknown [<key>] <why>`: "<tool> on <host> could not tell: <why>"; a superseded check reads the line from the newer
-run's stored output); a finding
+run's stored output). Where only that line is in the way (the run could tell as a whole), no run will ever say the
+finding is gone, so the person's word ends it: the words end `; closed on your word`, and after the `check` line the
+case closes by word (`CaseBook.resolve`, `resolved by the user`, its turn stopped) and then its finding, with no
+Resolved push, since nothing saw it clear. A security case still to push stays open, as for any close by word. A later
+run that sees the thing raises it again, a security item as one seen before (`again`); a finding
 the run printed, for which an open finding exists for (tool, host, ident), is `still` with that row's level and text now,
 whatever became of its case or of the case's own row (a flap can close it and open another) (a `finding` case
 closes `a rule case follows` when the check is the fail's second sighting, a rule case `no longer fail` when it drops to
@@ -3658,11 +3690,11 @@ at work stays disabled when the case is opened again. A case with no Resolve
 says why in a dim line where it would be (`resolve_why`: a login case; it names Expected only when the case has
 that tap, `expectable_items`). Resolve reads `Resolve: check now` when `resolve_check` names a check, says `Checking…` and `Running
 <tool> on <host>…` while the request runs, then the server's `words` (amber when the check found it still there or could
-not tell, kept through the redraw by `view.sayTone`; on a person's own look the case has closed all the same, and
-`Closed: <how>.` follows). While a check runs `view.checking` is set, so a redraw (a poll,
-coming back to the page) draws the button at work (`Checking…`, disabled) and a second tap starts nothing; the answer
-redraws the case with its words. The fix button, Allow and Approve keep their amber edge: they run
-something on a host.
+not tell, kept through the redraw by `view.sayTone`; where the case closed on the person's word all the same, their
+own look or a finding the check could not look at, `Closed: <how>.` follows). While a check runs `view.checking` is
+set, so a redraw (a poll, coming back to the page) draws the button at work (`Checking…`, disabled) and a second tap
+starts nothing; the answer redraws the case with its words. The fix button, Allow and Approve keep their amber edge:
+they run something on a host.
 
 `lineEl` keeps a conversation's lines away from the data blocks: `you`, `asked` and `agent` are text, `claude` is
 `{textOnly: true}`, and a `claude-tool` (and a capture's excerpt) is a fold with a `<pre>` set as text, never
@@ -3756,7 +3788,8 @@ is 201 `{held, host, words}`, the tool's `ok [hold]` words. The CLI prints the w
 `/api/cases/<id>/resolve` with no timeout of their own, as `hk run` waits for its stream: the server ends a check at the
 tool's timeout. Every word after the id is the reason (`take_globals` and `split_options` stop there). Exit 0 when the case
 closed with no check or after a check that found it `fixed`, or had closed before; 1 when the check found it still there
-or could not tell, also when a person's own look closed all the same (the line ends `(closed: resolved by the user)`); 2
+or could not tell, also when the case closed on the person's word all the same (the line ends
+`(closed: resolved by the user)`); 2
 when the case takes no Resolve. No rule allows it, so from a turn it goes to the mode, and the classifier
 is given (`STANDING_CHANGES`) that closing a case other than the turn's own is the user's.
 `hk case <id> accept|task|dismiss [reason...]` post to `/api/cases/<id>/<verb>` `{reason?}`, under the run code from a page;

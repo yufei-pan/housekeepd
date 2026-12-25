@@ -11,10 +11,10 @@ one was reasoned from frp's source and Go's, and the measurement found it wrong 
   not sent, or the card silent.
 - Each over-count (flagged, though frp doesn't reach it) is exactly one named kind, with its pinned count per hosts file:
   NOT_AN_ISSUE (a config that dials nothing, or a listener nobody binds), or KNOWN_LIMITATION, which the user approved
-  (docs/limitations.md: "A tunnel target written as a host name is never resolved", approved 2026-11-12, and "An open
-  tunnel finding closes when the tunnel's targets stop being readable", approved 2026-11-11). An over-count fails toward a
-  push when its listener is on loopback or the tailnet, and changes the words only when it is beyond them. A fix that
-  removes a known limitation makes this test fail, and the entry goes."""
+  (docs/limitations.md: "A tunnel target written as a host name is never resolved", approved 2026-11-12, and their pick
+  of 2026-11-11 for a target the reader doesn't take, "Only what it fully reads (Recommended)", docs/design.md). An
+  over-count fails toward a push when its listener is on loopback or the tailnet, and changes the words only when it is
+  beyond them. A fix that removes a known limitation makes this test fail, and the entry goes."""
 import json
 
 import pytest
@@ -47,9 +47,9 @@ NOT_AN_ISSUE = {
                   {"A": 2, "B": 2, "C": 2, "D": 2}),
 }
 
-# Over-counts that are a known limitation the user approved: "An open tunnel finding closes when the tunnel's targets stop
-# being readable" (2026-11-11) for `unreadable`, and "A tunnel target written as a host name is never resolved" (2026-11-12,
-# "Accept (Recommended)": names are not resolved, instead of reading /etc/hosts) for the others; docs/limitations.md.
+# Over-counts the user approved: by "Only what it fully reads (Recommended)" (2026-11-11, docs/design.md) for
+# `unreadable`, and by "A tunnel target written as a host name is never resolved" (2026-11-12, "Accept (Recommended)":
+# names are not resolved, instead of reading /etc/hosts; docs/limitations.md) for the others.
 KNOWN_LIMITATION = {
     "unreadable": ("a spelling the reader doesn't take as a host is targets not known, so every listener counts, as for "
                    "any config the reader doesn't fully read (the user's pick \"Only what it fully reads\", 2026-11-11). "

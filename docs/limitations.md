@@ -14,16 +14,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: this is seen in practice.
 - Approved: 2026-11-01, the maintainer ticked "Resolved race in flight".
 
-### A failing SATA SSD that goes to standby loses its fail
-- Kind: known limitation.
-- What the operator sees: a SATA SSD whose SMART health says FAILED, and which then goes to standby, is read with
-  `smartctl -n standby` (so sleeping disks are never woken). It shows as standby, and its `fail [smart:…]` closes
-  after two runs, with a "Resolved" push.
-- Why: a standby disk gives no health answer, and treating standby as "incomplete" would stop every finding on that
-  host from closing while the disk sleeps. No SSD on a watched host sleeps.
-- Revisit when: an SSD on a watched host starts sleeping.
-- Approved: 2026-11-01, the maintainer ticked "Sleeping SSD loses its fail".
-
 ### The fix button's code travels through ntfy
 - Kind: known limitation.
 - What the operator sees: anyone who can read the ntfy topic can copy a real fix button into a fake message. A tap
@@ -425,63 +415,6 @@ change takes it. Reviewers read this first and don't raise these again.
   feeds don't say which binary package holds a flaw, so I see no clean fix. Should I write this down (…) as a known
   limitation (revisit if the feeds ever name binary packages)?", the user picked "Yes, record it (Recommended)".
 
-### An open tunnel finding closes when the tunnel's targets stop being readable
-- Kind: known limitation.
-- What the operator sees: when a tunnel program's targets stop being readable (a config or an include the reader
-  doesn't fully read, or can't read at all, or the program started with no config, with more than the one config flag
-  (`-c <file>`, `-c=<file>`, `--config <file>` or `--config=<file>`) or moved into a container), the Security card
-  raises one `tunnel:unknown:<program>` finding, the CVE watch counts every listener on the host as exposed through the
-  tunnel for as long as the state lasts (each high-rated remote CVE in a loopback-only program there pushes as exposed),
-  and both cards' runs stay whole, as does the inventory's (it says "Exposure not known: <program>" and flags every
-  listener on the host as exposed through the tunnel, as the CVE watch counts them). A config the reader doesn't fully
-  read is any file frp would not read as the TOML it parses, or whose parsed tree frp 0.72.0's own steps don't fully
-  give: a store, YAML, JSON or INI (a `[common]` line anywhere in a main config, a TOML string included), a template, a
-  key from a newer frp, one name written in two spellings (in two cases, or with the long s), an empty main config,
-  `proxies` that is not a list of tables, a service with a plugin and no plugin `localAddr`, a port that is no TOML
-  integer (`22.0`) or an address that is neither a name nor an address (a number, or text with a space in it), and an
-  `includes` pattern with `[` or `\` in it. The finding's why names the shape ("a name in two spellings"), never a line
-  of the file. A file read whole that names no service publishes nothing, and that is known (a visitors-only frpc). A
-  harmless config the reader doesn't take costs one push until the reader learns it. A `tunnel:<address>/<port>` finding
-  still open when that starts, one not yet tapped Expected or put on the list, closes about 10 minutes (two runs) later,
-  saying it cleared, while frp may still be publishing it.
-  When the config reads again it comes back amber, with no push. A publication first made during the state pushes then.
-  Expected taps and list lines are untouched: they are stored, not findings. The tunnel-programs list
-  (`_lib/tunnel-programs.txt`) missing or unreadable is a cause too: no program is looked at, so the Security card
-  raises one `tunnel:no-list` finding (it pushes, once) in place of any `tunnel:unknown:<program>` one, the CVE watch
-  counts every listener as exposed through a tunnel, as above, the inventory prints its no-list line (not "Exposure not
-  known") and flags every listener the same way, and a `tunnel:<address>/<port>` finding still open closes after two
-  runs, as above.
-- Why: the engine's only "not answered" is the whole run (exit 3), which closes nothing but also takes no baseline,
-  so a state that lasts would have held every finding on the card, and a new host's first baseline, for as long as it
-  lasted. One finding for the state and whole runs keep every other answer working.
-- Revisit when: the engine gets a per-key "not answered" for another reason, or a per-finding "couldn't look" (for the
-  closing findings, the missing list's too).
-- Approved: 2026-11-11: asked "If you pick 'One finding, whole runs': a tunnel finding that is still open (a new
-  publication you haven't tapped yet) when the tunnel's config stops reading closes about 10 minutes later as cleared.
-  When the config reads again it comes back amber, without a push. It needs both rare things at once. (…) Revisit if the
-  engine gets a per-key 'not answered' for another reason. Accept as a known limitation?", the user picked "Accept
-  (Recommended)", beside "One finding, whole runs (Recommended)" for the state itself. The causes were widened the same
-  day by the user's pick "Only what it fully reads (Recommended)" for how the watch decides what a tunnel publishes: a
-  config counts as read only if every line is a form the reader knows (plain frp TOML, one key per line, frp 0.72.0's own
-  top-level names); anything else is "targets not known", one push that says why, and the CVE watch counts every listener
-  on that host as exposed until the config reads cleanly again. It is the "Treat as published" direction again. The
-  causes narrowed the same evening with the user's pick "A real TOML parser (Recommended)": a wrapped list, a quoted key
-  or an inline table is now read as frp reads it, and "one key a line" went. With "Every listener exposed
-  (Recommended)" the inventory's rows say what the CVE watch counts while the state lasts. An earlier pick the same day,
-  "Accept (Recommended)" for a gap of the exit-3 design on a new host, was given on a question that understated that
-  design; the design it was about is gone, so it is not written here.
-  Added 2026-11-12, the missing tunnel-programs list among the causes ("Accept both (Recommended)"): asked "housekeepd
-  tunnel cards: the reviews found two states where the Security card closes an open tunnel finding (a publication you
-  haven't tapped Expected yet) about 10 minutes later, while frp may still be publishing it. (a) The tunnel-programs
-  list goes missing: your [2026-11-11] pick made that 'targets not known', the state whose closing you approved on 11-11
-  for an unreadable config. The CVE watch still counts every listener as exposed then. (b) An include file is removed
-  without restarting frpc: your [2026-11-12] pick accepted 'no config-changed line', but the question didn't say its
-  findings close. Both are warn findings, so closing sends no push. Keeping them open needs a per-finding 'couldn't
-  look' in the engine, which doesn't exist: its only one is a whole incomplete run, which also blocks a new host's first
-  baseline. What should happen?", where that option read "Written as known limitations with today's date: (a) added to
-  the 11-11 entry's causes, (b) added to the [An include file removed after a tunnel started] entry. Revisit when the
-  engine gets a per-finding 'couldn't look'.".
-
 ### A different program on a published port doesn't push by its tunnel key
 - Kind: known limitation.
 - What the operator sees: a service behind an approved tunnel target is replaced by another program on the same
@@ -633,10 +566,9 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: the line is read off the files the reading took in, and a removed file isn't read, so it has no time to compare.
   The includes folder's own time would show a removal, but it moves whenever an entry in the folder is created, removed
   or renamed: measured, most of its lines were false (the pattern takes a few of the folder's many files), so it was
-  taken out. Keeping the findings open needs a per-finding "couldn't look" in the engine, whose only one is a
-  whole incomplete run.
-- Revisit when: a removal without a restart ever matters, or the engine gets a per-finding "couldn't look" (for the
-  closing findings).
+  taken out. The findings can't be held either: the engine can hold a finding a tool says it could not look at, but
+  the config still reads whole, so the tool, which keeps no state, can't tell that a file is gone.
+- Revisit when: a removal without a restart ever matters.
 - Approved: 2026-11-12, "Accept (Recommended)": asked "housekeepd, tunnel cards: an include file deleted from frpc's
   config folder after frpc started gives no 'config changed' line, while frp keeps publishing the services it held. (…)
   Watching the folder's own time would catch it, but measured on [the host] it made (…) false lines (…), so it was
@@ -986,19 +918,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: that name is how those programs are matched to a record; without it they can't be asked about at all.
 - Revisit when: OSV can be asked by hash.
 - Approved: 2026-11-06, "Accept, write it down (Recommended)".
-
-### A kept container's silent release closes its findings
-- Kind: known limitation.
-- What the operator sees: when the feed goes silent on the release a kept container runs, a finding on that container
-  closes after two whole runs, with the control still answering. If the release comes back it shows amber, with no new
-  push (`again=warn`). The same goes for a kept container whose package database is removed or over `MAX_RECORDS`: the
-  card's detail names the container under Not asked (`no package list: <name>`), its summary counts it in `N more not
-  asked`, the run exits 0, and an open known-exploited finding on it
-  closes after two runs.
-- Why: the tool holds no state, so it can't tell a dead release from one that stopped (docs/deps.md, Trade-off), or a
-  database taken away from an image that never had one, and a distroless image would hold its host incomplete for good.
-- Revisit when: the tool holds state, or a feed goes silent on a release we keep.
-- Approved: 2026-11-06, "Accept, write it down (Recommended)"; widened the same day, "Accept, write it down (Recommended)".
 
 ### A look can push the same matter as a held filing
 - Kind: known limitation.

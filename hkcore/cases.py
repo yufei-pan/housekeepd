@@ -1862,9 +1862,10 @@ class CaseBook:
         return "a %s case closes when its finding clears, and the finding can't be checked again now" % case["kind"]
 
     def resolve(self, case_id, now, reason=""):
-        """Resolve by the user's word, for a case Resolve takes with no check, or a person's own look its check left
-        open (Engine.resolve_case decides which, under its lock): a `resolved` line, and the case closes `resolved by
-        the user` (or `...: <reason>`), never `dismissed`, with no push; an own look lets go of its finding (_let_go).
+        """Resolve by the user's word, for a case Resolve takes with no check, a person's own look its check left
+        open, or a case whose check could not look at its finding's key (Engine.resolve_case decides which, under its
+        lock): a `resolved` line, and the case closes `resolved by the user` (or `...: <reason>`), never `dismissed`,
+        with no push; an own look lets go of its finding (_let_go).
         True when it closed, False when it had closed already. ValueError, with resolve_refused's reason, for a case
         that takes no Resolve."""
         why = _reason(reason, self.config.secrets())

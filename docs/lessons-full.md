@@ -2633,3 +2633,41 @@ entries go last, in the same commit as the change:
   carry the reason, show them as its reason fields would be shown. This is 2026-11-05 "A label from outside is data, not
   a name", for a label that is missing, and RULES' "An absence counts as evidence only when the source was asked and
   answered".
+
+## 2026-12-24 A tool that can't name what it could not look at says it for a whole kind
+- Changed: an `unknown [<key>] <why>` line of a status block names one finding's key, and now one more form stands for
+  the keys a tool can't name: `<prefix>:*/*` is every finding of that prefix with a `/` after it (the engine's
+  `_could_not_tell_about`); nothing else in a key is a pattern. The Security card prints `unknown [tunnel:*/*]` while a
+  tunnel program's targets aren't known or the tunnel-programs list is missing, so an open `tunnel:<address>/<port>`
+  finding holds for as long as that lasts. The parsers are unchanged (`blocks.parse`, `md.js`): the key was text to them
+  already. The same day two tools that can name their keys learned to print the line: the host card for an SSD it finds
+  asleep (`smart:<disk>`), and the CVE watch for a kept container with no package list or no feed
+  (`cve:kev/container/<name>` and `cve:net/container/<name>`).
+- Why we had to change: an untapped tunnel finding closed as cleared about 10 minutes after its config stopped reading,
+  while frp could still be publishing the service. The tool keeps no state, so it can't name the targets it no longer
+  sees. All three were known limitations written before the `unknown` line existed (2026-11-23), and stayed for a month
+  after it did.
+- Original design was wrong because: the line took a key per thing on the view that a tool knows what it could not read. A
+  mount that hangs has a name; the targets in a config that doesn't parse have none.
+- Lesson: where a source says "I could not look" per key, let it say it for a set of keys too, since the thing it could
+  not read may be the very list of names. Give that one written form, shaped so that it takes only what was not looked
+  at: `tunnel:*` would also have held `tunnel:unknown:<program>` and `tunnel:no-list`, the states' own findings, which
+  every run knows, so one program's lasting state would have kept another's open after it was fixed. One form is all the
+  job needs, not a pattern language: every other key names itself, a mount's path with a `*` in it included, and a
+  narrow form can be widened later where a wide one can't be taken back. And when a new part ends a limitation, look for
+  the entries that were written before it: their revisit lines named this one.
+
+## 2026-12-25 What a check could not look at, the person's word can end
+- Changed: Resolve (the page's, `hk resolve`), on a case whose check ran whole and answered `unknown` only because the
+  run has an `unknown` line for the finding's key, closes the case by word and the finding with it, with no Resolved
+  push. The answer is `check: "unknown"` as before, its words now end `; closed on your word`, `closed` is set and `hk`
+  exits 1, as for a person's own look. Before, the case stayed open. A Resolve whose run printed the finding, or could
+  not tell at all, answers as before, and a security case that has not pushed yet stays open.
+- Why we had to change: an `unknown` line holds a finding for as long as its state lasts, and some states last for good
+  (a kept container moved to an image with no package list, which may be the fix; a tunnel program whose targets are
+  never readable). The one way out was Expected, which approves the thing for good, so the same target published again
+  would never push.
+- Original design was wrong because: the hold was made for a state that passes (a mount that hangs) and left "could not
+  tell" the last word.
+- Lesson: every state that holds a finding open needs a way to end it that approves nothing. Where no run can ever say
+  the thing is gone, the person's word does, and a later run that sees it raises it again.

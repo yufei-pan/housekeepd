@@ -178,8 +178,8 @@ Security card says it on its card and the CVE watch in its card's detail, below)
 which tunnels run isn't known: all three cards say (the CVE watch in its detail) "The tunnel-programs list
 (_lib/tunnel-programs.txt) is missing or unreadable, so no tunnel here is looked at and a tunnel may publish any listener
 (an empty list says none runs)", `security` raises one finding, `tunnel:no-list`, and `cve` and `inventory` count every listener as exposed through a tunnel, as for targets
-that aren't known; the runs stay whole. No target is read then, so a `tunnel:<address>/<port>` finding still open closes
-after two runs, while frp may still publish it (see Known limits). A container on a bridge of its own is reached through
+that aren't known; the runs stay whole. No target is read then, so a `tunnel:<address>/<port>` finding still open stays
+open until the list is back, as while targets aren't known. A container on a bridge of its own is reached through
 a tunnel whose target is its own address (`tunnel/<port>`), or any tunnel while the targets aren't known (`tunnel/*`),
 as through a published port, and the inventory flags it exposed so; for a tunnel target at its own address the Security
 card's words name it ("the address of container <name>"). A container on another's network (`--network container:<x>`,
@@ -219,8 +219,12 @@ or an Expected tap. When a tunnel program's targets can't be read (a config not 
 fully read, a `[[proxies]]` block with no target (a plugin with no `localAddr`, whatever `localPort` says), no `-c` or
 more than it, or the program in a container), `security` raises one finding of its own for it,
 `tunnel:unknown:<program>`, naming why (the shape, such as "a name in two spellings", never a line of the file), and
-`cve` counts every listener as exposed through it until the config reads cleanly again; both runs stay whole. What a
-target reaches follows frp 0.72.0, measured for tcp: a listener at the address it dials, or at any address of the same
+`cve` counts every listener as exposed through it until the config reads cleanly again; both runs stay whole. A
+`tunnel:<address>/<port>` finding still open stays open for that time, since frp may still publish it: a Resolve on it
+says the check could not tell and closes it on your word (an Expected tap would mark it fine for good). A harmless
+config the reader doesn't take (a key from a newer frp, one name written in two cases) costs that one push until the
+reader learns it. What a target reaches follows frp 0.72.0, measured for tcp: a listener at the address it dials, or at
+any address of the same
 IP version (`0.0.0.0` takes IPv4 only, `[::]` IPv6 only, `*` both). `0.0.0.0` dials 127.0.0.1; `localhost` and `::`
 count as 127.0.0.1 and ::1, so a service on 127.0.0.2 isn't counted for them. It was measured under five /etc/hosts
 files. Under four (`localhost` as 127.0.0.1 only, as both loopbacks, absent, and a file naming odd spellings) the rule
@@ -461,7 +465,12 @@ group it marks all of them, and a later new one still alerts.
 
 **Resolve.** When you or Claude fixed what a case is about, tap **Resolve** (or `hk resolve <id> [reason]`). On a case
 about a finding (a failing check, a security item, a hog) it runs that finding's check on its host now, and the case
-closes only if the finding is gone; otherwise it stays open and says what is still there. A case you opened yourself
+closes only if the finding is gone; otherwise it stays open and says what is still there. One kind of finding no run
+could ever call gone: where the check ran but says it could not look at that one thing (a mount that did not answer, an
+SSD that gives no health, a tunnel's target while the targets aren't known, a kept container the CVE watch can't ask
+about, a container that is down while the update runs), the case and its finding close on your word, and the answer says
+so. A later run that sees it raises it again (a security item comes back amber, with no push). A security case that has
+not pushed yet stays open until it has. A case you opened yourself
 with Look into it on a warn or a fail (not one of kind `detector`) closes as any when its check finds the finding gone;
 when the check finds it still there or can't tell, it closes all the same, as resolved by you, and the answer says the
 finding stays on its card until its tool stops reporting it; when nothing can check it, it closes at once, as resolved
@@ -1003,12 +1012,16 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   as a failure, since it was answered where it was typed. Any other exit greys the card and keeps its last good output.
 - `r.unknown(key, text)` says the run could not look at one key, `unknown [<key>] <text>` in the status block, where one
   read failed and the rest stand: that key's open finding stays as it is (no miss, no close; a Resolve on it answers
-  `unknown`, "<tool> on <host> could not tell: <text>"), nothing opens for it, and the rest of the run counts as whole.
+  `unknown`, "<tool> on <host> could not tell: <text>", and, when nothing else was in the way, closes it on the person's
+  word), nothing opens for it, and the rest of the run counts as whole.
   The key is a finding's own: a `group=` key holds the group's row, and its members with it, when the run prints none of
   them (a run that prints one makes the group a printed finding, which still drops a member the run did not print on a
-  whole run); the key of one member of a group holds nothing. Use it for a state that lasts until it is
-  fixed or ends by itself (the host card's mount that does not answer: until it answers or is restarted), where exit 3
-  would hold the whole card that long.
+  whole run); the key of one member of a group holds nothing. A tool that can't name the keys it could not look at
+  prints `<prefix>:*/*`, which stands for every key of that prefix with a `/` after it (`tunnel:*/*`, every target's
+  key, while a tunnel's targets aren't known); it is the one such form, and any other key names itself. Use it for a
+  state that
+  lasts until it is fixed or ends by itself (the host card's mount that does not answer: until it answers or is
+  restarted), where exit 3 would hold the whole card that long.
 - `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first.
 - A finding can be marked `kind="security"`, `"hog"` or `"detector"`, with `hold=` for a hog and `known=` for an
   item in the first baseline, and `again=` for an item seen before that is back with no open security finding (default
@@ -1378,7 +1391,6 @@ It isn't part of `make test`, because a gate must not depend on chance.
 Each is explained in `docs/limitations.md`.
 
 - A fail push already being sent when its problem clears gets no "Resolved"; the digest lists it.
-- A failing SATA SSD that goes to standby loses its fail.
 - A stopped filesystem whose own options say `ro`, with one of its mounts read-only on its own (a read-only bind, a
   read-only btrfs snapshot), reads as read-only on purpose and gets no finding; some read-only set-ups (such as an ext4
   with the read-only feature mounted without `ro`, `mount -o ro=fs`, an emergency remount) get a `readonly:` fail; and a
@@ -1515,10 +1527,6 @@ Each is explained in `docs/limitations.md`.
   security case a finding opened while the look ran.
 - A daily look's security item that names an open security case on its host adds a line there and pushes nothing, even
   if the local model named the wrong case for a different problem.
-- When a tunnel's config stops reading, or the tunnel-programs list goes missing, a still-open `tunnel:<address>/<port>`
-  finding closes after two runs and comes back amber when it reads again; the tunnel's own `tunnel:unknown` finding
-  pushes instead (with the list missing, `tunnel:no-list` does, once). A harmless config the reader doesn't take (a key
-  from a newer frp, one name written in two cases) costs that push until the reader learns it.
 - A service frp skips (`enabled = false`, or left out of a `start` list) still counts as published: the card shows it, and
   the CVE watch counts what listens on its port as exposed.
 - The cards read a tunnel's config files, not what frpc runs. After a hot reload (`frpc reload`, which `systemctl reload`
@@ -1610,8 +1618,6 @@ Each is explained in `docs/limitations.md`.
   runs incomplete.
 - The CVE watch sends package names and versions to OSV, and a Go program's module path and a local Rust crate's name
   too; a module path can name a private code host.
-- A finding on a kept container closes when its package database is removed or too big to read (the card's detail lists it under Not asked as `no package list`, and its summary counts it in `N more not asked`), or when the feed goes silent on that container's release; it comes back amber if the
-  release does.
 - The scout can't watch a video: it reads a video's title and description and what people wrote about it, never
   what's said in it.
 - The scout can raise a dismissed idea again under a new key and other words; dismiss it with "duplicate", and it
