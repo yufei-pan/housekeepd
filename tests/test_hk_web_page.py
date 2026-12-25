@@ -449,9 +449,9 @@ def _words(text):
 
 
 def test_the_page_and_the_terminal_draw_the_same_of_every_block_kind():
-    """One sample of each block kind through both renderers' own entry points, as a run's output and as a card's section:
-    the same words in the same order, the same lines of a log red, the same history asked for the same host. What one
-    draws and the other doesn't is a person who reads less in one of them."""
+    """One sample of each block kind through both renderers' own entry points (md.js renderMarkdown; term.render_stream for
+    a run's output, term.section_lines for a card's section): the same words in the same order, the same lines of a log
+    red, the same history asked for the same host. What one draws and the other doesn't is a person who reads less."""
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is not installed")
@@ -460,20 +460,24 @@ def test_the_page_and_the_terminal_draw_the_same_of_every_block_kind():
     assert r.returncode == 0, r.stderr
     kinds = {seg.kind for _, text in BLOCKS for seg in segments(text)}
     assert kinds == {"markdown", "code", *KINDS}    # a new kind needs its sample here
-    for (name, text), drawn in zip(BLOCKS, json.loads(r.stdout)):
-        for card, html in zip((False, True), drawn):
+    pages = json.loads(r.stdout)
+    for card in (False, True):
+        for (name, text), html in zip(BLOCKS, (page[card] for page in pages)):
             page, asked = _PageWords(html), []
-            history = lambda metric, spec: asked.append((metric, spec["host"])) or [1, 2, 3]
-            lines = term.stream_lines(text, 200, history, host="vps", card=card, color=False)
+            history = lambda metric, spec: asked.append((metric, spec.get("host"))) or [1, 2, 3]
+            if card:
+                drawn = term.section_lines({"host": "vps", "markdown": text}, 200, history, False)
+                drawn = "".join(term.unmark(line) + "\n" for line, _ in drawn)
+            else:
+                drawn = term.render_stream(text, 200, False, history, host="vps")
             # a sparkline is the terminal's own picture, behind its series' name
-            words = _words(re.sub(r": [▁▂▃▄▅▆▇█]+$", "", "\n".join(term.unmark(t) for t, _ in lines), flags=re.M))
+            words = _words(re.sub(r": [▁▂▃▄▅▆▇█]+$", "", drawn, flags=re.M))
             assert words == _words("".join(page.text)), (name, card)
             assert asked == page.asked, (name, card)
+            assert bool(words) != (card and name in ("metrics", "action", "detail")), (name, card)    # only there nothing
             if name.startswith("log"):
-                assert [t for t, style in lines if style == "red"] == [t.replace("\t", "    ") for t in page.red], (name, card)
-            assert bool(words) != (card and name in ("metrics", "action", "detail")), (name, card)    # and only there nothing
-    whole = term.render_stream(BLOCKS[7][1], 200, False, host="vps")    # hk run's own door: every line, under its title
-    assert whole.splitlines()[0] == "smbd.service, last 40 journal lines" and whole.count("Nov 02 03:") == 40
+                red = re.findall(r"\x1b\[31m(.*?)\x1b\[0m", term.render_stream(text, 200, True, host="vps"))
+                assert red == [line.replace("\t", "    ") for line in page.red], name
 
 
 def test_every_text_the_page_writes_itself_goes_through_set_text_and_every_confirm_through_ask():
