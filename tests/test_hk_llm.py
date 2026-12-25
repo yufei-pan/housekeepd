@@ -40,6 +40,8 @@ def test_alive(fake_llm):
     assert LLM(fake_llm.url, KEY, timeout=5).alive()
     fake_llm.models = ("status", 503)
     assert not LLM(fake_llm.url, KEY, timeout=5).alive()
+    fake_llm.models = ["m" * 1000] * 2000    # a model list over the cap: the server answers
+    assert LLM(fake_llm.url, KEY, timeout=5).alive()
 
 
 def test_hung_model_times_out_per_request(fake_llm):
@@ -130,6 +132,19 @@ def test_a_bad_url_is_unreachable_not_a_crash(url):
     with pytest.raises(LLMError) as e:
         g.chat([], effort="low")
     assert e.value.reason == "unreachable"
+
+
+@pytest.mark.parametrize("url", ["http:/127.0.0.1:8080/v1", "http:///v1", "https:///v1", "http://:80/v1"])
+def test_a_url_with_no_host_connects_nowhere(monkeypatch, url):
+    dialled = []
+
+    def dial(address, *args, **kwargs):    # http.client's own connect: with no host it would be this machine
+        dialled.append(address)
+        raise OSError("not in this test")
+    monkeypatch.setattr(socket, "create_connection", dial)
+    with pytest.raises(LLMError) as e:
+        LLM(url, KEY, "m", timeout=1).chat([], effort="low")
+    assert e.value.reason == "unreachable" and dialled == []
 
 
 def test_a_deeply_nested_answer_is_a_bad_answer(fake_llm):

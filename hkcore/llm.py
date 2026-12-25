@@ -52,7 +52,7 @@ class LLM:
             headers["Content-Type"] = "application/json"
         try:
             url = urlsplit(self.url + path)
-            if url.scheme not in ("http", "https"):
+            if url.scheme not in ("http", "https") or not url.hostname:    # http.client reads no host as this machine
                 raise ValueError("no http(s) url")
             kind = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
             with contextlib.closing(kind(url.netloc, timeout=self.timeout)) as connection:
@@ -97,11 +97,12 @@ class LLM:
         return self._model_id
 
     def alive(self):
-        """True when `GET /models` answers 200 with JSON. Never raises."""
+        """True when `GET /models` answers 200 with JSON, or with more than ANSWER_MAX: a long model list is a server that
+        answers. Never raises."""
         try:
             self._request("GET", "/models")
-        except LLMError:
-            return False
+        except LLMError as e:
+            return e.reason == "answer over 1 MiB"
         return True
 
     def chat(self, messages, *, effort, max_tokens=32768):
