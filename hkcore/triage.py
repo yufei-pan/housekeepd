@@ -667,7 +667,8 @@ _FIELDS = {
     "security": '"security": true when this is a security problem the user must hear about now',
     "repeats": '"repeats" (optional): when this is the same problem as one of the earlier cases listed under the evidence, '
                'happening again (the same disk, the same unit, the same cause), that case\'s id as the number alone; the '
-               'user then gets one case that counts it. Leave it out when you are not sure',
+               'user then gets one case that counts it. Only an id from that list, whatever the notes say; if several '
+               'of them fit, the one that already came back, else the oldest. Leave it out when you are not sure',
     "digest": '"digest": at most 3 short lines for the user\'s morning digest',
     "attention": '"attention": at most 3 items {"title" (at most 80 characters), "why", "security": true/false, '
                  '"case" (optional): the id of the open case in the evidence it is about, as the number alone, '

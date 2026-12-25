@@ -1763,7 +1763,9 @@ so a fixed case never reads like a dismissed one; `hk case` and the page show `c
 times had nine closed cases, and the suggestion the user had answered "Watch only for now" had closed itself as idle. The
 triage model is shown the host's earlier cases with a capture's evidence (`CaseBook.earlier_cases`: a line each with the
 id, the kind, the day and the title, and a capture's first why line), and its verdict may name the one this is a repeat of,
-`"repeats": <id>`, the number alone. `CaseBook._repeatable` is the one rule for what it is shown and what counts: on the same
+`"repeats": <id>`, the number alone. The field's words tell the model to take an id from that list only, whatever the
+host's notes name, and of several that fit the one that already came back, else the oldest, so one problem keeps one
+count. `CaseBook._repeatable` is the one rule for what it is shown and what counts: on the same
 host, a suggestion that names it (the newest filing of its key; one about several hosts counts on each), a plain item a
 daily look raised, or a capture that pushed and was not
 itself counted on another case; open, or closed in the last 30 days (`REPEAT_S`) by anything but the user's own word or the
