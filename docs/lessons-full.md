@@ -3015,3 +3015,18 @@ entries go last, in the same commit as the change:
 - Lesson: where a request carries questions from parties that trust each other differently, let each party's go alone, with
   its own budget, the most trusted first, so a failure is told of whoever caused it. The extra requests are the price; a
   state that explained the shared request's failures often goes with it.
+
+## 2026-12-25 A rule on words catches whoever speaks of the thing
+- Changed: a turn's `deny` list (`agentrules.deny_rules`) holds each host's off-limits paths alone. The rules on a walk's
+  words are gone: `find /`, a star right after a slash of the root (`/*`), and a command that names the folder an
+  off-limits path sits in, whole or with a star. Naming the path itself is refused as before. Both prompts still tell a
+  turn not to walk there, and now say that no rule stops it.
+- Why we had to change: in eleven days the rules refused three commands, each an `echo` that only held the words. The
+  walk they were for (a `du` or a `find` over the folder) was never seen, and a respelling passed them.
+- Original design was wrong because: it guarded a path by the words of every command that might reach it. Those words are
+  common (a C comment, a message that names the folder), the ways to reach a path without them are many, and what they
+  cost was counted only after they stood.
+- Lesson: a deny on words fits a name that stands for the thing and little else (the path itself). For what a command does
+  on its way (a walk), tell the one who writes it and leave the judging to what reads intent; and count what a guard has
+  caught after some weeks: at none but false ones, take it out. This is 2026-12-13's lesson ("No ask rule of ours where a
+  judge that reads intent decides") for the denies it added.

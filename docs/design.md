@@ -1765,29 +1765,15 @@ the mode like any command, and the classifier judges it in `auto` ("A turn's run
 below); a site's own `permissions.ask` is joined as it gives it, and is the only ask there is. `deny`, in every mode,
 refused with no prompt: each host's `off_limits`, in both the Bash form (`cat`, `ls` and `cd`) and the Read form (the
 path and everything under it), which protect the disks behind them (an `off_limits` entry with nothing but slashes and
-stars makes no rule, since it would deny every command); and the walks that reach them with no text such a deny could
-match: `find /` and a literal star right after a slash of the root (` /\**`, `ROOT_WALKS`: `/*`, `/**`, `/*/x`; `\*` as
-a literal star, as below), and a
-command that names an entry's parent folder whole (`/srv` for `/srv/pool*`, cut back to its leading folders with no
-wildcard, de-duplicated; an entry at the root adds none: the bare-root limit covers it), with or without its slash, last
-or followed by more words, or with a star glued to the parent or right after its slash (`ls -d /srv/`, `ls /srv*`, `ls
--l /srv/*`, `ls /srv/*/`; written `\*`, which one real turn on Claude Code 2.1.347 (auto mode, 2026-12-14) read as a
-literal star in ` /\**`: `echo x /*` was refused by a settings rule and `echo x /etc` ran; the permissions page
-documents `*` as the Bash wildcard and mentions no escape. Not probed: the forms after a folder name, which would
-match nothing if `\*` is no literal star there). A deny matches words, so text that holds them is refused too: `hk tell
-"see /srv for it"`, a C comment's ` /* ` in a heredoc; the turn rewords it. No deny is a spelling filter on a word of
+stars makes no rule, since it would deny every command). A deny matches words, so text that only holds such a path is
+refused too, and the turn rewords it. A walk that reaches the path without naming it (`find /`, `du /`, `ls /*`, `ls /srv`
+or `ls /srv/*` for `/srv/pool*`) is refused by no rule of ours: the mode judges it, and the prompt tells the turn not to.
+Rules on the words of a walk stood from 2026-12-13 to 12-24 and refused three commands, each an `echo` of such words (the
+user's pick, "Both go (Recommended)"). No deny is a spelling filter on a word of
 ours: what is the user's (`hk ask`, `hk prompt`, `hk prompts`, `hk tui`, `hk tool approve|reject`) is refused by the CLI
 itself under `HK_AGENT` (`agent_refusal`), however the command writes it, and so is a `hk run` with `HK_AGENT` set and
 no case number in `HK_CASE` (the server takes a run that names no case as the user's typed command, by hand; a command
-that unsets both is the approved root class). Not caught by any rule of ours, and left to the mode and the agent's
-notes, the approved limit on patterns (in `auto` such a command can wait for the classifier's review: Claude Code's
-permissions page, "Read-only commands", read 2026-12-13, says the built-in read-only set runs without a prompt on paths
-in the working directories and, in auto mode, "can also wait for the classifier's review", and doesn't say when it
-doesn't; for `default` (Manual mode) it says most of these commands prompt on paths outside the working directories,
-and doesn't say which (`du` is in the set); neither has been seen on a real bare-root walk): a bare ` /`, which is also `cd
-/`, `df /`, a path in a search pattern and division in `awk` (so `du /` and `grep -r x /`), `/srv/foo`, quoted
-spellings, `//srv`, `/srv/.`, a glob that is not a star at that place (`/dis*`, `/disk?/`), `find` with an option before
-the `/` (`find -L /`), a command that reaches a tree from its working folder. `allow` for the read verbs, `hk settle` (a
+that unsets both is the approved root class). `allow` for the read verbs, `hk settle` (a
 write: it closes the note `HK_CASE` names, which is the turn's own as housekeepd sets it; `/api/settle` takes the case
 from the request and the CLI token says which turn sent it nowhere, so setting `HK_CASE` to another case's number is
 among the standing changes below, left to the classifier) and `Read` of `/var/log`, `/etc`, `/proc`, `/sys` and `/usr`

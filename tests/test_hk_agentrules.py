@@ -8,10 +8,9 @@ import re
 import pytest
 
 from hkcore import agentrules, cli
-from hkcore.agentrules import (ALLOW, NO_WORDS, ROOT_WALKS, SCOUT_ALLOW, SCOUT_FILE, SCOUT_TASK, SCOUT_TOOLS, STANDING_CHANGES,
-                               RulesError, deny_rules, first_message, limit_message, off_limits_parents,
-                               restart_message, scout_message, settings_for, system_prompt, tool_verdict_message,
-                               whole_tree_rules)
+from hkcore.agentrules import (ALLOW, NO_WORDS, SCOUT_ALLOW, SCOUT_FILE, SCOUT_TASK, SCOUT_TOOLS, STANDING_CHANGES,
+                               RulesError, deny_rules, first_message, limit_message, restart_message, scout_message,
+                               settings_for, system_prompt, tool_verdict_message)
 from hkcore.cases import CaseBook
 from hkcore.config import AgentConfig, Config, Host, ScoutConfig, load_hosts
 from hkcore.store import Store
@@ -27,11 +26,9 @@ def _parts(command):
 
 
 def _matching(rules, command):
-    """The Bash rules among `rules` that match `command` or any part of it, `*` any text and `\\*` a literal star, as
-    modelled here (fnmatch's literal star is `[*]`). That Claude Code reads `\\*` this way was seen for
-    ` /\\**` on one real turn (2.1.347, 2026-12-14)."""
+    """The Bash rules among `rules` that match `command` or any part of it, `*` any text, as modelled here."""
     return [r for r in rules if r.startswith("Bash(")
-            and any(fnmatchcase(part, r[len("Bash("):-1].replace("\\*", "[*]")) for part in _parts(command))]
+            and any(fnmatchcase(part, r[len("Bash("):-1]) for part in _parts(command))]
 
 
 def _config(tmp_path, notes=None, settings=None):
@@ -91,41 +88,34 @@ def _rules(hosts=DISKS, kind=""):
     "hk prompt 5 allow", "hk ask why", "hk tui", "hk tool approve 7", "hk tool reject 7 too broad", "echo $HK_CASE",
     "HK_CASE=99 hk settle x", "env -u HK_CASE hk status", "hk tell 'the hk prompt list is empty'",
     "grep -rn 'hk ask' /etc/housekeepd", "grep -rn HK_CASE .",
-    # left to the approved limit on patterns, "to the mode": a glob that is not a star right after the slash, `find`
-    # with an option before the `/`, a spelling the CLI's own refusal catches (`env -u HK_AGENT` clears the mark)
-    "ls /dis*", "ls /disk?/", "cat /d[i]sks/x", "find -L / -name x", "find -H /", "env -u HK_AGENT hk tool 7 approve",
-    "hk --socket /x prompt 5 allow", "hk PROMPT 5 allow", "hk  prompt 5 allow", "hk tool 7 approve"])
+    # a spelling the CLI's own refusal catches (`env -u HK_AGENT` clears the mark)
+    "env -u HK_AGENT hk tool 7 approve",
+    "hk --socket /x prompt 5 allow", "hk PROMPT 5 allow", "hk  prompt 5 allow", "hk tool 7 approve",
+    # a walk that reaches an off-limits path without naming it, and a command whose text only holds such words: a star after
+    # a slash, `find /`, and the folder the path sits in, whole or with a star. The prompt tells a turn not to walk there
+    "find / -name x", "find /", "find -L / -name x", "cd x && find / -type f", "ls /*", "du -sh /* x", "ls /*/", "du -sh /*/x",
+    "echo x /* y", "cat > x.c <<'EOF'\nint x; /* a word */\nEOF", "ls /disks", "ls -d /disks/", "ls /disks/ -l",
+    "grep -r x /disks", "find /disks -maxdepth 0", "cd /disks && ls", "du -sh /disks/*", "ls /disks/*/", "ls /disks/**",
+    "ls /disks*", "ls /dis*", "ls /disk?/", "hk tell 'the disks under /disks are fine'", "ls /disks/other"])
 def test_these_go_to_the_mode_with_no_ask_and_no_deny(command):
     """The core has no ask rule: what the old rules asked for (`cd /`, " / " in a pattern, the `hk` words, reads among
-    them), and a run of a tool only a person starts, is the mode's, the classifier in `auto`. A `du /` or `grep -r x /`
-    is refused by no rule of ours: in `auto` it can wait for the classifier's review (Claude Code's permissions page,
-    "Read-only commands": it "can also wait for the classifier's review", and doesn't say when it doesn't; in `default`,
-    Manual mode, most of those commands prompt outside the working folders, and the page doesn't say which), and the
-    notes tell the turn not to."""
+    them), and a run of a tool only a person starts, is the mode's, the classifier in `auto`. So is a walk of the root, or of
+    the folder an off-limits path sits in: the rules on its words refused only commands that mentioned them."""
     rules = _rules()
     assert not _matching(rules["ask"], command), command
     assert not _matching(rules["deny"], command), command
 
 
-@pytest.mark.parametrize("command, rule", [
-    ("find / -name x", "Bash(*find / *)"), ("find /", "Bash(*find /)"), ("cd x && find / -type f", "Bash(*find / *)"),
-    ("ls /*", "Bash(* /\\**)"), ("du -sh /* x", "Bash(* /\\**)"), ("ls /**", "Bash(* /\\**)"),
-    ("ls /*/", "Bash(* /\\**)"), ("du -sh /*/x", "Bash(* /\\**)"), ("grep -r x /*/", "Bash(* /\\**)"),
-    ("ls -d /*", "Bash(* /\\**)"), ("ls /disks", "Bash(* /disks)"), ("ls -d /disks/", "Bash(* /disks/)"),
-    ("ls /disks/ -l", "Bash(* /disks/ *)"), ("du -sh /disks/*", "Bash(* /disks/\\**)"),
-    ("ls -d /disks/* /x", "Bash(* /disks/\\**)"), ("ls /disks/*/", "Bash(* /disks/\\**)"),
-    ("ls /disks/**", "Bash(* /disks/\\**)"), ("ls /disks*", "Bash(* /disks\\**)"),
-    ("grep -r x /disks*", "Bash(* /disks\\**)"), ("ls /disks*/x", "Bash(* /disks\\**)"),
-    ("cd /disks && ls", "Bash(* /disks)"), ("grep -r x /disks", "Bash(* /disks)"),
-    ("find /disks -maxdepth 0", "Bash(* /disks *)"), ("(ls /disks)", "Bash(* /disks)"),
-    ("echo $(ls /disks)", "Bash(* /disks)"), ("echo `ls /disks`", "Bash(* /disks)"), ("ls /disks&", "Bash(* /disks)"),
-    ("(ls /*)", "Bash(* /\\**)")])
-def test_what_is_never_right_from_a_turn_is_refused(command, rule):
-    """The deny list as modelled here (`_matching`), the whole command and each part of it. The walks of the root and of
-    an off-limits parent are refused in every mode, in the spellings a shell's glob gives a star right after the slash
-    (`/*`, `/**`, `/*/x`) or glued to the parent (`/disks*`)."""
+@pytest.mark.parametrize("command", [
+    "ls /disks/pool1", "ls -d /disks/pool*", "ls /disks/pool", "cat /disks/pool1/x/y", "du -sh /disks/pool1 /x", "cd /disks/pool1 && ls",
+    "cd /disks/parity; ls", "(ls /disks/parity)", "echo $(ls /disks/pool1)", "echo `stat /disks/parity`", "ls /disks/parity&",
+    "ls '/disks/pool1'", 'ls "/disks/parity"', "ls //disks/pool1", "ls /disks/parity/", "ls x | grep /disks/pool1",
+    "find /disks/pool1 -name x", "ssh a ls /disks/pool2", "sh -c 'ls /disks/parity'", "grep -r x /etc /disks/parity",
+    "cat <<'EOF'\n/disks/pool1\nEOF", "ls --color=never /disks/parity/*", "tar -C/disks/pool1 -cf x ."])
+def test_a_command_that_names_an_off_limits_path_is_refused(command):
+    """However the path stands in the command: whole, by its glob, quoted, below it, glued to an option, in any part."""
     rules = _rules()
-    assert rule in _matching(rules["deny"], command), command
+    assert _matching(rules["deny"], command), command
     assert not _matching(rules["ask"], command), command
 
 
@@ -138,16 +128,13 @@ def test_the_built_settings_hold_no_core_ask():
     assert not [rule for rule in _rules()["ask"] + _rules()["deny"] if "reboot" in rule]
 
 
-def test_the_deny_list_is_the_off_limits_then_the_walls_in_order():
+def test_the_deny_list_is_the_off_limits_in_order():
     rules = settings_for(Config(), DISKS, "")
     assert rules == {"permissions": {
         "allow": list(ALLOW),
         "ask": [],
         "deny": ["Bash(*/disks/pool**)", "Read(//disks/pool*)", "Read(//disks/pool*/**)",
-                 "Bash(*/disks/parity*)", "Read(//disks/parity)", "Read(//disks/parity/**)",
-                 "Bash(*find / *)", "Bash(*find /)", "Bash(* /\\**)",
-                 "Bash(* /disks)", "Bash(* /disks *)", "Bash(* /disks/)", "Bash(* /disks/ *)", "Bash(* /disks\\**)",
-                 "Bash(* /disks/\\**)"]},
+                 "Bash(*/disks/parity*)", "Read(//disks/parity)", "Read(//disks/parity/**)"]},
         "autoMode": {"soft_deny": ["$defaults", STANDING_CHANGES]}, "autoMemoryEnabled": False}
 
 
@@ -199,11 +186,6 @@ def test_inventory_is_allowed_by_every_name():
     assert "`hk inventory" in system_prompt(Config(agent=AgentConfig()), [])
 
 
-@pytest.mark.parametrize("command", ["ls -d /srv", "grep -r x /srv/", "ls -d /srv/*", "ls /srv/ -l", "ls /srv"])
-def test_a_command_naming_an_off_limits_parent_whole_is_refused(command):
-    assert _matching(_rules(_hosts("/srv/pool*", "/srv/parity"))["deny"], command), command
-
-
 @pytest.mark.parametrize("command", ["cat /etc/hostname", "ls /etc/systemd", "ls -d /etc", "grep -r x /etc/",
                                      "ls /var/log", "cat /usr/share/x", "grep -r y .", "cd x && grep -r y .",
                                      "ls /etcetera", "ls x/etc", "ls ./etc", 'echo "/etc/shadow changed"', "hk status",
@@ -213,34 +195,6 @@ def test_a_command_naming_an_off_limits_parent_whole_is_refused(command):
 def test_a_path_inside_a_tree_or_a_division_is_not_refused(command):
     rules = _rules(_hosts("/srv/pool*", "/srv/parity"))
     assert not _matching(rules["deny"] + rules["ask"], command), command
-
-
-def test_no_srv_deny_without_an_off_limits_entry_there():
-    rules = _rules([])
-    assert not _matching(rules["deny"], "ls -d /srv") and not _matching(rules["deny"], "ls -d /srv/*")
-
-
-@pytest.mark.parametrize("globs, parents", [
-    (["/srv/pool*", "/srv/parity"], ["/srv"]),
-    (["/srv/pool*/", "//srv//x*"], ["/srv"]),
-    (["/srv/a*", "/data/disks/pool*", "/data/*/x", "/var/lib/"], ["/srv", "/data/disks", "/data", "/var"]),
-    (["/pool*", "/pool", "/", "*", "/*/", "relative/dir", "**/", "/*/x"], []),
-])
-def test_off_limits_parents(globs, parents):
-    assert off_limits_parents(_hosts(*globs)) == parents
-
-
-def test_off_limits_parents_are_deduplicated_across_hosts():
-    hosts = _hosts("/srv/a*") + _hosts("/srv/b*", "/data/x*")
-    rules = deny_rules(hosts)
-    assert len(rules) == len(set(rules))
-    assert rules.count("Bash(* /srv)") == 1 and rules.count("Bash(* /data)") == 1
-    assert "Bash(* /etc)" not in rules and "Bash(* /etc *)" not in deny_rules([])
-
-
-def test_whole_tree_rules_ignore_a_trailing_slash():
-    assert whole_tree_rules(("/var/",)) == whole_tree_rules(("/var",))
-    assert "Bash(* /var)" in whole_tree_rules(("/var/",)) and whole_tree_rules(("/", "")) == []
 
 
 def test_deny_covers_off_limits_of_every_host(tmp_path):
@@ -260,8 +214,8 @@ def test_an_off_limits_file_is_denied_to_the_read_tool_itself(tmp_path):
 
 def test_no_deny_rule_is_about_secrets_since_turns_stay_root():
     """The user's pick "Stay root" (2026-11-07): keys stay readable, so nothing denies housekeepd's own files or the
-    generic secret paths; a deny is an off_limits path, for the disks behind it, or a walk of the root or of its parent."""
-    assert deny_rules([]) == list(ROOT_WALKS)
+    generic secret paths; a deny is an off_limits path, for the disks behind it."""
+    assert deny_rules([]) == []
     for command in ("cat /etc/housekeepd/housekeepd.toml", "cat /etc/shadow", "cat /proc/1/environ",
                     'hk tell --security "/etc/shadow changed at 03:00"'):
         assert not _matching(deny_rules([]), command), command
@@ -280,7 +234,7 @@ def test_deny_rules_take_each_glob_once_and_a_trailing_slash_changes_nothing(tmp
     (tmp_path / "hosts.toml").write_text('[a]\noff_limits = ["/data/x", "/data/y/"]\n[b]\noff_limits = ["/data/x/"]\n')
     assert deny_rules(load_hosts(tmp_path / "hosts.toml")) == [
         "Bash(*/data/x*)", "Read(//data/x)", "Read(//data/x/**)", "Bash(*/data/y*)", "Read(//data/y)",
-        "Read(//data/y/**)", *ROOT_WALKS, *whole_tree_rules(["/data"])]    # the off-limits first, then the walls
+        "Read(//data/y/**)"]
 
 
 def test_settings_without_a_site_file_are_the_cores(tmp_path):
@@ -424,7 +378,7 @@ def test_system_file_says_what_is_the_users_what_is_refused_and_what_a_subagent_
                    "running a reboot (`hk run reboot`) or any tool marked person-only",
                    "or the notes below say the user has already allowed it",
                    "A subagent you start doesn't get this prompt", "Its brief carries the Off limits list",
-                   "naming the action and its target", "Claude Code's reason for the stop", "` /*` in it",
+                   "naming the action and its target", "Claude Code's reason for the stop",
                    "the rules that let the reads above run with no tap match that spelling, and another may wait"):
         assert needle in text, needle
     for needle in ("HK_CAS[E]", "[a]sk", "write the word so", "refused even when it only searches", "A strict turn may ask",
@@ -605,10 +559,9 @@ def _ruled(rules, command):
     ({allow, ask, deny}), in its own order: "deny", then "ask", then "allow", the first list with a match deciding (its
     permissions page: "Rules are evaluated in order: deny, then ask, then allow ... a matching ask rule prompts even when
     a more specific allow rule also matches"); None when none matches, which the mode decides. A rule's `:*` is a
-    trailing ` *` and `\\*` a literal star, as modelled here (seen on Claude Code for
-    ` /\\**` only, 2026-12-14)."""
+    trailing ` *`, as modelled here."""
     for name in ("deny", "ask", "allow"):
-        patterns = [r[len("Bash("):-1].replace("\\*", "[*]") for r in rules[name] if r.startswith("Bash(")]
+        patterns = [r[len("Bash("):-1] for r in rules[name] if r.startswith("Bash(")]
         patterns = [p[:-len(":*")] + " *" if p.endswith(":*") else p for p in patterns]
         if any(fnmatchcase(command, p) for p in patterns):
             return name
@@ -918,13 +871,12 @@ def test_resolve_goes_to_the_mode_by_every_word_it_takes():    # a change: the c
 
 
 def test_both_prompts_tell_a_turn_never_to_walk_the_root_or_an_off_limits_parent():
-    """No rule of ours stops `du /` or `grep -r x /`, so the prompt is what says no: the general turn's and the scout's, which
-    runs at night with nobody to read a prompt."""
+    """No rule of ours stops such a walk, so the prompt is what says no: the general turn's and the scout's, which runs at
+    night with nobody to read a prompt."""
     for words in (agentrules.SYSTEM_FILE.read_text(), SCOUT_FILE.read_text()):
         text = " ".join(words.split())
-        for part in ("Never walk `/` or a folder that a path on the Off limits list sits in", "`find /`",
-                     "a command with ` /*` in it", "`du /` or `grep -r x /` would reach what the list protects",
-                     "Name the one path you want."):
+        for part in ("Never walk `/` or a folder that a path on the Off limits list sits in", "`find /`, `du /`, `grep -r x /`",
+                     "would reach what the list protects", "no rule stops one", "Name the one path you want."):
             assert part in text, part
 
 

@@ -157,35 +157,22 @@ change takes it. Reviewers read this first and don't raise these again.
   through in auto mode). A determined agent could edit installed tools, read the token or any key on the host, or send
   forged page headers to the socket. A turn that clears the whole environment (`env -i`, `sudo`), or posts with the CLI
   token it can read to any route that token reaches (`/api/run`, the answer to a prompt, the approval or rejection of a
-  proposed tool), reaches housekeepd as if the user had typed it, beside the `env -u HK_AGENT` it already names. Of the
-  walks that reach an off-limits path without naming it, `find /`, a star right after a root slash (`/*`, `/**`, `/*/x`)
-  and a command that names the path's parent folder whole, or with a star glued to it or right after its slash, are
-  refused as written (a quoted `"/srv"` or a `//srv` is not), and the refusals match words, so a command that only names
-  the folder (a message such as `hk tell "the disks under /srv are fine"`) is refused too: the turn rewords it, and no
-  prompt can allow it (the star forms read `\*` as a literal star, as one real turn on Claude Code 2.1.347 showed for
-  ` /\**` on 2026-12-14; the forms after a folder name are not probed themselves, and if `\*` is no literal star there
-  they refuse nothing); one that names the root with a bare ` /` (`du /`, `grep -r x /`) is stopped by no rule of
-  ours since 2026-12-13, so the turn's mode decides: in auto mode it can wait for the classifier's review (Claude Code's
-  permissions page, "Read-only commands": its read-only set runs without a prompt on paths in the working directories
-  and, in auto mode, "can also wait for the classifier's review"; the page doesn't say when it doesn't; for default
-  (Manual mode) it says most of these commands prompt on paths outside the working directories, and doesn't say which
-  (`du` is in the set); neither is seen on a real walk); the agent's instructions tell the turn
-  not to (a helper agent gets them only through its brief); such a walk may wake the disks behind an off-limits path,
-  and probing sleeping disks has been seen to reset their disk controller, stalling the other disks on it for some
-  seconds.
-  A glob that is not a star at that place (`/dis*`, `/disk?/`), a glob that only expands to an off-limits path
-  (`ls -d /srv/p*`) and `find` with an option before the `/` (`find -L /`) are no refusals either; an off-limits entry in the root itself has no parent folder to refuse.
-- Why: an unprivileged agent would lose `claude --resume` from the user's root terminal and most of its reach.
-- Revisit when: an unprivileged agent would still be useful.
-- Approved: 2026-11-04, "Accept, write it down (Recommended)"; 2026-12-13, the user, of this text, told the stall:
-  "Accept stands (Recommended)": "The three ask rules go; a du / or grep -r / by a turn is stopped only by the
-  turn's notes, and may wake those disks with a possible short stall of the pool SSDs. In 30 days the rules caught
-  27 commands, none such a walk." (Their first "Accept (Recommended)" that day was on wording since withdrawn,
-  so it is no approval of this text; the 2026-11-04 approval is of the earlier wording.) The CLI token's routes to the
-  answer to a prompt and to the approval or rejection of a proposed tool, beside the run endpoint the question named,
-  and the sentence on a glob that only expands to an off-limits path (`ls -d /srv/p*`), added after "Accept stands":
-  2026-12-13, decided on the user's behalf (not their words; they may reverse it). The star forms' words were narrowed
-  on 2026-12-14 after a real turn; the approvals above are of their earlier wording, "not yet probed".
+  proposed tool), reaches housekeepd as if the user had typed it, beside the `env -u HK_AGENT` it already names. A walk
+  that reaches an off-limits path without naming it (`find /`, `du /`, `ls /*`, a command on the folder the path sits in, a
+  glob that only expands to it such as `ls -d /srv/p*`) is stopped by no rule of ours: the turn's mode decides, and the
+  agent's instructions tell the turn not to (a helper agent gets them only through its brief). Such a walk may wake the
+  disks behind the path, and probing sleeping disks has been seen to reset their disk controller, stalling the other disks
+  on it for some seconds.
+- Why: an unprivileged agent would lose `claude --resume` from the user's root terminal and most of its reach. Rules on
+  the words of a walk refused three commands in the eleven days they stood, each only an `echo` of such words.
+- Revisit when: an unprivileged agent would still be useful, or a turn's walk is seen to wake such a disk.
+- Approved: 2026-11-04, "Accept, write it down (Recommended)"; 2026-12-13, the user, told the stall: "Accept stands
+  (Recommended)": "The three ask rules go; a du / or grep -r / by a turn is stopped only by the turn's notes, and may wake
+  those disks with a possible short stall of the pool SSDs. In 30 days the rules caught 27 commands, none such a walk.";
+  2026-12-24, the user, for `find /`, `/*` and the folder such a path sits in: "Both go (Recommended)", the option's text:
+  "they go (65 lines); naming the disk itself is still refused." The CLI token's routes to the answer to a prompt and to
+  the approval or rejection of a proposed tool, beside the run endpoint the question of 2026-12-13 named: 2026-12-13,
+  decided on the user's behalf (not their words; they may reverse it).
 
 ### Turns taken in a terminal aren't on the page
 - Kind: known limitation.

@@ -251,8 +251,9 @@ folders in `housekeepd.toml`:
 sleeping disk behind it. List them per host in `hosts.toml`, as `off_limits = ["/srv/pool*", "/srv/parity"]`.
 housekeepd sends the host's list with every tool run, and the `host`, `setuid` and `inventory` tools never stat a listed
 path or anything under it. The start log names each list: `off-limits: hub: /srv/pool*, /srv/parity`. A Claude turn
-is refused any command that names one as written (a glob that only expands to one, `ls -d /srv/p*`, is no refusal: see
-"The agent runs as root" in `docs/limitations.md`), or names its parent folder whole (`ls /srv`), since a walk there reaches it.
+is refused any command that names one as written. One that reaches it without naming it (`ls /srv`, `ls -d /srv/p*`,
+`find /`) is no refusal, only something its instructions tell it not to do: see "The agent runs as root" in
+`docs/limitations.md`.
 
 ## Cases and what pushes
 
@@ -616,17 +617,11 @@ conversation already open too (`--system-prompt-snapshot off`). This needs Claud
 
 **What a turn may do.** A turn's settings ask you for nothing of the core's (a site may add asks of its own), refuse what
 is never right, and leave the rest to the mode, the classifier in `auto`, but for a few plain allows (named below): a
-prompt nobody reads guards nothing. A turn's run of a tool only a person starts (`hk run reboot`) is the mode's too, like any command. Refused with no prompt: each
-host's off-limits paths, `find /`, a star right after a root slash (`/*`, `/**`, `/*/x`), and a command that names an
-off-limits path's parent folder whole, or with a star glued to it or right after its slash (`ls /srv`, `ls /srv*`,
-`ls /srv/*`); the star forms rely on `\*` meaning a literal star in Claude Code's rule syntax, as it did for ` /\**`
-on one real turn (Claude Code 2.1.347, 2026-12-14); the forms after a folder name are not probed themselves.
-A deny matches words, so a command whose text holds them only to search or to say them is refused too (a C comment's
-` /*` in a heredoc, say), and the turn rewords it. A `du /` or a `grep -r x /` is stopped by no rule of ours, so the
-turn's mode decides: in `auto` it can wait for the classifier's review (Claude Code's permissions page, "Read-only
-commands", says these commands "can also wait for the classifier's review" and doesn't say when they don't); in
-`default` (Manual mode) the page says most of them prompt on paths outside the working folders, and doesn't say which (`du` is
-in the set); neither is seen on a real walk. The agent's instructions tell the turn not to. What is yours alone,
+prompt nobody reads guards nothing. A turn's run of a tool only a person starts (`hk run reboot`) is the mode's too, like any command.
+Refused with no prompt: a command that names one of a host's off-limits paths. A deny matches words, so a command whose
+text holds the path only to search for it or to say it is refused too, and the turn rewords it. A walk that reaches such
+a path without naming it (`find /`, `du /`, `ls /srv/*`) is stopped by no rule of ours: the turn's mode decides, and the
+agent's instructions tell the turn not to. What is yours alone,
 `hk` itself refuses a turn (its `HK_AGENT` is set), however the command writes it: `hk ask`,
 `prompt`, `prompts`, `tui`, `tool approve` and `tool reject`, and a `hk run` with no case number in `HK_CASE`; a command
 that clears the whole environment is the approved "runs as root" limit. Everything else goes to the mode, the other `hk`
@@ -1554,12 +1549,9 @@ Each is explained in `docs/limitations.md`.
   page shows the why once it lands.
 - Every agent turn, the scout's included, runs as root. Its rules narrow what it does, but they don't wall it in. Your
   own Claude Code settings apply to its turns too, so a rule that blocks reads of your key folder holds there; other
-  secret files, and routes your rules don't name, stay open to it. A walk of the root by a bare ` /` (`du /`, `grep -r
-  x /`) is stopped by no rule of ours, so the turn's mode decides: in `auto` it can wait for the classifier's review
-  (Claude Code's permissions page, "Read-only commands", doesn't say when it doesn't), in `default` (Manual mode) the
-  page says most of these commands prompt on paths outside the working folders, and doesn't say which (`du` is in the
-  set); neither is seen on a real walk. The agent's instructions tell the turn not to, since the walk would wake the disks behind an
-  off-limits path. A turn that clears the whole environment (`env -i`, `sudo`), or posts to `/api/run` itself with the
+  secret files, and routes your rules don't name, stay open to it. A walk that reaches an off-limits path without naming it
+  (`find /`, `du /`, `ls /srv/*`) is stopped by no rule of ours: the turn's mode decides, and its instructions tell it not
+  to, since the walk would wake the disks behind the path. A turn that clears the whole environment (`env -i`, `sudo`), or posts to `/api/run` itself with the
   CLI token it can read, reaches housekeepd as if you had typed it.
 - Turns taken in a terminal with `claude --resume` are in Claude's session, but not in the case's timeline.
 - On a bad network, a Send whose answer the page didn't hear and then a second Send sends the same words twice (two

@@ -3319,9 +3319,7 @@ def test_a_turn_is_asked_about_no_run_of_any_loaded_tool(runner, fake, clock):
         settings = json.loads(flag(spawn["argv"], "--settings"))
         assert settings["permissions"]["ask"] == []
         assert settings["autoMode"] == {"soft_deny": ["$defaults", agentrules.STANDING_CHANGES]}
-        deny = settings["permissions"]["deny"]
-        assert "Bash(*find / *)" in deny and "Bash(* /\\**)" in deny    # the walks, and no spelling filter on a word
-        assert not [rule for rule in deny if "HK_CASE" in rule or "hk prompt" in rule or "hk ask" in rule]
+        assert settings["permissions"]["deny"] == agentrules.deny_rules(runner.hosts)
 
 
 @pytest.mark.parametrize("fields, command, why", [
