@@ -84,8 +84,8 @@ def test_cut_does_not_split_a_known_value_or_a_private_key():
     assert out.endswith("x ")
     head = "-----BEGIN " + "PRIVATE KEY-----\n"
     key = head + (("MIIEvQ" + "IBADANBgkqhkiG9w0BAQEFAASC") * 2 + "\n") * 40 + "-----END " + "PRIVATE KEY-----\n"
-    out = scrub.cut("log line\n" + key + "after\n", 1000)
-    assert out == "log line\n"
+    out = scrub.redact(scrub.cut("log line\n" + key + "after\n", 1000))
+    assert out.startswith("log line\n" + head + "[redacted]\n") and "MIIEvQ" not in out and "AASC" not in out
 
 
 @pytest.mark.parametrize("secret, hidden", SECRETS)

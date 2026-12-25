@@ -294,23 +294,17 @@ everything the triage model is sent, so it never reads a key and can't pass one 
 redacted too: a key in a log reads `[redacted]` on the page, in `hk` and to Claude Code, while the store keeps the text
 as it came (a few texts are stored in another form: docs/design.md has one table of every outside text's stored,
 served and drawn form). A private key is hidden in the shapes it is printed in: with something before every line (journal
-timestamps, `> ` quotes, a colour code), in journal and log formats and journalctl's JSON, verbose and export forms,
-re-wrapped as narrow as 40 columns, cut short at either end or without its BEGIN line, and as a DER or OpenSSH key's
-base64 with no head, on one line too; so is a value or key split by
-colour codes (`grep --color` on a
-common letter, `bat`, OSC 8 links, `cat -v`'s `^[`). Host notes keep their keys through a save: the notes show each hidden value numbered and named by the copy of the
+timestamps, `> ` quotes, a colour code), in journalctl's JSON, verbose and export forms, re-wrapped, cut short at either
+end, and without its BEGIN line when its first or its END line is there; each run of its base64 becomes `[redacted]`, and
+the text between them stays. So is a value or key split by colour codes (`grep --color` on a common letter, `bat`).
+Host notes keep their keys through a save: the notes show each hidden value numbered and named by the copy of the
 notes it came from (`[redacted 1 7lwg7]`, `[redacted 2 7lwg7]`, ...), and a save puts each one back by its number, wherever you moved or copied it; delete a marker and
 its value goes. A marker that names no value (a bare `[redacted]`, a number not shown, an edited or damaged one) is
 refused (409) with the words to keep it, delete it or retype its secret; so is moving a value away from the label that
 hides it (it would show), a marker from another copy of the notes (an older one pasted back after a reload, or another
 host's), and a save made after the notes or a secret changed ("reload the notes"). With `hk notes
 HOST --set TEXT`, add `--read FILE` (the `hk notes HOST` output you edited) so a change in between is refused too; a marker from an older print is
-refused with or without it. A marker typed with no name, `[redacted 2]`, means value 2 of the notes as you read them. `hk notes HOST --append` adds a line at the server. A run's live output is held after a line that names a private-key header
-until no key rule can reach past it: about 12 KB more after a header with no key (a line with five dashes in a row, as
-key armour has, restarts that wait when it comes within about 1 KB of the header or of the last such line, so a run
-of lines like `----- STEP 3 -----` holds until they stop or the run ends), but to the end of the run while every line after it is made only of letters, digits, spaces and `+/=:-.,()_` (an
-`ls -l` listing, compiler command lines); a line with any other character ends that hold. It is then sent as the stored
-copy reads. A value under 8 characters in
+refused with or without it. A marker typed with no name, `[redacted 2]`, means value 2 of the notes as you read them. `hk notes HOST --append` adds a line at the server. A value under 8 characters in
 those files is left alone. A path that doesn't exist (yet) doesn't stop the start: the housekeepd card goes amber
 and names it, and nothing in it is redacted until it is back.
 

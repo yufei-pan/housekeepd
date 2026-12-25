@@ -3464,21 +3464,19 @@ def test_a_runs_stream_goes_through_the_door_line_by_line(srv):
     assert got[-1]["done"]["reason"] == "exit 1: [redacted]"
 
 
-def test_a_private_key_block_with_no_tail_at_the_end_of_a_run_is_sent_as_the_door_hides_it(srv):
-    """The no-END rule takes the block's last newline too, so the door's copy, and the stream, end without one."""
+def test_a_private_key_with_no_end_line_is_hidden_line_by_line_as_it_comes(srv):
     from hkcore import scrub
     import hk_secret_corpus as corpus
     head = corpus.PEM.splitlines(True)[0]
-    lines = ["ok\n", head, corpus.PEM_BODY[0] + "\n", corpus.PEM_BODY[1] + "\n"]
-    got = run_lines(srv, lines)
-    outs = [x["out"] for x in got if "out" in x]
-    assert outs == ["ok\n", "[redacted]"] and "".join(outs) == scrub.redact("".join(lines), srv.config.secrets())
-    assert corpus.PEM_BODY[0] not in json.dumps(got)
+    lines = ["ok\n", head, corpus.PEM_BODY[0] + "\n", corpus.PEM_BODY[1] + "\n", "done\n"]
+    outs = [x["out"] for x in run_lines(srv, lines) if "out" in x]
+    assert outs == ["ok\n", head, "[redacted]\n", "[redacted]\n", "done\n"]    # nothing is held back
+    assert "".join(outs) == scrub.redact("".join(lines), srv.config.secrets())
 
 
 def test_a_line_that_only_names_a_private_key_head_is_sent_as_the_door_shows_it(srv):
     """A head with no key after it (a grep for it, a log line naming it) is no secret: the door shows it, and so does
-    the stream, once no key rule can reach past what it held."""
+    the stream."""
     from hkcore import scrub
     import hk_secret_corpus as corpus
     head = corpus.PEM.splitlines(True)[0]
@@ -3487,19 +3485,6 @@ def test_a_line_that_only_names_a_private_key_head_is_sent_as_the_door_shows_it(
     got = run_lines(srv, lines)
     outs = "".join(x["out"] for x in got if "out" in x)
     assert outs == "".join(lines) == scrub.redact("".join(lines), srv.config.secrets())
-
-
-def test_a_block_a_line_ends_is_sent_as_the_door_hides_it_and_a_real_block_after_it_is_still_caught(srv):
-    """The no-END rule stops at `:`, so the header's value shows in the door's copy, and in the stream alike."""
-    from hkcore import scrub
-    import hk_secret_corpus as corpus
-    lines = corpus.PEM.splitlines(True)
-    sent = [lines[0], lines[1], "Proc-Type: 4,ENCRYPTED\n", "\n", "free text [not a key]\n"] + lines
-    got = run_lines(srv, sent)
-    outs = "".join(x["out"] for x in got if "out" in x)
-    assert outs == scrub.redact("".join(sent), srv.config.secrets())
-    assert outs.startswith("[redacted]-Type: 4,ENCRYPTED\n\nfree text [not a key]\n[redacted]")    # the one rule's DEK-Info start
-    assert corpus.PEM_BODY[0] not in json.dumps(got)
 
 
 def _stream(lines, known=()):
@@ -3514,33 +3499,13 @@ PROBE_BODY = ["MIIBVA" + "IBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEA" + str(i) *
 PROBE_HEAD, PROBE_TAIL = "-----BEGIN " "PRIVATE KEY-----", "-----END " "PRIVATE KEY-----"
 
 
-def test_an_indented_private_key_block_is_held_like_the_rule_takes_it():
-    """The re-review's case 3 (R13): a block indented in YAML (a k8s secret). The hold uses the rule's own
-    body class (scrub.PEM_BODY), so the stream hides it and reads as redact() of the whole output."""
+def test_an_indented_private_key_block_is_hidden_line_by_line():
+    """A block indented in YAML (a k8s secret): each line keeps its indent."""
     from hkcore import scrub
     block = [PROBE_HEAD + "\n"] + [b + "\n" for b in PROBE_BODY] + [PROBE_TAIL + "\n"]
     lines = ["key: |\n"] + ["    " + x for x in block] + ["next: value\n"]
     out = _stream(lines)
-    assert not any(b in "".join(out) for b in PROBE_BODY)
-    assert "".join(out) == scrub.redact("".join(lines)) == "key: |\n    [redacted]\nnext: value\n"
-    plain = ["a\n"] + block + ["b_c\n"]
-    assert "".join(_stream(plain)) == scrub.redact("".join(plain))
-    from hkcore import web    # one class: the rule's, and the hold's
-    assert web._PEM_BODY.pattern == scrub.PEM_BODY + "*"    # the hold keeps the old class (no rewrite)
-
-
-def test_the_line_that_ends_a_hold_is_sent_as_the_door_hides_it():
-    """The second review's case (R13 follow-up): a head, a base64 line, then a line whose base64-looking start runs on
-    into a character outside the body (`~`). That line ends the hold, but the second private-key rule (a head with no
-    tail) takes its start in the stored copy; the stream sends it hidden the same way."""
-    from hkcore import scrub
-    tok = "Tk00777Qw8Er2Ty6"    # made up
-    b1 = "MqXy3Lp8Zt2Wv5Hk9Rd4Fn7Gs1Bj6Cm0Ea8Qw3Ri5Ty2Uo7Ip4Ls9Dk1Hz6Xn"    # made up base64
-    b2 = "NrYz4Mq9Au3Ww6Il2Sd5Gf8Hj1Kc7Lb0Pe9Vt4Oi6Rx3Nm8Yq5Zs2Bh0Cw7Ko1"
-    lines = [PROBE_HEAD + "\n", b1 + "\n", tok + "~abc\n", b2 + "\n", PROBE_TAIL + "\n"]
-    assert tok not in scrub.redact("".join(lines))
-    out = _stream(lines)
-    assert tok not in "".join(out) and b1 not in "".join(out)
+    assert out == ["key: |\n", "    " + block[0]] + ["    [redacted]\n"] * len(PROBE_BODY) + ["    " + block[-1], "next: value\n"]
     assert "".join(out) == scrub.redact("".join(lines))
 
 
@@ -3568,72 +3533,15 @@ def test_a_token_across_a_runner_piece_edge_is_redacted_whole(tmp_path):
     assert door.feed("no newline at the end") == [] and door.end() == ["no newline at the end"]
 
 
-def test_a_cut_short_key_glued_to_a_second_keys_head_hides_the_second_key_in_the_stream():
-    """R34: a head with no END, 1 to 5 body lines, the last glued (no newline) to a second key's head, then 4 body
-    lines and an END. The line that ended the hold was redacted before it was checked for a new head, and the run-on
-    over the cut word ate the second `-----BEGIN`, so the second key streamed. For the 8 armour pairs (4 head pairs, 64-
-    and 69-character lines) the stream equals redact() of the whole and hides the second key."""
-    import base64
-    import random
-    from hkcore import scrub
-    heads = {"pk": ("-----BEGIN " "PRIVATE KEY-----", "-----END " "PRIVATE KEY-----"),
-             "ssh": (SSH_HEAD_W, "-----END OPENSSH " "PRIVATE KEY-----"),
-             "rsa": ("-----BEGIN RSA " "PRIVATE KEY-----", "-----END RSA " "PRIVATE KEY-----")}
-    for h1, h2 in (("ssh", "rsa"), ("ssh", "pk"), ("pk", "rsa"), ("pk", "pk")):
-        for width in (48, 52):    # bytes: 64 or 69-70 base64 characters a line
-            for seed in range(12):
-                rnd = random.Random(seed)
-                b64 = lambda: base64.b64encode(rnd.randbytes(width)).decode()    # made up
-                k1, k2 = [b64() for _ in range(rnd.randint(1, 5))], [b64() for _ in range(4)]
-                text = heads[h1][0] + "\n" + "".join(x + "\n" for x in k1[:-1]) + k1[-1] + "_" + heads[h2][0] + \
-                    "\n" + "\n".join(k2) + "\n" + heads[h2][1] + "\n"
-                out = "".join(_stream([text[i:i + 37] for i in range(0, len(text), 37)]))
-                assert not any(x[:12] in out for x in k2), (h1, h2, width, seed)
-                assert out == scrub.redact(text), (h1, h2, width, seed)
-
-
-SSH_HEAD_W = "-----BEGIN OPENSSH " "PRIVATE KEY-----"
-
-
-def test_grep_output_of_a_key_whose_path_has_an_underscore_is_hidden():
-    """R40: `_` is in a private-key block's body (claude-scrub's S10), so `grep -rn` output, every line prefixed by a
-    path with `_` in it and a line number, is one block, in the stored copy and the stream."""
-    from hkcore import scrub
-    lines = ["conf/my_key.pem:%d:%s\n" % (n + 1, x)
-             for n, x in enumerate([PROBE_HEAD] + PROBE_BODY + [PROBE_TAIL])] + ["done\n"]
-    stored = scrub.redact("".join(lines))
-    assert not any(b in stored for b in PROBE_BODY)
-    out = "".join(_stream(lines))
-    assert not any(b in out for b in PROBE_BODY) and out == stored
-
-
-def test_two_private_keys_run_together_are_both_held():
-    """The re-review's case 4 (R14): the first key's tail and the second key's head on one line. A head after the last
-    tail keeps the hold, so the second key is hidden and the stream reads as redact() of the whole."""
-    from hkcore import scrub
-    lines = [PROBE_HEAD + "\n", PROBE_BODY[0] + "\n", PROBE_TAIL + PROBE_HEAD + "\n"] + \
-        [b + "\n" for b in PROBE_BODY[1:]] + [PROBE_TAIL + "\n", "after_it\n"]
-    out = _stream(lines)
-    assert not any(b in "".join(out) for b in PROBE_BODY)
-    assert "".join(out) == scrub.redact("".join(lines))
-    one = ["x " + PROBE_HEAD + "\n", PROBE_BODY[0] + "\n", PROBE_TAIL + " then " + PROBE_HEAD + " y\n",
-           PROBE_BODY[1] + "\n", PROBE_TAIL + "\n"]    # the same with words between
-    assert not any(b in "".join(_stream(one)) for b in PROBE_BODY[:2])
-    assert "".join(_stream(one)) == scrub.redact("".join(one))
-
-
-def test_the_hold_is_linear_in_the_lines_of_a_block(srv):
-    from hkcore import scrub, web
+def test_a_key_costs_the_stream_linear_time():
+    from hkcore import web
     door = web._LineDoor(lambda: ())
-    lines = ["MIIBVA" + "IBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEA\n"] * 25_000    # 1.2 MB held after a head with no tail
+    lines = ["-----BEGIN PRIVATE KEY-----\n"] + ["MIIBVA" + "IBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEA\n"] * 25_000    # 1.2 MB
     start = time.process_time()
-    out = door.feed("-----BEGIN PRIVATE KEY-----\n")
-    for line in lines:
-        out += door.feed(line)
-    out += door.end()
-    # 0.86 s CPU measured (one door pass over the hold at its end); 6.7 s with a re-scan of the whole text a line
-    assert time.process_time() - start < 3
-    assert out == [scrub.redact("-----BEGIN PRIVATE KEY-----\n" + "".join(lines))]
+    out = [x for line in lines for x in door.feed(line)] + door.end()
+    # 1.5 s of CPU here, each line a redact() of its own; a walk back over what came before would take minutes
+    assert time.process_time() - start < 15
+    assert out == lines[:1] + ["[redacted]\n"] * 25_000
 
 
 def test_the_stream_reads_the_current_secret_set_for_each_piece_of_output(srv, monkeypatch):
@@ -3662,9 +3570,9 @@ def _journal(lines, unit="sshd-keygen[1234]"):
     return ["2026-11-08T10:00:%02d+0000 host-01 %s: %s\n" % (i % 60, unit, x) for i, x in enumerate(lines)]
 
 
-def test_the_stream_holds_a_prefixed_key_and_reads_like_the_door():
-    """A key in journal lines (a prefix on every line, which the first two key rules can't take): the stream holds it
-    and sends what the door makes of the whole output, fed a line at a time or in 7-character pieces."""
+def test_the_stream_of_a_prefixed_key_reads_like_the_door():
+    """A key in journal lines (a prefix on every line): the stream sends what the door makes of the whole output, fed a
+    line at a time or in 7-character pieces."""
     from hkcore import scrub
     from test_hk_scrub import _made_key
     for kind in ("openssh", "pkcs8"):
@@ -3676,53 +3584,6 @@ def test_the_stream_holds_a_prefixed_key_and_reads_like_the_door():
                 out = "".join(_stream(pieces))
                 assert not any(b[i:i + 12] in out for b in body for i in range(len(b) - 11)), (kind, end)
                 assert out == scrub.redact(text), (kind, end)
-
-
-def test_a_hold_is_sent_once_no_key_rule_can_reach_past_it():
-    """A lone head line, then journal lines with no body run: once more than HOLD_REACH characters (the journal
-    rule's reach, the longer one) have passed and the lines are no block's body (`[`), no key rule that starts at a head
-    can reach further, so the stream sends what it held, before the run ends, as the door reads it: the head shows."""
-    from hkcore import scrub, web
-    door = web._LineDoor(lambda: ())
-    head = "2026-11-08T10:00:00+0000 host-01 app[3]: found " "-----BEGIN " "PRIVATE KEY-----\n"
-    assert door.feed(head) == []
-    log = _journal(["request %d done in 12 ms, all fine" % i for i in range(300)], unit="app[3]")
-    sent, fed = [], [head]
-    for line in log:
-        fed.append(line)
-        sent += door.feed(line)
-        if sent:
-            break
-    assert sent and len("".join(fed)) - len(head) > web.HOLD_REACH and len(fed) < len(log) + 1
-    assert "".join(sent) == scrub.redact("".join(fed)) == "".join(fed)
-
-
-def test_the_stream_keeps_holding_while_its_hold_ends_in_a_piece_the_cut_branch_would_take():
-    """The third rule's cut branch takes a head and a base64 piece of 16 or more that end the text (a key cut inside
-    its first line). A hold ending in such a piece is no end of the text, so it is held on, over blank lines too,
-    until a line ends it otherwise: the stream reads as the door's copy, which shows the piece."""
-    from hkcore import scrub
-    head = "-----BEGIN " "PRIVATE KEY-----\n"
-    piece = "0123456789abcdef" * 70    # one case: no body run, so it is gap to the run chain
-    for blanks in ("", "\n", " \n\n"):
-        lines = [head, "x[ " + piece + "\n"] + ([blanks] if blanks else []) + ["more [text]\n", "end\n"]
-        text = "".join(lines)
-        assert piece in scrub.redact(text)
-        assert "".join(_stream(lines)) == scrub.redact(text), repr(blanks)
-
-
-def test_a_long_prefixed_block_is_held_in_linear_time():
-    from hkcore import scrub, web
-    from test_hk_scrub import _runs
-    run = _runs(1, 61)[0]
-    lines = _journal(["-----BEGIN " "PRIVATE KEY-----"] + [run] * 12000)    # no tail: held to the end of the run
-    door, out = web._LineDoor(lambda: ()), []
-    start = time.process_time()
-    for line in lines:
-        out += door.feed(line)
-    out += door.end()
-    assert time.process_time() - start < 3    # 0.75 s CPU measured; a re-scan of the hold per line would take minutes
-    assert run[:12] not in "".join(out) and "".join(out) == scrub.redact("".join(lines))
 
 
 def test_a_deeply_nested_answer_or_body_never_passes_text_through(srv):

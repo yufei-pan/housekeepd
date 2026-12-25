@@ -1251,7 +1251,7 @@ def test_a_file_holding_a_secret_is_refused_naming_its_file_and_line(engine):
 
 def test_a_private_key_block_in_a_file_is_refused_and_code_naming_a_password_passes(engine):
     import hk_secret_corpus as corpus
-    with pytest.raises(ValueError, match=r"lib/help.txt line 2 holds what reads as a secret"):
+    with pytest.raises(ValueError, match=r"lib/help.txt line 3 holds what reads as a secret"):
         propose(engine, files={**FILES, "lib/help.txt": "a key:\n" + corpus.PEM})
     assert engine.store.proposals() == []
     run = RUN + "\ntoken = read_token(path)\npassword = os.environ['APP_PASSWORD']\n"

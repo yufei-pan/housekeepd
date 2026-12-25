@@ -504,7 +504,8 @@ def test_pem_armour_lines_are_headers_through_the_run_stream_too():
     for line in OTHER_KEY.splitlines(keepends=True):
         out += door.feed(line)
     out += door.end()
-    assert out == ["[redacted]\n"] and not any(line in "".join(out) for line in OTHER_KEY_LINES)
+    armour = OTHER_KEY.splitlines(keepends=True)
+    assert out == [armour[0], "[redacted]\n", "[redacted]\n", armour[-1]]
 
 
 def test_a_tab_separated_key_files_armour_is_no_value_alone():
