@@ -295,6 +295,15 @@ def test_repeated_heads_with_no_end_cost_linear_time():
     assert not any(line in redact(two) for line in PEM_BODY)    # a head inside a block still ends hidden
 
 
+def test_a_password_shows_only_far_behind_its_command():
+    """The distances of docs/limitations.md, "A secret in a rare shape can show": 300 characters for curl, 200 for mysql."""
+    pw = "Zq7" "Kx2mW9aP"
+    for command, flag, near, far in (("curl", "-u name:", 290, 310), ("curl", "--user name:", 290, 310), ("mysql", "-" "p", 190, 210)):
+        for between in ("a" * 400, "-h db.example " * 40):
+            text = lambda n: "%s %s %s%s x" % (command, between[:n], flag, pw)
+            assert pw not in redact(text(near)) and pw in redact(text(far)), (command, flag, between[:9])
+
+
 def test_mysql_p_as_the_first_argument_is_hidden():
     """claude-scrub's change of 2026-12-07 to `short-flag`, copied: mysql's `-p` as the command's first argument is
     hidden; a later `-p` on the line whose value starts `$ { < * [` no longer hides a first value, nor (its change of

@@ -1506,8 +1506,9 @@ Each is explained in `docs/limitations.md`.
 - A secret in a rare shape can show: encoded (as base64, hex or a dump) or written in two encodings at once; a piece of a
   `secret_paths` value under 16 characters, from its middle or with more output glued straight on (`head -c 20 f; echo ---`);
   a private key that shows neither its BEGIN line, its first line nor its END line, or as raw binary, as its numbers or in
-  PuTTY's format. While a run is live, the lines of a private key before its END line show when neither its BEGIN line nor its
-  first line is in the output; the stored copy hides them.
+  PuTTY's format; a password on a command line far behind its command (`curl`, then `-u name:password` more than about 300
+  characters later; `mysql`, then `-p` more than about 200). While a run is live, the lines of a private key before its END
+  line show when neither its BEGIN line nor its first line is in the output; the stored copy hides them.
 - Ordinary text can be hidden: a line of a `secret_paths` file that is no secret, wherever a text holds it, and a long word with
   both cases near a private key's BEGIN or END line.
 - A run that draws a progress bar with carriage returns alone shows it only when the run ends or a line feed comes.

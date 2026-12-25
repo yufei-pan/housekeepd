@@ -1053,8 +1053,10 @@ change takes it. Reviewers read this first and don't raise these again.
   - in a run's live output alone, the lines of a key before its END line when neither its BEGIN line nor its first line is in
     the output: the stored copy hides them;
   - a token right after a URL-encoded delimiter (`%3D`) whose rule refuses a start after a letter or digit (Hugging Face,
-    Stripe, xAI, Replicate, an AWS key id), and a password far behind its command (`curl` and `-u` 300 characters apart,
-    `mysql` and `-p` 200).
+    Stripe, xAI, Replicate, an AWS key id);
+  - a password on a command line that stands far behind its command, a long token between them counted whole: `curl` with
+    `-u name:password` (or `--user`) more than about 300 characters later, `mysql` (or `mariadb`, `mysqldump`, `mysqladmin`)
+    with `-p` more than about 200.
 - Why: the redaction prevents accidental leaks, with simple rules. Rules for many of these shapes were built once: in seven
   weeks they hid nothing in the stored text, and they cost most of the code, hid ordinary text and held output back.
 - Revisit when: one of these shapes is seen in a run's output, a push or a turn. That shape then gets its rule.
@@ -1065,7 +1067,8 @@ change takes it. Reviewers read this first and don't raise these again.
   (Recommended)" (a middle piece, a token with no long run), "Known limitation (Recommended)" (the live output), "Write all six
   (Recommended)" (encodings, mixes, URL-encoded delimiters, punctuated values). 2026-12-24, "Yes, part by part (Recommended)":
   a key split by a colour code or written in two encodings at once, and pieces of a stored key under 16 characters. That one
-  entry covers them all: 2026-12-24, decided on their behalf (not their words; they may reverse it). The entries it replaces,
+  entry covers them all: 2026-12-24, decided on their behalf (not their words; they may reverse it). A password far behind
+  `curl` or `mysql`: 2026-12-25, decided on the user's behalf (not their words; they may reverse it). The entries it replaces,
   with their measurements, are in this file at commit 3a440a9.
 
 ### Ordinary text that looks like a stored secret is hidden
