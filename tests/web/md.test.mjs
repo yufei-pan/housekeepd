@@ -416,6 +416,30 @@ test("text-only keeps links and drops images", () => {
   assert.ok(!js.includes("<a ") && js.includes("a"), js);
 });
 
+test("a numbered item keeps the number it was written with, in every drawing", () => {
+  // "8123. Stop it" at a line's start is a list item to any markdown: its number must not turn into a 1.
+  for (const ctx of [{}, { textOnly: true }]) {
+    assert.equal(renderMarkdown("The daemon listens on port\n8123. Stop it before the upgrade.", ctx),
+      `<p>The daemon listens on port</p>\n<ol><li value="8123">Stop it before the upgrade.</li></ol>`);
+    assert.equal(renderMarkdown("3. a\n   more\n7) b\n- c", ctx),
+      `<ol><li value="3">a more</li><li value="7">b</li></ol>\n<ul><li>c</li></ul>`);
+  }
+});
+
+test("text-only draws ** alone: a single * or _, and __, stay as written", () => {
+  // A glob and a name hold them, and a person accepts or allows these words as Claude gets them.
+  const text = "Delete /var/log/app/*.gz and /var/tmp/app/*, then __pycache__, _build_ and *.pyc **now**";
+  assert.equal(renderMarkdown(text, { textOnly: true }),
+    "<p>Delete /var/log/app/*.gz and /var/tmp/app/*, then __pycache__, _build_ and *.pyc <strong>now</strong></p>");
+  for (const [at, want] of [["# __a__ *b*", "<h3>__a__ *b*</h3>"], ["- _a_", "<ul><li>_a_</li></ul>"],
+    ["| *a* | __b__ |", `<div class="table"><table><tbody><tr><td>*a*</td><td>__b__</td></tr></tbody></table></div>`]]) {
+    assert.equal(renderMarkdown(at, { textOnly: true }), want, at);
+  }
+  assert.match(renderMarkdown("[__a__](https://x.example/)", { textOnly: true }), />__a__<\/a>/);
+  // The page's own output reads them as before.
+  assert.equal(renderMarkdown("*a* _b_ __c__ **d**", {}), "<p><em>a</em> <em>b</em> <strong>c</strong> <strong>d</strong></p>");
+});
+
 test("noButtons shows an action fence as text", () => {
   const h = renderMarkdown("```action\n" + ACTION_JSON + "\n```", { runId: 3, noButtons: true });
   assert.equal(h, `<pre class="code"><code>${esc(ACTION_JSON)}</code></pre>`);
