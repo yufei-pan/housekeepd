@@ -423,7 +423,7 @@ def test_first_message_is_scout_message_and_resume_is_words(runner, fake, clock)
     cid = failed_scout(runner, fake, clock, GOOD)
     first = said(fake, 0)[0]
     assert first.startswith("Now: 2026-11-01") and "You may file 3 suggestions today" in first
-    assert first.endswith("Do today's look.") and "Its evidence:" not in first
+    assert first.endswith("\n\n" + agentrules.SCOUT_TASK) and "Its evidence:" not in first
     assert marked(fake, 0) == [("ours", first, True)]    # nobody typed it, and nothing follows: it starts the turn
     runner.tell(cid, "carry on", clock.t)
     settle(runner, clock, cid)
@@ -754,7 +754,7 @@ def test_a_word_typed_while_a_scout_waits_for_a_slot_joins_its_look(build, fake,
     wait_until(lambda: said(fake, 1))
     first = said(fake, 1)[0]
     assert first.startswith("Now: 2026-11-01") and "You may file 3 suggestions today" in first    # the look's message
-    assert first.endswith("Do today's look.\n\nand the backups too") and "Its evidence:" not in first    # words last
+    assert first.endswith(agentrules.SCOUT_TASK + "\n\nand the backups too") and "Its evidence:" not in first    # words last
     assert [(whose, starts) for whose, _, starts in marked(fake, 1)] == [("ours", False), ("person", True)]
     settle(runner, clock, cid)
     assert row(runner, cid)["close_reason"] == "looked"

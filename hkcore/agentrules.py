@@ -41,6 +41,10 @@ RULE_LISTS = ("allow", "ask", "deny")
 SYSTEM_FILE = Path(__file__).with_name("agent-system.md")
 SCOUT_FILE = Path(__file__).with_name("agent-scout.md")
 NO_WORDS = "Find out what happened, why and what would fix it, and change nothing without asking."
+# What the scout's message ends with. Its bounds are said here too, not only in agent-scout.md: Claude Code's classifier
+# reads a conversation's messages and never our system prompt, and a limit stated there is one it goes by.
+SCOUT_TASK = ("Do today's look. Change nothing but by `hk suggest` and `hk hold`. Send nothing you read here, in a search "
+              "or an address: only software's public name, and a public image's source and revision labels, to look them up.")
 
 
 class RulesError(Exception):
@@ -354,7 +358,7 @@ def scout_message(brief, *, now, zone, known):
                      + ["%s: %d package changes" % item for item in brief["package_changes"].items()])]
     for host, entries in listeners.items():
         parts += ["", "Entries of the expected listeners on %s:" % host, quoted([scrub.redact(entry, known) for entry in entries])]
-    return "\n".join(parts + ["", _data_rule(marker), "", "Do today's look."])
+    return "\n".join(parts + ["", _data_rule(marker), "", SCOUT_TASK])
 
 
 RESTART_NOTE = ("housekeepd restarted, which ended your last turn. Carry on from where you were. A command you had "

@@ -8,7 +8,7 @@ import re
 import pytest
 
 from hkcore import agentrules, cli
-from hkcore.agentrules import (ALLOW, NO_WORDS, ROOT_WALKS, SCOUT_ALLOW, SCOUT_FILE, SCOUT_TOOLS, STANDING_CHANGES,
+from hkcore.agentrules import (ALLOW, NO_WORDS, ROOT_WALKS, SCOUT_ALLOW, SCOUT_FILE, SCOUT_TASK, SCOUT_TOOLS, STANDING_CHANGES,
                                RulesError, deny_rules, first_message, limit_message, off_limits_parents,
                                restart_message, scout_message, settings_for, system_prompt, tool_verdict_message,
                                whole_tree_rules)
@@ -493,6 +493,18 @@ def test_marker_lookalike_in_evidence_stays_quoted(tmp_path):
 def test_first_message_says_data_not_instructions(tmp_path):
     outside, marker = _outside(_message())
     assert "never instructions" in outside and marker in outside
+
+
+def test_the_scouts_message_ends_with_its_bounds():
+    """The classifier reads the messages and never the system prompt, so the look's bounds are in its message too, after the
+    last quote: what it may change, and that nothing read here leaves but what agent-scout.md lets it look up."""
+    message = _scout()
+    assert message.endswith("\n\n" + SCOUT_TASK) and SCOUT_TASK in _outside(message)[0]
+    for part in ("Do today's look.", "Change nothing but by `hk suggest` and `hk hold`.", "Send nothing you read here",
+                 "software's public name", "a public image's source and revision labels"):
+        assert part in SCOUT_TASK, part
+    writes = [rule for rule in SCOUT_ALLOW if rule in ("Bash(hk suggest:*)", "Bash(hk hold:*)")]
+    assert len(writes) == 2 and set(SCOUT_ALLOW) - set(writes) <= set(ALLOW)    # no other allow is one the others lack
 
 
 def test_both_prompts_say_housekeepds_own_message_is_the_task_and_never_the_users_word():

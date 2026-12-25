@@ -1779,7 +1779,9 @@ a public image's `source` and `revision` labels, for a fetch of that public repo
 
 `CaseBook.scout_brief(now)` computes what the scout is told, and `scout_message` only words it: a pure function, with a
 header of ours and everything else quoted under one marker, redacted line by line, and never cut, since what it may not
-repeat is no use in part. `may_file` is what both limits leave, so the header can't promise a filing the server would
+repeat is no use in part.
+It ends with the look's bounds (`SCOUT_TASK`): the classifier reads a turn's messages and never our system prompt, so the
+limits agent-scout.md sets are said where it sees them. `may_file` is what both limits leave, so the header can't promise a filing the server would
 refuse; `held_by` says which limit stopped it. Ideas come in three lists from `Store.suggestions`: `dismissed` (with
 `done: <words>`, a person's reason too; `done: idle for 7 days` is not, and stays with the rest), `current`, and
 `closed_recent`, the last 90 days, with `closed_older` counting what that leaves out. A dismissal is listed whatever its
