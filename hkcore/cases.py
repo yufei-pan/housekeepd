@@ -94,7 +94,6 @@ UNREACHABLE = "hk:unreachable"    # the engine's host-down finding: no daily loo
 # day and far inside the model's 262,144-token context.
 LOOK_EVIDENCE_MAX = 65536
 LOOK_KINDS = ("look", "review")
-REPEATED_KINDS = ("suggestion", "look", "capture")    # a problem that comes back is counted on a case of these (_repeatable)
 CONVERSATION_KINDS = ("ask", "tool", "scout", "suggestion")    # no finding of their own: their colour is the conversation's
 NO_VERDICT_KINDS = CONVERSATION_KINDS + (FINDING_CASE,)    # triage never looks at these: nothing says a verdict is missing
 SEEDED = re.compile(r"#.*\bseeded\b.*\bnot reviewed\b", re.I)    # a repo list entry nobody has reviewed yet
@@ -504,7 +503,7 @@ class CaseBook:
     def came_back(self, case):
         """How often the open case's problem came back (its `again` lines), in the words every client shows: "came back 6
         times since 03-02, last 03-19 14:05". "" for a case that counts none, or has closed."""
-        if case["closed"] is not None or case["kind"] not in REPEATED_KINDS:
+        if case["closed"] is not None:
             return ""
         n, first, last = self.store.came_back(case["id"])
         if not n:
@@ -860,7 +859,8 @@ class CaseBook:
     def withdraw(self, scout_case, case_id, why, now):
         """The scout takes back a suggestion that is done, moot or replaced: it closes `withdrawn: <why>`, which the key's
         memory keeps as any close reason. Only for the live turn of `scout_case`, and only a suggestion as it was filed:
-        waiting, with no tap, no word to Claude on it and no repeat counted (_yours). SuggestRefused says why not."""
+        waiting, with no tap, no word to Claude on it (a turn, once started, leaves `agent_state` set) and no repeat counted
+        (_idea_waiting). SuggestRefused says why not."""
         with self._locked():
             if not scout_turn_on(self.store.case(scout_case) if isinstance(scout_case, int) else None):
                 raise SuggestRefused(400, "no_scout_turn", "only a running scout turn can withdraw a suggestion")
@@ -870,7 +870,7 @@ class CaseBook:
             why = _reason(why, self.config.secrets())
             if not why:
                 raise SuggestRefused(400, "bad_why", "withdrawing needs its reason: what made it done, moot or replaced")
-            if not self._idea_waiting(case) or case["agent_state"] or case["agent_session"]:
+            if not self._idea_waiting(case) or case["agent_state"]:
                 raise SuggestRefused(409, "not_waiting", "case %d is not a suggestion still waiting as it was filed: only "
                                                          "the user ends it" % case_id)
             self._close(case, WITHDRAWN + why, now)
@@ -1112,7 +1112,7 @@ class CaseBook:
         scouts = [c for c in cases if c["kind"] == "scout" and (c["opened"] >= since or (c["closed"] is None and look_on(c)) or (
             c["close_reason"] == "looked" and c["closed"] >= since))]
         said = [self._scout_said(max(scouts, key=lambda c: (c["opened"], c["id"])))] if scouts else []
-        gone = sum((c["close_reason"] or "").startswith(WITHDRAWN) and c["closed"] >= since for c in cases)
+        gone = sum((c["close_reason"] or "").startswith(WITHDRAWN) for c in cases)    # closed ones are since then
         if gone:
             said.insert(0, "withdrew %d suggestion%s" % (gone, "" if gone == 1 else "s"))
         if _full(self.config.scout.max_waiting, waiting):
