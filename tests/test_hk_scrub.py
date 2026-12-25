@@ -632,6 +632,32 @@ def test_an_encrypted_keys_dek_info_line_carries_the_walk_to_its_first_line():
     assert redact(alone) == alone and _streamed_lines(alone) == alone
 
 
+def test_a_cut_key_glued_to_the_next_keys_begin_line_shows_neither_live():
+    """`head -c` of one key and `cat` of another: the second BEGIN line stands on the first key's cut line."""
+    (one, b1), (two, b2) = _made_key("pkcs8", seed=5), _made_key("pkcs8", seed=6)
+    text = one[:one.index(b1[2]) + 40] + two + "done\n"
+    out = redact(text)
+    assert _shows(b1[:2] + [b1[2][:40]] + b2, out) == [] and out.count(PK_HEAD) == 2
+    assert _streamed_lines(text) == out
+
+
+def test_a_long_text_with_a_few_hits_costs_little_memory():
+    """1 MiB of log lines with a stored key's cut start and a labelled value in it: the peak is the text read backwards,
+    the pieces of the result and the result, 3 MiB and a little; 8 MiB leaves room."""
+    import tracemalloc
+    key = "Zq7" + _r(40)
+    line = "2026-11-08T10:00:00+0000 host-01 app[7]: request done in 12 ms, all fine\n"
+    text = line * ((1 << 20) // len(line)) + "cut " + key[:20] + " token=Zq7" + _r(20) + "\n"
+    redact("warm up", (key,))    # the known value's forms are built once
+    tracemalloc.start()
+    try:
+        out = redact(text, (key,))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert out.count(M) == 2 and peak < 8 << 20, peak
+
+
 def test_text_that_names_a_begin_line_keeps_its_words():
     for last in ("last deploy: 3e79b19fb11d9bf272d063182ef39cdb7162cc20", "image id 3E79B19FB11D9BF272D063182EF39CDB",
                  "the word internationalization", "sha256:" + "0123456789abcdef" * 4):
@@ -1244,6 +1270,8 @@ def test_a_key_with_no_armour_and_the_small_encrypted_ones_are_hidden(tmp_path):
         one = hk_keygen.one_line(key)
         missed += [("one line alone", t, x[:2], key) for x in ("KEY=" + one + "\n", "x " + one + " y", one)
                    if _shown_lines(redact(x), [one])]
+        missed += [("one line, cut", t, n, key) for n in (len(one) // 3, len(one) - 5)    # `base64 -w0 key | head -c`
+                   if _shown_lines(redact("KEY=" + one[:n] + " done"), [one[:n]])]
     assert not missed, _failed(missed)
 
 
