@@ -1586,8 +1586,7 @@ Each is explained in `docs/limitations.md`.
   status row (never a button).
 - A script run by hand on the distro's own interpreter, with no unit, has no inventory row; its port shows on the
   interpreter's package row.
-- A daily look can push the same matter as a `--security` filing held for the digest, half an hour before it, or as a
-  security case a finding opened while the look ran.
+- A daily look can push the same matter as a security case that opened while it ran (a new login, a scout's filing).
 - A daily look's security item that names an open security case on its host adds a line there and pushes nothing, even
   if the local model named the wrong case for a different problem.
 - A service frp skips (`enabled = false`, or left out of a `start` list) still counts as published: the card shows it, and
