@@ -483,7 +483,7 @@ def test_first_message_redacts_the_quoted_text_before_cutting_it():
     message = first_message(case, evidence, lines, **at, known=("gk-secret-1234",))
     assert "gk-secret-1234" not in message and "[redacted]" in message
     assert re.search(r"\d{58}", message) is None    # no line of the key survives, in the evidence or the timeline
-    assert "bytes cut" not in message    # the key was one short [redacted] before the cut, so nothing needed cutting
+    assert "[redacted]\n[redacted]" in message    # each line of the key, before the cut took the middle of so long a one
 
 
 def test_first_message_cuts_very_long_evidence_and_timelines():

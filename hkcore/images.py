@@ -24,10 +24,10 @@ IMAGES_MAX = 8    # per run: later image blocks are dropped, so one run cannot m
 
 
 def _alt(text, known=()):
-    """One line, without the brackets that would end the markdown image's alt text. It is stored in the card's output,
-    which the door redacts: cut outside any span the door hides with the `known` values."""
+    """One line, without the brackets that would end the markdown image's alt text, a long one cut as the door shows it with
+    the `known` values."""
     text = " ".join(text.replace("[", "(").replace("]", ")").split())
-    return text[:scrub.cut_back(text, 200, known)]
+    return scrub.head(text, 200, known)
 
 
 def decode(body):

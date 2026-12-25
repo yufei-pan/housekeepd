@@ -5,11 +5,8 @@ it there; following one can only add values to redact), and a folder met twice, 
 
 A file's values come from its text with no regard to its format (values_of): every key-shaped run of characters
 anywhere, every line whole, the value after a name that marks a secret, a netrc or pgpass password. Values shorter than
-MIN_CHARS are left out. Formats are read only to drop what is positively public; anything that doesn't parse cleanly
-stays stored (scrub.public_removed and public_pieces, first): an SSH public key's blob and its key-type name (a side
-that is key-shaped is a line of its own), a whole certificate, CSR, CRL or public-key block whose body parses as one,
-and a .ppk's public and structure lines, with every header line kept. Stored, they would hide the same public text
-wherever it shows, and other keys' public text that shares their headers.
+MIN_CHARS are left out, and so is public material (_PUBLIC): stored, it would hide the same public text wherever it
+shows.
 
 Nothing read is ever logged, printed, stored or put in an error: a path that can't be read is one stderr line naming
 the path and the reason (an OS error's own words, or a fixed word), said once until it changes."""
@@ -53,8 +50,7 @@ _NOT_A_SECRET = re.compile(r"[a-z][a-z0-9+.\-]*://[^\s@]*|~?\.{0,2}/[\w.\-/@+]*|
 # armour line (_ARMOUR_LINE).
 _HEADER = re.compile(r"\[[^\]]*\]\]?|[A-Za-z_][\w.\-]*:|[#;].*|//.*")
 # A PEM armour line (`-----BEGIN OPENSSH PRIVATE KEY-----`) is no value: a label every key of its type carries, so as a
-# known value it would stop scrub's private-key rules matching any other key of that type, in every door, and hide its
-# own text in code and docs. Also as a multi-line value writes it: a name and the opening quote on the BEGIN line
+# known value it would hide its own text in code and docs. Also as a multi-line value writes it: a name and the opening quote on the BEGIN line
 # (`PRIVATE_KEY="-----BEGIN PRIVATE KEY-----`, `export K='-----BEGIN ...`, YAML `key: "-----BEGIN ...`) and the
 # closing quote on the END line (N44; claude-scrub's ARMOUR_LINE, with the separators _NAME_VALUE takes). Neither the
 # line reader nor the name-value reader keeps one.
@@ -71,8 +67,13 @@ _PGPASS = re.compile(r"(?<![^:\s])[^:\s]++:(?:\d+|\*):[^:\s]+:[^:\s]+:(.+)")
 _PGPASS_ESCAPE = re.compile(r"\\(.)")
 
 
-class NotText(Exception):
-    pass
+# Public material: a certificate, a certificate request, a CRL or a public key in its PEM armour, and an SSH public key
+# after the name of its type (a .pub, an authorized_keys or a known_hosts line). In any other form it is stored like the
+# rest of the file. It gives way to a NUL, which no text file holds: the rest of its line is still read for keys and
+# named values, but the line is no value whole (a key's comment, `alice@laptop`, or a known host's name would be hidden
+# wherever it shows).
+_PUBLIC = re.compile(r"-----BEGIN ((?:[A-Z0-9]+ )*(?:CERTIFICATE|CERTIFICATE REQUEST|CRL|PUBLIC KEY))-----[^-]+-----END \1-----"
+                     r"|(?<![\w@.-])(?:sk-)?(?:ssh-|ecdsa-)[\w@.-]+[ \t]+AAAA[A-Za-z0-9+/]+=*")    # `sk-`: a FIDO type
 
 
 def _password_name(name):
@@ -93,23 +94,13 @@ def _named_value(name, v):
 
 def values_of(text):
     """The values to redact from one file's text, in order, each once. No format is parsed for secrets: a file in any
-    format (env, toml, yaml, json, ini, netrc, a bare key) gives them by their shape and by a few names. Formats are read
-    only to drop what is positively public; anything that doesn't parse cleanly stays stored (scrub.public_removed)."""
-    # positively public material is no stored value (P2a): 3 reads each line's text without it, a blob's key-shaped
-    # sides apart (public_pieces), and 1 and 2 read the text with it blanked, every line kept
-    lines = scrub.public_pieces(text)
-    text = scrub.public_removed(text)
+    format (env, toml, yaml, json, ini, netrc, a bare key) gives them by their shape and by a few names."""
+    text = _PUBLIC.sub("\0", text)
+    lines = [line for line in map(str.strip, text.splitlines()) if line]
     found = []
     for run in _RUN.findall(_ESCAPED_BREAK.sub("\n", text)):    # 1. anything key-shaped, anywhere
         if scrub.key_shaped(run):
-            # and its `/`-parts, but not one that is an SSH key-type header's base64 and under PIECE_MIN characters
-            # more: a header starts a key's public blob, so such a part is public (in a key file, of the file header's
-            # copy of the blob or the private section's), and stored, it hid other keys' public lines whole (R101: an
-            # OpenSSH P-256 private key has a `/` right before its private section's copy of the blob 1 time in 64, and
-            # another 1 to 7 characters past the blob's fixed start 1 time in 10, so about 1 key in 600; that part hid
-            # the first 54 characters of 1 in 16 other P-256 public keys, and 64 times fewer for each character more)
-            found += [run] + [part for part in run.split("/")
-                              if scrub.key_shaped(part) and scrub.ssh_head(part) + scrub.PIECE_MIN <= len(part)]
+            found += [run] + [part for part in run.split("/") if scrub.key_shaped(part)]    # a token cut out of its URL
     for m in _NAME_VALUE.finditer(text):    # 2. what a name that marks a secret gives
         for v in (m.group(2), m.group(3), m.group(4), m.group(5)):
             if v is not None and _named_value(m.group(1), v.strip()):
@@ -119,14 +110,14 @@ def values_of(text):
             found += _NETRC_PASSWORD.findall(line)
         for password in _PGPASS.findall(line):
             found += [password, _PGPASS_ESCAPE.sub(r"\1", password)]
-        if len(lines) == 1 or not (_HEADER.fullmatch(line) or _ARMOUR_LINE.fullmatch(line)):
+        if "\0" not in line and (len(lines) == 1 or not (_HEADER.fullmatch(line) or _ARMOUR_LINE.fullmatch(line))):
             found.append(line)
     return list(dict.fromkeys(v for v in found if len(v) >= MIN_CHARS))
 
 
 def _read(path):
-    """The file's text, or an OSError or NotText. O_NONBLOCK: a FIFO never hangs the reader. Decoded as UTF-8 without
-    a BOM, a byte that isn't UTF-8 becoming U+FFFD, so one odd line costs only itself; a NUL byte means not text."""
+    """The file's text, None when it is not text (it holds a NUL byte), or an OSError. O_NONBLOCK: a FIFO never hangs the
+    reader. Decoded as UTF-8 without a BOM, a byte that isn't UTF-8 becoming U+FFFD, so one odd line costs only itself."""
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -140,24 +131,22 @@ def _read(path):
     finally:
         os.close(fd)
     data = b"".join(chunks)
-    if b"\0" in data:
-        raise NotText()
-    return data.decode("utf-8-sig", errors="replace")
+    return None if b"\0" in data else data.decode("utf-8-sig", errors="replace")
 
 
 class SecretFiles:
-    """The values under `paths`, re-read whenever a file under them is added, removed or changed (checked at each
-    values() call: one walk and an lstat per file, the contents read only when that changed)."""
+    """The values under `paths`, checked at each values() call: one walk and an lstat per file, and a file is read only when
+    it is new or changed, or could not be read the last time (a call made while the daemon was out of file descriptors)."""
 
     def __init__(self, paths, log=None):
         self.paths = tuple(paths)
         self._log = log or (lambda line: sys.stderr.write("housekeepd: %s\n" % line))
         self._lock = threading.Lock()
-        self._seen = None    # the walk's (path, device, inode, mtime, ctime, size) of every file: ctime sees a chmod
-        self._values = ()
-        self._unread = []    # (path, reason) of the files the last read could not take values from
+        # what each file that could be read gave (values_of, None for no text), by its path, device, inode, mtime, ctime
+        # and size (ctime sees a chmod)
+        self._read = {}
         self._told = set()    # (path, reason) said, so each is said once until it goes away and comes back
-        self.files = 0    # how many files the last read took values from
+        self.files = 0    # how many files give values
         self.problems = []    # (path, reason) of every path the last values() call could not read, sorted
 
     def _walk(self, problems):
@@ -184,27 +173,29 @@ class SecretFiles:
 
     def values(self):
         with self._lock:
-            problems = []
-            files = self._walk(problems)
-            seen = tuple((p, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size) for p, st, _t in files)
-            if seen != self._seen:
-                found, self._unread, not_text = [], [], {}
-                for path, _st, top in files:
-                    try:
-                        found += values_of(_read(path))
-                    except NotText:
-                        not_text[top] = not_text.get(top, 0) + 1
-                    except OSError as e:
-                        self._unread.append((path, e.strerror or "cannot read"))
-                # one problem per named path, with a count: a pass store or .git under the folder holds hundreds
-                self._unread += [(top, "not text (%d file%s)" % (n, "" if n == 1 else "s")) for top, n in not_text.items()]
-                self._values, self._seen = tuple(dict.fromkeys(found)), seen
-                self.files = len(files) - len(self._unread) - sum(not_text.values()) + len(not_text)
-            now = set(problems + self._unread)
+            problems, read, not_text = [], {}, {}
+            for path, st, top in self._walk(problems):
+                file = (path, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+                try:
+                    if file in self._read:
+                        read[file] = self._read[file]
+                    else:
+                        text = _read(path)
+                        read[file] = None if text is None else values_of(text)
+                except OSError as e:
+                    problems.append((path, e.strerror or "cannot read"))
+                    continue
+                if read[file] is None:
+                    not_text[top] = not_text.get(top, 0) + 1
+            # one problem per named path, with a count: a pass store or .git under the folder holds hundreds
+            problems += [(top, "not text (%d file%s)" % (n, "" if n == 1 else "s")) for top, n in not_text.items()]
+            self._read = read
+            self.files = sum(values is not None for values in read.values())
+            now = set(problems)
             tell = ["secret_paths: %s: %s" % (path, reason) for path, reason in sorted(now - self._told)]
             self._told = now
             self.problems = sorted(now)
-            found = self._values
+            found = tuple(dict.fromkeys(v for values in read.values() for v in values or ()))
         # logged once the lock is let go: the log can be a door that asks for these values again (scrub.StderrDoor)
         for line in tell:
             self._log(line)

@@ -580,16 +580,16 @@ test("notes save posts the text", async () => {
   assert.equal(area.value, "sshd restarts at 04:00 are the update");
   area.value = "restic runs at 03:00";
   sent.length = 0;
-  answers.push({ status: 200, body: { ok: true, notes: "restic runs at 03:00 [redacted 1]" } });
+  answers.push({ status: 200, body: { ok: true, notes: "restic runs at 03:00 [redacted]" } });
   named(box, "Save").click();
   await settle();
-  // the save carries the notes as read, so housekeepd can put each hidden value back (R12)
+  // the save carries the notes as read, so housekeepd can refuse one made after they changed
   assert.deepEqual(sent[0], ["/api/notes/hub", { text: "restic runs at 03:00",
     read: "sshd restarts at 04:00 are the update", code: "code-4" }]);
   sent.length = 0;
   named(box, "Save").click();
   await settle();
-  assert.equal(sent[0][1].read, "restic runs at 03:00 [redacted 1]");    // the answer's notes are the next read
+  assert.equal(sent[0][1].read, "restic runs at 03:00 [redacted]");    // the answer's notes are the next read
 
   sent.length = 0;
   area.value = "half-typed, not saved";
@@ -603,7 +603,7 @@ test("notes save posts the text", async () => {
   sent.length = 0;
   named(byClass(panelBody(), "hostnotes")[0], "Save").click();
   await settle();
-  assert.equal(sent[0][1].read, "restic runs at 03:00 [redacted 1]");    // ...with the notes it was edited from
+  assert.equal(sent[0][1].read, "restic runs at 03:00 [redacted]");    // ...with the notes it was edited from
   confirms.length = 0;
   named(byClass(panelBody(), "hostnotes")[0], "Expected").click();
   await settle();
@@ -612,10 +612,8 @@ test("notes save posts the text", async () => {
     code: "code-4" });
 });
 
-test("a second save is edited from the answer's notes, so every value stays on its own line", async () => {
-  // R18: the view numbers hidden values; after a save that moved a line, the old numbers are stale, so the page takes
-  // the answer's notes as its text and its next read
-  const v1 = "a [redacted 1]\nb [redacted 2]\nc [redacted 3]";
+test("a second save is edited from the answer's notes, a secret typed into them hidden", async () => {
+  const v1 = "a: one\nb: two";
   gets["/api/notes"] = { notes: { hub: v1 }, expected: { hub: [] }, known: { hub: [] } };
   const card = { id: "host@hub", tool: "host", title: "hub", order: 100, color: "green",
     sections: [{ host: "hub", run_id: 1, markdown: "ok", updated: T, grey: null, color: "green" }] };
@@ -630,23 +628,23 @@ test("a second save is edited from the answer's notes, so every value stays on i
   const box = byClass(panelBody(), "hostnotes")[0];
   const area = box.descendants().find((e) => e.tagName === "TEXTAREA");
   assert.equal(area.value, v1);
-  const moved = "c [redacted 3]\na [redacted 1]\nb [redacted 2]";    // line c moved to the top
-  const v2 = "c [redacted 1]\na [redacted 2]\nb [redacted 3]";    // the saved notes as the server shows them now
-  area.value = moved;
+  const typed = "b: two\na: one\nc: a token";
+  const v2 = "b: two\na: one\nc: [redacted]";    // the notes as they are stored
+  area.value = typed;
   sent.length = 0;
   answers.push({ status: 200, body: { ok: true, notes: v2 } });
   named(box, "Save").click();
   await settle();
-  assert.deepEqual(sent[0][1], { text: moved, read: v1, code: "code-5" });
-  assert.equal(area.value, v2);    // the text now carries the new numbers
+  assert.deepEqual(sent[0][1], { text: typed, read: v1, code: "code-5" });
+  assert.equal(area.value, v2);    // what is stored is what the box shows
   area.value += "\nd: a new line";
   named(box, "Save").click();
   await settle();
   assert.deepEqual(sent[1][1], { text: v2 + "\nd: a new line", read: v2, code: "code-5" });
 });
 
-test("a save refused for a marker from another copy shows the server's words and keeps the draft", async () => {
-  const v1 = "a [redacted 1 bcdfg]\nb [redacted 2 bcdfg]";
+test("a save refused as stale shows the server's words and keeps the draft", async () => {
+  const v1 = "a: one\nb: two";
   gets["/api/notes"] = { notes: { hub: v1 }, expected: { hub: [] }, known: { hub: [] } };
   const card = { id: "host@hub", tool: "host", title: "hub", order: 100, color: "green",
     sections: [{ host: "hub", run_id: 1, markdown: "ok", updated: T, grey: null, color: "green" }] };
@@ -660,14 +658,13 @@ test("a save refused for a marker from another copy shows the server's words and
   await settle();
   const box = byClass(panelBody(), "hostnotes")[0];
   const area = box.descendants().find((e) => e.tagName === "TEXTAREA");
-  const draft = "a [redacted 1 zzzzz]\nb [redacted 2 zzzzz]\npasted back";    // an older copy's markers
+  const draft = "a: one\nb: two\ntyped while the notes changed";
   area.value = draft;
   sent.length = 0;
-  answers.push({ status: 409, body: { error: "a hidden-value marker is from another copy of the notes (an older one, "
-    + "or another host's): reload the notes and make your change there, or retype its secret", code: "other_view" } });
+  answers.push({ status: 409, body: { error: "the notes or a secret changed since you read them: reload the notes", code: "stale" } });
   named(box, "Save").click();
   await settle();
-  assert.match(byClass(box, "tap-say")[0].textContent, /^409 a hidden-value marker is from another copy/);
+  assert.match(byClass(box, "tap-say")[0].textContent, /^409 the notes or a secret changed since you read them/);
   assert.equal(area.value, draft);    // the draft is kept
   answers.push({ status: 200, body: { ok: true, notes: v1 } });
   named(box, "Save").click();

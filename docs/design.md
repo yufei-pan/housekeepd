@@ -1195,9 +1195,9 @@ a unit's journal) and ends it in `… (line cut: over 4096 characters)`, so the 
 see the same line. The cut is here and not in the runner, since only here is it known what the line
 is in: the lines of an `action`, an `image` or an `inventory` fence are the block's own, and the JSON of a `chart` is one
 line, so those pass whole (a chart inside a `detail` does not), and so does a line that starts as a fence does (three or
-more backticks or tildes), since a fence cut short would no longer close. What is left is redacted at each door later, so the cut
-moves back out of anything a door would hide (`Engine._cut_line`, `scrub.cut_back`): no half of a key is left that no rule
-knows. The words carry no count, since a finding without a key is known by its text. A block's fence inside another
+more backticks or tildes), since a fence cut short would no longer close. What is left is as the door shows it
+(`Engine._cut_line`, `scrub.head`): no half of a key is left that no rule knows. The words carry no count, since a finding
+without a key is known by its text. A block's fence inside another
 fence, a `log` or another block, is text, as `segments()` reads it. A stream that
 ends inside a fence (a killed or timed-out tool, or one cut off at the output cap) ends each block as it stands: an
 open inventory block keeps the rows read so far and is not whole, an open action fence passes less its refused
@@ -2295,8 +2295,8 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   | A question's `header` and an option's `description` | as it came, redacted | written out | as served (the header: the page only) |
   | The prompt's case title | the case's title, as it came | redacted, written out, one line | as served |
   | The `asked` line on the case | after the redaction: a command or a tool's value through `visible`, the rest (a question's words, the answers, a typed deny reason, the tool's name in it) written out | as stored | as served |
-  | A case title quoted into the notes (Noise, Should have pushed) | one line, no colour spans, no double quotes, each `blocks.BIDI` character a space; not redacted: the door redacts the notes | as stored | as served (it holds none) |
-  | Everything else: a case's title and why, a finding's text, Claude's words, a tool's output and name, a suggestion, a session's name, a refusal's words, the host notes | as it came | as it came, `--json` and a piped `hk run` or `hk read` (with or without `--raw`) too | each client writes `blocks.BIDI` out where it draws it; an edit box, a button's data and a link's target keep the text |
+  | A case title quoted into the notes (Noise, Should have pushed) | one line, no colour spans, no double quotes, each `blocks.BIDI` character a space; a long one cut as the door shows it | as stored: the notes are stored as the door shows them | as served (it holds none) |
+  | Everything else: a case's title and why, a finding's text, Claude's words, a tool's output and name, a suggestion, a session's name, a refusal's words, the host notes | as it came (the host notes as the door shows them) | as it came, `--json` and a piped `hk run` or `hk read` (with or without `--raw`) too | each client writes `blocks.BIDI` out where it draws it; an edit box, a button's data and a link's target keep the text |
 
 - *A prompt's other outside text, drawn alike.* Besides the reason line and the description (below), every text of a
   prompt that came from outside has its bidi controls, line and paragraph separators and tag characters
@@ -2343,12 +2343,9 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   and button labels, the summary's and the digest's lines, and the fix confirm on the page (`confirmText`) and in the
   TUI (`confirm_words`). The push sender writes them out after the redaction (`Notifier._attempt`, `shown_body`). A case
   title quoted into the notes (`quoted_title`: the line a Noise or Should have pushed tap writes into the notes and the
-  timeline) is not written out, nor redacted there: each `blocks.BIDI` character becomes a space, as a control character
-  does (`one_line`), the line is made one line and its colour spans are stripped in one pass, and the door redacts the
-  notes where they are served, as it does every text (one door, not every writer). Stored as an escape, the last hex
-  digit of the escape could join a token that its pattern then misses, and a redaction of its own inside `quoted_title`
-  would be a second door whose order against the strip and the one-line pass is easy to get wrong; with nothing escaped
-  stored there is no escape to join a token and no second door.
+  timeline) is not written out: each `blocks.BIDI` character becomes a space, as a control character does (`one_line`), the
+  line is made one line and its colour spans are stripped in one pass, and the notes are then redacted as they are stored.
+  Written out as an escape there, the last hex digit of the escape could join a token that its pattern then misses.
 - *Why a prompt asks.* The request's own reason fields become one line, `why`, once, where the request is read
   (`prompt_why`, in `_open_prompt`): `decision_reason` as Claude Code forwards it (its own sentence, or a PreToolUse
   hook's words when the hook asked); then `decision_reason_type` ("source: classifier", "source: rule", "source:
@@ -2370,8 +2367,8 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   controls, line and paragraph separators and tag characters (`blocks.BIDI`, which `term.safe` writes out the same
   way) written out as escapes such as `\u202e`, as `visible` writes a command's, and only ever shown; nothing reads it
   for meaning but the push's check that its body shows whole (below), which reads it as text. The text read is cut to
-  at most `4 * PROMPT_WHY_MAX` bytes before the redaction (`scrub.cut`: never mid-character, and back to the start of a
-  secret it would split; a character is at most 4 bytes, so they hold the `PROMPT_WHY_MAX` characters the cut can
+  at most `4 * PROMPT_WHY_MAX` bytes before the redaction (`scrub.cut`: never mid-character, and a cut one as the door
+  shows it; a character is at most 4 bytes, so they hold the `PROMPT_WHY_MAX` characters the cut can
   keep), and a redaction changes a text's length either way (a secret longer than `[redacted]`, 10 characters, shortens
   it; a known value of 6 to 9 characters lengthens it): a reason longer than the bytes read, with secrets early in it
   that shrink the rest below `PROMPT_WHY_MAX` characters, shows a shorter line, its end gone, with no ellipsis (rare).
@@ -3065,65 +3062,48 @@ it; the scout reviews it, through `listeners:<host>`.
 `Config.secrets()` is the one known set: the triage key, every event token, the CLI token this start wrote
 (`Config.cli_secret`), and every value in the files under `secret_paths`. Every redaction point takes it as `scrub.redact`'s `known` (pushes and the digest, stored case and
 conversation lines, the triage model's door and its tool arguments, the first message of a Claude Code session and
-the scout's, and the API's door), so a value added there needs no new call site. `scrub.redact` and the notes view
-are one pipeline (`scrub._hidden`): every rule (the three private-key rules, the known values, the pieces a cut left, the
-token rules, the value rules) looks at the same text, never at another rule's result, and the hidden spans are the
-union of their hits, hits that overlap or touch one span. Order does not matter, so no rule's match can hide another's:
-taking the blocks after the known values let a known line inside a key (an unencrypted OpenSSH key's first body line is
-the same in every key of its type) break the key's rule, and taking them first let the no-END rule eat the start of a
-token on the next line (the first lines of a key, as `head -4` gives, then `ghp_...`) so no rule saw the rest. A round
-then runs again on the lines that hold a hit, each hit so far collapsed to one NUL (positions mapped back by a bisect
-over the hits, so a 1 MiB run with one hit rescans one line and peaks at a few MB), until nothing new is
-found (at most 3 more rounds, `scrub.EXTRA_ROUNDS`: in 30,000 glued test texts none needed more than 2, and without a
-cap planted glued tokens cost a full scan each, 800 of them 8.9 s), since a hit can make the edge another rule needs
-(a known value right before a token meets the token's `(?<![A-Za-z0-9])`), and a rule with a bounded gap
-(`curl-user`'s 300 characters, `short-flag`'s 200) must measure it with each hit as one character, as rewriting each
-to `[redacted]` did: `curl -H "Authorization: Bearer <a 370-character JWT>" -u alice:<pw>` hides the password. This
-covers what a rule finds on the text, or on it with the hits so far collapsed; not every order rules could have run
-in (a hit that eats the word another rule anchors on, with no separator between, as a secret glued onto `mysql`); and a no-END block's hit runs on over the rest of the word it cut into (a token glued on after an
-escaped break). A terminal code (`scrub.ANSI`, claude-scrub's: CSI with ECMA-48's parameters, colon form included;
-a charset designator, `ESC ( B` from `tput sgr0`; OSC, an OSC 8 hyperlink or a window title, ended by BEL or ST; each
-with its ESC raw, JSON-escaped as `\u001b`, spelled `\e`, `\033` or `\x1b`, strace's `\33`, bash's `\E`, Rust's and
-Swift's `\u{1b}`, as `cat -v`'s `^[`, or 8-bit CSI; a backslash-led ESC starts only where its run of backslashes
-starts, so the pass is linear in the text)
-is read two more ways, only when the text holds one (`scrub.has_ansi`). On the lines that hold one, each code is one
-space to the rules, positions mapped back the same way, so a token right after a code's `m` meets its rule's edge
-(a CSI's final byte is any, so a bare `ESC[` and the letter after it are one space too, which a value after a label
-behind it needs). And the strip pass (`scrub.strip_codes`, from claude-scrub) runs every rule on the text with its
-codes out, spans mapped back by a bisect over the runs of codes, so a value or key a code splits is whole: grep or
-ugrep `--color` highlighting a common letter or digit in a key-folder value (120 to 362 of 596 lines showed before),
-bat colouring a value in pieces, a BEGIN line split by a code. A run of codes at a line's start or end stays one NUL
-there, a boundary, so a key with no END line doesn't run on into the coloured line after it; codes that only spaces
-and codes follow to the end of the text go, so a coloured line cut inside a key's first body line ends the text for
-the cut branch. Both views stay: the first is what sees a token glued after a letter by a code (`TOKEN ESC[0m hf_`
-with no spaces), the second a value split inside. The codes themselves stay where they were outside a hidden span. A window that ends before the text gets its newline and two armour lines (`-----`) after it, so no rule takes a
-line's end for the text's (the third private-key rule's `\Z`; one armour line would be a cut END line, which that rule takes to the end of the text). The END-seeking private-key rule stops at the next `-----BEGIN ` (repeated heads with no END cost linear time,
-not quadratic), and a no-END block's run-on over a cut word stops at PEM armour (`-----`). The third private-key
-rule (claude-scrub's `PEM_PREFIXED`, the same text) takes a key with a prefix, a quote mark or a colour code on every
-line (journal lines, `> `, a repr or JSON list of lines, `git diff --color`, `bat`, `grep -n`): from a head, one or
-more body runs (64 or more base64 characters holding both cases, `PEM_RUN`: hex ids, sha256 sums and overlay2 paths
-are one case), each within `PEM_REACH` (1024) characters of the one before, then within reach the END line, or the end
-of the text (a key cut short), or an END line cut short (`PEM_ARMOUR_CUT`: five dashes, what the name holds, at most
-four closing dashes) and the end of the text within reach after it (a newline or an echo of the cut text stays covered);
-or a head and then a base64 piece of 16 or more holding both cases that ends the text (a key cut inside its
-first line, `PEM_CUT`: a hash, a commit id or a word ending a note that names a head is no cut key). Everything between is gap except armour (`-----` and no sixth dash) and our own marker
-(`[redacted`, so the notes view's short markers bring no run into reach and the door leaves the view as it is). It is
-one span, prefixes included, so it is one value in the notes view and the stream can send exactly what the door
-would. Its loop is possessive, as the first two rules' now are (a long block keeps no backtracking frame per line or
-character). The private-key rules take
-one or more backslashes before `n` or `r` (JSON inside JSON), the password rules any run of backslashes before a
-value's quote (JSON inside JSON again: `jq -c`, `journalctl -o json`, a grep over a transcript), and every rule
-that refuses a letter or digit before its match (`hf_`, `xai-`, `r8_`, `AQ.`, `sk_live`, the Nextcloud app password,
-`pass`/`password` words, the `mysql -p` command) also takes a JSON escape there (`\n`, `\r`, `\t`), as claude-scrub
-does.
-`redact()` scans every character, marker-shaped text included; it sets aside only an exact `[redacted]` or
-`[redacted N]` (1 to 4 digits, no secret), so a known value can't cut into one, and of a named marker `[redacted N tag]`
-only its `[redacted N`: the tag is scanned like any text, so a secret typed where a tag goes is hidden like anywhere.
+the scout's, and the API's door), so a value added there needs no new call site. The redaction is built against
+accidental leaks, with simple rules (the user, 2026-11-13: "We do not cover every possible way to leak it. if it is
+getting complicated, drop it. Only build the simple stuff."); what it doesn't cover is in `docs/limitations.md`. Every
+rule (the known values and the pieces of them a cut left, the private keys, the token rules, the value rules) looks at
+the same text, never at another rule's result, and what `scrub.redact` hides is the union of their hits, hits that
+overlap or touch one span (`scrub._spans`). So the rules have no order, and one pass is enough. That text is read with
+its terminal codes out (`scrub._without_codes`: colours, cursor moves and the other CSI sequences, their ESC raw, as
+JSON writes it or as the 8-bit CSI, the character set's name `tput sgr0` prints, the two-byte cursor and keypad codes
+(`ESC 7`, `ESC M`, `ESC =`), window titles and links, and a colour
+spelled out as `^[[33m`, `\x1b[33m`, `\e[33m` or `\033[33m`), so a value a code splits is whole there (grep `--color` on a
+common letter, bat colouring a value in pieces). A text that holds a code is read once more with each code as a space,
+so a code that is all that stands between a word and a key glues neither to the
+other (a token right after a coloured word, a cursor move where a space would be); one that holds a window title or a
+link is read as it came as well, for a secret in a link's address. Each hit is mapped back to the text.
+A code inside a hidden value goes with it; every other one stays.
+
+A **private key** in text is runs of base64 near its armour lines, whatever stands between the runs: a journal's prefix
+or a quote mark on every line, a colour, JSON's escapes, another service's lines. So a key is found by a walk over the
+runs (`scrub.key_spans`), and only the runs are hidden, never the text between them: each line of a log keeps its time
+and its words, and the armour stays, so a reader sees that a key was there. A run is 12 or more characters of base64,
+padding counted, with both cases (hex ids, sha256 sums and overlay2 paths are one case). It is a key's when it is within
+`KEY_REACH` (4,096 characters) after a BEGIN line (an encrypted traditional key's `DEK-Info:` header met within it
+carries the reach on: in `journalctl -o json` its first line stands four entries behind the BEGIN line); after a run that starts as every DER or OpenSSH private key does,
+which is a key's too, so a key with no BEGIN line is found from its first line; or after a key's run of 48 or more, a
+whole line (`KEY_LINE`; a key fingerprint in an ssh server's log is 43, and no key's line). An `=` that more base64
+follows is no padding, so `Version=OpenSSL` is two short words. And the same way back from an END line, so the last lines of a key are found with no BEGIN
+line. Any other armour line ends the reach, so a certificate after a key stays readable. The walk reads the text once
+each way. What it costs: a word of 12 or more letters with both cases (`NetworkManager`) behind a line that names a
+BEGIN line, or behind a key cut short, is hidden, and a path of 48 or more there carries the reach on from itself. Measured on throwaway keys of 23 types in every shape the tests print
+them in (17 shapes, 6 narrower wraps, CRLF, JSON, JSON in JSON), 3 keys of each type: none of 104,350 lines showed 12 or
+more characters.
+
+Every rule that refuses a letter or digit before its match (`hf_`, `xai-`, `r8_`, `AQ.`, `sk_live`, the Nextcloud app
+password, `pass`/`password` words, the `mysql -p` command) also takes a JSON escape there (`\n`, `\r`, `\t`), and the
+password rules any run of backslashes before a value's quote (JSON inside JSON: `jq -c`, `journalctl -o json`, a grep over
+a transcript), as claude-scrub does.
 
 - **The door.** Every answer of the API is redacted where it leaves (`web._Handler._json` and the run stream: The page
   and the API), so the page, `hk`, `hk --json` and a Claude Code turn that runs `hk` all read `[redacted]` where a key
   sat in a log. The store keeps text as it came (a few texts are stored in another form: the table of every outside text's
-  stored, served and drawn form, in Cases), for four reasons: the known set changes (a file added to `secret_paths` or a
+  stored, served and drawn form, in Cases; and host notes, a person's own text, which are stored as the door shows them), for
+  four reasons: the known set changes (a file added to `secret_paths` or a
   rotated key counts at once, also for text stored before it was known); one door, not every writer (dozens of writers
   reach the store, and a rule each writer keeps is one each new writer can lose); over-redaction can be undone (the
   exact line of a key file is redacted wherever it appears: take the line out of the file and the text is back); and
@@ -3160,53 +3140,35 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   folder is followed (the operator put it there, and a followed link can only add values to redact); a folder met
   twice, by a loop, is walked once, by (device, inode). Text is UTF-8 (a BOM is dropped, a byte that isn't UTF-8 costs
   only its own line); a file with a NUL byte is "not text".
-- **Which values (`secretfiles.values_of`): no format is parsed for secrets; formats are read only to drop what is
-  positively public, and anything that doesn't parse cleanly stays stored.** Format parsers were tried first and
+- **Which values (`secretfiles.values_of`): no format is parsed for secrets.** Format parsers were tried first and
   every review found another format they got wrong (YAML `name:` headers, URLs, paths and the word `password` under
   secret names, JSON numbers under `token_*`). The rule is the same for env, toml, yaml, json, ini, netrc and a bare
   key:
-  0. *Positively public material out first* (`scrub.public_removed`, copied from claude-scrub). Formats are read only to
-     drop what is positively public; anything that doesn't parse cleanly stays stored, so a parsing mistake over-hides
-     and never leaks. An SSH public key's blob field becomes spaces when it decodes whole as one (strings that fill it,
-     a key-type name first), and so does its own key-type name right before it; the rest of its line is still read (an
-     `authorized_keys` option's token, a JSON line's other fields), and step 3 takes a side of the blob as a line of its
-     own only when it is key-shaped (`scrub.public_pieces`), so a token typed after a key is a value, and a `.pub`
-     comment or a `known_hosts` host list (`github.com`) is not. A PEM block's base64 lines and armour become line ends
-     only when the block is whole (its BEGIN line alone, optional `Name: value` headers and a blank line, base64 lines
-     only, its own END line alone) and its body passes its label's test: the X.509 family (CERTIFICATE, X509 and TRUSTED
-     CERTIFICATE, CERTIFICATE REQUEST and NEW CERTIFICATE REQUEST, X509 CRL, PUBLIC KEY) one complete DER SEQUENCE whose
-     last element is a BIT STRING; RSA PUBLIC KEY a SEQUENCE of exactly two INTEGERs; SSH2 PUBLIC KEY an SSH blob. A
-     body holding a DER or OpenSSH private-key start never goes, nor does a block with a Proc-Type or DEK-Info header,
-     nor any other label. A `.ppk`'s Public-Lines become line ends when together they are an SSH blob, and so do its
-     structure lines, each whole (the key-type line, `Encryption:`, `Key-Derivation:` and the Argon2 costs, the
-     Public-Lines and Private-Lines counts): stored, the key-type line would hide that type in every other key's public
-     line. Header lines always stay (a PEM block's, a `.ppk`'s `Comment:`): they are free text where a secret may be
-     typed. So do a `.ppk`'s `Argon2-Salt:` and `Private-MAC:` lines; later lines are read as any text. No line moves.
-     Stored, public material would hide the same public text wherever it shows.
+  0. *Public material out first* (`secretfiles._PUBLIC`, one pattern): a certificate, a certificate request, a CRL or a
+     public key in its PEM armour, and an SSH public key after its type's name (a `.pub`, an `authorized_keys` or a
+     `known_hosts` line). Stored, it would hide the same public text wherever it shows. The rest of its line is still
+     read for keys and named values (steps 1 and 2: a token typed as an option is a value), but the line is no value
+     whole, so a key's comment (`alice@laptop`) or a known host's name stays readable. Public material in another form
+     (a `.ppk`'s public lines, a PKCS#7 bundle, RFC 4716) is stored like the rest of its file: hidden, never a leak.
   1. *Shape, anywhere.* Every run of `[A-Za-z0-9+/_-]+=*` that passes `scrub.key_shaped` is a value (runs split at `=`
      but keep trailing padding; `\n`, `\r` and `\t` escapes become line breaks first, so a PEM in JSON works), and so
-     is each key-shaped `/`-part of a run, so a webhook token cut inside its URL is still caught; but not a part that is
-     an SSH key-type header's base64 (`scrub.ssh_head`) and under 8 characters more, which is public (found 2026-12-04:
-     an OpenSSH P-256 private line's part of that shape hid the start of other P-256 public keys whole).
+     is each key-shaped `/`-part of a run, so a webhook token cut out of its URL is still caught.
   2. *A name.* The value after a name that matches `scrub.KEYWORD` or the password family (`password`, `passwd`,
      `passphrase`, `passcode` anywhere in the name; `pass`, `pwd`, `pw`, `pin` as whole parts) counts at 8 characters or
      more: the quoted string, the rest of the line, or the part before the first `,` or `}`. Each pair is found by a
      lookahead, so a later pair on a line (`{"port": 5432, "password": "..."}`, flow YAML) is seen. An address, a path or
      a placeholder, judged by its whole shape (`_NOT_A_SECRET`), is not a value, and a digits-only value counts only
      under a password-family name (`token_expiry: 1793520000` is a time).
-  3. *Lines.* Every line is a value whole (exact; a key-shaped side of a public blob is a line of its own, step 0),
-     except comments, `[header]`/`[[header]]` lines and a YAML `name:` header; a one-line file counts whole whatever it
-     is. The password after `password` on a line made entirely of netrc's words counts, and so does the last field of a
-     `.pgpass` line, as written and as libpq reads it (each `\x` as `x`: `\:` is `:`, `\\` is `\`).
-  **Key-shaped** is one function, `scrub.key_shaped`: a value one of scrub's token rules matches whole (asked first:
-  SendGrid `SG.`, JWTs, Google's `ya29.` and `AQ.`, Telegram's and FCM's `:`, Azure client secrets and a private key
-  stored on one line hold characters the shape refuses or may lack its run, and a short `AIza`, `glpat-` or
-  `dckr_pat_` key with `_` or `-` every few characters has no long run), or 16 or more characters of
-  `A-Za-z0-9+/_=.~-` with a run of 12 or more letters and digits that has both a letter and a digit, holding no name's
-  end (a dot and 1 to 18 letters or an `xn--` label, then the end, a trailing dot or a `/`: a hostname, a host and a path, a letters-only
-  file extension; stored as a line of a key file it would get pieces, and its domain would be hidden wherever a text
-  names it), and no `NAME=value` line (an `=` inside, with no such run before it); the reasons for the numbers are
-  beside them in `scrub.py`, and the cut-piece rule uses it too.
+  3. *Lines.* Every line is a value whole (exact), except a line public material was taken from (step 0), a comment, a
+     `[header]`/`[[header]]` line and a YAML `name:` header; a one-line file counts whole whatever it is. The password
+     after `password` on a line made entirely of netrc's words counts, and so does the last field of a `.pgpass` line,
+     as written and as libpq reads it (each `\x` as `x`: `\:` is `:`, `\\` is `\`).
+  **Key-shaped** is one function, `scrub.key_shaped`: a value one of scrub's token rules matches whole (a short `AIza`,
+  `glpat-` or `dckr_pat_` key may have a `_` or `-` every few characters, and so no long run), or 16 or more characters
+  of `A-Za-z0-9+/_.~-`, padding counted, with a run of 12 or more letters and digits that has both a letter and a digit,
+  and no name's end (a dot and 1 to 18 letters or a punycode label, then the end, a dot or a `/`: a host name, a file
+  name, a host and a path). The reasons for the numbers are beside them in `scrub.py`. A key with dots (a JWT, a Discord bot token) is known whole
+  and by each of its parts that is key-shaped.
   *Measured* on a made-up corpus of 31 files, 39 secrets and 38 log lines (`tests/hk_secret_corpus.py`), against the
   parser it replaced (`hkcore/secretfiles.py` at 58b2bb6):
 
@@ -3225,72 +3187,35 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
 - **The floor.** A value under 8 characters is left out (`MIN_CHARS`): 8 is the shortest password services accept and
   the floor NIST SP 800-63B-4 (2025, Password Verifiers section) sets for a password used only with a second factor (15 for one alone);
   what is shorter in a key file is a label (`default`, `true`, a user name) that redacting would wipe from every log. The triage key and tokens keep scrub's own `KNOWN_MIN` of 6.
-- **Cut pieces.** A cut (`cap_output`, `cut_bytes`, a `[:n]`) can leave part of a value that no longer matches it whole.
-  `scrub.redact` also takes out the first or last 8 or more characters of a key-shaped known value (`scrub.key_shaped`: a
-  whole `NAME=value` line is a value too, and has none, so the variable name is no piece) where the text's run of token characters ends: before `...`,
-  `)`, `,`, `|`, an escape, `…`, a newline or the end; a tail piece also where a JSON-escaped break or tab (`\n`,
-  `\r`, `\t`) comes before it. A piece grows one token at a time, a character or a run of backslashes. The same floor, since a shorter piece gives away less than a
-  whole value we already let through. A head piece counts its 8 past a vendor's public header (`scrub.PUBLIC_HEADERS`,
-  claude-scrub's closed list of the token formats' fixed headers of 8 or more: `sk-ant-api03-`, `sk-proj-`,
-  `github_pat_`, `sk_live_`...): every key of the format starts with it, so `'sk-or-v1-['` in a rule's own line is no
-  cut key. Four headers are not fixed and count too: a Telegram bot token's `<digits>:` (the bot's public id), a
-  stored password hash's parameter head (`$argon2id$v=19$m=65536,t=3,p=4$`, `$2b$12$`, `$6$rounds=656000$`,
-  `$y$j9T$`, `$apr1$`, `pbkdf2_sha256$600000$`, `bcrypt_sha256$$2b$12$`, read from the password-hash rule's named
-  groups), a leading run of 20 or more `A`s (`scrub.A_RUN`: base64 of zero bytes, an X app bearer token's head), and
-  everything of a stored value before a private key's
-  body (its BEGIN line and break, and a PEM block before it, as `openssl ecparam -genkey` or an mTLS bundle writes);
-  everything after the body, from its END line, is a public tail (`scrub.public_tail`), so a tail piece needs 8
-  characters of the body before it too. An SSH key type's header in base64 (`AAAAB3NzaC1yc2` for `ssh-rsa`, at each of
-  base64's three byte alignments: `scrub.SSH_HEADER_B64`) is public at either end, where a stored value starts or ends
-  in 8 or more of its characters: ssh-keygen's RSA-3072 key has a line ending in its private section's `ssh-rsa`, which
-  hid 14 characters of every other RSA-3072 public key. A header is the blob's whole fixed start (for ECDSA also the
-  curve's name and the point's length and form byte, for EdDSA the key's length), and it is public at a tail piece's
-  own start too: an OpenSSH P-256 key's private section copies its blob on a `.pub` line's alignment, and the part of
-  that line stored up to a `/` hid the first 54 characters of other P-256 public keys (found 2026-12-04). A header not
-  listed counts as secret, the safe side, but for one start that names itself: a key's `sk-`, one lower-case word and
-  a dash (`scrub.SK_VENDOR`) name its vendor, whose docs print it, so that start alone is no piece, and one character
-  more is, whole (what it can get wrong: `docs/limitations.md`, "A word-led key-shaped stored value hides that word").
-  A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
-- **Known values in any encoding.** A known value matches in each way a writer encodes its characters: every value in
-  one trie pattern (claude-scrub's known-value matcher, copied: `_token_rx`, `_encodings`, `_trie_rx`), each ASCII
-  letter or digit as itself and every other character also behind any run of backslashes, as a short escape
-  (`\t` ... `\e`), `\uXXXX` (a surrogate pair beyond the BMP, a lone surrogate too), `\xXX`, octal, `\UXXXXXXXX`,
-  `%XX` per UTF-8 byte (`+` for a space), an HTML entity, and a quote doubled (`''`, `'\''`, `'"'"'`, `""`); the
-  longer forms are tried first, so a value's last character written `&#38;` is hidden whole. An escape's
-  backslashes may be encoded too, as an escape put in a URL or a page writes them (`%5C%22` past a value's first
-  character, `&#92;u0022` at any): a run of `%5C`, `&#92;` or `&#x5c;` starts only where no such run, or a backslash's own escape,
-  ends just before (`ENCODED_RUN_START`, `BACKSLASH_RUN_START`), so a long run is read once from one place, not from
-  each. Other mixes of these layers can show (a raw backslash before an entity, `\&quot;`; HTML then URL,
-  `%26%2392%3B`): deferred, in `docs/limitations.md`. Letter
-  and digit roots stay literal and the others sit behind one lookahead, so the scan stays close to a literal one.
-  A cut piece is found by its value's first or last 8 characters in the same table, then grown one encoded character
-  at a time. A tail whose text before it is what another program's cut left of the value's previous character
-  encoded (`2B` of `%2B`, `u002B` of `\u002B`) is still a tail, and the remnant goes with it. A value's tries compile once per known set.
-- **Cuts where text is stored.** A token only a pattern knows has no pieces: its cut half no longer matches its rule.
-  So text that is cut before the door (a capture's excerpt, a fix's or an auto-fix's output and its reason, a group's
-  evidence, a look's or a review's evidence, a note's title, a teach line's quoted title, a rule's words, a fix
-  label's value, an image's alt text, the triage's own short cuts) is cut by `scrub.cut`, `cap_output` or
-  `scrub.cut_back`, always with the config's known values: the piece rule covers only key-shaped values, and a key
-  file can hold a human password, which has no pieces. A cut that would split a span `redact` hides (`hidden_spans`, with the live
-  secrets) moves to that span's start (a head) or end (a kept tail). Then the kept part is read alone: many rules hide
-  only part of what they match and need the rest (a `password=` label or the gap after `curl`, the `@` after a URL's
-  password, a closing quote, a JSON escape or colour code at the edge), so any span the text hides that the kept part
-  alone shows moves the cut past it too, and the check runs again. The check is rule-free, so it holds for rules copied
-  in later, and it has no line-boundary shortcut (key blocks and the curl and mysql gaps cross lines).
+- **Cut pieces.** A cut (`cut_bytes`, a `[:n]`, `head -c`) can leave part of a value that no longer matches it whole. So
+  each form of a key-shaped known value (below) is looked for by its first 16 characters and, the text read backwards, by
+  its last 16, and what agrees from there on goes with them (`scrub._cut_spans`). It is hidden when the side that was cut
+  ends there: no key's character (`A-Za-z0-9+/_-`) right after a start, or right before an end (the letter of a JSON
+  escape, the `n` of `\n`, is none). The other side is not asked, so a start behind a URL's path and an end before `/x`
+  are hidden, and so is a cut of a form (percent-encoded, PHP's `\/`). 16 is the shortest key-shaped value, and longer
+  than what every key of a vendor starts with (`sk-ant-api03-`), so a doc or a rule's own line that names that start
+  stays readable. A password hash's parameters are public: its start counts from 16 characters past them. A `NAME=value`
+  line is a value too, but is not key-shaped, so the variable's name is no piece; nor is a phrase or a host name.
+- **Known values as writers write them.** A known value is looked for in each form one writer gives it (`scrub._forms`):
+  as it is; in JSON, its non-ASCII letters escaped or not, `/` as PHP escapes it, `&<>` as Go does, and JSON inside JSON;
+  in a URL, a path, a form or `encodeURIComponent`, the hex in either case; in HTML; in Python's repr; as a shell writes
+  it (a quote inside single quotes, typed or as `shlex` does; in double quotes, as `declare -p` and `export -p` print;
+  `printf %q`); and with a quote doubled, as SQL and YAML write it. Each is a plain string search, so the cost follows the
+  text's length whatever it holds. A value of letters and digits has one form.
+- **Cuts where text is stored.** A cut half of a token no longer matches its rule, and a value whose label was cut away has
+  none. So text that is cut before the door (a capture's excerpt, a fix's or an auto-fix's output and its reason, a group's
+  evidence, a look's or a review's evidence, a note's title, a teach line's quoted title, a rule's words, a fix label's
+  value, an image's alt text, a tool line over 4,096 characters, the triage's own short cuts) is cut as the door shows it,
+  with the config's known values: `scrub.part` reads the text with `CUT_REACH` characters on each side of the part that is
+  kept, and hides in it all that is hidden there, a secret the cut falls into too (`scrub.head`, `scrub.cut` and the
+  triage's `cap_output` are made of it). A text that fits is stored as it came. 16,384 characters are over an RSA-8192 key
+  printed in journal lines (11.2 KB, about 12.9 KB at the longest host name), so such a key is seen from its BEGIN line; the
+  cost follows the limit, not the text.
   `test_a_cut_at_any_offset_of_any_rule_keeps_what_it_keeps_hidden` pins it for every rule, at every offset, both ways,
-  plain, JSON-escaped, colour-coded and CRLF. The spans are looked for within `CUT_REACH` (16384 characters: over an RSA-8192 key printed in journal lines, 11.2
-  KB, about 12.9 KB at the longest host name; at 8192 a tail kept from 90% into such a key showed 10 body lines, and
-  16384 costs 5 to 11 ms more a cut) of the cut,
-  or the longest known value's longest text when that is more (each ASCII letter or digit 1, it is
-  always itself; every other character 12, the longest form one takes in `_encodings`), so an unlabelled known value longer than the reach is whole in it; the cost follows the limit, not
-  the input; a kept tail's window starts `CUT_REACH` before the run of non-space
-  characters holding its cut, since a value's match ends at a space and a value longer than the reach is one run with
-  its label (a single run with no space at all, a base64 blob, is read whole). Measured 2026-11-08 with the review's probe (made-up log text dense with
-  secrets, host load about 127 on 32 cores), before the check and with it: a 16 KiB cut of 64 KB 37 -> 61 ms, of 1 MiB
-  79 -> 101 ms; a 64 KiB `cap_output` 131 -> 220 ms. That runs at capture, digest and triage, never per page view.
-- **Changes.** Each `secrets()` call walks the paths and stats each file (about 0.15 ms for 30 files); the contents are
-  read again only when a file's path, inode, mtime, ctime or size changed, so a key added later counts at once,
-  without a restart.
+  plain, JSON-escaped, colour-coded and CRLF.
+- **Changes.** Each `secrets()` call walks the paths and stats each file (about 0.15 ms for 30 files). A file is read again
+  only when its path, inode, mtime, ctime or size changed, so a key added later counts at once, without a restart; and one
+  that could not be read is asked again at each call, so a moment out of file descriptors costs its key no longer.
 - **Nothing read is ever written anywhere.** A path that can't be read is one stderr line naming the path and the
   reason (the OS's words, or `not text (N files)` for the files with a NUL byte under that named path: one line and one
   note per named path, not per file, so a pass store or `.git` under the folder adds one), said once until it changes.
@@ -3386,102 +3311,36 @@ because `hk` reads those as a bad token.
 **The door.** Every JSON answer leaves through `_Handler._json`, which sends `scrub.redact_tree(value,
 config.secrets())`: every string, dict keys included, redacted (two keys that redact alike stay two, `[redacted]` and
 `[redacted] 2`). That covers success answers, `_Reply` errors (which can quote a request) and the loopback listener's
-two routes. A run's stream (`_run`) is redacted as it streams (`_LineDoor`), with the current known set asked for
-each piece of output (`Config.secrets()` re-reads the key files only when one changed, but each call walks the folders
-and stats every file: 0.38 ms for 300 files), so a key that joins a secret file mid-run counts from the next piece;
-the stream sends exactly what the door makes of the stored copy (its pieces, joined, are `scrub.redact` of the whole
-output) for a key that has its BEGIN line, while every gap the key rule reads in it (the head to a DEK-Info header or
-the first body run, the header to the ciphertext, one run to the next) is within `HOLD_REACH`; a key whose BEGIN line
-is not in the output, or a gap past that reach, may show live (`docs/limitations.md`, "A private key whose BEGIN line is
-not in the output shows in a live run"). scrub's only rules that span lines are the private-key rules, which start at a head, so a line that leaves a
-head open (no tail after its last head) starts a hold, and the hold lasts while any of them could still reach past its
-last line: the first two while every line since the head is one their body holds (`scrub.PEM_BODY`, the class they and
-the hold share, so a block indented in YAML or a k8s secret is held as they take it); the third while at most
-`HOLD_REACH` characters have passed since the head or the last body run within reach of the one before (a DEK-Info header
-counts as a run: the rule's start reads the head to it and it to the ciphertext as two gaps; `HOLD_REACH` is `JOURNAL_REACH`, the longer of the rule's two
-reaches, 12,288, which the hold takes for every gap: a key logged as journal entries has the long gaps), or while the
-held text ends in a piece its cut branch would take were the text to end there (blank lines after it keep that so), or while
-at most `HOLD_REACH` characters have passed since a cut END line (`PEM_ARMOUR_CUT`) that came within `PEM_REACH` of the last body run. A
-line that brings a tail and leaves no head open after it ends the hold too (two keys run together, one's tail and the
-next one's head on a line, stay one hold). The door reads a text with terminal codes twice (the text as it is, and the
-strip pass's copy with its codes out), so the hold reads each line both ways (`_Reach`, one per view; the second
-with lengths in stripped characters, so a head, body line or END line the codes split counts as the door's rules see
-it) and lasts while either could reach past. A hold that ends on a line also counts that line read as the end of the
-text (the strip pass drops codes that only spaces and codes follow to the end), since the held text goes out as the
-door's redaction of it alone. Then what was held goes out as `scrub.redact` of it: no rule reaches past it,
-so the stored copy hides it alike. A hold that lasts longer than needed only delays output, never changes it. After a
-lone head (one with no key after it) the stream holds about 12 KB more (`HOLD_REACH`) before sending, and as long as the
-lines keep looking like a key's armour (a line with five dashes in a row within `PEM_REACH` of the last run or armour line,
-such as `----- STEP 3 -----` banners, restarts the wait: a delay only, the run's end sends it), but only while the lines that
-follow are not in the first two rules' body class: while every line is (an `ls -l` listing, compiler command lines: only
-letters, digits, spaces and `+/=:-.,()_`) it holds until a line with another character comes or the run ends, because a
-tail arriving later would make the first rule take the whole listing. The held lines are a list and only the new line is checked,
-so a hold is linear in the block (one door pass over it when it is sent: 0.86 s CPU for a 1.2 MB block, 0.75 s for a
-1.1 MB prefixed one). A run that ends inside a hold sends `scrub.redact` of what was held; runs have timeouts and a
-1 MiB cap, so the hold ends. The `done` line goes through `redact_tree`. Nothing else reaches a reader: `hk` and its `--json`, the dashboard,
-the page and the housekeepd card read only the API, so the page, `hk` and a Claude Code turn get one answer. The store
-keeps its text raw (see Secrets, The door). `send_error` (http.server's own, for a bad request line) quotes no stored
-text, and `/out/<run>/<image>` serves only PNG and JPEG, the two kinds `images.ImageFilter` writes by their magic bytes.
-No run has a folder of its own to write into (the runner sets no `HK_OUT`), so no tool's file is served outside the door.
+two routes. A run's stream (`_run`) is redacted as it streams (`_LineDoor`), with the current known set asked for each
+piece of output (`Config.secrets()` re-reads the key files only when one changed, but each call walks the folders and
+stats every file: 0.38 ms for 300 files), so a key that joins a secret file mid-run counts from the next piece; whole
+lines go out as they come, and nothing is held back but a line's unfinished end. The sent pieces, joined, are
+`scrub.redact` of the whole output, but for what only a private key's END line says: scrub's one rule that spans lines
+is the walk over a key's runs, and `scrub.redact_next` takes how far a key still open reaches past the lines before
+(`left`) and gives it for the next ones, so a key is followed from its BEGIN line or from a first line that marks it (a
+DER or an OpenSSH key's; not a PGP or an encrypted traditional key's); the lines before an END line are out by then, so
+a key that shows neither may show live (`docs/limitations.md`). The `done` line goes
+through `redact_tree`. Nothing else reaches a reader: `hk` and its `--json`, the dashboard, the page and the housekeepd
+card read only the API, so the page, `hk` and a Claude Code turn get one answer. The store keeps its text raw (see
+Secrets, The door). `send_error` (http.server's own, for a bad request line) quotes no stored text, and
+`/out/<run>/<image>` serves only PNG and JPEG, the two kinds `images.ImageFilter` writes by their magic bytes. No run
+has a folder of its own to write into (the runner sets no `HK_OUT`), so no tool's file is served outside the door.
 
-**Round trips through the door.** A client sends back three kinds of text it read. Host notes: `hk notes HOST
---append` posts only the new line to `POST /api/notes/<host>/append`, added at the store, so nothing read through the
-door is written back. The notes GET shows each host's notes view (`scrub.notes_view`): `redact()`'s pipeline with each
-hidden value numbered and named by its view, `[redacted 1 7lwg7]`, `[redacted 2 7lwg7]`, ... in order, one number an
-occurrence (1 to 4 digits: an 8,192-byte note holds at most ~1,365 hidden values of 6 or more characters), so equal
-values don't read as equal and different ones never read alike (every other answer keeps the plain `[redacted]`). The
-name, the view's tag (`scrub.view_tag`), is the same on every marker of one view: SHA-256 of the notes' stored
-`updated` and the view with its markers unnamed (`[redacted N]`), its first 8 bytes (64 bits against the 24.5 a tag
-keeps, so every tag is equally likely) written as 5 symbols of `0123456789bcdfghjklmnpqrstvwxz` (digits and the
-consonants but `y`, so no tag spells a word). 5 because it is under the 6 characters of the shortest text any rule
-hides (`KNOWN_MIN`), so a tag alone is never a hit and the door leaves every view as it is, for any tag; 30^5 is 24.3
-million tags, so a save holding another view's markers slips through 1 in 24.3 million times, and does harm only when
-the numbers moved. The view alone can't name itself: a save that only reorders hidden values (two alike `api token:`
-lines swapped) leaves the view byte for byte as it was while each number now stands for the other value, so an older
-copy would delete the wrong one with a 200. `updated` names the write the view shows, and every write changes it
-(`Store.set_host_note`: a write at or before the last one's time, a stepped-back or fake clock, is stamped the next
-float after it, so it only grows and needs no new column). So any write, a reorder included, makes every older copy
-a 409, and markers from another host's notes are `other_view` even when the two read alike. The tag needs no key and
-no new state, is the same after a restart, and says nothing secret: the view a reader was shown and when the notes
-were written (two notes that differ only in a hidden value, written at one time, share a tag). Text already shaped
-like a marker in the stored notes (`scrub.MARK`: any case, a space after the `[`, garbled or unclosed; a literal
-someone typed; not claude-scrub's `[REDACTED:label]`, which a turn may copy from its tool output and is text as typed) is set aside before the rules and numbered like a hidden value whose raw text is itself, hidden whole,
-so it round-trips and never collides; there the view hides more than `redact()` (which scans it, so a secret inside is
-caught), never less, the one place the two differ. The door leaves the view as it is: a numbered marker is an exact
-marker's `[redacted N`, which `redact()` sets aside, then a tag no rule can hit, and a test over every rule, every
-keyword form and 305 tags pins `redact(view) == view`. A whole
-save (`POST /api/notes/<host>`, the page's Save and `--set`) carries `read`, the view the client was shown, next to
-`text`. `read` must be the view as it reads now (the current secret set), named or with its markers unnamed (the
-form views had before tags: a page loaded then, or a `--read FILE` printed then); otherwise the answer is a 409 `stale`,
-"the notes or a secret changed since you read them: reload the notes", which ends the lost update (an append between
-the read and the save) and stays the only staleness check for a save with no marker. `read` alone can't keep the
-numbers valid: it is the client's own record, and a reload or a save replaces it while a copy holding the old numbers
-lives on in a clipboard or a file. So next every named marker in `text` must carry the tag of the view as it reads
-now, before any number is looked at; otherwise the answer is a 409 `other_view`, "a hidden-value marker is from another
-copy of the notes (an older one, or another host's): reload the notes and make your change there, or retype its
-secret" (not "delete it": in a whole save that drops the current value at that place). A marker with no name,
-`[redacted N]`, keeps its meaning: value N of the view `read` names. Then each `[redacted N tag]` or `[redacted N]` in
-`text` goes back as hidden value N's raw text (`scrub.restore`) and everything else is as typed, so moves, swaps, deletes and copies of markers are exact
-(a copied marker copies its value within the notes, the person's own act). Marker-shaped text left once the numbered
-markers are put back (a bare `[redacted]`, an unknown number, a marker edited or damaged: `[Redacted 1]`, `[redacted 1`,
-a tag of 4 or 6 symbols, in upper case or with a vowel) is a 409 `markers`: "a hidden-value marker was changed: keep it as it was, delete it, or retype its secret; or reload
-the notes", never dropped as typed text. A value put back must stay hidden where it lands: unless each lies inside a
-span `redact()` hides in the saved notes (what the triage model and pushes read; marker text the notes held is no
-value), the answer is a 409 `shown`, "that hidden value would show where it was moved:
-keep it after its label, or retype it; or reload the notes" (a pattern-only secret moved away from its label); a value
-from `secret_paths` is hidden anywhere, so it moves freely. `hk notes HOST --set TEXT --read FILE` sends the view as
-`read` when FILE (`-` stdin) is what `hk notes HOST` prints for the notes now, and FILE itself otherwise (so a change
-since is a 409 `stale`); without `--read` it sends the notes as they are now, and says so
-on stderr when TEXT holds a marker with no name (a named one is the server's to check, so a `--set` from an older print
-is a 409 `other_view` with or without `--read`). hk checks the size limit itself only for `--append` and for a `--set`
-with no marker: the limit is on the notes with each marker its value again, so the server's 413 decides. The page, after a 200, replaces its text by the answer's `notes` (whose numbers are
-the new view's) when the person didn't type meanwhile, and keeps the old `read` otherwise, so the next save is stale,
-never misnumbered. A save with no `read` (a page from
-before it was sent) is stored as typed when `text` holds no marker, and is a 409 `stale` otherwise. The 200 answer
-carries `notes`, the view of the saved notes, the page's next `read`. (Earlier versions put values back by matching
-lines by content, then by a diff of `read` against `text`; each guessed which of several alike `[redacted]` lines a
-change was about, and a brute-force check showed no diff can tell: two different values shown as the same text can
-never be told apart later. Numbering removes the guess.) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
+**Round trips through the door.** A client sends back three kinds of text it read. Host notes are stored as the door
+shows them (`CaseBook._store_notes`: a save, an append and a Noise or Should have pushed line alike), so what is read is
+what is stored, and a text that was read and edited is saved as it is; a secret typed into notes is not kept, only its
+`[redacted]` (the user, 2026-12-24, "Yes, part by part (Recommended)", to a question that said so). A whole save (`POST
+/api/notes/<host>`, the page's Save and `hk notes HOST --set`) carries `read`, the notes the client was shown, next to
+`text`. When the notes read otherwise now, the answer is a 409 `stale`, "the notes or a secret changed since you read
+them: reload the notes", so a line appended between the read and the save is never lost. The 200 answer carries `notes`,
+the notes as stored: the page replaces its text by it when the person didn't type meanwhile and takes it as its next
+`read`, and keeps the old `read` otherwise. A save with no `read` is taken as it is. `hk notes HOST --set TEXT --read
+FILE` sends the notes as `read` when FILE (`-` stdin) is what `hk notes HOST` prints for them now, and FILE itself
+otherwise (so a change since is a 409); without `--read` it sends the notes as they are now. It says so when what was
+stored differs from what it sent (part of it hidden). `hk notes HOST --append`
+posts only the new line to `POST /api/notes/<host>/append`, added at the server. (Until 2026-12-25 the store kept a
+secret typed into notes, the GET showed it as a numbered marker, and a save put it back: docs/lessons-full.md, "Notes
+are stored as they are shown".) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
 
 **What a person approves is what runs.** No client gets a prompt's raw command any more: the door would redact it into
 `shown`. A prompt the door changes carries `differs` and `allow_why`, the server's sentence (`agent.ALLOW_WHY`, the

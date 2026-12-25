@@ -295,14 +295,16 @@ def test_an_output_line_is_cut_before_anything_reads_it(tmp_path):    # the stre
 
 
 def test_a_cut_never_leaves_half_a_secret(tmp_path):
-    """The door redacts what is stored and sent, by whole values and whole tokens: the cut goes before one it would split."""
+    """The door redacts what is stored and sent, by whole values and whole tokens: the cut hides one it falls into like a whole one."""
     e = make_engine(tmp_path)
     try:
         token = "ghp_" + "Ab3x7Kq2Lm4Rt9Zp5WqAb3x7Kq2Lm4Rt9Zp5"    # made up
         for back in range(2, len(token) + 1, 5):
             line = "y" * (LINE_MAX - back - 1) + " " + token + " and more"
             out = e._cut_line(line)
-            assert out == "y" * (LINE_MAX - back - 1) + " " + LINE_CUT and scrub.redact(out) == out, back
+            kept = out.removesuffix(LINE_CUT)
+            assert kept != out and len(kept) <= LINE_MAX and scrub.redact(line).startswith(kept), back
+            assert "ghp" not in out and scrub.redact(out) == out, back
         whole = e._cut_line("z " + token + " " + "y" * LINE_MAX)    # one inside what stays is the door's to hide
         assert scrub.redact(whole).startswith("z [redacted] y")
         body = "MIIEow" "IBAAKCAQEA" + "Zq7xT2" * 1000    # a made-up key's lines run together: longer than a line may be

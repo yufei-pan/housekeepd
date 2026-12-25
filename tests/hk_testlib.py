@@ -378,7 +378,7 @@ class FakeEngine:
         self.checks = {}    # case id -> what resolve_case answers for a case with a check (Engine.resolve_case's dict)
         self.items, self.expected = set(), set()    # (tool, host, key) baseline items, and the ones marked expected
         self.notes_result = {"notes": {}, "expected": {}}    # what notes() answers; set_notes() replaces a host's text
-        self.notes_error = None    # set_notes() raises it when set (a refused save: cases.NotesMarkers)
+        self.notes_error = None    # set_notes() raises it when set (a refused save: cases.NotesStale)
         self._run_ids = itertools.count(1)
         self._lock = threading.Lock()
 

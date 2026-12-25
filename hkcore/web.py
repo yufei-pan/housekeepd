@@ -48,7 +48,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from hkcore import scrub
 from hkcore.agent import PROMPT_GONE, AgentOff, AllowRefused, PromptGone, ScoutBusy
-from hkcore.cases import TEXT_MAX, NotesMarkers, SuggestRefused, TooLong, parse_after, resolve_verb, teach_verb
+from hkcore.cases import TEXT_MAX, NotesStale, SuggestRefused, TooLong, parse_after, resolve_verb, teach_verb
 from hkcore.config import find_host, parse_bool, tailnet_address
 from hkcore.engine import BUSY, FIXING, HOLD_RUN_FAILED, HoldRefused, Stopping, TooManyEvents
 from hkcore.inventory import KINDS, OVERVIEW_KINDS, READ_LATE_S, WORDS_MAX
@@ -171,179 +171,38 @@ def _origin(url):
     return scheme, u.hostname.lower(), port or _DEFAULT_PORTS[scheme]
 
 
-_PEM_HEAD, _PEM_TAIL = re.compile(scrub.PEM_HEAD), re.compile(scrub.PEM_TAIL)
-# A line the first two private-key rules' body can hold: their own character class (scrub.PEM_BODY), so a block they
-# take from the stored copy (indented in YAML, a k8s secret) is held whole here too. A line with any other character
-# stops them.
-_PEM_BODY = re.compile(scrub.PEM_BODY + "*")
-# A body run of the third rule (a key with a prefix on every line), and a line that ends in a piece its cut branch
-# takes when the text ends there: the rule's own pieces. A DEK-Info header counts as a run too: the rule's start reads
-# an encrypted traditional key's head, DEK-Info and ciphertext as two gaps, each up to its reach, and a hold that
-# measured one span from the head to the ciphertext sent a key logged as journal entries (one per key line) of about
-# 3.5 KB or more live, where the stored copy hides it (2026-11-15). A stray DEK-Info line restarts the wait (a delay
-# only).
-_PEM_RUN, _PEM_CUT = re.compile(scrub.PEM_RUN + "|" + scrub.DEK_INFO), re.compile(scrub.PEM_CUT)
-_PEM_ARMOUR = re.compile(scrub.PEM_ARMOUR_CUT)    # an END line cut short, which the rule takes up to the end of the text
-_LINES = re.compile(r"[^\n]*\n|[^\n]+")
-
-
-def _opens(line):
-    """Whether `line` leaves a private-key block open: a head after its last tail."""
-    last = None
-    for last in _PEM_HEAD.finditer(line):
-        pass
-    return last is not None and not _PEM_TAIL.search(line, last.end())
-
-
-# How far apart two body runs of one key may be for the hold to wait for the next: the journal gap's reach, the longer of
-# the stored copy's two (scrub.JOURNAL_REACH, 12,288; PEM_REACH is 1,024). The stored rule takes the longer one only for
-# a gap that ends at a MESSAGE field, and the hold takes it for every gap: holding longer than needed only delays
-# output. With PEM_REACH a key logged as `journalctl -o json` entries (one per key line, 1 to 1.4 KB each) showed 78 of
-# its 90 body lines live, 0 in the stored copy (2026-11-15).
-HOLD_REACH = max(scrub.PEM_REACH, scrub.JOURNAL_REACH)
-
-
-class _Reach:
-    """Whether the private-key rules could still reach past the lines so far, in one view of them (_LineDoor holds two:
-    the lines as they are, and as the strip pass reads them). `on` while a head opened in this view and no line has
-    ended every rule's reach since."""
-
-    def __init__(self):
-        self.on, self.body, self.gap, self.since_head, self.cut = False, True, 0, 0, False
-
-    def step(self, line, ends=None):
-        """Take `line`; whether a key rule could still reach past it. `ends` is the same line read as the end of the
-        text (the strip pass drops codes that only spaces and codes follow to the end): the state goes on from `line`,
-        since more text came, but the answer also counts what the rules would take were the text to end there, as the
-        door's redaction of a hold that ends here reads it."""
-        if ends is not None and ends != line:
-            last = _Reach()
-            last.__dict__.update(self.__dict__)
-            return last.step(ends) | self.step(line)
-        if _opens(line):    # a new head: every rule starts again from it
-            self.on, self.body, self.gap, self.since_head = True, True, 0, 0
-            self.cut = _PEM_CUT.search(line) is not None
-            return True
-        if not self.on:
-            return False
-        if _PEM_TAIL.search(line):    # a tail, and no head open after it
-            self.on = False
-            return False
-        self.body = self.body and _PEM_BODY.fullmatch(line) is not None
-        first = _PEM_RUN.search(line)
-        if first and self.gap + first.start() <= HOLD_REACH:    # the next body run of the chain
-            last = first
-            for last in _PEM_RUN.finditer(line, first.end()):
-                pass
-            self.gap, start, before = len(line) - last.end(), last.end(), 0
-        else:
-            self.gap, start, before = self.gap + len(line), 0, self.gap
-        cut_end = _PEM_ARMOUR.search(line, start)    # the rule's cut END line, within reach of the last run
-        if cut_end and before + cut_end.start() - start <= scrub.PEM_REACH:
-            # The rule may take the text's end up to PEM_REACH after the cut line's own end, and with five or more
-            # dashes in a row it may start at the last five, so its end is anywhere up to the line's: anchor there.
-            # The hold then waits HOLD_REACH from the anchor, longer than the rule's PEM_REACH needs (a delay only).
-            self.gap = 0
-        if line.strip(" \t\r\n"):    # blank lines leave the cut branch as it was: it takes them after its piece
-            end = _PEM_CUT.search(line)
-            self.cut = end is not None and self.since_head + end.start() <= scrub.PEM_REACH
-        self.since_head += len(line)
-        self.on = self.body or self.gap <= HOLD_REACH or self.cut
-        return self.on
-
-
 class _LineDoor:
-    """A run's output redacted as it streams, so the stream sends what the door makes of the stored copy, for a key that
-    has its BEGIN line, while every gap the key rule reads in it (the head to a DEK-Info header or the first body run,
-    the header to the ciphertext, one run to the next) is within HOLD_REACH: the joined output is then scrub.redact of
-    the joined input. scrub's only rules that span lines are the private-key ones, and the stream holds only for those
-    that start at a head. The ones that start with no BEGIN line (the mirror, read back from a key's END line, and the
-    branches that start at a first body line) are not held for: a key whose BEGIN line is not in the output shows in a
-    live run, though the stored copy hides it (a known limitation, docs/limitations.md: "A private key whose BEGIN line
-    is not in the output shows in a live run"). The same holds past HOLD_REACH: the hold ends, and the lines after the gap
-    reach the stream as a key with no BEGIN line: the stream sends them as they come, so they may show live where the
-    stored copy hides them (from the END line up, the mirror; the same limitation). So a line that leaves a head open (no tail after it) starts a hold, and the hold lasts while any of
-    those rules could still reach past its last line (_Reach):
-    - the first two (a block of base64 lines, with or without its END line): while every line since the head is one
-      their body holds (`_PEM_BODY`, their own class);
-    - the third (a prefix, a quote mark or a colour code on every line, or a journal entry per line): while at most
-      HOLD_REACH characters have passed since the head or the last body run (`_PEM_RUN`: a body run or a DEK-Info
-      header) within reach of the one before, or while the held text ends in a piece its cut branch would take were the
-      text to end there (`_PEM_CUT`; blank lines after it keep that so), or while at most HOLD_REACH characters have
-      passed since an END line cut short (`_PEM_ARMOUR`) that came within scrub.PEM_REACH of the last body run.
-    The door reads a text with terminal codes twice, as it is and with its codes out (scrub.strip_codes: a head, a
-    body line or a value the codes split is whole there), so the hold reads each line both ways, the second with
-    lengths in stripped characters, and lasts while either could reach past. A line that brings a tail and leaves no
-    head open after it ends a view's reach (two keys run together stay one). Then
-    what was held goes out as scrub.redact of it, the door's own redaction: no rule can reach past it, so the stored
-    copy hides it alike. Holding longer than needed only delays output. A run that ends inside a hold sends
-    scrub.redact of what was held. Runs have timeouts and their output a 1 MiB cap, so the hold always ends. `known`
-    is a function giving the current known set, asked for each piece of output: a key added to a secret file mid-run
-    counts from the next piece (Config.secrets re-reads only when a file changed).
-    Its invariant: no known value holds a line feed. It sends at line feeds, and only the private-key rules are held
-    across them, so a known value across a line feed, or a cut piece of one, would go out a line at a time where the
-    door hides it. secretfiles.values_of never yields one (each line of a key file is a value of its own;
-    test_no_value_of_any_reader_holds_a_line_feed pins it over every reader), and load_config refuses a triage key
-    (config._one_line) or an event token (an inline check in load_config) that holds one, so it holds by construction.
-    A `\r` is another matter: no value read from a secret file holds one (a CR ends a name-value pair and a line as a
-    line feed does), but a config token can (neither check refuses a `\r`). The stream doesn't send at one."""
+    """A run's output redacted as it streams, whole lines at a time: the joined output is scrub.redact of the joined input,
+    but for what only an END line of a private key says (scrub.key_spans reads back from it, and the lines before it are
+    out): a key whose BEGIN line is not in the output may show live, unless a line of it that marks a key is (the first of
+    a DER or an OpenSSH key; not a PGP or an encrypted traditional key's), though the stored copy hides it.
+    `known` is a function giving the current known set, asked for each piece of output: a key added to a secret file
+    mid-run counts from the next piece (Config.secrets re-reads only when a file changed).
+    Its invariant: no known value holds a line feed, or a part of one would go out a line at a time where the door hides
+    it whole. secretfiles.values_of never yields one (test_no_value_of_any_reader_holds_a_line_feed), and load_config
+    refuses a triage key (config._one_line) or an event token that holds one. A carriage return is no line's end here."""
 
     def __init__(self, known):
-        self.known, self.held, self.partial = known, [], ""
-        self.raw, self.stripped = _Reach(), _Reach()
+        self.known, self.partial, self.left = known, "", 0
 
     def feed(self, text):
-        """What to send for a piece of output: a list of texts, empty while a block is held. A line longer than the
-        runner's 64 KiB piece comes in pieces; its unfinished end is kept until its newline or the end of the run, so a
-        token across a piece edge is redacted whole, as in the stored copy (the run's 1 MiB cap bounds what is kept)."""
+        """What to send for a piece of output: a list of texts. A line longer than the runner's 64 KiB piece comes in
+        pieces; its unfinished end is kept until its newline or the end of the run, so a token across a piece edge is
+        redacted whole, as in the stored copy (the run's 1 MiB cap bounds what is kept)."""
         text = self.partial + text
         cut = text.rfind("\n") + 1
-        text, self.partial = text[:cut], text[cut:]
-        return self._lines(text, self.known()) if text else []
+        self.partial = text[cut:]
+        return self._send(text[:cut])
 
-    def _hold(self, line, mid):
-        """Take `line` into a hold; whether a key rule could still reach past it, in either view. `mid` is the line
-        with its codes out as a line more text follows (scrub.strip_codes without ends), or `line` itself when it has
-        none: _lines strips each line once for this and the head check."""
-        self.held.append(line)
-        if mid is line:
-            return self.raw.step(line) | self.stripped.step(line)
-        return self.raw.step(line) | self.stripped.step(mid, scrub.strip_codes(line)[0])
-
-    def _lines(self, text, known):
-        """What to send for whole lines of output (the last may lack its newline at the end of a run)."""
-        if not self.held and not _PEM_HEAD.search(text) and not (
-                scrub.has_ansi(text) and _PEM_HEAD.search(scrub.strip_codes(text, False)[0])):
-            return [scrub.redact(text, known)]
-        out, plain = [], []
-
-        def flush():
-            if plain:
-                out.append(scrub.redact("".join(plain), known))
-                plain.clear()
-
-        for line in _LINES.findall(text):
-            mid = scrub.strip_codes(line, False)[0] if scrub.has_ansi(line) else line    # stripped once per line
-            if self.held:
-                if not self._hold(line, mid):    # no key rule reaches past this line: the door's redaction of the hold
-                    out.append(scrub.redact("".join(self.held), known))
-                    self.held = []
-            elif _opens(line) or (mid is not line and _opens(mid)):
-                flush()
-                self._hold(line, mid)
-            else:
-                plain.append(line)
-        flush()
-        return out
+    def _send(self, text):
+        if not text:
+            return []
+        out, self.left = scrub.redact_next(text, self.known(), self.left)
+        return [out]
 
     def end(self):
-        known = self.known()
-        out = self._lines(self.partial, known) if self.partial else []
-        self.partial = ""
-        if self.held:
-            out.append(scrub.redact("".join(self.held), known))
-            self.held = []
-        return out
+        text, self.partial = self.partial, ""
+        return self._send(text)
 
 
 def _done(r, offer=None):
@@ -786,14 +645,14 @@ class _Handler(BaseHTTPRequestHandler):
                 if add:
                     srv.engine.append_notes(unquote(m.group(1)), text, now)
                     answer = {"ok": True}
-                else:    # the notes view as it reads now (numbered markers): the client's next `read`
+                else:    # the notes as they are stored now: the client's next `read`
                     answer = {"ok": True, "notes": srv.engine.set_notes(unquote(m.group(1)), text, now, read)}
             except LookupError as e:
                 raise _Reply(404, str(e))
             except TooLong as e:
                 raise _Reply(413, str(e))
-            except NotesMarkers as e:
-                raise _Reply(409, str(e), code=e.code)
+            except NotesStale as e:
+                raise _Reply(409, str(e), code="stale")
             self._json(200, answer)
             return True
         if path == "/api/expected":
@@ -1639,7 +1498,7 @@ class _Handler(BaseHTTPRequestHandler):
                 except queue.Empty:
                     break
             data = "".join(json.dumps(x) + "\n" for x in lines).encode()
-            if data:    # a held block sends nothing yet, and an empty chunk would end the stream
+            if data:    # no whole line yet sends nothing, and an empty chunk would end the stream
                 self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
             if last:
                 self.wfile.write(b"0\r\n\r\n")

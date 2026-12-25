@@ -56,11 +56,11 @@ HOST_DOWN_TWICE = "the host stopped answering during the fix, twice"
 
 
 def rule_words(host, card_label, finding_text, label, known=()):
-    """The one line that says exactly what an entry does. The finding's text is outside text: cut outside any span the
-    door hides with the `known` values."""
+    """The one line that says exactly what an entry does. The finding's text is outside text: a long one is cut as the door
+    shows it with the `known` values."""
     text = one_line(finding_text or "")
     if len(text) > FINDING_TEXT_MAX:
-        text = text[:scrub.cut_back(text, FINDING_TEXT_MAX - 1, known)] + "…"
+        text = scrub.head(text, FINDING_TEXT_MAX - 1, known) + "…"
     return "From now on, on %s: when the %s card finds `%s`, %s, at most once a day." % (host, card_label, text, label)
 
 
