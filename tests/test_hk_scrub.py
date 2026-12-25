@@ -269,7 +269,7 @@ def _rule_lines():
         "curl -u alice@example.com:%s https://example.com", "podman login -u alice -p %s registry.example",
         "docker login --config /srv/" + "d" * 150 + " -u alice -p %s registry.example",
         "redis-cli -h db.example.com --user " + "u" * 150 + " -a %s ping", "sshpass -p%s ssh host", "sshpass -p %s ssh host",
-        "mysql -u alice -p%s db", "mariadb -p%s", "mysqldump -u alice -p%s db", "mysqladmin -p%s status")]
+        "mysql -u alice -p%s db", "mariadb -h db -p%s", "mysqldump -u alice -p%s db", "mysqladmin -u alice -p%s status")]
     return [(line.replace("%s", secret), secret) for line, secret in rows]
 
 
