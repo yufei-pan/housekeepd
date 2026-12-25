@@ -245,10 +245,12 @@ class SafeList:
             raise LookupError("no safe-list entry %s" % (str(entry_id)[:20],))
         return row
 
-    def cant_run(self, row):
+    def cant_run(self, row, tools=None):
         """Why the entry's next run could not start (its tool is missing, off, broken or no longer `auto`; or its
-        card is off, which a typed Resume during a swap leaves it), or None. A card that isn't installed says nothing."""
-        tool = self.tools.get(row["fix_tool"])
+        card is off, which a typed Resume during a swap leaves it), or None. A card that isn't installed says nothing.
+        `tools`: what to ask instead of the installed tools (a proposal's review, of its version)."""
+        tools = self.tools if tools is None else tools
+        tool = tools.get(row["fix_tool"])
         if tool is None:
             return "the tool %s is not installed" % row["fix_tool"]
         if tool.off:
@@ -257,10 +259,10 @@ class SafeList:
             return "the tool %s is broken: %s" % (row["fix_tool"], tool.error)
         if not tool.auto:
             return "the tool %s no longer has auto = true" % row["fix_tool"]
-        refused = refused_restart(self.tools, tool.name, row["host"], _args_of({"args": row["fix_args"]}))
+        refused = refused_restart(tools, tool.name, row["host"], _args_of({"args": row["fix_args"]}))
         if refused:    # the safe list says so beside the entry; run_now's door is what stops the run
             return refused
-        card = self.tools.get(row["tool"])
+        card = tools.get(row["tool"])
         if card is not None and card.off:
             return "the card %s is off: %s" % (row["tool"], card.off)
         return None
@@ -363,12 +365,13 @@ class SafeList:
         return not any(r["result"] != "host down"
                        for r in self.store.safe_runs(host=row["host"], key=row["ident"], since=row["first_seen"]))
 
-    def _cant_start(self, entry, host, args, now):
-        """Why the entry's fix can't run on `host` with `args` now, or None."""
-        why = self.cant_run(entry)
+    def _cant_start(self, entry, host, args, now, tools=None):
+        """Why the entry's fix can't run on `host` with `args` now, or None. `tools` as in `cant_run`."""
+        tools = self.tools if tools is None else tools
+        why = self.cant_run(entry, tools)
         if why:
             return why
-        tool = self.tools[entry["fix_tool"]]
+        tool = tools[entry["fix_tool"]]
         if tool.hosts != "any" and host not in tool.hosts:
             return "the tool %s does not run on %s" % (tool.name, host)
         try:

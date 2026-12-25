@@ -104,6 +104,15 @@ def test_shapes_that_could_mean_more_stay_bad_answers():
         assert parse_reply(text) is None, text
 
 
+@pytest.mark.parametrize("start,end", [("<tool_call>", "</tool_call>"), ("[tool:", "]")])
+def test_a_wrapper_is_read_in_one_pass_and_the_blanks_in_it_are_no_part_of_the_request(start, end):
+    """One pass over 4,000 blanks takes well under a millisecond, so 5 s is far above it on any load."""
+    started = time.monotonic()
+    assert parse_reply(start + " " * 4000 + "x") is None
+    assert time.monotonic() - started < 5
+    assert parse_reply(start + " \n " + '{"tool": "host"}' + " \n " + end) == {"run": {"tool": "host"}}
+
+
 def test_a_bare_tool_object_is_a_request_but_one_with_a_why_is_a_verdict():
     assert parse_reply('{"tool": "journal", "args": {"since": "2h"}}') == {"run": {"tool": "journal",
                                                                                    "args": {"since": "2h"}}}
@@ -690,12 +699,15 @@ def test_the_tool_and_the_core_name_the_same_eleven_unit_types():
     assert sorted(re.findall(r'"\.(\w+)"', kept)) == sorted(triage.UNIT_TYPES)
 
 
-def test_a_security_note_offers_no_push():
+def test_a_security_note_offers_no_push_and_is_not_the_models_to_settle():
     sec = {"kind": "note", "host": "hub", "urgent": 1, "security": 1}
     v, _ = check_verdict({"why": "w", "push": False, "settled": True}, sec, TOOLS, W_HOSTS, TODAY)
-    assert v.push is None and v.settled is True
-    system = messages_for(dict(RULE, **sec), "", "", [], [], "m")[0]["content"]
+    assert v.push is None and v.settled is None
+    system, user = (m["content"] for m in messages_for(dict(RULE, **sec), "", "", [], [], "m"))
     assert '"push": true or false' not in system and 'there is no "push" field' in system
+    assert "settled" not in system + user    # not asked for
+    plain = messages_for(dict(RULE, **dict(sec, security=0)), "", "", [], [], "m")[0]["content"]
+    assert '"settled": true only when' in plain
     v, _ = check_verdict({"why": "w", "push": False}, {"kind": "note", "host": "hub", "urgent": 0}, TOOLS, W_HOSTS,
                          TODAY)
     assert v.push is None    # a deferred note goes to the digest
@@ -1065,6 +1077,34 @@ def test_a_note_that_asks_for_what_the_tools_cannot_do_is_not_settled(world):
     llm.replies = ['{"why": ["pruned 1.1 d ago"], "settled": true}']
     t.run_one(store.case(other))
     assert store.case(other)["close_reason"].startswith("settled by")
+
+
+def test_a_security_note_stays_open_whatever_the_model_says_of_it(world):
+    store, book, engine, llm, t, notifier = world
+    cid = book.open_note("a key was added to root's authorized_keys by hand", host="hub", security=True, now=NOW)
+    llm.replies = ['{"why": ["the key is an old one"], "settled": true}']
+    t.run_one(book.next_triage())
+    case = store.case(cid)
+    assert (case["closed"], case["decided"], case["needs_claude"]) == (None, "push", 1)    # pushed, and it waits
+    assert _json.loads(case["verdict"])["why"] == ["the key is an old one"]    # its why still shows
+    assert len(notifier.calls) == 1
+
+
+def test_the_whole_triage_ends_at_its_limit_though_the_answer_still_trickles_in(world, monkeypatch):
+    store, book, engine, llm, t, notifier = world
+    monkeypatch.setattr(triage, "TRIAGE_MAX_S", 1)
+    cid = rule_case(store, book)
+
+    def slowly():
+        yield b"HTTP/1.1 200 OK\r\n\r\n"
+        for _ in range(400):
+            time.sleep(0.05)
+            yield b"x"
+    llm.replies = [run_req("journal"), ("raw", slowly())]    # a tool run first: the limit covers what is left
+    started = time.monotonic()
+    t.run_one(book.next_triage())
+    assert time.monotonic() - started < 10    # the server would go on for 20 s
+    assert [ln["text"] for ln in store.lines(cid) if ln["kind"] == "triage"][-1] == "triage failed: timeout"
 
 
 def test_the_look_is_read_only(world):

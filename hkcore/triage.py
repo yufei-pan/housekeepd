@@ -46,7 +46,7 @@ class Verdict:
     why: list
     push: object = None        # bool | None
     fix: object = None         # {"tool", "host", "args"} | None
-    settled: object = None     # bool | None
+    settled: object = None     # bool | None: a note's, never a security note's
     security: bool = False
     digest: list = field(default_factory=list)
     attention: list = field(default_factory=list)
@@ -70,7 +70,8 @@ def _no_constant(name):
 
 
 # Wrappers the model was seen putting around one request (the 2026-11-07 replay), each read as the object inside.
-# A wrapper alone, such as a bare `[run]`, is still no answer. The object's own blanks go with the strip in _one_object.
+# A wrapper alone, such as a bare `[run]`, is still no answer. The blanks inside one are stripped after the match
+# (`_one_object`), so each pattern reads a reply in one pass.
 _WRAPS = (re.compile(r"<tool_call>(.*?)</tool_call>", re.S), re.compile(r"\[run\][ \t]*\n(.*)", re.S),
           re.compile(r"\[tool:(.*?)\]", re.S))
 
@@ -534,19 +535,19 @@ def _resolved(given, known=()):
     """(a daily look's `resolved` items kept, a note or None). Each is {"id": a case id, "why": its lines as one line};
     one object stands for a list of one. Anything else is no item: the note counts it and quotes the first three, so the
     look's case says what was left out. Whether an id names an item the look may close is the CaseBook's to say."""
-    kept, wrong = [], []
+    kept, wrong = {}, []
     for item in given if isinstance(given, list) else [] if given is None else [given]:
         cid = _case_id(item.get("id")) if isinstance(item, dict) else None
         why = " ".join(_lines(item.get("why"), WHY_LINES)) if isinstance(item, dict) else ""
         if cid is None or not why:
             wrong.append(_cut(_line(json.dumps(item, ensure_ascii=False)), 60, known))    # the suggestions note's 60
-        elif all(k["id"] != cid for k in kept):    # one id named twice (8 and "8") is one item: the first why stands
-            kept.append({"id": cid, "why": why})
+        else:    # one id named twice (8 and "8") is one item: the first why stands
+            kept.setdefault(cid, {"id": cid, "why": why})
     note = None
     if wrong:
         note = "attention: not resolved: %d without a case id and a why: %s" % (
             len(wrong), ", ".join(wrong[:3]) + (", …" if len(wrong) > 3 else ""))
-    return kept, note
+    return list(kept.values()), note
 
 
 def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
@@ -567,7 +568,7 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
     note = None
     if decides_push(case):
         verdict.push = _bool(v.get("push"))
-    if kind == "note":
+    if kind == "note" and not case.get("security"):    # a security note closes by a person's word (settle_note)
         verdict.settled = _bool(v.get("settled"))
     if deferred_note:    # a look names security per attention item (_KIND_FIELDS)
         verdict.security = v.get("security") is True
@@ -682,10 +683,8 @@ _KIND_FIELDS = {
 
 def _fields_for(case):
     kind = case.get("kind")
-    if kind == "note":
-        if not case.get("urgent"):
-            return ("why", "settled", "security", "fix")
-        return ("why", "push", "settled", "fix") if decides_push(case) else ("why", "push_no", "settled", "fix")
+    if kind == "note" and not case.get("security"):    # a security note is asked what a rule or a security case is
+        return ("why", "push", "settled", "fix") if case.get("urgent") else ("why", "settled", "security", "fix")
     return _KIND_FIELDS.get(kind, ("why", "push_no", "fix"))
 
 

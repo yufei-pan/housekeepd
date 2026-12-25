@@ -567,8 +567,9 @@ class FakeEngine:
 class FakeLLM(ThreadingHTTPServer):
     """A local stand-in for the triage model's OpenAI-compatible API at `url` (http://127.0.0.1:<port>/v1).
     POST /v1/chat/completions answers the next of `replies`: a string (the message content), ("status", code),
-    ("hang", seconds) (holds the request, then 200 with "{}" content) or ("redirect", url) (a 302). With no reply
-    left it answers 500. GET /v1/models answers `models` (a list of ids) or one of those tuples.
+    ("hang", seconds) (holds the request, then 200 with "{}" content), ("redirect", url) (a 302) or ("raw", pieces)
+    (bytes written as they are, the status line and headers included, until the client goes). With no reply left it
+    answers 500. GET /v1/models answers `models` (a list of ids) or one of those tuples.
     `requests`: (method, path, headers dict, body text) per request."""
 
     def __init__(self, port=0):
@@ -608,6 +609,13 @@ class _LLMHandler(BaseHTTPRequestHandler):
             self.send_header("Location", reply[1])
             self.send_header("Content-Length", "0")
             self.end_headers()
+        elif isinstance(reply, tuple) and reply[0] == "raw":
+            self.close_connection = True
+            try:
+                for piece in reply[1]:
+                    self.wfile.write(piece)
+            except OSError:
+                pass    # the client went first
         else:
             if isinstance(reply, tuple) and reply[0] == "hang":
                 server._released.wait(reply[1])

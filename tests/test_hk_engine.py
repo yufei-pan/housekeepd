@@ -13,7 +13,8 @@ import pytest
 from hk_testlib import HOSTS_TOML, make_tool, wait_until
 from hkcore.cases import HOG_AGAIN_S, WAIT_S
 from hkcore.config import AgentConfig, Config, find_host, load_hosts
-from hkcore.engine import DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, UNREACHABLE, UNREACHABLE_AFTER_S, Engine, fold_notes
+from hkcore.engine import (DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, METRICS_MAX, UNREACHABLE, UNREACHABLE_AFTER_S, Engine,
+                           fold_notes)
 from hkcore.notify import digest_text
 from hkcore.runner import RunResult
 from hkcore.store import Store
@@ -733,6 +734,113 @@ def test_metrics_are_stored_per_host(engine):
     assert engine.store.history("host.cpu_pct", "router", t - 10, t + 10) == [(t, 12.5, 12.5, 12.5)]
     assert engine.store.history("host.cpu_pct", "vps", 0, t + 10) == []
     assert engine.store.metric_hosts("host.mem_pct") == ["router"]
+
+
+def _metrics(n):
+    return "```metrics\n" + "".join("m%04d %d\n" % (i, i) for i in range(n)) + "```\n"
+
+
+def test_a_run_stores_the_first_500_metrics_and_its_card_says_when_there_were_more(engine):
+    feed(engine, "host", "vps", ["warn [disk:/] disk 91%"], extra=_metrics(METRICS_MAX))
+    names = ["host.m%04d" % i for i in range(METRICS_MAX)]
+    assert METRICS_MAX == 500 and engine.store.metric_names("vps", "host.m") == names
+    assert "metrics:" not in engine.store.latest("host", "vps")["output"]
+    feed(engine, "host", "router", ["warn [disk:/] disk 91%"], extra=_metrics(METRICS_MAX + 700)[:-4], truncated=True)
+    assert engine.store.metric_names("router", "host.m") == names    # in the order printed
+    output = engine.store.latest("host", "router")["output"]
+    # on top, so a block the run left open can't take the line in
+    assert output.startswith("{{dim:metrics: 1200 in this run, the first 500 kept}}\n\n```status\n")
+    assert level_of(engine, "router", "disk:/") == "warn"    # the rest of the run counts
+
+
+def open_keys(engine, tool="host", host="vps"):
+    return sorted(r["key"] for r in engine.store.open_findings() if (r["tool"], r["host"]) == (tool, host))
+
+
+def no_room(n, most=10):
+    """The card's first line when `n` findings of a run were not opened."""
+    return ("{{dim:findings: %d of this run not opened: at most %d plain and %d security findings are open at once}}"
+            "\n\n" % (n, most, most))
+
+
+@pytest.fixture
+def ten(monkeypatch):
+    """The bound on open findings, small enough to reach."""
+    monkeypatch.setattr("hkcore.engine.FINDINGS_MAX", 10)
+
+
+def test_a_tool_has_a_bounded_number_of_findings_open_on_a_host_and_a_run_with_more_closes_as_ever(engine, ten):
+    feed(engine, "host", "vps", ["warn [old:1] one", "warn [old:2] two"])
+    many = ["warn [k:%02d] x" % i for i in range(13)] + ["fail [old:2] worse"]
+    feed(engine, "host", "vps", many)
+    assert open_keys(engine) == ["k:%02d" % i for i in range(8)] + ["old:1", "old:2"]    # the first new ones, as printed
+    assert level_of(engine, "vps", "old:2") == "fail"    # one that is open counts wherever the run prints it
+    assert engine.store.latest("host", "vps")["output"].startswith(no_room(5) + "```status\n")
+    feed(engine, "host", "vps", many)    # old:1 is missing a second time: it closes, as in any whole run
+    feed(engine, "host", "vps", many)    # which made room for one more
+    assert open_keys(engine) == ["k:%02d" % i for i in range(9)] + ["old:2"]
+    assert engine.store.latest("host", "vps")["output"].startswith(no_room(4))
+    for _ in range(2):
+        feed(engine, "host", "vps", ["warn [old:2] two"])
+    assert open_keys(engine) == ["old:2"]
+    assert "findings:" not in engine.store.latest("host", "vps")["output"]
+
+
+def test_lines_the_baseline_rules_no_finding_take_no_room(engine, ten):
+    known = ["warn [file:%02d] a setuid file" % i for i in range(12)]
+    new = "warn [file:new] a setuid file nobody has seen"
+    hide = "status security known=hide"
+    feed_kind(engine, "security", "hub", hide, known)    # the baseline
+    for line in known[:6]:    # half of them expected, half known and hidden
+        key = line.split("[")[1].split("]")[0]
+        engine.store.set_item("security", "hub", key, "expected", line, engine.clock.t)
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", hide, known + [new])
+    wait(engine)
+    assert open_keys(engine, "security", "hub") == ["file:new"] and kinds(engine) == ["security"]
+    assert engine.status(engine.clock.t)["verdict"]["text"] == "1 thing needs you"
+    assert "findings:" not in engine.store.latest("security", "hub")["output"]
+
+
+@pytest.mark.parametrize("known", [10, 14])    # the plain room just full, and a first scan past it
+def test_a_new_security_finding_opens_when_known_ones_fill_the_plain_room(engine, ten, known):
+    old = ["warn [listen:tcp/%d] svc listens" % (100 + i) for i in range(known)]
+    feed_kind(engine, "security", "hub", SEC, old)    # the baseline: all known, amber and plain
+    assert len(open_keys(engine, "security", "hub")) == 10
+    assert engine.store.latest("security", "hub")["output"].startswith(no_room(known - 10)) == (known > 10)
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, old + [NC])
+    wait(engine)
+    assert "listen:tcp/4444" in open_keys(engine, "security", "hub") and kinds(engine) == ["security"]
+
+
+def test_security_findings_have_a_bound_of_their_own(engine, ten):
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    new = ["warn [listen:tcp/%d] svc listens" % (100 + i) for i in range(11)]
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT] + new)
+    wait(engine)
+    assert len(sec_cases(engine)) == 10 and engine.store.item("security", "hub", "listen:tcp/110") is None
+    assert engine.store.latest("security", "hub")["output"].startswith(no_room(1))
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT] + new[1:])    # one is gone: its room takes the next
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT] + new[1:])
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT] + new[1:])
+    wait(engine)
+    assert len(sec_cases(engine)) == 11 and engine.store.item("security", "hub", "listen:tcp/110")["state"] == "seen"
+
+
+def test_after_a_burst_that_is_over_a_lasting_fail_gets_its_room_and_pushes(engine, ten):
+    feed(engine, "host", "vps", ["warn [k:%02d] x" % i for i in range(10)])
+    fail = "fail [unit:a] a failed"
+    feed(engine, "host", "vps", [fail])
+    assert len(open_keys(engine)) == 10 and engine.store.latest("host", "vps")["output"].startswith(no_room(1))
+    feed(engine, "host", "vps", [fail])    # the burst's second miss: all of it closes
+    assert open_keys(engine) == []
+    feed(engine, "host", "vps", [fail])
+    feed(engine, "host", "vps", [fail])
+    wait(engine)
+    assert open_keys(engine) == ["unit:a"] and kinds(engine) == ["fail"]
 
 
 def test_failed_runs_store_no_metrics(engine):
@@ -2696,6 +2804,14 @@ def test_thirty_new_are_one_row_one_case_one_push(watch):
     assert {(i["state"], i["grp"]) for i in watch.store.items()} == {("seen", GROUP_KEY)} and len(watch.store.items()) == 30
     evidence = watch.store.case(case["id"])["evidence"].splitlines()
     assert len(evidence) == 31 and evidence[0] == "warn CVE watch: 30 " + HEAD_WORDS and "CVE-2026-1029" in evidence[30]
+
+
+def test_a_groups_members_take_no_room(watch, ten):
+    pushed_group(watch, *range(12))    # more members than there is room: one finding
+    cve_run(watch, [HEAD, *net(*range(13))], note="warn [feed:old] the feed is old", info=GROUP)
+    wait(watch)
+    assert open_idents(watch) == {GROUP_KEY, "feed:old"} and kinds(watch) == ["security", "security"]
+    assert "findings:" not in watch.store.latest("cve", "hub")["output"]
 
 
 def test_one_new_keeps_its_own_words(watch):

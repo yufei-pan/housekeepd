@@ -815,6 +815,51 @@ def test_a_swap_of_a_card_pauses_the_safe_list_entry_that_watches_it(engine):
     assert len(lines) == 1 and lines[0].endswith("(the card host is off: replaced by host2)")
 
 
+FIX = {"run": RUN, "tool.toml": 'title = "Fix it"\nchanges = true\nauto = true\nhost = "any"\n'}
+
+
+def test_a_new_version_names_the_active_rules_that_already_run_the_tool(engine):
+    approved(engine, "fixit", FIX)
+    common = dict(tool="host", fix_tool="fixit", fix_args="{}", card="", finding_text="", proposed_case=None,
+                  proposed_run=None, proposed_at=NOW, approved_at=NOW, approved_via="page", approved_device="")
+    engine.store.add_entry(host="hub", key="unit:a", label="Fix a", state="active", **common)
+    engine.store.add_entry(host="hub", key="unit:b", label="Fix b", state="paused", **common)
+    review = review_of(engine, propose(engine, "fixit", {**FIX, "lib/help.txt": "better\n"}))
+    assert review["words"] == ["A new version of this tool"]
+    assert review["follows"] == ['The safe-list entry "Fix a" on hub is active: once approved, this version runs there by '
+                                 'itself, with no tap']
+    # true with a rule and with none, so it never reads as if no rule ran the tool yet
+    assert {"text": "Can run by itself as an auto-fix where the safe list allows it", "warn": True} in review["facts_words"]
+    no_auto = {**FIX, "tool.toml": FIX["tool.toml"].replace("auto = true\n", "")}
+    review = review_of(engine, propose(engine, "fixit", no_auto))
+    assert review["follows"] == ['The safe-list entry "Fix a" on hub names fixit: it hits "can\'t run", which pushes and '
+                                 'pauses (the tool fixit no longer has auto = true)']
+    assert review_of(engine, propose(engine, "other", FIX))["follows"] == []    # no rule names it
+
+
+UNIT_FIX = {**FIX, "tool.toml": FIX["tool.toml"] + '[params]\nunit = { type = "text" }\n'}
+
+
+@pytest.mark.parametrize("toml, off, why", [
+    (UNIT_FIX["tool.toml"].replace('"any"', '"vps"'), "", "the tool fixit does not run on hub"),
+    (UNIT_FIX["tool.toml"].replace("unit =", "service ="), "",
+     "its arguments no longer pass: unit: unknown parameter (this tool takes: service)"),
+    (UNIT_FIX["tool.toml"], "by hand", "the tool fixit is off: by hand"),    # Approve leaves it off
+])
+def test_a_new_version_a_rule_cannot_start_is_not_said_to_run(engine, toml, off, why):
+    approved(engine, "fixit", UNIT_FIX)
+    engine.store.add_entry(host="hub", key="unit:a", label="Fix a", state="active", tool="host", fix_tool="fixit",
+                           fix_args='{"unit":"a.service"}', card="", finding_text="", proposed_case=None,
+                           proposed_run=None, proposed_at=NOW, approved_at=NOW, approved_via="page", approved_device="")
+    assert review_of(engine, propose(engine, "fixit", {**UNIT_FIX, "lib/help.txt": "better\n"}))["follows"] == [
+        'The safe-list entry "Fix a" on hub is active: once approved, this version runs there by itself, with no tap']
+    if off:
+        engine.set_tool_off("fixit", off, "page", NOW + 2)
+    review = review_of(engine, propose(engine, "fixit", {**UNIT_FIX, "tool.toml": toml, "lib/help.txt": "other\n"}))
+    assert review["follows"] == ['The safe-list entry "Fix a" on hub names fixit: it hits "can\'t run", which pushes and '
+                                 'pauses (%s)' % why]
+
+
 def test_a_swap_of_a_fix_tool_says_the_buttons_go(engine):
     follows = "\n".join(review_of(engine, propose(engine, replaces=["unit-restart"]))["follows"])
     assert "unit-restart is a fix tool" in follows and "card button that names it disappears" in follows

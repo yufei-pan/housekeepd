@@ -373,7 +373,8 @@ link to the case page.
 runs this instead` for a swap), notes for you, the facts in words (`Says it only reads; housekeepd can't check
 that` and `Claude can run it with no tap through hk read`, `Runs by itself every 1 h as root on <hosts>` for a tool that
 is scheduled, `Stops after 30 s`; amber for what acts on the hosts with no tap, for a tool Claude can run through
-`hk read`, and for one on triage's belt, which the triage model runs), what follows, the diffs and every file in full, folded by
+`hk read`, and for one on triage's belt, which the triage model runs), what follows (first each active auto-fix that
+runs this tool: that this version will run with no tap, or why it can't run), the diffs and every file in full, folded by
 file, each fold giving its line count.
 **Approve** asks once; **Reject** takes an optional reason. A tool case has no Dismiss. The **Tools** list has **Turn off**
 (asks once) and **Turn on** on every tool's row, **Remove** (asks once) on a tool an agent wrote, and says why a tool is
@@ -549,7 +550,8 @@ finding says it is masked and that `systemctl reset-failed` clears the mark.
 
 Every triage thinks at `xhigh` and has 600 s and at most 8 tool runs. Each request asks for at most 32768 tokens,
 thinking included. A reply stopped at that limit fails the triage, and the case's timeline says `triage failed: reply
-cut at the token limit (32768 tokens)`; like any failed triage it runs once more when the model next answers. A review
+cut at the token limit (32768 tokens)`; like any failed triage it runs once more when the model next answers. An answer
+over 1 MiB, or one still coming when the 600 s are up, fails it the same way (`answer over 1 MiB`, `timeout`). A review
 lists only the entries that need you; a suggestion naming no item of the review is dropped, and its timeline says so
 (`suggestions: 1 dropped, not an item of this review: …`).
 
@@ -573,7 +575,8 @@ how it closed and may raise it again, as a new case, if its check finds the caus
     hk tell --urgent --host nas "smbd stopped answering after the update"
 
 A note waits for the daily look on or after `--after`. `--urgent` is looked at now, and `--security` always pushes.
-A note is at most 4 KB. One the model can't settle stays under "Needs you". In `hk cases` it reads `needs-claude`, and
+A note is at most 4 KB. One the model can't settle stays under "Needs you", and so does every `--security` note until you
+close it: neither the model nor Claude settles one. In `hk cases` it reads `needs-claude`, and
 `claude-looked` once Claude has looked at it. With the agent on, Claude picks such a note up by itself (see below).
 
 ## Claude Code
@@ -1025,6 +1028,8 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   key, while a tunnel's targets aren't known); it is the one such form, and any other key names itself. Use it for a
   state that lasts until it is fixed or ends by itself (the host card's mount that does not answer: until it answers or
   is restarted), where exit 3 would hold the whole card that long.
+- housekeepd keeps a run's first 500 metrics, and a tool has at most 1000 plain and 1000 security findings open on one
+  host. A finding past that is on the card alone until there is room. The card's first line says so for either.
 - `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first.
 - A finding can be marked `kind="security"`, `"hog"` or `"detector"`, with `hold=` for a hog and `known=` for an
   item in the first baseline, and `again=` for an item seen before that is back with no open security finding (default
@@ -1565,7 +1570,9 @@ Each is explained in `docs/limitations.md`.
   the host's whatever its root, and one that chroots itself into a folder of the host's own tree (avahi) is the host's
   in any mount namespace while that folder stands.
 - A run whose output passes the 1 MiB output cap is cut off: what it printed counts, and nothing closes for being
-  missing until a whole run (not in `docs/limitations.md`: `docs/design.md`, "Closing", explains it).
+  missing until a whole run. A tool has at most 1000 plain and 1000 security findings open on one host (one past that
+  is on the card alone, with no push, until there is room), and a run stores its first 500 metrics; the card's first line
+  says so for either of these (not in `docs/limitations.md`: `docs/design.md`, "Closing", explains it).
 - A line of a tool's output longer than 4,096 characters is cut, and ends in `… (line cut: over 4096 characters)`. A
   chart's JSON, a button's and an image pass whole (`docs/design.md`, "The markdown stream").
 - A known CVE that goes and later comes back stays silent.

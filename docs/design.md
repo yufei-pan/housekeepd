@@ -1205,7 +1205,9 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   that prefix with a `/` after it. `parse()` puts it in `Parsed.unknown`, never in the findings or the bad lines, and
   nothing draws it (`md.js` reads it the same way); see "Closing" for what the engine does with it. Without a key it is
   a bad line.
-- `metrics`: `<name> <number>` lines, stored as history.
+- `metrics`: `<name> <number>` lines, stored as history: a run's first 500 (`engine.METRICS_MAX`; the most a real run
+  stored is 101). When a run brings more, its card says so on its first line (`metrics: 1200 in this run, the first 500
+  kept`).
 - `chart`: JSON, either a history chart (metrics from the store) or data the tool computed.
 - `log`: lines shown as they are, in a box.
 - `action`: a button, `{"label", "tool", "args", "for"}`. `for` ties it to a finding's key, which makes it that
@@ -1340,9 +1342,14 @@ taken off first (three lines of context stay), so one changed line in a long fil
 lines still differ the file is not diffed (difflib is quadratic): its line says so and `undiffed` lists it, so `hk
 case <case>` prints it whole; a swap's files too large to diff against the replaced tool are listed too. A swap of a
 tool that is already off (not by this tool's own swap) says that removing the new tool turns it on all the same, and
-one of `housekeepd` says that broken and tampered tools then stop raising findings. What else a swap sets off is named
-by `_follows`, from what already happens: findings are kept per tool, so the new tool's are new (a fix tool has none:
-its card buttons disappear instead); a tool with stored items takes a fresh baseline, and whatever the new tool sees on
+one of `housekeepd` says that broken and tampered tools then stop raising findings. What else an Approve sets off is named
+by `_follows`, from what already happens. First, for any version, each active safe-list entry whose fix is this tool: an
+entry names a tool, not a version of it, so the approved version runs there by itself, with no tap, unless the safe list
+could not start it. The review asks the frozen copy what the safe list asks before a run (`SafeList._cant_start`: the
+tool off, broken or no longer `auto`, the host, the entry's arguments); where that fails it says the entry hits "can't
+run", which pushes and pauses, and why. With the frozen copy gone it says only that the entry is active. Then, for a
+swap: findings are kept per tool, so the new tool's are new (a fix tool has none: its card buttons disappear instead); a
+tool with stored items takes a fresh baseline, and whatever the new tool sees on
 its first run, new or not, goes into it; each open security finding of the old tool is named by its text, its case
 staying open under Needs you; a tool on triage's belt leaves it, and the new one joins only with a card and
 `changes = false`; a safe-list entry for the old tool's card pauses at the swap, and one that names it as its fix hits
@@ -1465,7 +1472,15 @@ markdown goes through `blocks.parse()`, and its findings are matched against the
   The engine never pushes these itself.
 - **Closing.** A finding missing from two whole runs in a row closes. An incomplete run (exit 3) closes nothing, and
   neither does a run cut off at the output cap: what was past the cut is not known to be gone. Either one counts what it
-  printed and moves no miss streak. `_could_not_tell` is the one answer every place that acts on an absence asks:
+  printed and moves no miss streak. A tool has at most 1000 findings open on one host (`FINDINGS_MAX`), and as many
+  security findings; the most a real run of one tool on one host printed is 172 (2026-12-25), so the bound is nearly six
+  times that. It is on what a run would open, after the baseline and the fold: what is open already, a group's members
+  and a line the baseline rules no finding take no room, and plain findings never take a security finding's. Those with
+  no room open in the order printed once there is some; until then they are on the card alone, with no case and no push,
+  and the card's first line counts them (`findings: 400 of this run not opened: at most 1000 plain and 1000 security
+  findings are open at once`). The run is whole all the same, so what it does not print closes as ever. The findings
+  already open count toward the bound: a cut-off run closes none, so a bound on each run alone would add up.
+  `_could_not_tell` is the one answer every place that acts on an absence asks:
   `_apply_ok` asks it once for the four places of a scheduled run (the close of a missing finding, the `seen` members a
   group drops, the CVE watch's old-form items, and the inventory's rows), and a Resolve check asks it for its own run
   (see "A check" below). Two of the five act on one finding's absence, `_apply_ok`'s close of a missing finding and the
@@ -1663,7 +1678,9 @@ words for Claude Code (`agent_held`: the turn ended before it took them): a look
 words unanswered. For the rest the look asks the user's own rule (`resolve_refused`). A closing item gets a `resolved` line (`by the daily look, case <look>: <why>`) and
 closes `resolved by the daily look: <why>` (`RESOLVED_BY_LOOK`; the why is kept as a Resolve's reason is, `_reason`),
 with no push. Each id gets a line on the look's case: `resolved case <id>: <title>`, or `not resolved: case <id>: <why
-not>`. A wrong close can come back: the next look's evidence says how the item closed, and the look may raise it again,
+not>`; the ids that are no open attention case there share one line, however many the model names (`not resolved: case 7,
+case 9, case 12, … (5 in all): not an open item a daily look raised on <host>`). A wrong close can come back: the next
+look's evidence says how the item closed, and the look may raise it again,
 as a new case, if its check finds the cause still there; nothing forces it. A verdict that closes an item and raises it
 again leaves it open, as a new case, since the closes come first. The digest names the closes in one line (Pushes and the digest).
 
@@ -2674,7 +2691,10 @@ given the standing change (`STANDING_CHANGES`), stands between a turn and them; 
 **The inbox.** `POST /api/tell` (`hk tell`) stores a note of at most 4 KB as a case. An urgent note is triaged
 now; a deferred one waits for the first daily look on or after its date. A security note always pushes.
 The triage model marks a note `settled` only when what it asks was answered or checked with its read-only tools; a request
-they can't carry out (a shell command, a file read) is `settled: false`, and the note goes to `needs_claude`. A fix it
+they can't carry out (a shell command, a file read) is `settled: false`, and the note goes to `needs_claude`. A security
+note is never the model's to settle, as it is never Claude's (`hk settle`, below): the model isn't asked for `settled` on
+one, an answer that gives it all the same is read without it (`triage.check_verdict`), and the note stays under Needs you,
+with the model's why, until a person closes it (its timeline line says it waits for you or Claude Code). A fix it
 proposes with a `unit` argument is kept only when that unit's name, with or without `.service`, appears in the case's
 title or evidence or in what this triage's tools returned (`fix dropped: ... not named`): the check only narrows, so
 text from outside can't add a button, and a unit the model made up has none.
@@ -2735,7 +2755,8 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   599.84 s, just inside it (reviews p90 506 s there, about 300 s alone). At most 8 tool runs
   (`MAX_CALLS`, master's value: the most any replayed run asked for was 6, p90 4, so a limit of 6 left one host's
   daily look no spare run), then `LAST_CALL` asks for the verdict. Tool output is capped at 16 KB. A request isn't
-  streamed, so one reply may use all the time the triage has left; only the probe (`GET /models`, answered in
+  streamed, so one reply may use all the time the triage has left, and no more (`llm.py`, below); only the probe (`GET
+  /models`, answered in
   milliseconds) keeps `REQUEST_TIMEOUT_S`, 10 s, and runs every `PROBE_EVERY_S` (120 s, about one xhigh call's p90 with
   2 in flight) while a case waits for its retry.
 - Everything it reads (logs, captures, tool output) may be written by an attacker. It is quoted between random
@@ -2759,8 +2780,13 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   by the case's kind (a review and a look take no fix: `suggestions` and `attention`), and its text leaves the kind out,
   since the page and `hk case` add it. A look's `resolved` keeps only an id with a why (`triage._resolved`); the store
   says which ids it may close (`CaseBook._look_resolved`).
-- `llm.py` ignores proxy settings and refuses redirects, so the key goes only to `triage_url`. Errors never quote
-  the key.
+- `llm.py` uses `http.client`, which reads no proxy settings and follows no redirect, so the key goes only to
+  `triage_url`. Errors never quote the key. What the server sends is bounded: an answer over 1 MiB (`ANSWER_MAX`, eight
+  times what 32768 tokens come to) fails the triage as `answer over 1 MiB`, and a request's time is for all of it, its
+  headers and its body, however slowly they come: a timer then shuts the socket, and the triage fails as `timeout`. The
+  probe that asks whether a model is back counts an answer over 1 MiB as one (a long model list is a server that
+  answers), and a `triage_url` with no host connects nowhere (`unreachable`), where `http.client` alone would dial this
+  machine.
 - **The model never receives a secret.** `Triage._redacted` is the one door: every message is redacted of
   `Config.secrets()` and the token patterns as it is sent, whatever built it (title, evidence, a daily look's read,
   the host's notes, tool output), so a path added later is covered too. A tool's output is also redacted before it is

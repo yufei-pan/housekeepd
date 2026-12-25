@@ -948,6 +948,21 @@ def test_security_note_always_pushes(store, book, notifier):
     assert len(notifier.calls) == 2 and notifier.extras[1]["security"] is True
 
 
+def test_a_security_notes_line_does_not_say_the_model_could_not_settle_it(store, book, notifier):
+    def said(cid):
+        return [ln["text"] for ln in store.lines(cid) if ln["kind"] == "needs Claude Code"]
+    sec = book.open_note("a key was added by hand", host="vps", security=True, now=NOW)
+    book.verdict(sec, Verdict(["it is an old one"]), None, NOW + 10)
+    other = book.open_note("check the prune", host="vps", urgent=True, now=NOW)
+    book.verdict(other, Verdict(["no tool for that"], settled=False), None, NOW + 10)
+    assert said(sec) == ["it waits for you or Claude Code"]    # the model is never asked to settle it
+    assert said(other) == ["{model} could not settle it: it waits for Claude Code"]
+    off = book_for(store, notifier, key="")
+    third = off.open_note("odd sudoers entry", security=True, host="vps", now=NOW)
+    off.tick(NOW + WAIT_S)
+    assert said(third) == ["it waits for you or Claude Code"]
+
+
 def test_note_over_4kb_is_refused_with_its_size(store, book):
     with pytest.raises(TooLong, match=r"^a note is at most 4 KB \(this one is 4098 bytes\)$"):
         book.open_note("é" * 2049, now=NOW)    # bytes, not characters
@@ -1342,10 +1357,9 @@ def test_a_look_closes_only_what_the_users_resolve_would_close_on_its_host(store
     assert store.case(unpushed)["decided"] is None and notifier.calls == []
     theirs = "not an open item a daily look raised on vps"
     assert [ln["text"] for ln in store.lines(look2["id"]) if ln["kind"] == "attention"] == [
-        "not resolved: case %d: %s" % (named[0], theirs), "not resolved: case %d: %s" % (named[1], theirs),
-        "not resolved: case %d: %s" % (note, theirs),
         "not resolved: case %d: a security item closes by your own Resolve" % unpushed,
-        "not resolved: case 999999: " + theirs, "not resolved: case %d: %s" % (2 ** 70, theirs)]
+        # one line for all that are no open item of a look there, however many the model names
+        "not resolved: case %d, case %d, case %d, … (5 in all): %s" % (named[0], named[1], note, theirs)]
     look3 = look_of(store, book, "vps", day + DAY)    # an item named twice closes once
     disk = vps["vps: disk 91%"]["id"]
     book.verdict(look3["id"], Verdict(["x"], resolved=[{"id": disk, "why": "84% now"}, {"id": disk, "why": "again"}]),
