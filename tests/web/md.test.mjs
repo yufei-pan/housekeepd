@@ -514,20 +514,28 @@ test("a button's action, a chart's spec and a link's target are data: they come 
 
 // -- a text is read in one pass (tests/test_hk_one_pass.py, for the page) ---------------------------------------------
 
-// Whether the time a drawing takes grows with its text's length: CPU time, the best of 3; four times the text may take
-// eight times the time (test_hk_one_pass.py has the reasons for these numbers).
+// The CPU seconds `act` takes: of the whole process, so node's other threads count too.
+function cpuSeconds(act) {
+  const start = process.cpuUsage().user;
+  act();
+  return (process.cpuUsage().user - start) / 1e6;
+}
+
+// Whether the time a drawing takes grows with its text's length: CPU time, the best of 3, the two sizes in turn, so a
+// busy moment falls on both; four times the text may take eight times the time (test_hk_one_pass.py has the reasons for
+// these numbers). A piece is slow only when a second reading says so too: the page's short texts are read in 15 to 20 ms,
+// at the noise line.
 function onePass(make) {
-  const cpu = (text) => {
-    const start = process.cpuUsage().user;
-    renderMarkdown(text, {});
-    return (process.cpuUsage().user - start) / 1e6;
-  };
+  const cpu = (text) => cpuSeconds(() => renderMarkdown(text, {}));
   const LARGE = 16384, NOISE_S = 0.02;
   if (cpu(make(LARGE / 16)) > 10 * NOISE_S) return false;
   const small = make(LARGE / 4), large = make(LARGE);
   if (cpu(large) < NOISE_S) return true;
-  const best = (text) => Math.min(cpu(text), cpu(text), cpu(text));
-  return best(large) <= Math.max(NOISE_S, 8 * best(small));
+  const grows = () => {
+    const times = [0, 1, 2].map(() => [cpu(small), cpu(large)]);
+    return Math.min(...times.map((t) => t[1])) <= Math.max(NOISE_S, 8 * Math.min(...times.map((t) => t[0])));
+  };
+  return grows() || grows();
 }
 
 test("the page draws every short piece of its marks, repeated, in one pass", () => {
@@ -535,15 +543,38 @@ test("the page draws every short piece of its marks, repeated, in one pass", () 
   const around = [["", ""], ["a", "b"], ["# a", "b"], ["- ", "\u2028"], ["|a|\n|-", "x"], ["[a](", "x y"],
     ["```status\nwarn [k] a", "b\n```\n"], ["```log\na", "b\n```\n"], ["`", "a`"]];
   const slow = [];
-  for (const a of marks) {
-    for (const b of ["", ...marks]) {
-      for (const [head, tail] of around) {
-        const piece = a + b;
-        if (!onePass((n) => head + piece.repeat(n / piece.length) + tail)) slow.push([head, piece, tail]);
-      }
+  const pieces = marks.flatMap((a) => ["", ...marks].map((b) => a + b));
+  pieces.push("**a ", "__a ", " **a", " __a");    // a marker that opens and none that closes takes three
+  for (const piece of pieces) {
+    for (const [head, tail] of around) {
+      if (!onePass((n) => head + piece.repeat(n / piece.length) + tail)) slow.push([head, piece, tail]);
     }
   }
   assert.deepEqual(slow, []);
+});
+
+test("code spans are found in one pass when no two runs of backticks are as long as each other", () => {
+  let text = "";
+  for (let k = 1; text.length < 1 << 20; k += 1) text += `${"`".repeat(k)} a `;    // the output cap's length
+  let html = "";
+  const took = cpuSeconds(() => { html = renderMarkdown(text, {}); });
+  assert(took < 0.5 && !html.includes("<code>"), String(took));    // one pass takes 0.05 s; no run closes another
+});
+
+test("the settler reads each piece once, however much it holds", () => {
+  const st = new Settler();
+  st.feed("```log\n");
+  const pieces = 1 << 17;    // of 8 characters each: the output cap's length, under a fence that stays open
+  const took = cpuSeconds(() => {
+    for (let i = 0; i < pieces; i += 1) st.feed("abcdefg\n");
+  });
+  assert(took < 0.5, String(took));    // reading each piece once takes 0.02 s
+  assert.equal(st.feed("```\n").length, "```log\n".length + 8 * pieces + "```\n".length);
+});
+
+test("an action block of many items is drawn", () => {
+  const html = renderMarkdown(`\`\`\`action\n[${"1,".repeat(200000)}1]\n\`\`\`\n`, {});    // none is a button: a code box
+  assert(html.includes("<pre") && !html.includes("<button"));
 });
 
 test("headings, bullets, links, code spans and blanks read as they did", () => {
