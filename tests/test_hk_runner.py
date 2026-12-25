@@ -606,7 +606,7 @@ def test_each_host_and_user_has_a_connection_of_its_own():
     assert len({socket_of("a"), socket_of("b"), socket_of("a", "backup")}) == 3
 
 
-@pytest.mark.parametrize("ends", ["1", "255"])
+@pytest.mark.parametrize("ends", ["1", "3", "255"])
 def test_what_ssh_says_about_the_connection_is_never_why_a_run_failed(tmp_path, ends):
     """OpenSSH's own words on stderr when a shared connection could not be used, or as it keeps a new key: a run that
     failed or never reached the host says why without them."""
@@ -615,10 +615,11 @@ def test_what_ssh_says_about_the_connection_is_never_why_a_run_failed(tmp_path, 
                    "printf 'ControlSocket /run/hk/ssh-u@vps already exists, disabling multiplexing\\r\\n' >&2\n"
                    "printf 'mux_client_request_session: session request failed: Session open refused by peer\\r\\n' >&2\n"
                    "printf \"Warning: Permanently added 'vps' (ED25519) to the list of known hosts.\\r\\n\" >&2\n"
-                   + ("printf '\\nHK-RUSAGE {}\\n' >&2\n" if ends == "1" else "") + "exit %s\n" % ends)
+                   + ("printf '\\nHK-RUSAGE {}\\n' >&2\n" if ends != "255" else "") + "exit %s\n" % ends)
     ssh.chmod(0o755)
     r = run_tool(tool_of(tmp_path, ECHO), VPS, {}, False, lib_dirs=(LIB,), env={}, ssh=str(ssh))
-    assert r.reason == ("exit 1" if ends == "1" else "unreachable: ssh exit 255") and r.stderr_tail == "", r
+    assert r.reason == {"1": "exit 1", "3": "incomplete (a source did not answer)",
+                        "255": "unreachable: ssh exit 255"}[ends] and r.stderr_tail == "", r
 
 
 @pytest.mark.skipif(shutil.which("ssh") is None, reason="no ssh client")
