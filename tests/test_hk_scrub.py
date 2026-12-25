@@ -1186,9 +1186,9 @@ def test_a_colour_splits_no_value_and_hides_no_start_of_one():
         assert out.count(M) == len(body) and _shows(body, scrub._without_codes(out)[0]) == [] and out == _streamed(text, 7)
 
 
-# Codes of every kind the views take out: colour, cursor move, `tput sgr0`, JSON's, a title, a link, the 8-bit CSI, and a
-# colour spelled out
-_EVERY_CODE = ("\x1b[0m", "\x1b[20G", "\x1b(B\x1b[m", "\\u001b[0m", "\x1b]0;title\x07", "\x1b]8;;https://h.example\x1b\\",
+# Codes of every kind the views take out: colour, cursor move, `tput sgr0`, save-cursor, reverse index, keypad mode,
+# JSON's, a title, a link, the 8-bit CSI, and a colour spelled out
+_EVERY_CODE = ("\x1b[0m", "\x1b[20G", "\x1b(B\x1b[m", "\x1b7", "\x1bM", "\x1b[?1h\x1b=", "\\u001b[0m", "\x1b]0;title\x07", "\x1b]8;;https://h.example\x1b\\",
                "\x9b0m", "^[[0m", "\\x1b[33m", "\\e[31m", "\\033[1;33m")
 
 

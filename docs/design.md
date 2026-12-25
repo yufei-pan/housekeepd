@@ -3149,7 +3149,8 @@ rule (the known values and the pieces of them a cut left, the private keys, the 
 the same text, never at another rule's result, and what `scrub.redact` hides is the union of their hits, hits that
 overlap or touch one span (`scrub._spans`). So the rules have no order, and one pass is enough. That text is read with
 its terminal codes out (`scrub._without_codes`: colours, cursor moves and the other CSI sequences, their ESC raw, as
-JSON writes it or as the 8-bit CSI, the character set's name `tput sgr0` prints, window titles and links, and a colour
+JSON writes it or as the 8-bit CSI, the character set's name `tput sgr0` prints, the two-byte cursor and keypad codes
+(`ESC 7`, `ESC M`, `ESC =`), window titles and links, and a colour
 spelled out as `^[[33m`, `\x1b[33m`, `\e[33m` or `\033[33m`), so a value a code splits is whole there (grep `--color` on a
 common letter, bat colouring a value in pieces). A text that holds a code is read once more with each code as a space,
 so a code that is all that stands between a word and a key glues neither to the

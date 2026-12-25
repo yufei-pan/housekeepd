@@ -422,10 +422,11 @@ class Door:
 
 
 # Terminal codes: CSI sequences (colours, cursor moves; ESC raw or as JSON writes it, or the 8-bit CSI), a character set's
-# name (`tput sgr0`), a window title or a link (OSC), and a colour spelled out (`^[[33m`, `\x1b[33m`, `\e[33m`, `\033[33m`).
+# name (`tput sgr0`), the two-byte cursor and keypad codes (`tput sc`), a window title or a link (OSC), and a colour
+# spelled out (`^[[33m`, `\x1b[33m`, `\e[33m`, `\033[33m`).
 _ESC = r"(?:\x1b|(?<!\\)\\++u001[bB])"
 _CODES = re.compile(
-    r"(?=[\x1b\x9b\\^])(?:" + _ESC + r"(?:\[[0-?]*[ -/]*[@-~]|[()][0-9A-Za-z]"
+    r"(?=[\x1b\x9b\\^])(?:" + _ESC + r"(?:\[[0-?]*[ -/]*[@-~]|[()][0-9A-Za-z]|[78=>DEHMc]"
     r"|\][^\x07\x1b\\\n]*+(?:\x07|\\++u0007|" + _ESC + r"\\+))"
     r"|\x9b[0-?]*[ -/]*[@-~]|(?:\^\[|(?<!\\)\\++(?:x1[bB]|033|e))\[[0-9;]*m)")
 
