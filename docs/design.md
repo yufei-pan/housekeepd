@@ -4160,7 +4160,7 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   the start back (read from the `Screen` that took them) and leave the alternate screen; Ctrl-Z does the same and
   stops, and `fg` takes the view back, drawn whole; an error does it in a `finally`. A signal wakes the loop through
   `signal.set_wakeup_fd`, so a resize redraws at once. A failed read keeps the last answer on screen and says why
-  until a read works, as `--watch` does; a first read that fails is exit 3, before the terminal is touched. `tui` is
+  until a read works, as `--watch` does (`cli.kept_frame`: the frame, and the why on its last line); a first read that fails is exit 3, before the terminal is touched. `tui` is
   in `AGENT_REFUSED`: it taps, runs and answers prompts as the user.
 
 ## The store

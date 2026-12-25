@@ -287,9 +287,10 @@ def test_watch_survives_a_daemon_blip_once_it_has_drawn(srv, tmp_path):
     reader.start()
 
     def kind(f):    # a blip: hk finds no token, or the server's read of it comes after the unlink and refuses the one
-        # hk sent (a restart's fresh token does that too)
-        blip = f.startswith(("hk: housekeepd is not answering", "hk: housekeepd refused the token"))
-        return "blip" if blip else "ok" if "2 things need you" in f else "?"
+        # hk sent (a restart's fresh token does that too). The last answer stays on screen above its line
+        lines = f.splitlines()
+        blip = lines[-1].startswith(("hk: housekeepd is not answering", "hk: housekeepd refused the token"))
+        return "?" if lines[0] != "2 things need you · 1 note" else "blip" if blip else "ok"
 
     def until(want, deadline=60):
         end = time.monotonic() + deadline
@@ -3815,6 +3816,41 @@ def test_watch_reads_the_rows_each_frame_and_one_shot_passes_none(monkeypatch):
     sizes = iter([(120, 30)] * 4)
     assert cli.cmd_dashboard(client, cli.parse_dashboard(["--no-color"], prog="hwstat"), "hwstat") == 0
     assert seen == [None] and len(out[0].splitlines()) > 30 and "more lines" not in out[0]
+
+
+def test_a_read_that_fails_under_watch_leaves_the_last_frame_with_a_line_why(monkeypatch):
+    """As the page and hk tui do: a restart of housekeepd used to clear the screen to one line. The frame filled the
+    terminal: its last line gives way, so the verdict isn't scrolled off the top."""
+    from test_hk_term import tall_status
+    down = []
+
+    def get_json(path):
+        if path != "/api/status":
+            return []
+        if down:
+            raise cli.Fail(3, "housekeepd is not answering on /run/hk.sock " + "x" * 200)
+        return tall_status()
+    monkeypatch.setattr(cli.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(cli, "_leave_on_ctrl_c", lambda *a, **k: None)
+    monkeypatch.setattr(cli.shutil, "get_terminal_size", lambda fallback=None: os.terminal_size((120, 30)))
+    frames = []
+
+    class Done(Exception):
+        pass
+
+    def say(text, file=None):
+        frames.append(text.removeprefix("\x1b[H\x1b[2J").splitlines())
+        down[:] = [1] if len(frames) in (1, 2) else []
+        if len(frames) == 4:
+            raise Done
+    monkeypatch.setattr(cli, "say", say)
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    with pytest.raises(Done):
+        cli.cmd_dashboard(SimpleNamespace(get_json=get_json), cli.parse_dashboard(["-n", "1", "--no-color"]), "hk")
+    first, blip, again, back = frames
+    assert len(first) == 29 and first[0] == "2 things need you · 1 note" and back == first
+    assert blip == again and blip[:28] == first[:28] and len(blip) == 29    # no taller than a frame, twice alike
+    assert blip[28].startswith("hk: housekeepd is not answering on /run/hk.sock xxx") and len(blip[28]) == 120
 
 
 def test_watch_turns_autowrap_off_with_the_cursor_and_puts_both_back(monkeypatch):

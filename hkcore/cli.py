@@ -356,7 +356,8 @@ lines: run without -n". A terminal too short for the verdict and the findings sh
 a last line saying how many lines are cut. Without --watch or -n the whole view is printed.
 
 Options:
-  --watch                 Redraw every 2 s (or -n).
+  --watch                 Redraw every 2 s (or -n). While housekeepd doesn't answer, the last view stays with a line
+                          under it that says so.
   -n|--interval SEC       Seconds between redraws (implies --watch).
   --no-gpu                Hide the GPUs and models card.
   --no-ai                 Hide the AI accounts card.
@@ -596,6 +597,14 @@ def _stop_with_the_terminal_back(signum, frame):
     put(WATCH_ON)
 
 
+def kept_frame(text, why, rows, color):
+    """The last frame drawn, `text`, and under it why the read after it failed: a restart of housekeepd leaves the last answer
+    on screen. A frame that fills the terminal's `rows` gives its last line up for it."""
+    lines = text.rstrip("\n").split("\n")[:max(0, rows - 2)]
+    why = term.clip(term.safe("hk: %s (trying again)" % why), term_width())
+    return "\n".join(lines + [term.paint(why, "yellow", color)]) + "\n"
+
+
 def cmd_dashboard(client, opts, usage_name):
     if opts.help:
         say(DASH_HELP % dash_usage(usage_name) + "\n")
@@ -609,17 +618,16 @@ def cmd_dashboard(client, opts, usage_name):
     if tty:
         signal.signal(signal.SIGTSTP, _stop_with_the_terminal_back)
         say(WATCH_ON)
-    drawn = False
+    last = ""
     try:
         while True:
             started = time.monotonic()
             try:
-                text = frame(client, opts, term_rows())    # read each frame: a resized window refits
-                drawn = True
+                text = last = frame(client, opts, term_rows())    # read each frame: a resized window refits
             except Fail as e:
-                if not drawn or e.code == 2:
+                if not last or e.code == 2:
                     raise
-                text = "hk: %s\n" % e.message    # a blip once it is running: keep trying
+                text = kept_frame(last, e.message, term_rows(), want_color(opts.color))    # a blip: keep trying
             say("\x1b[H\x1b[2J" + text)
             time.sleep(max(0.0, opts.interval - (time.monotonic() - started)))
     finally:
