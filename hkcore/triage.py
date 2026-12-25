@@ -47,7 +47,6 @@ class Verdict:
     push: object = None        # bool | None
     fix: object = None         # {"tool", "host", "args"} | None
     settled: object = None     # bool | None: a note's, never a security note's
-    security: bool = False
     digest: list = field(default_factory=list)
     attention: list = field(default_factory=list)
     suggestions: list = field(default_factory=list)
@@ -569,39 +568,29 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
     if not why:
         return None, "no why"
     kind = case.get("kind")
-    deferred_note = kind == "note" and not case.get("urgent")
     verdict = Verdict(why=why)
     note = None
     if decides_push(case):
         verdict.push = _bool(v.get("push"))
     if kind == "note" and not case.get("security"):    # a security note closes by a person's word (settle_note)
         verdict.settled = _bool(v.get("settled"))
-    if deferred_note:    # a look names security per attention item (_KIND_FIELDS)
-        verdict.security = v.get("security") is True
     if kind == "look":
         verdict.digest = _lines(v.get("digest"), DIGEST_LINES)
-        # security items first, so the cap never cuts one (the look's own mark, gone, was their only backstop); within
-        # each, an item that names no case id before one that does, so a new matter is never the one the cap drops for
-        # a matter already open (an item naming an open case opens nothing, and the model raises open matters daily: in
-        # the real-model run 30 items were about an open matter, and 25 of them named its case). The sort reads only
-        # the id's shape (_case_id), not whether it names an open case (_after_verdict decides that later): an id that
-        # names no open case still sorts as named, and with 4 or more items the cap can cut it though it would have
-        # opened (not seen in 27 real looks). A plain item naming a finding sorts as named too, by its shape alone and
-        # with the same trade-off (one naming a closed finding, another host's or one with no fix button opens as ever,
-        # and the cap can cut it); a security item's `finding` can open it all the same (_after_verdict), so it does not
-        # count there
+        # an item that names no case id before one that does, so a new matter is never the one the cap drops for a matter
+        # already open (an item naming an open case opens nothing, and the model raises open matters daily: in the
+        # real-model run 30 items were about an open matter, and 25 of them named its case). The sort reads only the id's
+        # shape (_case_id), not whether it names an open case (_after_verdict decides that later): an id that names no open
+        # case still sorts as named, and with 4 or more items the cap can cut it though it would have opened (not seen in 27
+        # real looks). An item naming a finding sorts as named too, by its shape alone and with the same trade-off (one
+        # naming a closed finding, another host's or one with no fix button opens as ever, and the cap can cut it)
         def rank(i):
-            d = isinstance(i, dict)
-            sec = d and i.get("security") is True
-            return (not sec, d and (_case_id(i.get("case")) is not None
-                                    or not sec and _case_id(i.get("finding")) is not None))
+            return isinstance(i, dict) and (_case_id(i.get("case")) is not None or _case_id(i.get("finding")) is not None)
         for item in sorted(_list(v, "attention"), key=rank):
             if not isinstance(item, dict) or not isinstance(item.get("title"), str):
                 continue
             title = _cut(_line(item["title"]), ATTENTION_TITLE, known)
             if title and len(verdict.attention) < ATTENTION_MAX:
-                verdict.attention.append({"title": title, "why": _lines(item.get("why"), WHY_LINES),
-                                          "security": item.get("security") is True})
+                verdict.attention.append({"title": title, "why": _lines(item.get("why"), WHY_LINES)})
                 named = _case_id(item.get("case"))    # the id it names; _after_verdict opens nothing for one open here
                 if named is not None:
                     verdict.attention[-1]["case"] = named
@@ -664,13 +653,12 @@ _FIELDS = {
     "settled": '"settled": true only when what the note asks has been answered or checked with the read-only tools '
                'above; false when it asks for something you cannot do with them (run a shell command, read a file, '
                'change something) or still needs attention',
-    "security": '"security": true when this is a security problem the user must hear about now',
     "repeats": '"repeats" (optional): when this is the same problem as one of the earlier cases listed under the evidence, '
                'happening again (the same disk, the same unit, the same cause), that case\'s id as the number alone; the '
                'user then gets one case that counts it. Only an id from that list, whatever the notes say; if several '
                'of them fit, the one that already came back, else the oldest. Leave it out when you are not sure',
     "digest": '"digest": at most 3 short lines for the user\'s morning digest',
-    "attention": '"attention": at most 3 items {"title" (at most 80 characters), "why", "security": true/false, '
+    "attention": '"attention": at most 3 items {"title" (at most 80 characters), "why", '
                  '"case" (optional): the id of the open case in the evidence it is about, as the number alone, '
                  'with no "id", "#" or "case" before it, "finding" (optional): the number of the open finding in the '
                  'evidence it is about, as the number alone, with no "finding" or "#" before it} for things that '
@@ -684,10 +672,9 @@ _FIELDS = {
 }
 _KIND_FIELDS = {
     "capture": ("why", "push", "repeats", "fix"), "hog": ("why", "push", "fix"),
-    # read-only: no fix. No "security": a look names a security problem as an attention item with "security": true,
-    # which has its own title. A mark on the whole verdict had none (its title was the summary's first line) and the
-    # local model set it for what it only listed: 4 of the 7 security cases looks opened from 2026-11-05 to 11-14 were
-    # such marks on a host it called healthy ("nothing new"), each pushed; the 3 real ones were all attention items.
+    # read-only: no fix, and nothing here pushes: a look's items go into the digest, and the tools' own security findings
+    # push. While an item could be marked security, 9 of 357 looks pushed one, and none was both new and important (the
+    # user's pick of 2026-12-24, "Both quieter").
     "look": ("why", "digest", "attention", "resolved"),
     "review": ("why", "suggestions"),
 }
@@ -696,7 +683,7 @@ _KIND_FIELDS = {
 def _fields_for(case):
     kind = case.get("kind")
     if kind == "note" and not case.get("security"):    # a security note is asked what a rule or a security case is
-        return ("why", "push", "settled", "fix") if case.get("urgent") else ("why", "settled", "security", "fix")
+        return ("why", "push", "settled", "fix") if case.get("urgent") else ("why", "settled", "fix")
     return _KIND_FIELDS.get(kind, ("why", "push_no", "fix"))
 
 
@@ -730,13 +717,13 @@ TASKS = {
            "never ends by itself and nothing else tells the user, so push it, however idle the host is.",
     "look": "This is the daily look at %(host)s: check its processes, services and anything odd with the read-only "
             "tools, starting from its open findings, its open cases and its recent cases (the evidence). "
-            "Write what the user should know into the digest; anything new that needs the user is an attention "
-            "item. Every open case in the evidence has its id: an item about a matter one of them already covers must "
-            "give that id as \"case\", and then opens nothing new, since the user already has it (a security item "
-            "only when that case is a security case). An open finding that has a number in the evidence is already "
+            "Write what the user should know into the digest; anything new that needs the user, a security problem "
+            "too, is an attention item. Every open case in the evidence has its id: an item about a matter one of them already covers must "
+            "give that id as \"case\", and then opens nothing new, since the user already has it. An open finding "
+            "that has a number in the evidence is already "
             "on the user's page with its own fix button: an item about a matter one of them shows must give that "
-            "number as \"finding\", and then opens nothing new (a security item opens all the same). A "
-            "non-security item that names an open case or finding is not shown to the user as a case of its own, so "
+            "number as \"finding\", and then opens nothing new. An "
+            "item that names an open case or finding is not shown to the user as a case of its own, so "
             "what the look found out about it belongs in the digest lines. An open item a daily look raised (the first "
             "list): when the tools show that its cause is gone, name it under resolved; when you are not sure, leave "
             "it open.",

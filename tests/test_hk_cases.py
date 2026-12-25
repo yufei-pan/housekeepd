@@ -359,7 +359,7 @@ def test_hog_kept_quiet_closes_its_case(store, book, notifier):
     ({"kind": "note", "urgent": 1}, Verdict(["x"], push=True), "push"),
     ({"kind": "note", "security": 1}, Verdict(["x"], push=False), "push"), ({"kind": "note"}, None, "digest"),
     ({"kind": "look"}, None, "digest"), ({"kind": "review"}, None, "digest"),
-    ({"kind": "security", "source": "inbox"}, None, "push")])
+    ({"kind": "security", "source": "scout"}, None, "push")])
 def test_decide_follows_the_push_table(book, case, verdict, want):
     assert book.decide(case, verdict, NOW) == want
 
@@ -1051,15 +1051,15 @@ def test_settled_note_closes_unsettled_needs_claude(store, book, notifier):
         assert store.case(cid)["decided"] == "digest"
     assert notifier.calls == []    # deferred notes never push
     assert book.brief(store.case(b))["needs_claude"] is True
-    # a deferred note's verdict saying security opens a security case, which pushes
+    # whatever its verdict says: only `hk tell --security`, or --urgent, makes a note push
     d = book.open_note("check who logged in to vps", host="vps", now=NOW)
     book.maybe_look(NOW + 2 * 86400)
     book.verdict(d, check_verdict({"why": "an address never seen before", "security": True, "settled": False},
                                   store.case(d), {}, HOSTS, None)[0], None, NOW + 2 * 86400)
-    [sec] = [x for x in store.cases(limit=50) if x["kind"] == "security"]
-    assert (sec["source"], sec["host"], sec["title"]) == ("inbox", "vps", "check who logged in to vps")
-    assert [x[0] for x in notifier.calls] == ["security"] and notifier.extras[0]["security"] is True
-    assert notifier.calls[0][2] == "an address never seen before"
+    assert notifier.calls == [] and not [x for x in store.cases(limit=50) if x["kind"] == "security"]
+    assert store.case(d)["needs_claude"] == 1 and store.case(d)["closed"] is None    # it waits under Needs you
+    assert "check who logged in to vps: an address never seen before" in book.digest_parts(NOW + 2 * 86400 - 1,
+                                                                                           NOW + 2 * 86400 + 60)["inbox_lines"]
 
 
 def test_look_once_per_local_day_on_dst_days(store, notifier):
@@ -1169,10 +1169,11 @@ def test_first_look_reviews_each_baseline_once(store, notifier, tmp_path):
     assert sorted(c["host"] for c in store.cases(limit=100) if c["kind"] == "review" and c["closed"] is None) == ["hub", "vps"]
 
 
-def test_look_attention_security_opens_a_pushing_security_case(store, book, notifier):
+def test_a_look_pushes_nothing_whatever_its_verdict_says(store, book, notifier):
     book.maybe_look(NOW)
     [look] = [c for c in store.triage_rows(("queued",)) if c["host"] == "vps"]
     verdict, _ = check_verdict({"why": "vps looks fine but for two things", "digest": ["load is normal", "2 updates"],
+                                "security": True, "push": True,
                                 "attention": [{"title": "sshd allows passwords", "why": "PasswordAuthentication yes",
                                                "security": True},
                                               {"title": "frps restarts hourly", "why": "a crash loop"}]},
@@ -1181,26 +1182,17 @@ def test_look_attention_security_opens_a_pushing_security_case(store, book, noti
     done = store.case(look["id"])
     assert (done["closed"], done["close_reason"]) == (NOW + 60, "looked")
     assert json.loads(done["verdict"])["digest"] == ["load is normal", "2 updates"]
-    opened = [c for c in store.cases(limit=100) if c["ident"].startswith("attention:")]
-    sec = next(c for c in opened if c["kind"] == "security")
-    plain = next(c for c in opened if c["kind"] == "look")
-    assert (sec["source"], sec["host"], sec["title"], sec["security"]) == \
-        ("look", "vps", "a security problem in the daily look: sshd allows passwords", 1)
-    assert (plain["source"], plain["title"], plain["closed"], plain["decided"]) == \
-        ("look", "frps restarts hourly", None, "digest")
-    assert [(c[0], c[1], c[2]) for c in notifier.calls] == [
-        ("security", "vps: a security problem in the daily look: sshd allows passwords", "PasswordAuthentication yes")]
-    assert sec["triage"] == plain["triage"] == "done"    # no second triage
+    opened = {c["title"]: c for c in store.cases(limit=100) if c["ident"].startswith("attention:")}
+    assert sorted(opened) == ["frps restarts hourly", "sshd allows passwords"]
+    for c in opened.values():    # one kind of item: open under Needs you, with no second triage
+        assert (c["source"], c["kind"], c["host"], c["security"], c["closed"], c["decided"], c["triage"]) == \
+            ("look", "look", "vps", 0, None, "digest", "done")
+        assert book.brief(c)["level"] == "warn"
     assert all(c["kind"] == "look" and c["ident"] == "daily" for c in store.triage_rows(("queued",)))
     book.tick(NOW + 3600)
-    assert len(notifier.calls) == 1    # pushed once
-    # a mark on the whole verdict opens nothing: a look names a security problem as an item (4 of 7 live look security
-    # cases were such marks on a healthy host, titled by the summary, each pushed)
-    [other] = [c for c in store.triage_rows(("queued",)) if c["host"] == "web1"]
-    pushes = len(notifier.calls)
-    book.verdict(other["id"], Verdict(["web1 is healthy: nothing new"], security=True), None, NOW + 70)
-    assert len(notifier.calls) == pushes
-    assert not [c for c in store.cases(open_only=True, limit=1000) if c["host"] == "web1" and c["kind"] == "security"]
+    assert notifier.calls == []
+    assert book.digest_parts(NOW - 1, NOW + 120)["look_lines"][:2] == [    # what the phone gets: the digest's first lines
+        "vps: needs you: sshd allows passwords", "vps: needs you: frps restarts hourly"]
 
 
 def test_digest_parts_reads_answers_since_the_last_digest(store, book, notifier):
@@ -1232,10 +1224,10 @@ def test_attention_cases_reach_the_digest_inside_the_8_line_cap(store, book):
     for c in store.triage_rows(("queued",)):
         att = [{"title": "frps restarts hourly", "why": "a crash loop"}] if c["host"] == "vps" else []
         if c["host"] == "hub":
-            att = [{"title": "sshd allows passwords", "security": True}]
+            att = [{"title": "sshd allows passwords"}]
         book.verdict(c["id"], Verdict(["ok"], digest=["%s is fine" % c["host"]], attention=att), None, NOW + 60)
     parts = book.digest_parts(NOW - 1, NOW + 120)
-    assert parts["look_lines"][:3] == ["hub: needs you: a security problem in the daily look: sshd allows passwords",
+    assert parts["look_lines"][:3] == ["hub: needs you: sshd allows passwords",
                                        "vps: needs you: frps restarts hourly",    # first: the cap never cuts them
                                        "hub: hub is fine"]
     [plain] = [c for c in store.cases(limit=100) if c["title"] == "frps restarts hourly"]
@@ -1264,28 +1256,24 @@ def test_a_baseline_taken_after_the_first_review_is_reviewed_too(store, book):
     assert not [c for c in store.triage_rows(("queued",)) if c["kind"] == "review"]
 
 
-def test_the_look_sees_old_open_cases_and_does_not_raise_them_again(store, book, notifier):
+def test_the_look_sees_old_open_cases_and_does_not_raise_them_again(store, book):
     book.maybe_look(NOW)
     [look] = [c for c in store.triage_rows(("queued",)) if c["host"] == "vps"]
-    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "sshd allows passwords", "security": True},
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "sshd allows passwords"},
                                                        {"title": "frps restarts hourly"}]), None, NOW + 60)
-    assert len(notifier.calls) == 1
     day = NOW + 3 * 86400    # the attention cases are 3 days old and still open
     book.maybe_look(day)
     [look2] = [c for c in store.triage_rows(("queued",)) if c["host"] == "vps"]
     ev = book.evidence_for(look2, day)
     old = {c["title"]: c["id"] for c in store.cases(open_only=True, limit=100) if c["ident"].startswith("attention:")}
-    assert "security, open, id %d: a security problem in the daily look: sshd allows passwords" % old[
-        "a security problem in the daily look: sshd allows passwords"] in ev
+    assert "look, open, id %d: sshd allows passwords" % old["sshd allows passwords"] in ev
     assert "look, open, id %d: frps restarts hourly" % old["frps restarts hourly"] in ev
-    book.verdict(look2["id"], Verdict(["x"], attention=[{"title": "SSHD allows  passwords", "security": True},
+    book.verdict(look2["id"], Verdict(["x"], attention=[{"title": "SSHD allows  passwords"},
                                                         {"title": "frps restarts hourly"},
                                                         {"title": "a new thing"}]), None, day + 60)
-    assert len(notifier.calls) == 1    # the security item is still open: no push every morning
     titles = [c["title"] for c in store.cases(open_only=True, limit=100) if c["source"] == "look"
               and c["ident"].startswith("attention:")]
-    assert sorted(titles) == ["a new thing", "a security problem in the daily look: sshd allows passwords",
-                              "frps restarts hourly"]
+    assert sorted(titles) == ["a new thing", "frps restarts hourly", "sshd allows passwords"]
     assert [ln["text"] for ln in store.lines(look2["id"]) if ln["kind"] == "attention"] == [
         "still open: SSHD allows  passwords", "still open: frps restarts hourly"]
 
@@ -1303,26 +1291,6 @@ def test_needs_you_lines_survive_the_8_line_cap(store, book):
     look = lines.index("Daily look:")
     assert lines[look + 1] == "kvm: needs you: kvm's disk is failing"
     assert lines[look + 9] == "… %d more on the page" % (3 * len(HOSTS) + 1 - 8)
-
-
-def test_a_security_item_open_only_as_a_plain_case_still_pushes(store, book, notifier):
-    book.maybe_look(NOW)
-    [look] = [c for c in store.triage_rows(("queued",)) if c["host"] == "vps"]
-    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "sshd allows passwords"}]), None, NOW + 60)
-    assert notifier.calls == []
-    day = NOW + 86400
-    book.maybe_look(day)
-    [look2] = [c for c in store.triage_rows(("queued",)) if c["host"] == "vps"]
-    book.verdict(look2["id"], Verdict(["x"], attention=[{"title": "sshd allows passwords", "security": True},
-                                                        {"title": "sshd allows passwords"}]), None, day + 60)
-    assert [c[:2] for c in notifier.calls] == [("security", "vps: a security problem in the daily look: sshd allows passwords")]
-    assert [ln["text"] for ln in store.lines(look2["id"]) if ln["kind"] == "attention"] == \
-        ["still open: sshd allows passwords"]    # the plain item is the one still open
-    book.maybe_look(day + 86400)    # and once the security case is open, it does not push again
-    [look3] = [c for c in store.triage_rows(("queued",)) if c["host"] == "vps"]
-    book.verdict(look3["id"], Verdict(["x"], attention=[{"title": "sshd allows passwords", "security": True}]),
-                 None, day + 86460)
-    assert len(notifier.calls) == 1
 
 
 # -- the daily look closes what its check found gone --------------------------------------------------------------
@@ -1374,20 +1342,15 @@ def test_a_look_closes_only_what_the_users_resolve_would_close_on_its_host(store
     vps, web1 = items_on(store), items_on(store, "web1")
     book.dismiss(vps["old item"]["id"], NOW + 70)    # closed already
     note = book.open_note("is the fan loud", host="vps", now=NOW)    # an open case on vps, but no look's item
-    # a security item whose push could not be queued yet: a look never closes one (the next test)
-    unpushed = store.add_case(host="vps", source="look", kind="security", ident="attention:1:9", opened=NOW,
-                              title="a security problem in the daily look: x", priority=0, deadline=NOW + 9000,
-                              triage="done", security=1)
     day = NOW + DAY
     look2 = look_of(store, book, "vps", day)
-    named = [web1["web1: disk 91%"]["id"], vps["old item"]["id"], note, unpushed, 999999, 2 ** 70]
+    named = [web1["web1: disk 91%"]["id"], vps["old item"]["id"], note, 999999, 2 ** 70]
     book.verdict(look2["id"], Verdict(["x"], resolved=[{"id": i, "why": "gone"} for i in named]), None, day + 60)
-    assert [store.case(i)["closed"] for i in (named[0], note, unpushed, vps["vps: disk 91%"]["id"])] == [None] * 4
+    assert [store.case(i)["closed"] for i in (named[0], note, vps["vps: disk 91%"]["id"])] == [None] * 3
     assert store.case(vps["old item"]["id"])["close_reason"] == "dismissed"
-    assert store.case(unpushed)["decided"] is None and notifier.calls == []
+    assert notifier.calls == []
     theirs = "not an open item a daily look raised on vps"
     assert [ln["text"] for ln in store.lines(look2["id"]) if ln["kind"] == "attention"] == [
-        "not resolved: case %d: a security item closes by your own Resolve" % unpushed,
         # one line for all that are no open item of a look there, however many the model names
         "not resolved: case %d, case %d, case %d, … (5 in all): %s" % (named[0], named[1], note, theirs)]
     look3 = look_of(store, book, "vps", day + DAY)    # an item named twice closes once
@@ -1399,30 +1362,7 @@ def test_a_look_closes_only_what_the_users_resolve_would_close_on_its_host(store
         "resolved case %d: vps: disk 91%%" % disk, "not resolved: case %d: the case is closed" % disk]
 
 
-def test_a_look_never_closes_a_security_item(store, book, notifier):    # an event that has passed is not a fix
-    look = look_of(store, book, "vps", NOW)
-    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "sshd allows passwords", "security": True},
-                                                       {"title": "Reboot pending on vps"}]), None, NOW + 60)
-    assert len(notifier.calls) == 1    # the security item pushed
-    items = items_on(store)
-    sshd, reboot = items["a security problem in the daily look: sshd allows passwords"], items["Reboot pending on vps"]
-    assert (sshd["kind"], sshd["decided"]) == ("security", "push")
-    day = NOW + DAY
-    look2 = look_of(store, book, "vps", day)
-    book.verdict(look2["id"], Verdict(["x"], resolved=[{"id": sshd["id"], "why": "PasswordAuthentication no since 02:10"},
-                                                       {"id": reboot["id"], "why": "rebooted at 03:00"}]), None, day + 60)
-    assert store.case(sshd["id"])["closed"] is None and store.case(reboot["id"])["closed"] == day + 60
-    assert [ln["text"] for ln in store.lines(look2["id"]) if ln["kind"] == "attention"] == [
-        "not resolved: case %d: a security item closes by your own Resolve" % sshd["id"],
-        "resolved case %d: Reboot pending on vps" % reboot["id"]]
-    assert len(notifier.calls) == 1    # nothing pushed again
-    book.resolve(sshd["id"], day + 120, "fixed by hand")    # the user's own Resolve still closes it
-    assert store.case(sshd["id"])["close_reason"] == "resolved by the user: fixed by hand"
-
-
 def test_an_item_naming_an_open_case_opens_nothing(store, book, notifier):    # R39
-    # 2026-11-14: a root login opened finding security case 556 (pushed); the next look raised the same login as a
-    # security item, saying "Already open as a case.", and it opened 564 and pushed again.
     login = store.add_case(host="vps", source="finding", kind="security", ident="sec", opened=NOW, triage="done",
                            title="root logged in from 192.0.2.7 (publickey, 07:16)", decided="push")
     plain = store.add_case(host="vps", source="finding", kind="rule", ident="r", opened=NOW, triage="done",
@@ -1434,7 +1374,7 @@ def test_an_item_naming_an_open_case_opens_nothing(store, book, notifier):    # 
     assert "- security, open, id %d: root logged in from 192.0.2.7 (publickey, 07:16)" % login in ev
     assert "- rule, open, id %d: app.service failed" % plain in ev
     book.verdict(look["id"], Verdict(["x"], attention=[
-        {"title": "Root login from 192.0.2.7 with an unknown key", "security": True, "case": login},
+        {"title": "Root login from 192.0.2.7 with an unknown key", "case": login},
         {"title": "app.service keeps failing", "case": plain}]), None, NOW + 660)
     assert notifier.calls == [] and items_on(store) == {}
     # the look's line names the case by its own title, so a wrong id shows as one
@@ -1442,68 +1382,19 @@ def test_an_item_naming_an_open_case_opens_nothing(store, book, notifier):    # 
         "still open as case %d (root logged in from 192.0.2.7 (publickey, 07:16)): "
         "Root login from 192.0.2.7 with an unknown key" % login,
         "still open as case %d (app.service failed): app.service keeps failing" % plain]
-    # a security item naming a plain case is new as security; one naming a case on another host, a closed one or the
-    # look itself is judged by its title as before
+    # one naming a case on another host, a closed one, none at all or the look itself is judged by its title
     store.update_case(plain, closed=NOW + 700, close_reason="resolved")
     look2 = look_of(store, book, "vps", NOW + DAY)
     book.verdict(look2["id"], Verdict(["x"], attention=[
-        {"title": "sshd allows passwords", "security": True, "case": login + 1000},
-        {"title": "app.service again", "case": plain},
-        {"title": "kvm login", "security": True, "case": other}]), None, NOW + DAY + 60)
-    assert sorted(items_on(store)) == ["a security problem in the daily look: kvm login",
-                                       "a security problem in the daily look: sshd allows passwords",
-                                       "app.service again"]
+        {"title": "sshd allows passwords", "case": login + 1000}, {"title": "app.service again", "case": plain},
+        {"title": "kvm login", "case": other}]), None, NOW + DAY + 60)
+    assert sorted(items_on(store)) == ["app.service again", "kvm login", "sshd allows passwords"]
     look3 = look_of(store, book, "vps", NOW + 2 * DAY)
-    rule = store.add_case(host="vps", source="finding", kind="rule", ident="r3", opened=NOW, triage="done",
-                          title="disk full", decided="push")
-    calls = len(notifier.calls)
-    book.verdict(look3["id"], Verdict(["x"], attention=[{"title": "disk full and a stranger", "security": True,
-                                                         "case": rule},
-                                                        {"title": "loop", "case": look3["id"]}]), None, NOW + 2 * DAY + 60)
-    assert len(notifier.calls) == calls + 1 and "loop" in items_on(store)
+    book.verdict(look3["id"], Verdict(["x"], attention=[{"title": "loop", "case": look3["id"]}]), None, NOW + 2 * DAY + 60)
+    assert "loop" in items_on(store) and notifier.calls == []
 
 
-def test_a_security_item_naming_another_matters_security_case_leaves_its_words_on_that_case(store, book, notifier):    # R39
-    # a wrong id silences the item (nothing opens, nothing pushes): its title and first why line must stay on the case
-    # the user was pushed about, and the look's line must show both titles, or the line reads as a confirmation
-    login = store.add_case(host="vps", source="finding", kind="security", ident="sec", opened=NOW, triage="done",
-                           title="root logged in from 192.0.2.7 (publickey, 07:16)", decided="push")
-    look = look_of(store, book, "vps", NOW + 600)
-    book.verdict(look["id"], Verdict(["x"], attention=[
-        {"title": "Unknown binary /tmp/x listens on 4444", "why": ["not in any package", "second line"],
-         "security": True, "case": login}]), None, NOW + 660)
-    assert notifier.calls == [] and items_on(store) == {}
-    [on_look] = [ln for ln in store.lines(look["id"]) if ln["kind"] == "attention"]
-    assert on_look["text"] == ("still open as case %d (root logged in from 192.0.2.7 (publickey, 07:16)): "
-                               "Unknown binary /tmp/x listens on 4444" % login)
-    assert [ln["text"] for ln in store.lines(login) if ln["kind"] == "attention"] == [
-        "the daily look (case %d) named this case for: Unknown binary /tmp/x listens on 4444: not in any package"
-        % look["id"]]
-    # no why: the title alone
-    look2 = look_of(store, book, "vps", NOW + DAY)
-    book.verdict(look2["id"], Verdict(["x"], attention=[{"title": "Odd listener", "security": True, "case": login}]),
-                 None, NOW + DAY + 60)
-    assert [ln["text"] for ln in store.lines(login) if ln["kind"] == "attention"][-1] == (
-        "the daily look (case %d) named this case for: Odd listener" % look2["id"])
-
-
-def test_a_security_item_naming_a_security_flagged_note_leaves_its_words_on_the_note(store, book, notifier):    # R39
-    note = book.open_note("an agent saw a stranger in the logs\nmore", host="vps", now=NOW, security=True)
-    assert store.case(note)["kind"] == "note" and store.case(note)["security"]
-    look = look_of(store, book, "vps", NOW + 600)
-    ev = book.evidence_for(look, NOW + 600)
-    assert "- note, open, id %d: an agent saw a stranger in the logs" % note in ev
-    calls = len(notifier.calls)
-    book.verdict(look["id"], Verdict(["x"], attention=[
-        {"title": "A stranger in the logs", "why": ["seen twice"], "security": True, "case": note}]), None, NOW + 660)
-    assert len(notifier.calls) == calls and items_on(store) == {}    # the note is a case that pushes: nothing opens
-    assert [ln["text"] for ln in store.lines(look["id"]) if ln["kind"] == "attention"] == [
-        "still open as case %d (an agent saw a stranger in the logs): A stranger in the logs" % note]
-    assert [ln["text"] for ln in store.lines(note) if ln["kind"] == "attention"] == [
-        "the daily look (case %d) named this case for: A stranger in the logs: seen twice" % look["id"]]
-
-
-def test_a_plain_item_naming_an_open_case_leaves_no_line_on_it(store, book, notifier):    # R39
+def test_an_item_naming_an_open_case_leaves_no_line_on_it(store, book, notifier):    # R39
     # a line on an open ask or an idea would reset its idle clock (_close_if_idle, the idea's expiry), a line a day
     ask = store.add_case(host="vps", source="ask", kind="ask", ident="ask:x", opened=NOW, decided="none", decided_at=NOW,
                          triage="off", title="is the backup fine?")

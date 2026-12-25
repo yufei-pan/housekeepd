@@ -4059,7 +4059,7 @@ def test_needs_you_is_one_set_for_the_verdict_the_exit_code_and_the_case_lines(e
     from hkcore import cli, term
     review = _own_case(engine, "review", "Security review: vps")
     look = _own_case(engine, "look", "nginx restarts every hour")
-    sec = _own_case(engine, "security", "a security problem in the daily look: x", security=1)
+    sec = _own_case(engine, "security", "A hole in the proxy", source="scout", security=1)
     note = _own_case(engine, "note", "confirm the restic prune", source="inbox", needs_claude=1)
     _own_case(engine, "review", "Security review: gpu1", triage="queued")    # still with the model
     _own_case(engine, "note", "check later", source="inbox", triage="waiting")    # waits for its date

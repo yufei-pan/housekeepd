@@ -3030,3 +3030,19 @@ entries go last, in the same commit as the change:
   on its way (a walk), tell the one who writes it and leave the judging to what reads intent; and count what a guard has
   caught after some weeks: at none but false ones, take it out. This is 2026-12-13's lesson ("No ask rule of ours where a
   judge that reads intent decides") for the denies it added.
+
+## 2026-12-25 What only a model's reading found waits for the digest
+- Changed: nothing a daily look says pushes. Its verdict's attention items have no `"security": true` any more, nor has a
+  deferred note's verdict, and the model is asked for neither (`triage._FIELDS`); an answer that gives one is read
+  without it. A look's item is a case of kind `look`, titled by the item alone, and leads the 08:00 digest. Gone with the
+  mark: `cases.LOOK_SECURITY`, the title it gave a case, the line a security item left on the case it named, the rule that
+  such an item closes by a person's Resolve alone, and two known limitations. An open `security` case that a look raised
+  before stays what it is, and the look may now close it as it closes its other items.
+- Why we had to change: 9 of 357 looks pushed one, none of them both new and important, at 07:35 for a digest that goes
+  out at 08:00. No deferred note's verdict had ever used its mark.
+- Original design was wrong because: "tell me about security" was read as "push whatever is called security", so a small
+  model's label decided what buzzed, and each wrong push got a rule of its own (which open cases count, which titles match,
+  what sorts first, whose words go where): six rules for one mark.
+- Lesson: let a push rest on what a tool can state (a listener not on the list, a login from a new address). What a
+  model's reading alone found goes to the next digest, first in it. When a flag keeps needing rules about what else must
+  hold before it counts, ask whether the flag earns them.

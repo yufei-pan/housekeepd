@@ -491,7 +491,7 @@ when the check finds it still there or can't tell, it closes all the same, as re
 finding stays on its card until its tool stops reporting it; when nothing can check it, it closes at once, as resolved
 by you. Any other case it takes (a note, a capture, a conversation, what a daily look raised) closes as `resolved by the
 user`, never as dismissed: Dismiss means "not a problem", and the daily look and the scout read the difference. That
-includes a security matter nothing checks (a security note, one from a look) once it has pushed. A login's security case
+includes a security matter nothing checks (a security note, a filing of the scout's) once it has pushed. A login's security case
 has no Resolve: a login happened, and no fix clears it (Expected says it was fine; the page says so where Resolve would
 be). A finding that still shows when you tap Resolve stays open and says so, even if its case moved on meanwhile. On the
 page the main action, Resolve (or a suggestion's Accept), is filled and comes last; Expected and Dismiss sit before it,
@@ -571,15 +571,15 @@ lists only the entries that need you; a suggestion naming no item of the review 
 
 **The daily look.** At `look_at` (07:30) the model looks over each host: processes, services, its findings and
 recent cases, and the inbox notes that are due. It writes a few lines into the digest, which waits up to 15
-minutes for it. Anything that needs you opens a case. A plain item (not a security one) opens none when you already
+minutes for it. Nothing in it pushes: a security problem it finds leads the digest like anything else that needs you, and
+the tools' own security alerts push at once, by themselves. Anything that needs you opens a case. An item opens none when you already
 have it: open as a case, or on the page as a finding with its own fix button, at any level (a reboot pending, with its
 Reboot button). The look then names that case or finding and opens nothing, so the digest has no `needs you` line for
-it either, and the look's own digest lines may still mention it. A security item still opens its case and pushes,
-unless an open case that pushes is the one it names, or the own case of the finding it names. The next morning's look
+it either, and the look's own digest lines may still mention it. The next morning's look
 checks the ones still open: one whose
 cause its check found gone (a reboot done, a failed update that has since run) closes as `resolved by the daily look:
 <why>`, and the digest says so, in one line after what needs you (`Closed by the daily look: <n> (<host>: <title>;
-...)`; the items only when one line holds them, else `see the page`). It never closes a security item, one with a turn
+...)`; the items only when one line holds them, else `see the page`). It never closes one with a turn
 at work or a prompt open on it, or one holding your words for Claude Code: those stay for your own Resolve. A wrong close can come back: the next look sees
 how it closed and may raise it again, as a new case, if its check finds the cause still there.
 
@@ -999,8 +999,8 @@ A tool is a folder in a tools folder: `tool.toml` and an executable `run`. Copy 
     # changes = true      # it changes something: never scheduled, only run on a tap or by hk run
     # needs_confirm = true   # it changes nothing, but a run takes a confirm as above: a page run asks once, hk read refuses; it can have no card or every
     # triage = false      # off triage's belt, and its known items get no Security review
-    # look = false        # the daily look leaves out its findings and the cases opened on them (a look's security
-    #                     # item pushes: for a card whose findings must never push; set triage = false too)
+    # look = false        # the daily look leaves out its findings and the cases opened on them (for a card whose
+    #                     # findings aren't the model's to raise again under Needs you; set triage = false too)
     # keep_detail = true  # scheduled runs pass --detail and keep it: a tap on the card shows it at once (print the
     #                     # --detail part with Report.detail, which the card leaves out); needs a schedule
     # run_on = "local"    # each host's instance runs on the hub (for tools that read housekeepd's history)
@@ -1560,9 +1560,6 @@ Each is explained in `docs/limitations.md`.
   status row (never a button).
 - A script run by hand on the distro's own interpreter, with no unit, has no inventory row; its port shows on the
   interpreter's package row.
-- A daily look can push the same matter as a security case that opened while it ran (a new login, a scout's filing).
-- A daily look's security item that names an open security case on its host adds a line there and pushes nothing, even
-  if the local model named the wrong case for a different problem.
 - A service frp skips (`enabled = false`, or left out of a `start` list) still counts as published: the card shows it, and
   the inventory flags what listens on its port as exposed.
 - The cards read a tunnel's config files, not what frpc runs: a service added and not loaded yet shows as published, and one
