@@ -46,6 +46,13 @@ def store(tmp_path):
     s.close()
 
 
+def closed():
+    """An address that refuses every connect."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return "127.0.0.1:%d" % s.getsockname()[1]
+
+
 def make(store, ntfy, tz="UTC", url=True, **kw):
     cfg = Config(ntfy_url=ntfy.url if url else "", page_url=PAGE, timezone=tz)
     return Notifier(store, cfg, **kw)
@@ -298,6 +305,32 @@ def test_the_days_first_held_push_says_that_alerts_now_wait_on_the_page(ntfy, st
     n.pump(T + 86400 + 2101)
     assert [p[1]["Title"] for p in ntfy.posts[4:]] == [
         "tomorrow 0", "tomorrow 1", "tomorrow 2", "housekeepd: 3 pushes today, so alerts now wait on the page"]
+
+
+def test_the_held_line_is_not_sent_once_its_midnight_has_passed(ntfy, store, monkeypatch):
+    monkeypatch.setattr(notify, "DAILY_CAP", 1)
+    n = make(store, ntfy)
+    store.queue_push("fail", "a", "b", 4, T)
+    store.queue_push("fail", "b", "b", 4, T)
+    n.pump(T)    # `a` goes, `b` is held, and the line is queued
+    n.config.ntfy_url = "http://%s/t" % closed()
+    n.pump(T + 1)    # the line can't get out today
+    n.config.ntfy_url = ntfy.url
+    n.pump(T + 16 * 3600)    # T is 08:00: midnight
+    assert [p[1]["Title"] for p in ntfy.posts] == ["a"] and statuses_of(store) == ["sent", "held", "cancelled"]
+
+
+def test_a_resolved_in_a_summary_counts_as_told_and_its_newer_fail_in_one_drops_it(ntfy, store):
+    """A fail that went out in a summary overtakes the older "Resolved" as one that went out alone does; a "Resolved" of
+    something else, or of a fail that never got out, still goes."""
+    n = make(store, ntfy)
+    for title in ("Resolved: web1: a", "Resolved: web1: b", "Resolved: web1: c"):
+        store.update_push(store.queue_push("resolved", title, "b", 3, T), attempts=1, next_try=T + 960, error="x")
+    store.update_push(store.queue_push("fail", "web1: a", "b", 4, T + 1), status="merged")
+    store.update_push(store.queue_push("fail", "web1: c", "b", 4, T + 1), status="cancelled")    # it cleared unsent
+    n.pump(T + 960)
+    assert [p[1]["Title"] for p in ntfy.posts] == ["Resolved: web1: b", "Resolved: web1: c"]
+    assert statuses_of(store)[:3] == ["cancelled", "sent", "sent"]
 
 
 def test_refused_is_not_retried_and_errors_are(ntfy, store):

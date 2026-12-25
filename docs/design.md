@@ -2804,7 +2804,10 @@ it; the scout reviews it, through `listeners:<host>`.
   on the page and names it (`Notifier._hold`): a unit that keeps failing and coming back can use up a day's pushes, and
   another host's fail would then wait unseen.
 - A failed send is tried again after 1, 2, 4, 8 and 16 minutes, then every 16 minutes until it goes out or is withdrawn
-  (its finding cleared, its prompt answered): an outage of three hours makes a push late, never lost. Only
+  (its finding cleared, its prompt answered): an outage of three hours makes a push late, never lost. A waiting push that
+  would no longer be true is cancelled instead (`Notifier._stale`): a "Resolved" whose thing failed again and whose new
+  fail's push got out first (each push retries on a clock of its own, so it would read as that one's end), and the day's
+  "alerts now wait" line once its midnight has passed. Only
   ntfy's own word ends one: a 401 or 403 at once (`refused`), another 4xx but a 429 when the delays have run out
   (`failed`), and the digest's `failed` counts those. A redirect is no sent push (`llm._NoRedirect`: it isn't followed),
   and a URL that no request can go to is a failed try whose words don't quote it, since its path is the topic.

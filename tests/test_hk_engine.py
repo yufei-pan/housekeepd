@@ -10,7 +10,7 @@ import zoneinfo
 
 import pytest
 
-from hk_testlib import HOSTS_TOML, make_tool, wait_until
+from hk_testlib import HOSTS_TOML, FakeNtfy, make_tool, wait_until
 from hkcore.cases import HOG_AGAIN_S, WAIT_S
 from hkcore.config import AgentConfig, Config, find_host, load_hosts
 from hkcore.engine import (DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, HEALTH_STALE_S, UNREACHABLE, UNREACHABLE_AFTER_S,
@@ -453,6 +453,54 @@ def test_a_queued_fail_push_is_cancelled_when_its_finding_clears(tmp_path):    #
     finally:
         engine.close()
         engine.store.close()
+
+
+def cleared(engine, host="vps"):
+    feed(engine, "host", host, [])
+    feed(engine, "host", host, [])
+
+
+@pytest.mark.parametrize("then_clears", [False, True], ids=["still failing", "cleared again"])
+def test_after_an_outage_the_phones_last_word_is_true(tmp_path, then_clears):
+    """A fail is told; ntfy goes away; the thing clears, and later fails again; ntfy comes back. The "Resolved" has
+    waited longest, so it retries last: sent after the new fail's push it would read as its end. But a second failure
+    that clears before its push gets out is never told, and then that "Resolved" is what the phone still needs."""
+    from hkcore.notify import Notifier, RETRY_DELAYS
+
+    ntfy = FakeNtfy().start()
+    engine = make_engine(tmp_path)
+    notifier = engine.notifier = engine.cases.notifier = Notifier(engine.store, engine.config, clock=engine.clock)
+
+    def pump(seconds=0):
+        for _ in range(seconds // 60 + 1):
+            notifier.pump(engine.clock.t)
+            engine.clock.t += 60 if seconds else 0
+
+    def titles():
+        return [p[1]["Title"] for p in ntfy.posts]
+
+    try:
+        engine.config.ntfy_url = ntfy.url
+        fail_twice(engine, "vps", FRPS)
+        pump()
+        assert titles() == ["vps: frps.service failed"]
+        engine.config.ntfy_url = "http://127.0.0.1:1/hk-topic"    # port 1: nothing listens, every connect is refused
+        cleared(engine)
+        pump(2880)    # the "Resolved" has failed often: it now waits RETRY_DELAYS[-1] between tries
+        fail_twice(engine, "vps", FRPS)
+        if then_clears:
+            cleared(engine)
+        engine.config.ntfy_url = ntfy.url
+        [resolved] = engine.store._dicts("SELECT next_try FROM pushes WHERE kind='resolved'")
+        assert resolved["next_try"] > engine.clock.t    # so a new fail's push gets out before it
+        pump(2 * RETRY_DELAYS[-1])
+        assert titles() == ["vps: frps.service failed",
+                            "Resolved: vps: frps.service failed" if then_clears else "vps: frps.service failed"]
+        assert bool(open_rows(engine)) is not then_clears
+    finally:
+        engine.close()
+        engine.store.close()
+        ntfy.stop()
 
 
 def test_warn_and_note_never_push(engine):

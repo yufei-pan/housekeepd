@@ -390,6 +390,15 @@ class Notifier:
                                   "Until midnight only security alerts, Claude's questions and the digest still push.\n"
                                   "The first one that waits: %s" % p["title"], PRIORITY["held"], now, security=True)
 
+    def _stale(self, p, now):
+        """A waiting push that would now tell the phone something untrue."""
+        if p["kind"] == "resolved":
+            # The same thing failed again and that push got out first (each push retries on a clock of its own): this
+            # one would read as that fail's end. Judged here, not when the fail is queued: a fail that clears before it
+            # gets out is cancelled itself, and then this is still the phone's news
+            return self.store.overtaken(p["id"], p["title"])
+        return p["kind"] == "held" and p["created"] < self._midnight(now)    # its "until midnight" is over
+
     def pump(self, now):
         with self._lock:
             due = self.store.due_pushes(now)
@@ -416,6 +425,9 @@ class Notifier:
                 due = [_row(summary, "summary", title, body, top, security=security)] \
                     + [p for p in due if p not in waiting]
             for p in due:
+                if self._stale(p, now):
+                    self.store.cancel_push(p["id"])
+                    continue
                 # A security push is never held by the daily cap (a maintainer's call), nor is the digest, which says how
                 # many were; both still count toward it.
                 if sent_today >= DAILY_CAP and not p.get("security") and p["kind"] != "digest":

@@ -452,6 +452,12 @@ class Store:
         rows = self._query("SELECT status FROM pushes WHERE id=?", (push_id,))
         return rows[0][0] if rows else None
 
+    def overtaken(self, push_id: int, title: str) -> bool:
+        """Whether a fail's push queued after push `push_id` has gone out (alone or in a summary) with the title that
+        `title`, a "Resolved: <title>", ends."""
+        return bool(self._query("SELECT 1 FROM pushes WHERE kind='fail' AND status IN ('sent', 'merged') AND id > ? "
+                                "AND 'Resolved: ' || title = ? LIMIT 1", (push_id, title)))
+
     def update_push(self, push_id: int, **fields) -> None:
         _check_fields("update_push", fields, PUSH_FIELDS)
         if not fields:
