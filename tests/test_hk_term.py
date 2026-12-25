@@ -461,6 +461,33 @@ def test_dashboard_colour_rules():
     assert "\x1b[31m" in on and "\x1b[33m" in on and "\x1b[2;34m●" in on    # red, amber, a blue dot (notes)
 
 
+def test_a_card_that_cannot_be_drawn_says_so_and_the_others_are_drawn(monkeypatch):
+    """As on the page (app.js renderCards): a text in one card that ends the drawing of it with an error is one line in
+    its box, never the end of `hwstat`."""
+    st = host_status()
+    whole = render_dashboard(st, 120, False)
+    st["cards"][1]["sections"][0]["markdown"] = "the odd one"
+    real = term.segments
+
+    def segments(text, **kw):
+        if text == "the odd one":
+            raise IndexError("list index \x1b[31mout of range")
+        return real(text, **kw)
+    monkeypatch.setattr(term, "segments", segments)
+    out = render_dashboard(st, 120, False)
+    assert "This card could not be drawn: list index \ufffd[31mout of" in out and "gpu1 gpu 50C" in out    # its other host too
+    assert "restic fresh" in out and out.splitlines()[:4] == whole.splitlines()[:4]
+
+
+@pytest.mark.parametrize("markdown", ["|", "| |", "| | |\n|---|---|\n| | |", "|\n|\n\n|"])
+def test_a_table_of_nothing_draws_nothing_in_a_card_or_a_run(markdown):
+    st = host_status()
+    st["cards"][0]["sections"][0]["markdown"] = markdown + "\n\nPack 51.2 V\n"
+    out = render_dashboard(st, 80, False)
+    assert "Pack 51.2 V" in out and "could not be drawn" not in out
+    assert "Pack 51.2 V\n" in render_stream(markdown + "\n\nPack 51.2 V\n", 80, False)
+
+
 def test_dashboard_defuses_escapes_from_tools_and_hosts():
     st = host_status()
     st["findings"][0]["text"] = "bad \x1b[2J\x1b]0;x\x07 text"

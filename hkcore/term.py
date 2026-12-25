@@ -976,6 +976,18 @@ def _box(title, dot, edge, right, body, width, color):
     return [top] + rows + [e("╰" + "─" * (width - 2) + "╯")]
 
 
+def section_lines(sec, width, history, color, box=None):
+    """A card's section drawn, without its blank lines (`box` as in stream_lines). One that can't be drawn is a line that
+    says so, as on the page, and the view goes on: what is in a card is a host's text, and one card never ends the rest."""
+    out = []
+    try:
+        out = [line for line in stream_lines(sec["markdown"], width, history, wrap_to=width, host=sec.get("host"),
+                                             card=True, box=box, color=color) if unmark(line[0]).strip()]
+    except Exception as e:
+        _emit(out, "This card could not be drawn: %s" % e, "red", width)
+    return out
+
+
 def _card_body(card, sections, inner, now, history, color):
     """(body lines, header age) of a card's box: each section's grey reason and markdown, without blank lines; with
     several sections, a line naming the host and the age of each."""
@@ -988,9 +1000,7 @@ def _card_body(card, sections, inner, now, history, color):
         if sec.get("grey"):
             _emit(body, "○ " + str(sec["grey"]), "grey", inner, indent="  ")
         if sec.get("markdown"):
-            body.extend(line for line in stream_lines(sec["markdown"], inner, history, wrap_to=inner, host=sec["host"],
-                                                      box="hk read %s %s" % (card.get("tool"), sec["host"]), color=color)
-                        if unmark(line[0]).strip())
+            body.extend(section_lines(sec, inner, history, color, "hk read %s %s" % (card.get("tool"), sec["host"])))
         elif not sec.get("grey"):
             body.append(("(no data yet)", "dim"))
     return body, (None if many else (age if sections else None))

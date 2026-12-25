@@ -293,8 +293,7 @@ def card_lines(f, status, width, history=None, color=True):
     if sec.get("grey"):
         out += hard_wrap([(term.safe("○ " + str(sec["grey"])), "grey")], width)
     if sec.get("markdown"):
-        out += [line for line in term.stream_lines(sec["markdown"], width, history, wrap_to=width, host=sec.get("host"),
-                                                   card=True, color=color) if term.unmark(line[0]).strip()]
+        out += term.section_lines(sec, width, history, color)
     return out
 
 

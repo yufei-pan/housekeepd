@@ -1778,6 +1778,15 @@ def test_a_findings_card_draws_no_button_and_every_line_of_a_log():
     assert lines[1:] == ["hub, warnings"] + ["entry %d" % i for i in range(45)]    # under the card's heading
 
 
+def test_a_card_that_cannot_be_drawn_is_a_line_in_its_findings_view(monkeypatch):
+    def broken(*args, **kw):
+        raise ValueError("odd text")
+    monkeypatch.setattr(term, "stream_lines", broken)
+    st = status()
+    lines = texts(tui.FindingView(st["findings"][0]).frame(_app(st), 100, 30))
+    assert "This card could not be drawn: odd text" in lines and "  [1] Restart smbd" in lines
+
+
 def test_a_buttons_line_in_a_runs_output_names_the_host_of_the_run():
     app = _RunApp()
     view = tui.RunView(app, "pack on vps", {"tool": "pack", "host": "vps"})
