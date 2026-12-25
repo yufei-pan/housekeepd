@@ -947,8 +947,9 @@ Only `title` is required. `host` defaults to the client's name, and `always_noti
 should be a configured host, your own client name (kept as it is), or a plain name (letters, digits, `.`, `_`, `-`,
 up to 64 characters); anything else is stored under the host `unknown`, with the text you sent in the case's evidence, and the event is still accepted.
 firewatcher (a journal watcher) speaks this. Any answer but a 2xx means the event was not taken, so its sender should tell
-you by itself: a client that sent 500 events in 24 hours gets a 429. When another program holds `events_listen`'s port,
-housekeepd runs without that listener, tries it again every minute, and the housekeepd card warns.
+you by itself (firewatcher does for an `always_notify` capture, and keeps the others in its folder and journal). A client
+that sent 5000 events in 24 hours gets a 429, and the housekeepd card names it. When another program holds
+`events_listen`'s port, housekeepd runs without that listener, tries it again every minute, and the card warns.
 
 ## Writing a tool
 

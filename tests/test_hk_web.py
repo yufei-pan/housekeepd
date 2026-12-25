@@ -361,15 +361,24 @@ def test_event_with_lone_surrogates_is_stored_with_replacement_chars(real_srv):
     assert json.loads(event["payload"])["extra"] == {"k�": ["�"]}
 
 
-def test_a_client_past_the_days_events_is_refused_and_pushes_by_itself(real_srv, monkeypatch):
+def test_a_client_past_the_days_events_is_refused(real_srv, monkeypatch):
     monkeypatch.setattr("hkcore.engine.EVENTS_DAY_MAX", 3)
     send = lambda headers=VPS: unix_request(real_srv.sock, "POST", "/api/events", body=EV, headers=headers)
     real_srv.store.add_event(time.time() - 86500, "vps-firewatcher", "s", "vps", "yesterday's", "", False, None)
     assert [send()[0] for _ in range(3)] == [202] * 3
     code, _, answer = send()
-    assert code == 429 and json.loads(answer)["error"] == "vps-firewatcher has sent 3 events in 24 h: push this one yourself"
+    assert code == 429 and json.loads(answer)["error"] == "vps-firewatcher has sent 3 events in 24 h: this one is not taken"
     assert send({"Authorization": "Bearer t-hub", **JSON})[0] == 202    # each client has its own
     assert len(real_srv.store.events(time.time() - 3600)) == 4
+    assert real_srv.engine.self_stats(time.time())["events_refused"] == ["vps-firewatcher"]    # the card names it
+    assert real_srv.engine.self_stats(time.time() + 86401)["events_refused"] == []
+
+
+def test_a_busy_day_of_one_client_is_all_taken(real_srv):
+    """Far more than the busiest day measured (145 events): the bound is for the disk, and past it events are lost."""
+    for _ in range(1000):
+        real_srv.store.add_event(time.time() - 60, "vps-firewatcher", "s", "vps", "t", "", False, None)
+    assert unix_request(real_srv.sock, "POST", "/api/events", body=EV, headers=VPS)[0] == 202
 
 
 def test_an_event_whose_case_cannot_be_opened_is_500(real_srv, capfd):    # I7: firewatcher then pushes it itself

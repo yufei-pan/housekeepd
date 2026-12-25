@@ -119,6 +119,13 @@ def test_a_loopback_listener_that_isnt_there_is_a_warn():
     assert f.text == "no event can arrive (a firewatcher's captures): 127.0.0.1:8446: Address already in use"
 
 
+def test_a_client_whose_events_are_refused_is_a_warn_that_names_it():
+    assert keys(hd.judge_self(self_with(events_refused=[]))) == []
+    [f] = hd.judge_self(self_with(events_refused=["vps-firewatcher"]))
+    assert f[:] == ("warn", "events-refused:vps-firewatcher",
+                    "events from vps-firewatcher are refused: more came in 24 h than one client may send")
+
+
 def test_summary_line():
     data = self_with([tool("host", "router", runs_1h=190, cpu_s_1h=30), tool("host", "vps", runs_1h=190, cpu_s_1h=36), tool("power", runs_1h=60, cpu_s_1h=0)])
     assert hd.summary(data) == "2 tools ran in the last hour · 440 runs/h · tools 1.1 CPU s/min · RSS 79 MiB · DB 312 MB"

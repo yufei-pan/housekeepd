@@ -1708,7 +1708,8 @@ def test_self_stats_shape(engine):
     (engine.config.out_dir / "7" / "a.png").write_bytes(b"x" * 100)
     s = engine.self_stats(engine.clock.t)
     assert set(s) == {"pid", "uptime_s", "rss_kb", "cpu_s", "cpu_s_1h", "threads", "db_bytes", "out_bytes", "pushes", "tools",
-                      "tools_loaded", "tools_off", "tools_ran", "secret_paths", "broken_tools", "events_error"}
+                      "tools_loaded", "tools_off", "tools_ran", "secret_paths", "broken_tools", "events_error",
+                      "events_refused"}
     assert s["events_error"] == ""
     assert s["tools_loaded"] == len(engine.tools) and s["tools_off"] == sum(1 for t in engine.tools.values() if t.off)
     assert s["tools_ran"] == len({t["tool"] for t in s["tools"]} & set(engine.tools)) >= 1

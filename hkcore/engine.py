@@ -47,8 +47,9 @@ DEBOUNCE_RUNS = 2
 UNREACHABLE_AFTER_S = 180
 #   three 60 s runs: it filtered the one-run blips and let every real outage (373 s and longer) through
 EVENT_KEEP_S = 86400
-EVENTS_DAY_MAX = 500    # events one client may bring in 24 h, then TooManyEvents: over three times the busiest real day (138,
-# 2026-12-23), and at 194 KB in the store for the largest event, kept 30 days, under 3 GB a client
+EVENTS_DAY_MAX = 5000    # events one client may bring in 24 h, then TooManyEvents. It is there for the disk: the largest
+# event takes 194 KB of the store, so a sender gone wrong stops at about 1 GB a day, and 5000 is 34 times the busiest
+# real day (145 in 24 h)
 EVENT_HOST = re.compile(r"[A-Za-z0-9._-]{1,64}")    # a host name an event may bring that nobody configured
 
 GREY = "hk:grey"
@@ -206,7 +207,8 @@ class HoldRefused(ValueError):
 
 
 class TooManyEvents(Exception):
-    """A client past EVENTS_DAY_MAX (429): its event is not taken, so it says so itself, as for any refusal."""
+    """A client past EVENTS_DAY_MAX (429): its event is not taken. What the sender does with it then is its own rule, so
+    the housekeepd card names the client (`events_refused`)."""
 
 
 class Stopping(Exception):
@@ -439,6 +441,7 @@ class Engine:
         self.started = clock()
         self.last_tick = self.started
         self.events_error = ""    # why the loopback listener isn't there (web.make_events_server), "" when it is
+        self.events_refused = {}    # client -> when one of its events was last refused (EVENTS_DAY_MAX)
         self.stopping = False
         self._apply_tool_states()
         self._close_departed()
@@ -1693,9 +1696,9 @@ class Engine:
     def on_event(self, client, payload, now):
         """An event (a firewatcher capture): stored, shown as a note for EVENT_KEEP_S, and a capture case opened,
         which triage judges and which pushes within WAIT_S by the rules (cases.py); nothing is pushed here. When it
-        cannot be stored this raises, so the sender is told and pushes it itself. `always_notify` (older senders:
+        cannot be stored this raises, so the sender is told and can push it itself. `always_notify` (older senders:
         `push`) says the capture always pushes; `excerpt` is the capture's text, cut at EXCERPT_MAX bytes. A client past
-        EVENTS_DAY_MAX is refused the same way (TooManyEvents), so a sender gone wrong doesn't fill the store."""
+        EVENTS_DAY_MAX is refused too (TooManyEvents), so a sender gone wrong doesn't fill the store."""
         if not isinstance(payload, dict):
             raise ValueError("an event is a JSON object")
         title = payload.get("title")
@@ -1735,7 +1738,8 @@ class Engine:
         stored = {k: v for k, v in payload.items() if k != "excerpt"}    # the excerpt is kept on the case
         with self._lock:
             if self.store.events_of(client, now - 86400) >= EVENTS_DAY_MAX:
-                raise TooManyEvents("%s has sent %d events in 24 h: push this one yourself" % (client, EVENTS_DAY_MAX))
+                self.events_refused[client] = now
+                raise TooManyEvents("%s has sent %d events in 24 h: this one is not taken" % (client, EVENTS_DAY_MAX))
             eid = self.store.add_event(now, client, source, host, title, fields["body"], always, stored)
             fid = self.store.upsert_finding(source, host, "event:%d" % eid, key="event:%d" % eid, level="note",
                                             text=title, now=now, seen_streak=1, missing_streak=0,
@@ -2261,6 +2265,8 @@ class Engine:
                 "tools_loaded": len(self.tools), "tools_off": sum(1 for t in self.tools.values() if t.off),
                 "tools_ran": len({s["tool"] for s in tools} & set(self.tools)),
                 "events_error": self.events_error,
+                # listed for a day after the last refusal: what was refused is gone unless its sender kept it
+                "events_refused": sorted(c for c, t in list(self.events_refused.items()) if now - t < 86400),
                 "tools": tools, "secret_paths": self.config.secret_problems(),
                 "broken_tools": [{"name": t.name, "error": t.error} for _, t in sorted(self.tools.items())
                                  if t.error and not t.off]}

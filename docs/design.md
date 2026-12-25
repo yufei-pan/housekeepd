@@ -3153,7 +3153,9 @@ with its path named, and is kept. `tailscale serve` proxies to it. A connection 
 longer than the proxy's 90 s idle keep-alive, so the proxy, not this server, closes the connections it keeps spare. An
 optional loopback TCP listener serves only `/api/health` and `/api/events`. When its address can't be had (another
 program holds the port), the daemon runs without it, logs that, tries again every minute (`EVENTS_RETRY_S`), and the
-housekeepd card warns (`events`, from `/api/self`'s `events_error`): the senders push by themselves meanwhile.
+housekeepd card warns (`events`, from `/api/self`'s `events_error`). Meanwhile a post fails, and what happens to the
+event is its sender's rule: firewatcher pushes an `always_notify` capture itself and keeps the others in its folder and
+journal.
 
 Each listener holds at most 128 connections (`CONNECTIONS_MAX`); one more is answered 503 at once. The unit's
 `LimitNOFILE` covers both and every run (its reason is beside it), so callers never take the files a run needs. A caller
@@ -3429,8 +3431,10 @@ Dismiss of a note whose capture had settled leaves a Claude turn on it running, 
 Claude on a closed capture is what the button is for), and so does a Dismiss of any case closed already.
 
 **Events.** `POST /api/events` takes a bearer token from `[tokens]`; the token's key names the client. The event is
-stored and opens a capture case. If it cannot be stored the sender gets an error and can push on its own, and so it does
-past `EVENTS_DAY_MAX` (500) events of one client in 24 hours (429): a sender gone wrong doesn't fill the store. A `host`
+stored and opens a capture case. If it cannot be stored the sender gets an error and can push on its own. Past
+`EVENTS_DAY_MAX` (5000) events of one client in 24 hours the next are refused (429), so a sender gone wrong doesn't fill
+the store, and the housekeepd card names the client for a day after the last one (`events-refused`, from `/api/self`'s
+`events_refused`), since firewatcher pushes only an `always_notify` capture itself. A `host`
 the payload itself sends must be a configured host or a plain name (letters, digits, `.`, `_`, `-`, up to 64);
 anything else is stored under the host `unknown` with the sent text in the case's evidence, so no header ever prints
 free text. The client's own name, a key in the config's `[tokens]`, is trusted, and is the default host.

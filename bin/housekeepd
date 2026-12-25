@@ -32,8 +32,9 @@ PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 OUT_KEEP_S = 7 * 86400
 OUT_MAX_BYTES = 1 << 30    # the run folders together: a host sending images every run cannot fill the disk
 TERM_GRACE_S = 3    # running tools get this long after SIGTERM, then SIGKILL
-EVENTS_RETRY_S = 60    # how often a loopback listener whose address was taken is tried again: a try is one bind, and an
-# event it missed meanwhile was pushed by its sender, so a minute is soon enough
+EVENTS_RETRY_S = 60    # how often a loopback listener whose address was taken is tried again: a try is one bind, and
+# what a sender couldn't post meanwhile it has by its own rule (firewatcher pushes an `always_notify` capture itself and
+# keeps the others in its folder and journal), so a minute is soon enough
 
 
 def log(message):
