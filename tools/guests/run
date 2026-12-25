@@ -78,6 +78,17 @@ def conf_mem_mb(conf):
     return 512
 
 
+def unserved(root):
+    """True on a Proxmox host whose guest configs can't be read: /etc/pve is a filesystem that pve-cluster serves, and while
+    it doesn't, the folder is empty or answers an error. No /etc/pve at all is a host with no Proxmox."""
+    try:
+        return not {"qemu-server", "lxc"} & set(os.listdir(str(root / "etc/pve")))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
 def collect(root):
     """The guests: dicts with kind, vmid, name, running, mem_mb, pid and onboot, in VMID order."""
     root = Path(root)
@@ -205,6 +216,11 @@ def table(headers, rows):
 
 def main(argv=None, root=Path("/"), interval=1.0, now=None, out=None):
     root = Path(root)
+    if unserved(root):
+        report = Report()
+        report.md("The guests can't be read: /etc/pve is not served (pve-cluster).")
+        report.emit(out)
+        return hktool.INCOMPLETE
     guests = collect(root)
     t1 = time.monotonic()
     before = sample(root, guests)

@@ -106,6 +106,26 @@ def test_guest_names_are_untrusted(tmp_path):
 def test_no_guests(tmp_path):
     text, parsed = go(tmp_path)
     assert text.startswith("No guests on this host.") and parsed.findings == []
+    for name in ("qemu-server", "lxc"):    # served, and no guest in it
+        (tmp_path / "etc/pve" / name).mkdir(parents=True)
+    assert go(tmp_path)[0] == text
+
+
+@pytest.mark.parametrize("how", ["empty", "leftovers", "not connected"])
+def test_configs_that_are_not_served_are_not_no_guests(tmp_path, monkeypatch, how):
+    """pve-cluster down: the folder it serves is the empty one below it, or answers an error. The guests may run on."""
+    pve = tmp_path / "etc/pve"
+    pve.mkdir(parents=True)
+    if how == "leftovers":
+        (pve / "local").mkdir()
+    if how == "not connected":
+        def gone(path):
+            raise OSError(107, "Transport endpoint is not connected", path)
+        monkeypatch.setattr(mod.os, "listdir", gone)
+    out = io.StringIO()
+    assert mod.main([], root=tmp_path, interval=0, now=NOW, out=out) == 3    # nothing closes for being missing
+    assert "can't be read: /etc/pve is not served" in out.getvalue() and "No guests" not in out.getvalue()
+    assert blocks.parse(out.getvalue()).findings == []
 
 
 def test_guests_on_python_39(tmp_path):
