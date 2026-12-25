@@ -40,10 +40,10 @@ from hkcore.notify import PRIORITY, clean_text, cut_words, shown_body
 # conversation, since Claude's prompt cache keeps a turn for an hour: that is a cost, never a reason to deny. No
 # process ends by its age either: the longest real turn was 1.75 h and none hung, Claude Code bounds its own tool
 # calls, a person can Stop any turn, and the one turn nobody watches, the scout's, ends when the next day's starts.
-CLOSE_GRACE_S = 1.0    # after a result: a message crossing it, or the CLI's next turn, keeps the process. 1 s: after a
-# result the CLI's own next turn began within 0.05 s in all 5 cases seen (73 transcripts, 2026-11-05 to 11-14), the
-# next nearest 4.2 s later; thin (2 of the 5 are not task ends), and a miss costs one --resume. Not measured closer:
-# look again about 2026-12-14
+CLOSE_GRACE_S = 1.0    # after a result: a message crossing it, or the CLI's next turn, keeps the process. 1 s: where a
+# task's end was waiting at the end of a turn, the CLI's own next turn began within 0.13 s, all 18 times (238
+# conversations, 2026-11-05 to 12-25); the next nearest came 1.2 s later, from a task still running, which keeps stdin
+# open by itself. A miss costs one --resume
 STOP_WAIT_S = 1.0    # a process that didn't end by itself: the unit's SIGTERM can reach it before the daemon's stop event
 # (systemd signals the whole cgroup at once, so the race is milliseconds; the measured stops took 0 to 3 s in all)
 NIGHT_FROM = datetime.time(1, 0)    # from here to `digest_at` a prompt of a turn nobody asked for goes into the digest,
@@ -53,9 +53,9 @@ PROMPT_PUSH_S = 20    # a prompt still open after this long pushes, so someone a
 # measured prompts were answered within 9.2 s and 36% were still open at 20 s (2026-11-07)
 TYPED_PUSH_S = 120    # a typed turn this long pushes its result when it ends: 79% of measured turns ended inside it,
 # so a person still at the page sees the result there (2026-11-07)
-STOP_TERM_S = 10    # a stopped process with no exit after this long gets SIGTERM. Not measured: 0 of 184 process starts
-# (2026-11-05 to 11-14) needed it after a good turn, the exit time is not logged, and a user Stop that needed it leaves
-# no line; 10 s is far past an interrupt's answer, so one still there ignored it. Look again about 2026-12-14
+STOP_TERM_S = 10    # a stopped process with no exit after this long gets SIGTERM. 0 of 343 process starts (2026-11-05 to
+# 12-25) needed it after a good turn, which would have left a line on the case (`tick`); a user Stop that needs it leaves
+# none. 10 s is far past an interrupt's answer, so one still there ignored it
 STOP_KILL_S = 5    # and SIGKILL this long after that: the measured service stops each took 0 to 3 s after SIGTERM
 CANCEL_WAIT_S = 1.0    # for a cancelling interrupt's answer, which lists the words the Stop's line names: Claude Code
 # 2.1.325 answered every interrupt after its init within 9 ms (6 probes, 2026-11-14: five during a running Bash tool,
