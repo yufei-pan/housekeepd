@@ -137,7 +137,8 @@ installed, joined by "or". How that reads in the shapes that are not plain:
   command there.
 
 Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
-`security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
+`security/expected/<host>.txt` (the listeners you expect, a line each: `tcp`, `udp` or `sctp`, the port, the process).
+Without them the tools still run: `security` notes
 that the host has no list, and the host card shows no purpose or core units. You add them through the site layer.
 The daemon alone reads `unit-restart/no-fix.txt`, the units whose restart is no fix (see Triage); without it no unit is
 on the list.

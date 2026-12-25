@@ -1,5 +1,5 @@
 """The Security card tool (housekeepd/tools/security/run): the parser, the judge against each test host's expected
-list (tests/fixtures/expected) on made-up `ss -Hltnup` captures in the shape of real ones (tests/fixtures/sockets),
+list (tests/fixtures/expected) on made-up `ss -HltnupS` captures in the shape of real ones (tests/fixtures/sockets),
 and whole runs."""
 import io
 import json
@@ -293,7 +293,7 @@ def test_whole_run_detail_and_no_list_host(monkeypatch, tmp_path):
 def test_ss_failing_fails_the_tool(monkeypatch, capsys):
     monkeypatch.setenv("HK_HOST", "hub")
     rc, text = go("hub", "", rc=127)
-    assert rc == 1 and text == "" and "ss -Hltnup failed" in capsys.readouterr().err
+    assert rc == 1 and text == "" and "ss -HltnupS failed" in capsys.readouterr().err
 
 
 # What `ss` printed before it failed, its last line cut before its process: read as a listing, that line would push as a
@@ -306,7 +306,7 @@ CUT_SS = ss(tcp("0.0.0.0:22", u("sshd")), tcp("0.0.0.0:10676"))
 def test_ss_failing_with_or_without_output_fails_the_run(monkeypatch, capsys, rc, ss_text):
     monkeypatch.setenv("HK_HOST", "hub")
     assert go("hub", ss_text, rc=rc) == (1, "")    # nothing printed, so no finding opens or closes
-    assert "ss -Hltnup failed (%d)" % rc in capsys.readouterr().err
+    assert "ss -HltnupS failed (%d)" % rc in capsys.readouterr().err
 
 
 def go_reads(answers, calls=None):
@@ -381,7 +381,7 @@ def test_no_socket_without_a_process_reads_ss_once(monkeypatch):
 def test_the_second_read_failing_fails_the_run(monkeypatch, capsys, proto, rc):
     monkeypatch.setenv("HK_HOST", "hub")
     assert go_reads([(0, ss(KNOWN, proto("0.0.0.0:48213"))), (rc, ss(KNOWN))]) == (1, "")
-    assert "ss -Hltnup failed (%d): ss: boom" % rc in capsys.readouterr().err
+    assert "ss -HltnupS failed (%d): ss: boom" % rc in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("rc", [1, 124])
@@ -1114,6 +1114,29 @@ def test_a_tunnel_program_started_so_its_targets_cannot_be_told_is_the_state(tun
     assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
     assert target_keys(parsed) == [TARGET]    # the read config's real target still reviewed
     assert "(%s)" % why in next(f.text for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
+
+
+def test_an_sctp_listener_shows_wherever_it_is_bound(monkeypatch):
+    """`ss` prints one of an SCTP socket's addresses, so one on loopback may be on others too."""
+    monkeypatch.setenv("HK_HOST", "web1")
+    text = ('sctp LISTEN 0 5 127.0.0.1:41100 0.0.0.0:* users:(("relay",pid=9,fd=3))\n'
+            'sctp LISTEN 0 5 *:41101 *:* users:(("relay",pid=9,fd=4))\n')
+    keys = [f.key for f in mod.judge(mod.parse_ss(text), [], "web1")]
+    assert keys == ["listen:sctp/41100:relay", "listen:sctp/41101:relay"]
+    listed = mod.parse_expected("SCTP 41100 relay  # the relay\nsctp *\n")
+    assert [(e.proto, e.port, e.process) for e in listed] == [("sctp", 41100, "relay"), ("sctp", "*", "-")]
+    assert mod.judge(mod.parse_ss(text), listed, "web1") == []
+    assert [f.key for f in mod.judge(mod.parse_ss(text), mod.parse_expected("tcp *\nudp *\n"), "web1")] == keys
+
+
+def test_a_process_is_read_once_however_many_ports_it_holds(monkeypatch):
+    text = "".join('tcp LISTEN 0 5 0.0.0.0:%d 0.0.0.0:* users:(("sh",pid=9,fd=%d))\n' % (41000 + n, n) for n in range(300))
+    calls = []
+    for owner, name in ((mod, "script_of"), (mod.hktool, "mask_cmdline")):
+        monkeypatch.setattr(owner, name, lambda *a, name=name, real=getattr(owner, name): calls.append(name) or real(*a))
+    found = mod.judge(mod.parse_ss(text), [], "web1", cmdline=lambda pid: ["sh", "/opt/run.sh"])
+    assert len(found) == 300 and calls == ["script_of", "mask_cmdline"]
+    assert found[7].key == "listen:tcp/41007:sh+run.sh" and found[7].text.endswith("not on the expected list (sh /opt/run.sh)")
 
 
 def test_a_tap_on_the_state_covers_that_programs_state_alone(tunnel_host):

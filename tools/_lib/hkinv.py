@@ -1262,37 +1262,44 @@ def clean_name(text, limit=40):
     return s if len(s) <= limit else s[:limit - 1] + "…"
 
 
-def parse_ss(text):
-    """Sockets from `ss -Hltnup`: Netid State Recv-Q Send-Q Local:Port Peer:Port [users:((\"name\",pid=..,fd=..),..)].
-    A socket without users has the process `kernel` (nfsd, lockd). Lines that are not a socket are skipped."""
-    lines = []
-    for line in text.splitlines():
-        fields = line.split()
+SS = ("ss", "-HltnupS")    # -S: SCTP too. `ss` has no option for UDP-Lite
+PROTOS = ("tcp", "udp", "sctp")    # the protocols it is asked for, as it names them
+
+
+def _ss_lines(text):
+    """The lines of `ss`, each whole: a process name can hold line breaks, and what follows one is the rest of its line.
+    One pass, each line put together once from its pieces, however many a name's breaks make of it."""
+    pieces, users, closed = [], False, False    # the line so far, whether it has a users list, whether it ends with ")"
+    for piece in text.splitlines():
+        fields = piece.split()
         # sound because `ss` ends a comm at its first ")" and a comm is 15 bytes: it can't both hold a newline and fake a
-        # finished users list, so a line cut inside one is always "unfinished", even when the rest looks like a socket
-        unfinished = bool(lines) and "users:(" in lines[-1] and not lines[-1].rstrip().endswith(")")
-        if lines and (len(fields) < 6 or fields[0].lower() not in ("tcp", "udp") or unfinished):
-            lines[-1] += " " + line    # a process name holding a newline: the rest of its line
-        else:
-            lines.append(line)
+        # finished users list, so a line cut inside one is always unfinished, even when the rest looks like a socket
+        unfinished = users and not closed
+        if pieces and len(fields) >= 6 and fields[0].lower() in PROTOS and not unfinished:
+            yield " ".join(pieces)
+            pieces, users, closed = [], False, False
+        pieces.append(piece)
+        users = users or "users:(" in piece
+        closed = piece.rstrip().endswith(")") if fields else closed
+    yield " ".join(pieces)
+
+
+def parse_ss(text):
+    """Sockets from `ss -HltnupS`: Netid State Recv-Q Send-Q Local:Port Peer:Port [users:((\"name\",pid=..,fd=..),..)].
+    A socket without users has the process `kernel` (nfsd, lockd). Lines that are not a socket are skipped."""
     socks = []
-    for line in lines:
+    for line in _ss_lines(text):
         f = line.split(None, 6)
-        if len(f) < 6 or f[0].lower() not in ("tcp", "udp"):
+        if len(f) < 6 or f[0].lower() not in PROTOS:
             continue
         host_part, _, port_text = f[4].rpartition(":")
         m = re.match(r"^(\[[^\]]*\]|[^%]*)(?:%(\S+))?$", host_part)
         port = _port(port_text)
         if not m or port is None:
             continue
-        names, pids = [], []
         users = f[6] if len(f) > 6 else ""
-        for n, _ in USER.findall(users):
-            if n not in names:
-                names.append(n)
-        for pid in PID.findall(users):    # a crafted name can add a pid here, never take the real one away
-            if int(pid) not in pids:
-                pids.append(int(pid))
+        names = list(dict.fromkeys(n for n, _ in USER.findall(users)))    # each once, in order
+        pids = list(dict.fromkeys(map(int, PID.findall(users))))    # a crafted name can add a pid, never take the real one away
         socks.append(Sock(f[0].lower(), m.group(1), m.group(2) or "", port, names or ["kernel"], pids))
     return socks
 
@@ -1314,7 +1321,7 @@ def settled(first, again):
 
 
 def read_sockets(run):
-    """(rc, sockets, stderr) from `ss -Hltnup`, the one reading the Security card, the inventory and the CVE watch
+    """(rc, sockets, stderr) from `ss -HltnupS`, the one reading the Security card, the inventory and the CVE watch
     share, so that all three say the same of a socket. `ss -p` reads every process's open files before it lists the
     sockets (iproute2 6.15, seen with strace), so a socket opened in between has no process and reads as the kernel's.
     That made 38 one-run findings `listen:udp/<port>:kernel` on four hosts and 2 `listen:tcp/<port>:kernel` on one,
@@ -1323,12 +1330,12 @@ def read_sockets(run):
     is still there. Nothing is stored between runs. When either read fails (any exit but 0), rc is its exit and no
     sockets come back: what it printed before it failed isn't the whole listing, and a cut last line reads as the
     kernel's."""
-    rc, text, err = run(["ss", "-Hltnup"], SS_TIMEOUT_S)
+    rc, text, err = run(list(SS), SS_TIMEOUT_S)
     if rc != 0:
         return rc, [], err
     socks = parse_ss(text)
     if any(not s.pids for s in socks):    # one may have opened mid-read
-        rc, text, err = run(["ss", "-Hltnup"], SS_TIMEOUT_S)
+        rc, text, err = run(list(SS), SS_TIMEOUT_S)
         if rc != 0:
             return rc, [], err
         socks = settled(socks, parse_ss(text))
@@ -1350,7 +1357,10 @@ def listening(sock):
 
 
 def beyond(sock):
-    """True unless the socket is on loopback or the tailnet."""
+    """True unless the socket is on loopback or the tailnet. An SCTP socket always is: it can hold several addresses, and
+    `ss` prints one of them (iproute2 6.15, tried)."""
+    if sock.proto == "sctp":
+        return True
     if sock.iface in LOOPBACK_IFACES or sock.iface in TAILNET_IFACES:
         return False
     ip, _ = listening(sock)

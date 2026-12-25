@@ -467,7 +467,8 @@ it doesn't know:
   `[::ffff:0.0.0.0]` (not taken as any address) and for `localhost` (all of 127.0.0.0/8). A target is this host's when
   an address frp dials is one of its addresses or on loopback, or it is a name; an address of another machine is that
   machine's to judge, for the CVE watch and the inventory. A value may be quoted either way.
-- The Security card's listeners are `ss -Hltnup` and, for a socket only systemd holds, its unit's name from `systemctl
+- The Security card's listeners are `ss -HltnupS` (TCP, UDP and SCTP; an expected list's line starts with `tcp`, `udp`
+  or `sctp`) and, for a socket only systemd holds, its unit's name from `systemctl
   list-sockets` (the key's `cockpit.socket`). Either failing fails the run (exit 1, the reason on stderr): what a failed
   `ss` printed may end on a cut line, which reads as a listener the kernel holds, and a failed list leaves a socket
   unit's listener keyed `systemd`, so either would push a false new listener. A failed run opens and closes nothing,
@@ -481,7 +482,11 @@ it doesn't know:
   gone. The Security card, the inventory and the CVE watch share this read (`hkinv.read_sockets`), so all three say
   the same of one socket. A listener the kernel holds is still there; nothing is stored between runs, and a second
   read that fails fails the Security run as the first would (and leaves the inventory's and the CVE watch's sockets
-  unanswered, as a failing first read does).
+  unanswered, as a failing first read does). An SCTP socket can hold several addresses and `ss` prints one of them
+  (iproute2 6.15, tried 2026-12-24), so it always counts as beyond loopback (`hkinv.beyond`). On a kernel without a
+  protocol `ss` prints the others and exits 0 (tried with DCCP). UDP-Lite is not read: `ss` has no option for it, and
+  Linux 7.1 drops it. The lines are put together in one pass (`_ss_lines`), and the card reads and masks a process's
+  command line once, however many ports it holds.
 - The Security card reads tunnels through the same `hkinv.read_tunnels`, so a config is parsed by one rule for both. It
   reads the processes only when the site names a tunnel program. It reviews **each target the config names**, one
   finding per address and port whether or not something listens there, on this machine or another (the user's pick,

@@ -4,9 +4,10 @@ beyond loopback and the tailnet, checked against the host's expected list (expec
 port a tunnel running here publishes.
 
 A socket on 127.0.0.0/8, ::1 or lo, or on the tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48, tailscale0), is ignored;
-every other one ("beyond": *, 0.0.0.0, [::], LAN, public, link-local, docker bridges) must match a `tcp` or `udp` line of
-the list or it is a warn. Firewalls are ignored on purpose. Apart from that, each target the configs of the site's tunnel
-programs name (hkinv.read_tunnels, the reading the CVE watch shares) is reviewed on its own, by its address and port,
+every other one ("beyond": *, 0.0.0.0, [::], LAN, public, link-local, docker bridges; an SCTP one wherever it is, as `ss`
+prints only one of its addresses) must match a `tcp`, `udp` or `sctp` line of the list or it is a warn. Firewalls are
+ignored on purpose. Apart from that, each target the configs of the site's tunnel programs name
+(hkinv.read_tunnels, the reading the CVE watch shares) is reviewed on its own, by its address and port,
 whether or not something listens there, here or on another machine: a tunnel publishes it to the internet, which a line
 for a socket's bind doesn't cover. A target is covered by a `tunnel <address>:<port>` line (`tunnel <port>` for any
 address), or an Expected tap on its key `tunnel:<address>/<port>`. The finding may say what listens there, in words only:
@@ -23,7 +24,7 @@ and one security finding `tunnel:no-list`, in a whole run. When a file a tunnel 
 the program started, a card line says what runs may differ: words only, no finding (the user's pick, 2026-11-11, "Say so
 on the card"). A target at an address this host doesn't hold is named as a running container's when one holds it
 (docker and podman are asked only then, for those words alone), else only as an address this host doesn't hold. The
-readers and the judge take text, so the tests feed them `ss -Hltnup` fixtures; process names are untrusted (they appear
+readers and the judge take text, so the tests feed them `ss -HltnupS` fixtures; process names are untrusted (they appear
 in the warn text and the detail log only). When a socket has no process, `ss` runs a second time, and the socket counts
 only if that read still holds it (hkinv.read_sockets, the reading the inventory and the CVE watch share). `ss` or
 `systemctl list-sockets` failing (any exit but 0) fails the run, exit 1 with the reason on stderr: what either printed
@@ -48,7 +49,7 @@ import re
 import sys
 
 import hkinv
-from hkinv import CMDLINE_MAX, Sock, WILDCARDS, at, beyond, clean_name, parse_ss, script_of    # Sock and parse_ss too: its tests read them here
+from hkinv import CMDLINE_MAX, PROTOS, SS, Sock, WILDCARDS, at, beyond, clean_name, parse_ss, script_of    # Sock and parse_ss too: its tests read them here
 import hktool
 from hktool import Report, color, expected_keys, run_cmd
 
@@ -123,7 +124,7 @@ def parse_expected(text, errors=None):
             elif errors is not None:
                 errors.append(clean_name(body.strip()))
             continue
-        if len(f) < 2 or f[0].lower() not in ("tcp", "udp") or not (f[1] == "*" or f[1].isdigit()):
+        if len(f) < 2 or f[0].lower() not in PROTOS or not (f[1] == "*" or f[1].isdigit()):
             continue
         entries.append(Entry(f[0].lower(), f[1] if f[1] == "*" else int(f[1]), f[2].strip() if len(f) > 2 else "-", comment.strip()))
     return entries
@@ -190,6 +191,7 @@ def classify(socks, expected, sockets_text="", cmdline=lambda pid: None, span=No
     `cmdline(pid)` gives a process's argv or None (for an interpreter's script in the key); `span` is the host's
     ephemeral range (read_port_range), or None."""
     units = parse_socket_units(sockets_text or "")
+    progs = {}    # what program() answers, by all it reads: a process may hold tens of thousands of sockets
     merged = {}    # one socket per (proto, address, port), the users of all its lines together
     for s in socks:
         if not beyond(s):
@@ -204,7 +206,10 @@ def classify(socks, expected, sockets_text="", cmdline=lambda pid: None, span=No
     matches = []
     for s in merged.values():
         unit = socket_unit(s, units) if s.names == ["systemd"] else ""
-        prog = program(s, unit, cmdline)
+        who = (unit, s.names[0], s.pids[0] if s.pids else None)
+        if who not in progs:
+            progs[who] = program(s, unit, cmdline)
+        prog = progs[who]
         entry = next((e for e in expected or [] if entry_matches(e, s, unit, prog)), None)
         matches.append(Match(s, unit, entry, prog, key_port(s, span)))
     return matches
@@ -234,6 +239,7 @@ def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid:
     list (expected is None). `tapped` holds housekeepd's Expected keys; `cmdline(pid)` gives a process's argv or None;
     `span` is the host's ephemeral range (read_port_range), or None."""
     findings = []
+    shown = {}    # a process's command line as it is shown, by its pid: masked once, however many ports it holds
     groups = {}
     for m in classify(socks, expected, sockets, cmdline, span):
         if unexpected(m, tapped):
@@ -252,9 +258,10 @@ def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid:
         else:
             who = ", ".join(clean_name(n) for n in names)
             pid = next((p for m in ms for p in m.sock.pids), None)
-            argv = cmdline(pid) if pid is not None else None
-            if argv:
-                cmd = " (%s)" % hktool.mask_cmdline(argv, CMDLINE_MAX)
+            if pid not in shown:
+                argv = cmdline(pid) if pid is not None else None
+                shown[pid] = " (%s)" % hktool.mask_cmdline(argv, CMDLINE_MAX) if argv else ""
+            cmd = shown[pid]
         addrs = ", ".join(sorted(set(addr_text(m.sock) for m in ms)))
         if where == EPHEMERAL:
             ports = sorted(set(m.sock.port for m in ms))
@@ -456,7 +463,7 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
     name = hktool.host().split(".")[0].lower()
     rc, socks, err = hkinv.read_sockets(run)    # a failed read is no answer (hkinv.read_sockets says why)
     if rc != 0:
-        sys.stderr.write("ss -Hltnup failed (%s): %s\n" % (rc, err.strip()[:200]))
+        sys.stderr.write("%s failed (%s): %s\n" % (" ".join(SS), rc, err.strip()[:200]))
         return 1
     sockets_text = ""
     if Path(at(root, "/run/systemd/system")).is_dir():    # systemd's own test for "systemd is the init"; else no units
