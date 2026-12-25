@@ -680,9 +680,26 @@ def test_a_run_that_never_left_hub_does_not_reach_the_host(engine, capsys):
     assert not due(engine, "updates", "router")    # nothing marked due either
     unreachable_minutes(engine, "router", 1)
     assert kinds(engine) == ["fail"]    # still the one open finding: no second push
-    feed(engine, "host", "router", [], exit=None, timed_out=True, reason="timed out after 55 s")    # router answered
-    assert kinds(engine) == ["fail", "resolved"]
     assert "fork failed" in capsys.readouterr().err
+
+
+def test_a_run_the_core_had_to_kill_is_no_answer_from_the_host(engine):
+    """Nothing came back in the core's own time (`exit` None): the host may be gone and its ssh connection not know it yet.
+    The wrapper's timeout, on the host, is one: exit 124."""
+    unreachable_minutes(engine, "router", 7)    # its case pushed at minute 6
+    assert kinds(engine) == ["fail"]
+    feed(engine, "host", "router", [], exit=None, timed_out=True, reason="timed out after 55 s")
+    assert kinds(engine) == ["fail"] and level_of(engine, "router", "hk:unreachable") == "fail"
+    feed(engine, "host", "router", [], exit=124, timed_out=True, reason="timed out after 30 s")
+    assert kinds(engine) == ["fail", "resolved"] and level_of(engine, "router", "hk:unreachable") is None
+
+
+def test_killed_runs_do_not_put_a_hosts_outage_off(engine):
+    feed(engine, "host", "router", [])
+    for _ in range(3):
+        feed(engine, "updates", "router", [], exit=None, timed_out=True, reason="timed out after 55 s")
+    feed(engine, "host", "router", [], exit=255, unreachable=True, reason=NO_ROUTE)    # 240 s since it last answered
+    assert level_of(engine, "router", "hk:unreachable") == "fail"
 
 
 def test_a_tool_unreachable_on_a_host_others_reach_warns_after_ten_minutes(engine):

@@ -37,7 +37,7 @@ CONTROL_PERSIST = "5m"
 #   the host card asks each host every minute, so the shared connection lasts while housekeepd watches, and ends soon after
 ALIVE_S = 10
 #   ssh asks a silent host this often and gives up after 3 unanswered, 40 s: inside the 55 s the host card's run gets (its 30 s
-#   and SSH_SETUP_S), so a host that went away reads as unreachable and not as a timeout, which counts as an answer
+#   and SSH_SETUP_S), so a host that went away reads as unreachable, and not as a run the core had to kill, which says nothing
 CONTROL_FOLDER = re.compile(r"/[A-Za-z0-9/._+-]*")
 CONTROL_WORD = re.compile(r"[A-Za-z0-9._+-]+")
 #   a folder, and a user or host name, that a ControlPath can hold as it is (no blank, quote, `%` or `$`)

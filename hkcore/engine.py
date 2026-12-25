@@ -990,7 +990,7 @@ class Engine:
                 if r.unreachable and not here:
                     self._apply_unreachable(tool, host, r, now)
                     return
-                if (r.exit is not None or r.timed_out) and not here:    # the host answered (not "cannot start")
+                if r.exit is not None and not here:    # the host answered: not "cannot start", nor a run the core killed
                     self._reached(tool, host, now)
                 if r.ok or r.incomplete:
                     self._apply_ok(tool, host, run_id, r, now)
@@ -1140,7 +1140,8 @@ class Engine:
         return expected
 
     def _reached(self, tool, host, now):
-        """A run the host answered (any exit, or a timeout) proves it is up, whatever the tool did."""
+        """A run the host answered (any exit; the wrapper's timeout is 124) proves it is up, whatever the tool did. A run
+        that never came back, so that the core killed it, proves nothing."""
         self._last_ok[host.name] = now
         down = self._find(HOSTS_TOOL, host.name, UNREACHABLE)
         if down and self._close(down, now):

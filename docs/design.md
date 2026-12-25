@@ -140,8 +140,8 @@ a host share one connection per user, whose socket is housekeepd's own, `ssh-<us
 the folder of its API socket (ssh's `%C` is the same for two entries that reach one address in different ways): a
 connection some other program opened checked the key by that program's options, and one housekeepd opened for others
 ended when it stopped. The key is checked when a connection opens. A dead one ends after three unanswered questions 10 s
-apart (`ALIVE_S`), so a host that went away reads as unreachable within the host card's own run; a run that merely timed
-out counts as an answer from the host. A path over 90 characters (ssh first makes it 17 longer, and a socket's path ends
+apart (`ALIVE_S`), so a host that went away reads as unreachable within the host card's own run, before the core would
+have to kill it (which says nothing of the host: "Unreachable hosts", under The engine). A path over 90 characters (ssh first makes it 17 longer, and a socket's path ends
 at 107), or a folder, user or name with a character a `ControlPath` can't hold, shares none (`ControlPath=none`): ssh
 refuses to start with a path that doesn't fit. What ssh says on stderr about a shared connection it could not use, or a key
 it has just kept, is taken out of a run's stderr (`runner.SSH_REMARKS`), so it is never the reason a run gives.
@@ -1417,7 +1417,7 @@ markdown goes through `blocks.parse()`, and its findings are matched against the
 
 **Is it doing its work?** `Engine.health(now)` is the one answer, "" while it is: no check started for `HEALTH_STALE_S`
 (120 s; then it says only that), no scheduled run reached any host for `GREY_WARN_S` (10 minutes: a run that ended
-"cannot start", or on an unreachable host, reached none; judged only while some tool asks a host that is not
+"cannot start", or on an unreachable host, or that the core had to kill, reached none; judged only while some tool asks a host that is not
 `may_be_off` at least twice in that time, and either way round, so a clock set back is said too), or pushes have failed
 for `GREY_WARN_S` (`notify.failing`, under Pushes: a shorter outage is over at a retry). Each reads
 `<what> since <day> <time>` and names no host and no error, since anyone who reaches `/api/health` may read it. The
@@ -1469,7 +1469,9 @@ error.
   closing `fail` gets "Resolved" only if its push reached the phone; a push still waiting is withdrawn instead.
 - **Unreachable hosts.** A host that has not answered for 3 minutes gets one host finding (a `fail`, or a `warn`
   when `may_be_off`), and its cards' grey warnings go. A tool that fails while its host answers greys its card and
-  keeps the last good output; after 10 minutes it warns.
+  keeps the last good output; after 10 minutes it warns. Any exit is an answer of the host's, the wrapper's own timeout
+  (124) too; a run that the core had to kill, since nothing came back in the tool's time and 25 s more, is none: it neither
+  closes the host finding nor puts it off.
 - **Status.** `Engine.status()` builds the JSON that the page, `hk` and the digest share: the verdict, what needs
   you, every card with its sections, findings and buttons. Display text is built here once (the "kept quiet by
   <name>" suffix, for example), so the page and the CLI never disagree.
