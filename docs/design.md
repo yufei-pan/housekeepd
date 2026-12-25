@@ -1096,8 +1096,9 @@ it is never shown.
   note names the newest of each kind installed, joined by " or ", since which one boots is the boot loader's.
 - No modules folder, or no kernel in it: "", an answer, as apt's missing `/boot`. That is a container on its host's
   kernel, but also a host whose last kernel package was removed.
-- The modules folder, a kernel folder's `modules.order` or its `pkgbase` there and unreadable: None, and the card's one
-  line names no command.
+- The modules folder, a kernel folder's `modules.order` or its `pkgbase` there and unreadable: None, and the card prints
+  the rest with `pending reboot not read: the host's kernel files gave no answer` (no command was asked, so none is
+  named).
 
 pacman is not asked: no package name to guess (Provides, a kernel by another name) and no package version to turn into a
 release (the tag a version leaves out, an x.y.0 release), each a rule per packager; the folder names are release strings

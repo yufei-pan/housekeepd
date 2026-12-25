@@ -108,9 +108,8 @@ secret_paths = []
 # out = "/var/lib/housekeepd/out"               # each run's output folder
 # tools = "/usr/local/lib/housekeepd/tools"     # the installed tools (never the working tree)
 # tools = ["/usr/local/lib/housekeepd/tools", "/srv/site/tools"]
-#     one folder or a list: later folders win file by file (a later tool.toml merges key by key, top-level keys
-#     only, so a later [params] replaces the whole table), and every folder listed must exist, or housekeepd
-#     refuses to start and names it
+#     one folder or a list: later folders win file by file (a later tool.toml merges key by key, and its [params]
+#     param by param), and every folder listed must exist, or housekeepd refuses to start and names it
 # hosts = "/etc/housekeepd/hosts.toml"
 # web = "/usr/local/lib/housekeepd/web"
 # agent_tools = "/var/lib/housekeepd/agent-tools"  # tools Claude Code wrote and you approved; by default beside db

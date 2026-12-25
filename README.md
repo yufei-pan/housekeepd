@@ -133,8 +133,9 @@ installed, joined by "or". How that reads in the shapes that are not plain:
   a newer kernel of kind "" is installed beside it, a generic one or another self-built kernel.
 - `.old` (where the hook's cleanup moves old kernels' folders) and the hook's `backup` (a copy of the running kernel's
   folder, one folder down) are not read: neither holds a `modules.order` itself.
-- A modules folder, a `modules.order` or a `pkgbase` that can't be read makes the card its one line, which names no
-  command there.
+- A modules folder, a `modules.order` or a `pkgbase` that can't be read leaves the reboot check with no answer: the
+  card shows everything else and `pending reboot not read: the host's kernel files gave no answer`, and an open reboot
+  note stays.
 
 Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
 `security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
