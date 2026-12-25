@@ -17,11 +17,12 @@ LEVEL_ORDER = {"ok": 0, "note": 1, "warn": 2, "fail": 3}
 _SYNONYMS = {"good": "ok", "info": "note", "warning": "warn", "error": "fail", "crit": "fail",
              "critical": "fail", "bad": "fail"}
 KINDS = ("status", "metrics", "chart", "log", "action", "detail")
-# An inline colour span in tool markdown: {{level:text}}, text one line without "}}". The level is read as a status
-# level (any case, the synonyms, spaces around it: span_level) or dim. The page (web/md.js) and the terminal (term.py)
-# colour it; plain-text uses (pushes, the digest) keep the text. A marker with any other level stays as written.
+# An inline colour span in tool markdown: {{level:text}}, text one line without "{{" or "}}" (hktool's color() breaks
+# both up), so a line is read in one pass. The level is read as a status level (any case, the synonyms, spaces around it:
+# span_level) or dim. The page (web/md.js) and the terminal (term.py) colour it; plain-text uses (pushes, the digest)
+# keep the text. A marker with any other level stays as written.
 SPAN_LEVELS = ("ok", "note", "warn", "fail", "dim")
-SPAN = re.compile(r"\{\{([ \tA-Za-z]+):([^\n\r]+?)\}\}")
+SPAN = re.compile(r"\{\{([ \tA-Za-z]+):((?:(?!\{\{)[^\n\r])+?)\}\}")
 
 
 def parse_level(word):
@@ -349,14 +350,14 @@ FINDING_KINDS = ("security", "hog", "detector")
 _KIND_SYNONYMS = {"sec": "security"}
 _HIDE = ("hide", "none", "off")
 GROUP_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9:/._+@-]{0,120}")    # our rule for a group's key; never `hk:` or `event:`
-_GROUP_WORD = re.compile(r"\s+group(?=\s|$)", re.I)
+_GROUP_WORD = re.compile(r"\sgroup(?=\s|$)", re.I)
 
 
 def status_attrs(info, bad=None):
     """(kind, hold, known, again, grouped) from a status fence's info string. Bad words are appended to `bad` when
     given."""
     kind, hold, known, again, grouped = "", None, "hide", None, False
-    words = re.sub(r"\s*=\s*", "=", info).split()[1:]    # words[0] is "status"
+    words = "=".join(part.strip() for part in info.split("=")).split()[1:]    # words[0] is "status"
     for word in words:
         w = word.lower()
         name, sep, value = w.partition("=")

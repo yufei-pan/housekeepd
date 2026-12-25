@@ -31,17 +31,21 @@ MIN_WIDTH = 20
 _ERROR = re.compile(r"(?i)error|fail|fatal|panic")
 _HEADING = re.compile(r"^ {0,3}#{1,6}(\s|$)")
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
-# **strong** and __strong__ as the web page reads them (web/md.js emphasis): the markers go, the text stays.
-_STRONG = (re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*"), re.compile(r"(^|[^A-Za-z0-9_])__(?=\S)(.+?)(?<=\S)__(?![A-Za-z0-9_])"))
+# **strong** and __strong__ as the web page reads them (web/md.js emphasis): the markers go, the text stays. An opening
+# marker with no closing one takes the rest of its line, as no later one on it can close either: a line is read once.
+# Group 1 is what stands before the marker, group 2 the text (None when nothing closes it).
+_STRONG = (re.compile(r"()\*\*(?=\S)(?:(.+?)(?<=\S)\*\*|.*)"),
+           re.compile(r"(^|[^A-Za-z0-9_])__(?=\S)(?:(.+?)(?<=\S)__(?![A-Za-z0-9_])|.*)"))
 _LINE_END = re.compile(r"\r\n|\r|\n")    # the line breaks blocks.segments() splits on
-_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
+_TABLE_SEP = re.compile(r"^\s*(?:\|\s*)?:?-+:?(?:\s*\|\s*:?-+:?)*\s*(?:\|\s*)?$")    # one way to read each blank
 # A colour span inside drawn text is two marks, U+FDD0+i before it and U+FDE0+i after it (i: its level's index in
 # SPAN_LEVELS). They are noncharacters, take no columns, and come only from _mark(): safe() replaces any in tool text.
 _MARK_OPEN, _MARK_CLOSE = 0xFDD0, 0xFDE0
 _MARKS = re.compile("[\ufdd0-\ufdef]")
 _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\ufdd0-\ufdef]")    # blocks.BIDI is written out before these
 _CONTROL_KEEP_LAYOUT = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\ufdd0-\ufdef]")    # all but \n and \t
-_CODE_SPAN = re.compile(r"(`+)(?!`)(.*?[^`])\1(?!`)|`+")    # web/md.js inline(): a run closes on a run as long
+_TICKS = re.compile(r"`+")
+FINDING_INDENT = "    "    # a wrapped finding's other lines: deeper than a button's "  → ", so its words can't pass for one
 
 
 def safe(text):
@@ -100,14 +104,27 @@ def _mark(text):
     if "{{" not in text:
         return text
     out, last = [], 0
-    for m in _CODE_SPAN.finditer(text):
-        if m.group(1) is None:    # a backtick run that does not close stays text
-            continue
-        out.append(spans(text[last:m.start()]))
-        out.append(m.group(0))
-        last = m.end()
+    for start, end in _code_spans(text):
+        out += [spans(text[last:start]), text[start:end]]
+        last = end
     out.append(spans(text[last:]))
     return "".join(out)
+
+
+def _code_spans(text):
+    """(start, end) of each code span in `text`, as web/md.js codeSpans() finds them: a run of backticks closes on the
+    next run as long as it, and one that has none stays text."""
+    runs = [m.span() for m in _TICKS.finditer(text)]
+    close, later = [None] * len(runs), {}    # each run's closing run; from the end, the next run of each length
+    for i in reversed(range(len(runs))):
+        n = runs[i][1] - runs[i][0]
+        close[i], later[n] = later.get(n), i
+    i = 0
+    while i < len(runs):
+        if close[i] is not None:
+            yield runs[i][0], runs[close[i]][1]
+            i = close[i]
+        i += 1
 
 
 def unmark(text):
@@ -286,8 +303,9 @@ def _emit(out, text, style, wrap_to, mode="wrap", indent="", spans=False, ready=
 
 def plain(text):
     """Markdown prose without its **strong** / __strong__ markers."""
-    text = _STRONG[0].sub(r"\1", text)
-    return _STRONG[1].sub(r"\1\2", text)
+    for strong in _STRONG:
+        text = strong.sub(lambda m: m.group(0) if m.group(2) is None else m.group(1) + m.group(2), text)
+    return text
 
 
 def _cells(line):

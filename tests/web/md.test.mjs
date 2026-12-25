@@ -510,3 +510,62 @@ test("a button's action, a chart's spec and a link's target are data: they come 
     assert.equal(unesc(/href="([^"]*)"/.exec(l)[1]), `https://example.org/a${odd}b`);
   }
 });
+
+// -- a text is read in one pass (tests/test_hk_one_pass.py, for the page) ---------------------------------------------
+
+// Whether the time a drawing takes grows with its text's length: CPU time, the best of 3; four times the text may take
+// eight times the time (test_hk_one_pass.py has the reasons for these numbers).
+function onePass(make) {
+  const cpu = (text) => {
+    const start = process.cpuUsage().user;
+    renderMarkdown(text, {});
+    return (process.cpuUsage().user - start) / 1e6;
+  };
+  const LARGE = 16384, NOISE_S = 0.02;
+  if (cpu(make(LARGE / 16)) > 10 * NOISE_S) return false;
+  const small = make(LARGE / 4), large = make(LARGE);
+  if (cpu(large) < NOISE_S) return true;
+  const best = (text) => Math.min(cpu(text), cpu(text), cpu(text));
+  return best(large) <= Math.max(NOISE_S, 8 * best(small));
+}
+
+test("the page draws every short piece of its marks, repeated, in one pass", () => {
+  const marks = ["{{ok:", "}}", "**", "__", "*", "[", "](", ")", "`", " ", "a", "#", "-", "|", '"', "\n"];
+  const around = [["", ""], ["a", "b"], ["# a", "b"], ["- ", "\u2028"], ["|a|\n|-", "x"], ["[a](", "x y"],
+    ["```status\nwarn [k] a", "b\n```\n"], ["```log\na", "b\n```\n"], ["`", "a`"]];
+  const slow = [];
+  for (const a of marks) {
+    for (const b of ["", ...marks]) {
+      for (const [head, tail] of around) {
+        const piece = a + b;
+        if (!onePass((n) => head + piece.repeat(n / piece.length) + tail)) slow.push([head, piece, tail]);
+      }
+    }
+  }
+  assert.deepEqual(slow, []);
+});
+
+test("headings, bullets, links, code spans and blanks read as they did", () => {
+  const h = (t) => renderMarkdown(t, {});
+  assert.equal(h("## a ##  "), "<h4>a</h4>");
+  assert.equal(h("# a # b"), "<h3>a # b</h3>");
+  assert.equal(h("# #"), "<h3>#</h3>");
+  assert.equal(h("#"), "<h3></h3>");
+  assert.equal(h("#a"), "<p>#a</p>");
+  assert.equal(h("- a\u2028b"), "<ul><li>a\\u2028b</li></ul>");    // a separator is one character of its line, as in hk
+  assert.equal(h("` a ` `` `b` `` ` `"), "<p><code>a</code> <code>&#96;b&#96;</code> <code> </code></p>");
+  assert.equal(h("`a ``b`` c"), "<p>&#96;a <code>b</code> c</p>");
+  assert.equal(h("**a** ** b **c"), "<p><strong>a</strong> ** b **c</p>");
+  assert.match(h("[a](b) [c]( d \"t\" )"), /^<p><a href="b"[^>]*>a<\/a> <a href="d"[^>]*>c<\/a><\/p>$/);
+  assert.match(h("[a [b](c)"), /^<p>\[a <a href="c"[^>]*>b<\/a><\/p>$/);    // a label holds no bracket, as in CommonMark
+  assert.equal(h("{{warn:a {{ok:b}} c"), '<p>{{warn:a <span class="c-ok">b</span> c</p>');
+  assert.equal(h("| a | b |\n| :-- | --: |\n| 1 | 2 |").includes("<thead>"), true);
+  assert.equal(h("\n\na\n\n\nb\n\n"), "<p>a</p>\n<p>b</p>");
+  assert.deepEqual(parseStatus("  warn  [ k ]  a  b  "), { findings: [{ level: "warn", key: "k", text: "a  b" }], bad: [],
+    unknown: {} });
+});
+
+test("a detail many deep is drawn once and its inside is text", () => {
+  const html = renderMarkdown("```detail\n".repeat(5000), {});
+  assert.ok(html.startsWith('<pre class="code"><code>') && html.length < 200000);
+});

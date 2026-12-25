@@ -1201,7 +1201,13 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   `Report.block` cuts each field at 400 characters, so a long version can't make a bad row.
 
 Fences follow CommonMark, so a block inside a `log` fence is text. Inline `{{level:text}}` spans colour card text
-on the page and in the terminal; pushes and the digest get the bare text.
+on the page and in the terminal; pushes and the digest get the bare text. A span's text holds no `{{` and no `}}`
+(`hktool.color` breaks both up).
+
+Text from outside is read in one pass, so that reading it costs its length: every pattern that a tool's output, a
+finding's words or the model's reply meets (`blocks.py`, `term.py`, `triage.py`, `engine.py`, `web/md.js`) has one way to
+read each character. `tests/test_hk_one_pass.py` and `tests/web/md.test.mjs` hold them to it with every short piece of
+their own marks, repeated; a new pattern goes into their lists.
 
 A run's output is read once on the way through, by one reader (`blocks.Walker`, in `Engine._run`): it finds the fences
 and hands each `action`, `image` and `inventory` fence to that kind's block (`buttons.ButtonFilter`,

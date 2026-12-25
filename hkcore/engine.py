@@ -56,7 +56,7 @@ NO_DEBOUNCE_EVERY_S = 3600    # a security finding from a tool this slow opens i
 EXPECTED_PARAM = "expected"    # a tool with this param gets the host's Expected item keys on every run
 # An old security listener item's text: `<who>[, <who>...] listens on ..., not on the expected list[ (<command line>)]`.
 _LISTEN_WHO = re.compile(r"(.+?)(?:, | listens on )")
-_LISTEN_CMD = re.compile(r"not on the expected list \((.*)\)$")
+_LISTEN_CMD = "not on the expected list ("    # what stands before the command line, which ends the text with its ")"
 WHO_ODD = re.compile(r"[^\w.@+-]")    # as the security tool cleans a key's program part (KEY_ODD)
 # The same rules as script_of in tools/_lib/hkinv.py (a tool library, not importable from here).
 _INTERPRETER = re.compile(r"(python[\d.]*|node|nodejs|perl[\d.]*|ruby[\d.]*|php[\d.]*|bash|sh|dash|zsh|java)$")
@@ -99,8 +99,8 @@ def _listen_who(text):
     m = _LISTEN_WHO.match(text or "")
     if m is None:
         return None
-    who, cmd = m.group(1), _LISTEN_CMD.search(text)
-    words = cmd.group(1).split() if cmd else []
+    who, cmd = m.group(1), text.partition(_LISTEN_CMD)[2]
+    words = cmd[:-1].split() if cmd.endswith(")") else []
     script = _script_of(who, words[1:]) if words else ""
     return _key_part(who) + ("+" + _key_part(script) if script else "")
 

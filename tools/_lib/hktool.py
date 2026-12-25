@@ -132,7 +132,7 @@ def _status_info(kind, hold, known, again, group):
     return " ".join(words)
 
 
-_SPAN = re.compile(r"\{\{([ \tA-Za-z]+):([^\n\r]+?)\}\}")    # a colour span (hkcore/blocks.py SPAN)
+_SPAN = re.compile(r"\{\{([ \tA-Za-z]+):((?:(?!\{\{)[^\n\r])+?)\}\}")    # a colour span (hkcore/blocks.py SPAN)
 
 
 def color(level, text):

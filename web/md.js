@@ -54,7 +54,9 @@ export function esc(s) {
 // or a finding uses these instead -- the page must read tool output exactly as the core does.
 const WS = "\\t-\\r\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
 const WS_RUN = new RegExp(`[${WS}]+`);
-const WS_EDGES = new RegExp(`^[${WS}]+|[${WS}]+$`, "g");
+// Here and below, a run of blanks (or of line ends) that must end the text is looked for from its first character only,
+// so a text is read in one pass.
+const WS_EDGES = new RegExp(`^[${WS}]+|(?<![${WS}])[${WS}]+$`, "g");
 
 export function pyStrip(s) {
   return String(s).replace(WS_EDGES, "");
@@ -82,7 +84,7 @@ export function segments(text) {
   const md = [];
   const flush = () => {
     const body = md.join("\n");
-    if (pyStrip(body)) out.push({ kind: "markdown", info: "", body: body.replace(/^\n+|\n+$/g, "") });
+    if (pyStrip(body)) out.push({ kind: "markdown", info: "", body: body.replace(/^\n+|(?<!\n)\n+$/g, "") });
     md.length = 0;
   };
   const lines = String(text).split(LINES);
@@ -183,10 +185,10 @@ function imageSrc(src, ctx) {
   return `/out/${ctx.runId}/${m[1]}`;
 }
 
-// A colour span, {{level:text}} (hkcore/blocks.py SPAN): one line, no "}}" inside. The level is read as a status
+// A colour span, {{level:text}} (hkcore/blocks.py SPAN): one line, no "{{" or "}}" inside. The level is read as a status
 // level (any case, the synonyms, spaces around it) or dim. Another level, or a marker that does not close on its
 // line, stays as it is written.
-const SPAN = /\{\{([ \tA-Za-z]+):([^\n\r]+?)\}\}/g;
+const SPAN = /\{\{([ \tA-Za-z]+):((?:(?!\{\{)[^\n\r])+?)\}\}/g;
 
 export function spanLevel(word) {
   return pyStrip(word).toLowerCase() === "dim" ? "dim" : parseLevel(word);
@@ -200,17 +202,19 @@ export function spans(h) {
 }
 
 // Colour spans and emphasis on text that is already markup-escaped: the only tags added are these, around escaped text.
-// Text-only leaves a span's marker as it is written: colour is the page's own voice, not a conversation's.
+// Text-only leaves a span's marker as it is written: colour is the page's own voice, not a conversation's. A ** or __
+// that nothing closes takes the rest of its line, as no later one on it can close either (hkcore/term.py _STRONG).
 function emphasis(h, ctx) {
   return (ctx.textOnly ? h : spans(h))
-    .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "<strong>$1</strong>")
-    .replace(/(^|[^\w])__(?=\S)(.+?)(?<=\S)__(?!\w)/g, "$1<strong>$2</strong>")
+    .replace(/\*\*(?=\S)(?:(.+?)(?<=\S)\*\*|.*)/g, (m, t) => t === undefined ? m : `<strong>${t}</strong>`)
+    .replace(/(^|[^\w])__(?=\S)(?:(.+?)(?<=\S)__(?!\w)|.*)/g, (m, a, t) => t === undefined ? m : `${a}<strong>${t}</strong>`)
     .replace(/(^|[^\w*])\*(?=[^\s*])([^*]*?[^\s*])?\*(?![\w*])/g, (m, a, b) => b === undefined ? m : `${a}<em>${b}</em>`)
     .replace(/(^|[^\w])_(?=[^\s_])([^_]*?[^\s_])?_(?!\w)/g, (m, a, b) => b === undefined ? m : `${a}<em>${b}</em>`);
 }
 
-// The target may hold one level of balanced parentheses, as in CommonMark: [x](javascript:alert(1)) is one link.
-const LINK = /(!?)\[([^\]]*)\]\(\s*((?:[^\s()]|\([^\s()]*\))*)(?:\s+"[^"]*")?\s*\)/g;
+// The target may hold one level of balanced parentheses, as in CommonMark: [x](javascript:alert(1)) is one link. A label
+// holds no bracket: in "[a [b](c)" the link is "b", as in CommonMark.
+const LINK = /(!?)\[([^[\]]*)\]\(\s*(?!\s)((?:[^\s()]|\([^\s()]*\))*)(?:\s+"[^"]*")?\s*\)/g;
 
 // A text between code spans and links, drawn: the emphasis and the spans read it with its BIDI characters as they
 // came (none is a word character, as the U+FFFD that some of them were before), since an escape written first would
@@ -239,47 +243,45 @@ function linksAndText(s, ctx) {
   return out + inlineText(s.slice(last), ctx);
 }
 
+// Where the code spans of `s` are, as [start, text start, text end, end]: a run of backticks closes on the next run as
+// long as it, and one that has none stays text (hkcore/term.py _code_spans).
+function codeSpans(s) {
+  const runs = [...s.matchAll(/`+/g)].map((m) => ({ at: m.index, end: m.index + m[0].length }));
+  const later = new Map();    // from the end: the next run of each length
+  for (const run of [...runs].reverse()) {
+    run.close = later.get(run.end - run.at);
+    later.set(run.end - run.at, run);
+  }
+  const out = [];
+  let past = 0;
+  for (const { at, end, close } of runs) {
+    if (at < past || !close) continue;
+    out.push([at, end, close.at, close.end]);
+    past = close.end;
+  }
+  return out;
+}
+
 // Code spans first (their text is never parsed further), then links, images and emphasis around them.
 export function inline(s, ctx = {}) {
   let out = "";
-  let i = 0;
-  let text = "";
-  while (i < s.length) {
-    if (s[i] === "`") {
-      let n = 1;
-      while (s[i + n] === "`") n += 1;
-      const fence = "`".repeat(n);
-      let j = s.indexOf(fence, i + n);
-      while (j !== -1 && s[j + n] === "`") {    // a longer run is not the closer
-        let k = j;
-        while (s[k] === "`") k += 1;
-        j = s.indexOf(fence, k);
-      }
-      if (j !== -1) {
-        out += linksAndText(text, ctx);
-        text = "";
-        let code = s.slice(i + n, j);
-        if (/^ .*[^ ].* $/.test(code)) code = code.slice(1, -1);
-        out += `<code>${esc(code)}</code>`;
-        i = j + n;
-        continue;
-      }
-      text += fence;
-      i += n;
-      continue;
-    }
-    text += s[i];
-    i += 1;
+  let last = 0;
+  for (const [start, from, to, end] of codeSpans(s)) {
+    let code = s.slice(from, to);
+    if (code.startsWith(" ") && code.endsWith(" ") && /[^ ]/.test(code)) code = code.slice(1, -1);
+    out += linksAndText(s.slice(last, start), ctx) + `<code>${esc(code)}</code>`;
+    last = end;
   }
-  return out + linksAndText(text, ctx);
+  return out + linksAndText(s.slice(last), ctx);
 }
 
 // -- block markdown ---------------------------------------------------------------------------------------
 
-const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
-const BULLET = /^\s*([-*+]|\d+[.)])\s+(.*)$/;
+const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/s;    // s: "." takes every character, as in OPEN
+const HEADING_END = /(?<![ \t])[ \t]+(?:#+[ \t]*)?$/;    // the closing #s, and blanks
+const BULLET = /^\s*([-*+]|\d+[.)])\s+(.*)$/s;
 const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
-const TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+const TABLE_SEP = /^\s*(?:\|\s*)?:?-+:?(?:\s*\|\s*:?-+:?)*\s*(?:\|\s*)?$/;    // hkcore/term.py _TABLE_SEP
 
 function cells(line) {
   let s = line.trim();
@@ -327,7 +329,7 @@ function markdown(body, ctx) {
     if (h) {
       flushAll();
       const level = Math.min(6, h[1].length + 2);    // the page's own h1/h2 come first
-      out.push(`<h${level}>${inline(h[2] || "", ctx)}</h${level}>`);
+      out.push(`<h${level}>${inline((h[2] || "").replace(HEADING_END, ""), ctx)}</h${level}>`);
       continue;
     }
     if (line.trimStart().startsWith("|")) { flushPara(); flushList(); rows.push(line); continue; }
@@ -407,7 +409,8 @@ const ERROR = /error|fail|fatal|panic/i;
 
 function logBlock(seg) {
   const title = pySplit(seg.info).slice(1).join(" ");
-  const lines = seg.body.replace(/\n+$/, "").trim() ? seg.body.replace(/\n+$/, "").split("\n") : [];
+  const body = seg.body.replace(/(?<!\n)\n+$/, "");
+  const lines = body.trim() ? body.split("\n") : [];
   const show = (ls) => ls.map((l) => (ERROR.test(l) ? `<span class="err">${esc(l)}</span>` : esc(l))).join("\n");
   let h = `<div class="log">` + (title ? `<div class="log-title">${esc(title)}</div>` : "");
   if (lines.length > LOG_FOLD) {
