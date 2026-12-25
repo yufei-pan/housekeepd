@@ -1271,7 +1271,8 @@ called directly from it exits 126 after the approval, and each top-level file th
 folder first on its path.
 
 **The review** is `CaseBook.detail`'s `proposal` (a poll leaves it out), read from the frozen copy each time: plain
-words at the top, the facts from the parsed tool (`facts`, and `facts_words`, the same as sentences, built once for the
+words at the top (first `It doesn't load any more: <why>` when it did as it was proposed and no longer does, a host its
+`tool.toml` names gone from the fleet, say; the facts are then left out, as what is unread would stand as its default), the facts from the parsed tool (`facts`, and `facts_words`, the same as sentences, built once for the
 page and `hk`, with `warn` on what acts on the hosts: `changes = false` is the tool's own word and nothing checks it,
 so the sentence is `Says it only reads; housekeepd can't check that`, followed by `Claude can run it with no tap
 through `hk read``, which any turn can; a tool that is scheduled gets `Runs by itself every <every> as <user> on
@@ -1298,8 +1299,8 @@ staying open under Needs you; a tool on triage's belt leaves it, and the new one
 `changes = false`; a safe-list entry for the old tool's card pauses at the swap, and one that names it as its fix hits
 "can't run", which pushes and pauses. `hk case <case>` prints it.
 
-**Approve** holds the engine lock throughout. The state must be `open` (410 otherwise) and the frozen digest must
-match (409). A temp folder `.new-<name>` under `paths.agent_tools` is copied and chmodded and its digest checked
+**Approve** holds the engine lock throughout. The state must be `open` (410 otherwise), the frozen digest must
+match and the copy must still load (409; the proposal stays open). A temp folder `.new-<name>` under `paths.agent_tools` is copied and chmodded and its digest checked
 again; the old folder is renamed to `.old-<name>`, the new one renamed in, and the old removed. The row, one
 `set_tool_off(x, "replaced by <name>")` per replaced tool, the case's close and `reload_tools()` follow, and the tool
 is due at once. A failed reload says so in the answer, and the tool is live from the next start. A repo tool that took
