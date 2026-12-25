@@ -1570,7 +1570,7 @@ draws them dim where Resolve would be (not for the kinds that have their own wor
 
 By word (`CaseBook.resolve`): a `resolved` line `by the user[: <reason>]`, the case decided `none` if it wasn't, and the
 close reason `resolved by the user` or `resolved by the user: <reason>` (`RESOLVED_BY_USER`), never `dismissed`. The
-reason is redacted and cut as Dismiss's (`_reason`, 500 characters). `Engine.resolve_case` then stops the case's turn,
+reason is redacted and cut as Dismiss's (`_reason`, 500 characters, a cut ending in `…`). `Engine.resolve_case` then stops the case's turn,
 as `dismiss_case` does, so a closed case can't spawn later.
 
 **A person's own look closes on their word** (the user, 2026-12-06, on a look they had opened by Look into it at a warn

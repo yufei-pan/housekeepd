@@ -22,7 +22,7 @@ import urllib.parse
 from hkcore import scrub
 from hkcore.blocks import _BIDI_CHARS, one_line, strip_spans
 from hkcore.config import find_host
-from hkcore.notify import ACTIONS_MAX, BODY_MAX, LINE_MAX, PRIORITY, clean_text, cut_marked
+from hkcore.notify import ACTIONS_MAX, BODY_MAX, LINE_MAX, PRIORITY, clean_text, cut_marked, cut_words
 from hkcore.store import IDEA_PREFIX, MODEL
 from hkcore.toolspec import canonical_args, expected_list, fix_label, overlay_file
 from hkcore.triage import cap_output, decides_push, find_tool, refused_restart
@@ -105,7 +105,8 @@ IDEA_KEY = re.compile(r"[a-z0-9][a-z0-9:._-]{0,80}")    # a suggestion's key, on
 IDEA_EXPIRE_S = 30 * 86400    # a waiting suggestion closes `expired` this long after its last timeline line
 #   a month, the scout design's line. Not measured: the oldest suggestion is 8 days old (2026-11-14), so none has
 #   come near it; look again about 2026-12-14
-DISMISS_REASON_MAX = 500    # characters of a Dismiss's (or a Resolve's) reason kept
+DISMISS_REASON_MAX = 500    # characters of a Dismiss's (or a Resolve's) reason kept, a longer one cut and marked with `…`
+#   104 of the 111 kept by 2026-12-25 were shorter
 RESOLVED_BY_USER = "resolved by the user"    # a case the user's word closed as fixed: never `dismissed`
 RESOLVED_BY_LOOK = "resolved by the daily look"    # an item a look raised, which a later look's check found gone
 CHECK_LINE = "the user's check"    # the start of a Resolve check's timeline line
@@ -384,8 +385,8 @@ def _first_sentence(why):
 
 def _reason(text, secrets):
     """A person's reason for a Dismiss or a Resolve as it is kept: one line, redacted before the cut, so no part of a
-    secret survives it."""
-    return scrub.redact(one_line(clean_text(text or "")), secrets)[:DISMISS_REASON_MAX].rstrip()
+    secret survives it, and a cut at a word that shows (cut_words)."""
+    return cut_words(scrub.redact(one_line(clean_text(text or "")), secrets), DISMISS_REASON_MAX)
 
 
 def _same_title(title):
