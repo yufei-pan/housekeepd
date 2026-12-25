@@ -1082,7 +1082,8 @@ change takes it. Reviewers read this first and don't raise these again.
   - a line of a `secret_paths` file that is no secret (`PGHOST=db.internal`), wherever a text holds it, and public material
     kept there in another form than PEM or an SSH public key's own line (a PKCS#7 bundle, a `.ppk`'s public lines);
   - a word or a path of 12 or more letters, digits, `+` and `/` with both cases (`NetworkManager`) within 4,096 characters
-    after a line that names a private key's BEGIN line or a key cut short, or before a line that names its END line.
+    after a line that names a private key's BEGIN line or a key cut short, or before a line that names its END line; one of
+    48 or more that stands that close is read as a key's line and carries those 4,096 characters on from itself.
 - Why: telling these from a secret takes a rule of its own for each, and a line taken out of the key file is readable again
   in what the store kept as it came. Not so in a host's notes and in text cut before it is stored (an excerpt, a title, a
   detail): those are stored as they are shown, and each save of a host's notes stores them as that day's keys show them,

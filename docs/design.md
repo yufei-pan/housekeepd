@@ -3169,7 +3169,7 @@ whole line (`KEY_LINE`; a key fingerprint in an ssh server's log is 43, and no k
 follows is no padding, so `Version=OpenSSL` is two short words. And the same way back from an END line, so the last lines of a key are found with no BEGIN
 line. Any other armour line ends the reach, so a certificate after a key stays readable. The walk reads the text once
 each way. What it costs: a word of 12 or more letters with both cases (`NetworkManager`) behind a line that names a
-BEGIN line, or behind a key cut short, is hidden. Measured on throwaway keys of 23 types in every shape the tests print
+BEGIN line, or behind a key cut short, is hidden, and a path of 48 or more there carries the reach on from itself. Measured on throwaway keys of 23 types in every shape the tests print
 them in (17 shapes, 6 narrower wraps, CRLF, JSON, JSON in JSON): 6 of 70,872 lines at most showed 12 or more characters,
 short ends of lines folded at 40 columns.
 
