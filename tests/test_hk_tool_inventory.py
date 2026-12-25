@@ -478,7 +478,8 @@ def test_mapped_files_says_which_are_deleted(world):
         "7f4-7f5 r--p 00000000 00:05 1028 /dev/zero (deleted)\n"    # what the kernel really prints: an inode, and a name
         "7f5-7f6 rw-s 00000000 00:01 4097 /memfd:probe (deleted)\n"
         "7f6-7f7 rw-s 00000000 00:01 4098 /SYSV00000000 (deleted)\n"
-        "7f7-7f8 rw-p 00000000 00:01 4099 /anon_hugepage (deleted)\n")
+        "7f7-7f8 rw-p 00000000 00:01 4099 /anon_hugepage (deleted)\n"
+        "7f8-7f9 r-xs 00000000 00:01 4100 /memfd:jit (deleted)\n")    # executable, and still no file: no code was replaced
     proc, listed = str(world.root / "proc"), {"/opt/a", "/usr/lib/libz.so.1", "/usr/lib/other.so"}
     assert hkinv.mapped_files(80, proc, listed) == ({"/opt/a", "/usr/lib/libz.so.1"}, {"/usr/lib/libz.so.1"}, True)
     assert hkinv.mapped_files(81, proc, listed) == (set(), set(), False)
@@ -2085,8 +2086,7 @@ def test_a_tunnel_program_in_pid_1s_mount_namespace_off_its_root_is_still_in_a_r
                                                                                                 monkeypatch):
     """The tunnels are read before `chrooted` makes such a process the host's (`tools/inventory/run`): it names its
     config by its root's paths, so a config that reads whole at the host's paths must not be taken for it. With the merge
-    above the exposure's reading, the program's targets would be read (nothing "Exposure not known", the stand-in flag
-    gone)."""
+    above `host_pids`, the program's targets would be read (nothing "Exposure not known", the stand-in flag gone)."""
     world.put("run/tunnel.toml", CONFIG)    # whole at the host's paths
     world.own_root(300, "/opt/tun/tunnelc", argv=["/opt/tun/tunnelc", "-c", "/run/tunnel.toml"])
     world.proc(301, "/opt/web/server")

@@ -2587,6 +2587,7 @@ def test_a_half_outage_closes_no_kev_in_a_kept_container(watch, tmp_path, monkey
         assert "the finding cleared" not in [l["text"] for l in watch.store.lines(case["id"], 0)]
         del fake.hits[("Go", "stdlib", "1.20.0")]    # Go answers again: the container's release is only its own
         assert run().rc == 0
+        assert run().rc == 0    # a close takes two whole runs
         assert "the finding cleared" not in [l["text"] for l in watch.store.lines(case["id"], 0)]
         assert watch.store.case(case["id"])["closed"] is None and kinds(watch) == ["security"]
 

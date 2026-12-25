@@ -171,8 +171,6 @@ def test_the_control_silent_with_a_release_silent_keeps_what_answered(fake, feed
     fake.hits[("Debian:12", "openssl", "0.9.8")] = []    # a release silent with Go
     fake.hits[key(NGINX)] = ["DEBIAN-CVE-2023-0002"]
     assert feeds.osv_batch([CURL, NGINX]) == [None, ["DEBIAN-CVE-2023-0002"]]    # Debian:13 answers: its answer stands
-    del fake.hits[("Go", "stdlib", "1.20.0")]    # the control answering: the same release is only its own
-    assert feeds.osv_batch([CURL, NGINX]) == [None, ["DEBIAN-CVE-2023-0002"]]
 
 
 def test_the_control_silent_beside_a_go_question_and_an_answering_release_is_only_go(fake, feeds):

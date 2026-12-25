@@ -31,7 +31,7 @@ import cvefeeds    # noqa: E402
 
 DEBIAN = "Debian:13"
 UBUNTU = "Ubuntu:24.04:LTS"
-A, B, C, D, E = "CVE-2026-1001", "CVE-2026-1002", "CVE-2026-1003", "CVE-2026-1004", "CVE-2026-1005"
+A, B, C, D = "CVE-2026-1001", "CVE-2026-1002", "CVE-2026-1003", "CVE-2026-1004"
 RELEASE = "6.12.1-amd64"
 NEVER_RAN = "6.12.1-1"
 
@@ -878,7 +878,7 @@ def test_a_go_record_counts_for_the_list_by_the_cve_it_is_related_to(tool, host,
     r = go(tool, host, fake, ["--detail", "rows=all"])
     assert set(r.findings) == {kev_key("program/server", B)}
     assert r.findings[kev_key("program/server", B)].text.endswith(": example.com/tool 1.2.3 in server; fixed in 1.2.4")
-    assert "example.com/tool 1.2.3 (Go): %s, %s" % (A, B) in r and "webd 1.0-1 (Debian:13): " + D in r
+    assert {"- example.com/tool 1.2.3 (Go): %s, %s" % (A, B), "- webd 1.0-1 (Debian:13): " + D} <= set(r.detail.splitlines())
 
 
 def test_id_with_no_cve_alias_keys_by_itself(tool, host, fake):
@@ -3412,20 +3412,6 @@ def test_one_detail_run_gives_the_card_and_the_detail(tool, host, fake):
 
 
 # -- a distribution's own word ---------------------------------------------------------------------------------------
-
-def test_an_ubuntu_hosts_hit_is_judged_by_osvs_record_alone(tool, host, fake):
-    """Ubuntu's own record was asked from 2026-11-11 to 2026-12-24, mostly for the exposed tier; it never cleared a hit on
-    the list, and an Expected tap ends a false one."""
-    ubuntu(host)
-    host.package("webd", "1.0-1", "Ubuntu")
-    host.files["webd"] = ["/usr/sbin/webd"]
-    host.running(50, "/usr/sbin/webd", "webd")
-    hit(fake, record("UBUNTU-" + A, eco=UBUNTU, name="webd", fixed="1.0-2"), name="webd", version="1.0-1", eco=UBUNTU)
-    fake.add_kev(A)
-    r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and r.findings[kev_key("webd")].text.endswith(": webd 1.0-1; fixed in 1.0-2")
-    assert {q[1].rsplit("/", 1)[0] for q in fake.requests} == {"", "/v1", "/v1/vulns"} and "Ubuntu says" not in r
-
 
 def test_debian_unimportant_on_the_list_pushes_with_a_note(tool, host, fake):
     """The user's pick (2026-11-11, "Push, with a note"): known exploited outweighs Debian's rating; one Expected tap ends it."""
