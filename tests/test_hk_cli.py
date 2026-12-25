@@ -419,7 +419,7 @@ def test_run_renders_on_a_tty_unless_raw(srv):
     srv.engine.runs["pack"] = FakeRun(lines=[md[:20], md[20:]], exit=0)
     base = ["--socket", srv.sock, "--token-file", srv.token_file]
     out = tty_run(base + ["run", "pack"], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n")
-    assert "\x1b[1m## Pack\x1b[0m" in out and "● pack low" in out and "\x1b[2mv 1\x1b[0m" in out and "```" not in out
+    assert "\x1b[1m## Pack\x1b[0m" in out and "● pack low" in out and "v 1" not in out and "```" not in out
     out = tty_run(base + ["run", "pack", "--raw"], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n")
     assert out == md
 

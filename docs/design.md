@@ -1139,7 +1139,9 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   a bad line.
 - `metrics`: `<name> <number>` lines, stored as history: a run's first 500 (`engine.METRICS_MAX`; the most a real run
   stored is 101). When a run brings more, a line on top of its card says so (`metrics: 1200 in this run, the first 500
-  kept`). A card draws none; a run's output does (a table on the page, as many on a line as fit in a terminal).
+  kept`). A card draws none. A run's output has them as a table on the page and draws none in a terminal: the report
+  says the readings in words, and the names under it (101 for the largest real run) push it off the screen. A pipe,
+  `--raw` and `hk history` have the numbers.
 - `chart`: JSON, either a history chart (metrics from the store; of the host the output came from, unless it names one)
   or data the tool computed.
 - `log`: lines shown as they are, in a box, under the title that may follow the word (`log <title>`). The page folds all
@@ -1171,11 +1173,12 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   `inventory` (`toolspec.INVENTORY_TOOL`) writes the rows; another tool's block leaves the text and does nothing else.
   `Report.block` cuts each field at 400 characters, so a long version can't make a bad row.
 
-The page and the terminal draw the same of every kind, in a run's output and in a card: `web/md.js` and `term.py` are two
-renderers of one stream, and one test (`tests/test_hk_web_page.py`, `BLOCKS`) puts a sample of each kind, as messy as real
-output, through both and compares the words and their order, a log's red lines and the history a chart asks for. A new
-kind, or a new part of one, goes into that sample. Each has its own form of a thing: a chart is a sparkline in a terminal, a
-button its `hk run` line, a picture the markdown line that names it.
+The page and the terminal draw the same of every kind, in a run's output and in a card, but for a run's `metrics`, which
+only the page draws: `web/md.js` and `term.py` are two renderers of one stream, and one test
+(`tests/test_hk_web_page.py`, `BLOCKS`) puts a sample of each kind, as messy as real output, through both and compares
+the words and their order, a log's red lines and the history a chart asks for. A new kind, or a new part of one, goes
+into that sample. Each has its own form of a thing: a chart is a sparkline in a terminal, a button its `hk run` line, a
+picture the markdown line that names it.
 
 Fences follow CommonMark, so a block inside a `log` fence is text. Inline `{{level:text}}` spans colour card text
 on the page and in the terminal; pushes and the digest get the bare text. A span's text holds no `{{` and no `}}`

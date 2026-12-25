@@ -391,20 +391,6 @@ def _code(out, body, wrap_to):
         _emit(out, line, None, wrap_to, "clip")
 
 
-def _metrics(out, body, width):
-    """A metrics block, dim: each `<name> <number>` line, as many on a line as fit (a run can bring a hundred, and on a
-    terminal what comes last is what is read first)."""
-    cur = ""
-    for item in (" ".join(safe(line).split()) for line in lines(body)):
-        joined = " · ".join(x for x in (cur, item) if x)
-        if cur and vwidth(joined) > width:
-            out.append((cur, "dim"))
-            joined = item
-        cur = joined
-    if cur:
-        out.append((cur, "dim"))
-
-
 def _numbers(values):
     return [x for x in values if isinstance(x, (int, float))] if isinstance(values, list) else None
 
@@ -443,19 +429,21 @@ def _chart(out, spec, width, history, wrap_to):
 def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, host=None, card=False, box=None,
                  color=True, inside=False):
     """The markdown stream as (plain text, style) lines: what the page draws of the same text (web/md.js renderMarkdown; a
-    test holds the two together, block kind by block kind). `host` is the one the text came from: a button's `hk run`
+    test holds the two together, block kind by block kind), but for a `metrics` block, which only the page draws, as a
+    table: a run's view follows its last line, and a hundred metric names there push the report off the screen. A pipe,
+    `--raw` and `hk history` have the numbers. `host` is the one the text came from: a button's `hk run`
     line names it, as a tap runs it there, and a chart that names none asks for its history. With `wrap_to`, lines are
     wrapped (prose, findings) or clipped (tables, code, logs) to that many columns; without it they stay whole and the
     terminal wraps them. Blank lines around markdown are dropped, or kept with `keep_blank`. A `detail` block's body is
     drawn in place; a `detail` inside one (`inside`) is text, as code is.
-    `card`: a card's section, which has no metrics, no button and no detail, as on the page. `box` is a card in one of the
+    `card`: a card's section, which has no button and no detail, as on the page. `box` is a card in one of the
     dashboard's boxes, where rows are few: one line a finding, and the last LOG_TAIL lines of a log under a line that
     counts the others; it is the command that prints them all.
     `color`: whether the lines are painted; without it a finding's line says its level in a word."""
     out, card = [], card or box is not None
     for seg in segments(text, keep_blank=keep_blank):
         kind = seg.kind
-        if card and kind in ("metrics", "action", "detail"):
+        if kind == "metrics" or card and kind in ("action", "detail"):
             continue
         if kind == "markdown":
             rows = []
@@ -498,8 +486,6 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, h
                 _chart(out, {"host": host, **spec} if host else spec, width, history, wrap_to)
             if p.bad_lines:    # no JSON object: the block as it is, as code
                 _code(out, seg.body, wrap_to)
-        elif kind == "metrics":
-            _metrics(out, seg.body, wrap_to or width)
         elif kind == "action":
             p = parse(_fenced("action", seg.body))
             for a in p.actions:

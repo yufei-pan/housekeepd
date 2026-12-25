@@ -3017,13 +3017,15 @@ entries go last, in the same commit as the change:
   state that explained the shared request's failures often goes with it.
 
 ## 2026-12-25 Two renderers of one stream are held together over every kind of block
-- Changed: what `hk` draws of a tool's output on a terminal is what the page draws of it. A run's output has every line of a
-  `log` block under its title (it had the last 20, no title and no word of the cut) and its `metrics` (it had none), a chart
-  that names no host asks for the run's, an unreadable chart shows whole, and a card has no buttons. Only a box of `hk
-  dashboard` cuts a log block, and says how many lines it leaves out and which `hk read` prints them. Without colour a
-  finding's line has its level's word (`● warn: ...`, where it was `● ...` for every level), in `hk status`, the dashboard
-  and a run's output. `GET /api/cases/<id>` says on a tool's line that its output was dropped after 30 days (`gone`, the
-  words every client shows), and `hk case` prints them, and a Security review's suggestions as words, not as Python dicts.
+- Changed: what `hk` draws of a tool's output on a terminal is what the page draws of it, but for a run's `metrics` table
+  (a hundred names at the end of a run push its report off the screen). A run's output has every line of a `log` block
+  under its title (it had the last 20, no title and no word of the cut), a chart that names no host asks for the run's
+  (`GET /api/history` takes its host as a run does: an alias, an address, `user@`), an unreadable chart shows whole, and a
+  card has no buttons. Only a box of `hk dashboard` cuts a log block, and says how many lines it leaves out and which `hk
+  read` prints them. Without colour a finding's line has its level's word (`● warn: ...`, where it was `● ...` for every
+  level), in `hk status`, the dashboard and a run's output. `GET /api/cases/<id>` says on a tool's line that its output
+  was dropped after 30 days (`gone`, the words every client shows), and `hk case` prints them, and a Security review's
+  suggestions as words, not as Python dicts.
 - Why we had to change: `hk read journal` asks for 400 lines, and showed a person 20 of them while an agent on a pipe got
   all. In a pipe a warn and a fail read alike. A call whose output had been dropped read as one that printed nothing.
 - Original design was wrong because: each client has to draw the stream itself, and tests held only the parsing equal (the

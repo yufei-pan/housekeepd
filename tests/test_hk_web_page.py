@@ -395,11 +395,13 @@ process.stdout.write(JSON.stringify(JSON.parse(input).map((t) =>
 class _PageWords(HTMLParser):
     """What the page's markup draws, as the words a terminal writes for the same thing: a finding behind its dot and level,
     a button as its `hk run` line on the host it runs on, a chart as its title and series (`asked`: the history it asks
-    for), code in its backticks; the fold over a log's earlier lines is only the page's."""
+    for), code in its backticks. Two things are the page's alone: the fold over a log's earlier lines, and a run's metrics
+    table (a terminal shows what was printed last, and a hundred names there push the report off the screen)."""
 
     def __init__(self, html):
         super().__init__(convert_charrefs=True)
         self.text, self.asked, self.skip, self.red = [], [], 0, []
+        html = re.sub(r'<table class="metrics">.*?</table>', "", html, flags=re.S)
         self.feed(html)
         self.close()
 
@@ -443,9 +445,9 @@ class _PageWords(HTMLParser):
 
 
 def _words(text):
-    """The words of a drawing: a table row's and a line's layout are each client's own, and so are the dots between a
-    terminal's metrics and the backticks and hashes of its markdown."""
-    return re.sub(r"[`#]", " ", text).replace(" · ", " ").split()
+    """The words of a drawing: a table row's and a line's layout are each client's own, and so are the backticks and
+    hashes of its markdown."""
+    return re.sub(r"[`#]", " ", text).split()
 
 
 def test_the_page_and_the_terminal_draw_the_same_of_every_block_kind():
@@ -474,7 +476,8 @@ def test_the_page_and_the_terminal_draw_the_same_of_every_block_kind():
             words = _words(re.sub(r": [▁▂▃▄▅▆▇█]+$", "", drawn, flags=re.M))
             assert words == _words("".join(page.text)), (name, card)
             assert asked == page.asked, (name, card)
-            assert bool(words) != (card and name in ("metrics", "action", "detail")), (name, card)    # only there nothing
+            nothing = name == "metrics" or card and name in ("action", "detail")    # only there
+            assert bool(words) != nothing, (name, card)
             if name.startswith("log"):
                 red = re.findall(r"\x1b\[31m(.*?)\x1b\[0m", term.render_stream(text, 200, True, host="vps"))
                 assert red == [line.replace("\t", "    ") for line in page.red], name

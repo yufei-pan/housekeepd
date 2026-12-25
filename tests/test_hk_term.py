@@ -49,20 +49,12 @@ def test_render_stream_status_metrics_and_log():
     coloured = render_stream(text, 80, True)
     assert drawn(out) == drawn(coloured) and "● warn: pack low\n● ok: all fine\n" in out
     assert "## Pack\n" in out and "some *markdown* text" in out    # markdown passes through
-    assert "pack_v 51.2 · soc 88\n" in out                         # the metrics, as many on a line as fit
+    assert "pack_v" not in out and "51.2" not in out               # metrics: history's, not for a screen
     assert out.endswith("pack.service, last 31 journal lines\n" + "".join("line%d\n" % i for i in range(30)) + "error: boom\n")
     # a run's output: every line of the log, under its title
     assert "\x1b[1m## Pack\x1b[0m" in coloured                     # headings bold
     assert "\x1b[33m● pack low\x1b[0m" in coloured and "\x1b[32m● all fine\x1b[0m" in coloured
     assert "\x1b[31merror: boom\x1b[0m" in coloured and "\x1b[31mline0" not in coloured
-
-
-def test_metrics_are_packed_to_the_width_and_each_stays_whole():
-    rows = ["disk_pct.srv-%08x %d" % (i, i) for i in range(12)]
-    lines = stream_lines("```metrics\n%s\n```\n" % "\n".join(rows), 60)
-    assert all(vwidth(t) <= 60 and style == "dim" for t, style in lines) and len(lines) == 6
-    assert " · ".join(t for t, _ in lines) == " · ".join(rows)
-    assert [t for t, _ in stream_lines("```metrics\na %s\nb 1\n```\n" % ("9" * 80), 60)] == ["a " + "9" * 80, "b 1"]
 
 
 def test_a_boxs_log_says_how_many_lines_it_leaves_out_and_what_prints_them():
