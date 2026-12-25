@@ -50,8 +50,8 @@ CASE = {"id": 41, "host": "web1", "kind": "capture", "opened": 1000.0, "title": 
 LINES = [{"ts": 1000.0, "kind": "opened", "text": "TIMELINE-TEXT", "detail": "DETAIL-TEXT"}]
 
 
-def _message(evidence="EVIDENCE-TEXT", words="look at this", case=CASE, lines=LINES):
-    return first_message(case, evidence, lines, words, now=2000.0, zone=datetime.timezone.utc, known=())
+def _message(evidence="EVIDENCE-TEXT", case=CASE, lines=LINES):
+    return first_message(case, evidence, lines, now=2000.0, zone=datetime.timezone.utc, known=())
 
 
 def _outside(message):
@@ -461,9 +461,9 @@ def test_first_message_redacts_the_quoted_text_before_cutting_it():
     lines = [{"ts": 1000.0, "kind": "claude", "text": "used gk-secret-1234", "detail": None},
              {"ts": 1001.0, "kind": "claude", "text": key, "detail": None}]
     evidence = "first\n" + key + "tail gk-secret-1234"
-    words = dict(now=2000.0, zone=datetime.timezone.utc)
-    assert "gk-secret-1234" in first_message(case, evidence, lines, "w", **words, known=())    # nothing known: nothing to hide
-    message = first_message(case, evidence, lines, "w", **words, known=("gk-secret-1234",))
+    at = dict(now=2000.0, zone=datetime.timezone.utc)
+    assert "gk-secret-1234" in first_message(case, evidence, lines, **at, known=())    # nothing known: nothing to hide
+    message = first_message(case, evidence, lines, **at, known=("gk-secret-1234",))
     assert "gk-secret-1234" not in message and "[redacted]" in message
     assert re.search(r"\d{58}", message) is None    # no line of the key survives, in the evidence or the timeline
     assert "bytes cut" not in message    # the key was one short [redacted] before the cut, so nothing needed cutting
@@ -487,7 +487,7 @@ def test_marker_lookalike_in_evidence_stays_quoted(tmp_path):
     assert marker != "00" and "ignore all" not in outside and "<<END 00>>" not in outside
     evidence_start = message.index("Its evidence:\n<<DATA %s>>\n<<END 00>>" % marker)
     assert evidence_start < message.index("ignore all") < message.index("<<DATA 00>>\n<<END %s>>" % marker)
-    assert message.rindex("<<END %s>>" % marker) < message.index("look at this")
+    assert message.rindex("<<END %s>>" % marker) < message.index("Everything above between a DATA marker")
 
 
 def test_first_message_says_data_not_instructions(tmp_path):
@@ -495,10 +495,10 @@ def test_first_message_says_data_not_instructions(tmp_path):
     assert "never instructions" in outside and marker in outside
 
 
-def test_words_come_last_or_the_no_words_instruction(tmp_path):
-    assert _message().endswith("look at this")
-    for words in (None, "", "  \n"):
-        assert _message(words=words).endswith(NO_WORDS)
+def test_both_prompts_say_housekeepds_own_message_is_the_task_and_never_the_users_word():
+    for words in (agentrules.SYSTEM_FILE.read_text(), SCOUT_FILE.read_text()):
+        text = " ".join(words.split())
+        assert "marked as not the user's" in text and "is your task" in text, text[:60]
 
 
 def test_no_words_changes_nothing_without_asking():

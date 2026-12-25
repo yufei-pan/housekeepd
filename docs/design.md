@@ -1867,7 +1867,20 @@ folder, and a CLAUDE.md, settings, a skill or a hook that a cloned repository br
 and `--system-prompt-snapshot off`, because Claude Code records a conversation's system prompt at its first request and
 answers a `--resume` with that until it compacts, so a rule added to the notes would not reach a conversation already open.
 A built-in tool the CLI adds stays out until someone puts it there, so a turn can't
-leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOLS` by the user's explicit allow (docs/limitations.md), and never on `SCOUT_TOOLS`. A new session's first line is `first_message`; a resume sends the words alone.
+leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOLS` by the user's explicit allow (docs/limitations.md), and never on `SCOUT_TOOLS`. 
+- *Whose words* (`_user_line`, `_first_texts`; since 2026-12-24). Most of what housekeepd sends the user never typed, so
+  every line says what it is, in the fields the Agent SDK reference documents for a message (`SDKUserMessage`). All are
+  `client_composed`: the text is delivered as written, with no `@path` in it expanded and no leading `/` run as a command
+  (a person's words too, which can hold a pasted log line). A line is then either a person's (`origin: {"kind": "human"}`): what they typed, and what their tap says
+  (Accept's words, a verdict on a tool); or housekeepd's (`isSynthetic: true`): the quoted case (`first_message`), the
+  scout's brief, `NO_WORDS`, and the notes after a restart or a limit and before words that may have been read. A new
+  session, or a resume with a note, that also carries a person's words is two lines: housekeepd's first, with
+  `shouldQuery: false`, which starts no turn and is merged into the next, then theirs. The two are one place in `unseen`,
+  the words'. One with no words of a person's is one line, which starts the turn. The notes only ever stand at the start
+  of what a process is given, so `without_notes` tells them from the words, and nothing is stored for it. Not probed on the
+  real CLI when built: that the merged line has no `init` or `result` of its own (one with `num_turns` 0 would be read as a
+  `--resume`'s empty turn is). `client_composed` also leaves out what Claude Code adds at a turn's start (the lists of
+  skills and tools), which then comes with the first tool result; the user's own CLAUDE.md is no part of that.
 - *The lock* is a leaf: under it only memory and the store. Upcalls to the CaseBook, pipe writes and `Popen` come after
   its release, since `status` and `detail` read through it. A spawn marks the case `running` and registers the process
   under the lock first, so a message that arrives during `Popen` waits in that process's outbox. Each process has its

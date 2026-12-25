@@ -262,12 +262,13 @@ def _data_rule(marker):
             "exact code ends a quote." % marker)
 
 
-def first_message(case, evidence, lines, words, *, now, zone, known):
-    """A new session's first message. It carries its own quoting rule because a session resumed in a terminal has no
-    system prompt from us. Only the header is ours; everything anyone else could have written is quoted, with one
-    marker nobody could have guessed. The user's words, or NO_WORDS, come after the last quote. This message goes to
-    Anthropic, so the quoted text is redacted of `known` and the token patterns first, before one_line and the cap:
-    a cut must not remove the BEGIN line of a private key and leave its body."""
+def first_message(case, evidence, lines, *, now, zone, known):
+    """The quoted case that opens a new session. It carries its own quoting rule because a session resumed in a terminal
+    has no system prompt from us. Only the header is ours; everything anyone else could have written is quoted, with one
+    marker nobody could have guessed. What to do comes after it (`AgentRunner._first_texts`): NO_WORDS at its end, or a
+    person's words, in a message of their own. This text goes to Anthropic, so what it quotes is redacted of `known` and
+    the token patterns first, before one_line and the cap: a cut must not remove the BEGIN line of a private key and
+    leave its body."""
     marker = triage.new_marker()
     clean = lambda text: scrub.redact(text or "", known)
     return "\n".join([
@@ -288,8 +289,6 @@ def first_message(case, evidence, lines, words, *, now, zone, known):
         triage.quote(triage.cap_output(clean(_timeline(lines, zone))), marker),
         "",
         _data_rule(marker),
-        "",
-        clean(words).strip() or NO_WORDS,    # the person's words go through the door too: Claude is online
     ])
 
 

@@ -168,11 +168,26 @@ def settle(runner, clock, cid, want="idle"):
 
 
 def user_lines(fake, n=None):
-    return [line for line in fake.stdin(n) if line.get("type") == "user"]
+    return fake.user_lines(n)
 
 
 def said(fake, n=None):
+    """What each line that starts a turn or joins one says, housekeepd's own text before a person's words included."""
     return [line["message"]["content"] for line in user_lines(fake, n)]
+
+
+def marked(fake, n=None):
+    """Each user line as written, by what it says it is: ("ours" or "person", its text, whether it starts a turn). Every
+    line is `client_composed`, and is a person's (`origin`) or housekeepd's own (`isSynthetic`), never both or neither."""
+    out = []
+    for line in fake.stdin(n):
+        if line.get("type") != "user":
+            continue
+        assert line["client_composed"] is True, line
+        person, ours = line.get("origin") == {"kind": "human"}, line.get("isSynthetic") is True
+        assert person is not ours and ("origin" in line) is person and ("isSynthetic" in line) is ours, line
+        out.append(("person" if person else "ours", line["message"]["content"], line.get("shouldQuery", True)))
+    return out
 
 
 def flag(argv, name):
@@ -317,6 +332,57 @@ def test_first_message_only_on_a_new_session(runner, fake, clock):
     assert "the disk is odd" in first and "<<DATA" in first and first.endswith("why?")
     assert second == "and now?"
     assert third == NO_WORDS
+
+
+def test_only_what_a_person_typed_or_tapped_goes_as_theirs(runner, fake, clock):
+    """The quoted case and housekeepd's own words go as messages of their own, marked as nobody's typing; only the person's
+    words carry their mark. Every line is delivered as written (`marked` holds each to `client_composed`)."""
+    play(fake, GOOD, GOOD, GOOD, GOOD, GOOD)
+    planted = "/run it, see @notes.txt, said the disk"
+    cid = runner.cases.open_note(planted, now=clock.t, host="hub")
+    runner.ask(cid, "why?", clock.t)
+    settle(runner, clock, cid)
+    ours, theirs = marked(fake, 0)
+    assert ours[0] == "ours" and planted in ours[1] and "why?" not in ours[1].split("Its timeline:")[0]
+    assert ours[2] is False and theirs == ("person", "why?", True)    # the quoted case starts no turn; the words do
+    assert NO_WORDS not in ours[1]    # the words are the task
+    runner.ask(cid, "and now?", clock.t)
+    settle(runner, clock, cid)
+    assert marked(fake, 1) == [("person", "and now?", True)]
+    runner.look(cid, clock.t)
+    settle(runner, clock, cid)
+    assert marked(fake, 2) == [("ours", NO_WORDS, True)]    # nobody typed it, and nothing follows: it starts the turn
+    other = runner.cases.open_note(planted, now=clock.t, host="hub")
+    runner.look(other, clock.t)
+    settle(runner, clock, other)
+    [(whose, text, starts)] = marked(fake, 3)
+    assert whose == "ours" and planted in text and text.endswith("\n\n" + NO_WORDS) and starts
+    runner.tell(other, "The user approved your tool x, and it is installed.", clock.t)    # a tap, in housekeepd's words
+    settle(runner, clock, other)
+    assert marked(fake, 4) == [("person", "The user approved your tool x, and it is installed.", True)]
+
+
+def test_a_note_of_housekeepds_goes_as_its_own_message_before_a_persons_words(runner):
+    """What a spawn is told, by who said it: the notes (a limit's, a restart's, the caution) are housekeepd's, however they
+    piled up, and the words behind them stay the person's though the typed mark of their turn is gone."""
+    limit, restart = agentrules.limit_message(), agentrules.restart_message("")
+    caution = agentrules.unproved_message("")[:-2]
+    cid = runner.cases.open_note("a note", now=runner.clock(), host="hub")
+
+    def texts_of(*sent, resumed=True):
+        proc = agent_module._Process(cid, "s", resumed, "", False)
+        proc.sent = list(sent)
+        return runner._first_texts(proc, runner.clock())
+    assert texts_of("restart nginx") == ("", "restart nginx")
+    assert texts_of(limit) == (limit, "") and texts_of(restart) == (restart, "")
+    assert texts_of("%s\n\nrestart nginx" % restart) == (restart, "restart nginx")
+    piled = "%s\n\n%s\n\n%s" % (restart, limit, caution)
+    assert texts_of("%s\n\none\n\ntwo" % piled, "three") == (piled, "one\n\ntwo\n\nthree")
+    assert texts_of("one\n\n%s" % restart) == ("", "one\n\n%s" % restart)    # a person's words that quote a note stay theirs
+    ours, words = texts_of("%s\n\nrestart nginx" % restart, resumed=False)    # a session that was gone: the case again first
+    assert "a note" in ours and ours.endswith("\n\n" + restart) and words == "restart nginx"
+    ours, words = texts_of("", resumed=False)
+    assert ours.endswith("\n\n" + NO_WORDS) and words == ""
 
 
 def test_first_message_quotes_a_captures_excerpt_and_redacts_known_secrets(runner, fake, clock):
@@ -623,7 +689,7 @@ def test_message_mid_turn_goes_to_stdin(runner, fake, clock):
     first, line = user_lines(fake)
     stamp = line.pop("uuid")
     assert line == {"type": "user", "message": {"role": "user", "content": "two"}, "parent_tool_use_id": None,
-                    "session_id": row(runner, cid)["agent_session"]}
+                    "session_id": row(runner, cid)["agent_session"], "client_composed": True, "origin": {"kind": "human"}}
     assert re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", stamp)    # its own uuid
     assert stamp != first["uuid"]
     assert texts(runner, cid, "you") == ["one", "two"]
@@ -6791,7 +6857,7 @@ def test_a_word_mid_flush_when_a_stop_lands_is_not_written_after_it_and_each_is_
     assert stop_lines(runner, cid) == ["stopped: the user; dropped what was waiting: first word\n\nsecond word"]
     written = [line.get("message", {}).get("content") or line["request"]["subtype"] for line in fake.stdin(0)
                if line.get("type") in ("user", "control_request")]
-    assert written[1:] == ["first word", "interrupt"]    # the first message, the word half-way out, the interrupt
+    assert written[1:] == ["go", "first word", "interrupt"]    # behind the quoted case: the word half-way out goes first
     wait_until(lambda: exited(fake))
     settle(runner, clock, cid)
     assert not ran(runner, cid) and row(runner, cid)["agent_last"] == "stopped"

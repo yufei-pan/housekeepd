@@ -13,7 +13,7 @@ from hkcore.agent import TAKEN_OVER
 from hkcore.cases import REPLACED, CaseBook
 from hkcore.config import AgentConfig, Config, ScoutConfig, load_hosts
 from hkcore.store import Store
-from test_hk_agent import Clock, Notes, flag, out_of_limit, play, row, said, settle, state, texts
+from test_hk_agent import Clock, Notes, flag, marked, out_of_limit, play, row, said, settle, state, texts
 
 NOW = 1793520000.0    # 2026-11-01 08:00 UTC
 AT = NOW - 2.5 * 3600    # 05:30
@@ -424,6 +424,7 @@ def test_first_message_is_scout_message_and_resume_is_words(runner, fake, clock)
     first = said(fake, 0)[0]
     assert first.startswith("Now: 2026-11-01") and "You may file 3 suggestions today" in first
     assert first.endswith("Do today's look.") and "Its evidence:" not in first
+    assert marked(fake, 0) == [("ours", first, True)]    # nobody typed it, and nothing follows: it starts the turn
     runner.tell(cid, "carry on", clock.t)
     settle(runner, clock, cid)
     assert said(fake, 1) == ["carry on"]
@@ -754,6 +755,7 @@ def test_a_word_typed_while_a_scout_waits_for_a_slot_joins_its_look(build, fake,
     first = said(fake, 1)[0]
     assert first.startswith("Now: 2026-11-01") and "You may file 3 suggestions today" in first    # the look's message
     assert first.endswith("Do today's look.\n\nand the backups too") and "Its evidence:" not in first    # words last
+    assert [(whose, starts) for whose, _, starts in marked(fake, 1)] == [("ours", False), ("person", True)]
     settle(runner, clock, cid)
     assert row(runner, cid)["close_reason"] == "looked"
     gate.write_text("")

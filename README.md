@@ -573,7 +573,9 @@ exits. A failure is a line on the case with Claude's own words, and nothing retr
 Claude no longer has starts a new one with the case's evidence again, and that a word you sent while Claude Code was still
 starting (after the message that started it) starts `--resume` with that message when it ends before its first `init`. Words you sent that a failed turn may have read wait
 for your next message (a line says so), behind a note telling Claude to check what was done before repeating anything. `/api/status` says whether the agent is on, and
-why not. A turn has only the built-in tools
+why not. Claude Code is told whose words are whose: what you typed or tapped goes as yours, and the quoted case and
+housekeepd's own notes as nobody's, so a log line never counts as you asking for something. What you type reaches Claude
+as written: a `/skill` or an `@file` in it is text, not a command or an attachment. A turn has only the built-in tools
 housekeepd names for it (`--tools`, `AGENT_TOOLS` in `hkcore/agentrules.py`), whatever its
 permission rules say: no crons, no routines; messaging your other live sessions is allowed (the scout's turn has neither tool); a built-in tool a new Claude Code adds stays out until it is added there. `--tools` does not name MCP tools, so every
 turn also passes `--strict-mcp-config` and starts with no MCP server, neither yours nor your account's. To give the turns

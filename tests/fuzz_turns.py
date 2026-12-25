@@ -239,14 +239,13 @@ class Run:
         return sum("overlap" in entry for entry in self.fake._log())
 
     def words(self):
-        said = "\n".join(str(line.get("message", {}).get("content", "")) for line in self.fake.stdin()
-                         if line.get("type") == "user")
+        lines = [str(line["message"]["content"]) for line in self.fake.user_lines()]
+        said = "\n".join(lines)
         named = "\n".join(line["text"] for c in self.ids for line in self.store.lines(c) if line["kind"] == "agent")
         held = "\n".join(self.store.case(c)["agent_held"] or "" for c in self.ids)
         sent = Counter()
-        for line in self.fake.stdin():
-            if line.get("type") == "user":
-                sent.update(set(TOKEN.findall(str(line.get("message", {}).get("content", "")))))
+        for line in lines:
+            sent.update(set(TOKEN.findall(line)))
         repeats = sum(1 for token, n in sent.items() if n >= 2 and token in self.accepted)
         said, named, held = (set(TOKEN.findall(text)) for text in (said, named, held))
         gone = [t for t in self.accepted if t not in said and t not in named and t not in held]

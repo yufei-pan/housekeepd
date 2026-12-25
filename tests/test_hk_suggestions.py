@@ -668,7 +668,7 @@ def idea_in(engine, body="A body", key="idea-a"):
 
 
 def said(engine, n=None):
-    return [line["message"]["content"] for line in engine.fake.stdin(n) if line.get("type") == "user"]
+    return [line["message"]["content"] for line in engine.fake.user_lines(n)]
 
 
 def turn_ended(engine, cid):
@@ -693,6 +693,9 @@ def test_accept_starts_with_the_body_quoted(live):
     marker = first.split("DATA ")[1].split()[0]
     quoted = first.split("Its evidence:")[1].split("END " + marker)[0]
     assert PLANTED in quoted and PLANTED not in first.split("END " + marker)[-1]
+    body, tap = [line for line in live.fake.stdin() if line.get("type") == "user"]
+    assert PLANTED in body["message"]["content"] and body["isSynthetic"] is True and "origin" not in body
+    assert tap["message"]["content"] == ACCEPT_WORDS and tap["origin"] == {"kind": "human"}    # the tap is a person's
 
 
 def test_accept_takes_no_slot(live, tmp_path):
@@ -1083,7 +1086,8 @@ def test_dismiss_case_keeps_the_reason_and_stops_the_turn(live, tmp_path):
 
 # -- words told to a process that dies before it reads them: a repeat beats a loss -------------------------------------
 # The repo's fake drains its stdin in a thread, so it can't leave a line unread. This stand-in reads byte by byte, so
-# whatever comes after the steps it is given really stays in the pipe.
+# whatever comes after the steps it is given really stays in the pipe. A `read` takes one line that starts a turn, with
+# the one before it that starts none (`shouldQuery` false), as the CLI merges them.
 
 UNREAD_CLI = r'''
 import json, os, signal, sys, time
@@ -1100,10 +1104,14 @@ def emit(obj):
     os.write(1, (json.dumps(obj) + "\n").encode())
 for step in steps.get(str(n), [{"read": 1}, {"emit": "init"}, {"emit": "good"}, {"eof": 1}]):
     if "read" in step:
-        while b"\n" not in buf:
-            buf += os.read(0, 1)
-        line, buf = buf.split(b"\n", 1)
-        log.write(json.dumps({"spawn": n, "mode": mode, "read": json.loads(line)["message"]["content"]}) + "\n")
+        said, starts = [], False
+        while not starts:
+            while b"\n" not in buf:
+                buf += os.read(0, 1)
+            line, buf = buf.split(b"\n", 1)
+            line = json.loads(line)
+            said, starts = said + [line["message"]["content"]], line.get("shouldQuery") is not False
+        log.write(json.dumps({"spawn": n, "mode": mode, "read": "\n\n".join(said)}) + "\n")
     elif step.get("emit") == "init":
         emit({"type": "system", "subtype": "init", "session_id": sid, "cwd": os.getcwd(), "tools": [], "permissionMode": mode})
     elif step.get("emit") == "good":
