@@ -1515,8 +1515,8 @@ finding, note, look, review, ask, tool, scout, suggestion).
 
 **A tap on a finding.** `Engine.finding_case` is where Look into it on a finding goes: under the engine's lock, the case
 the finding has (open or closed), else a new one of kind `finding` (`open_for_finding`), so two taps reach one case. A
-`finding` case has source `finding`, so it closes when its finding does; while its finding is a warn or a fail, not of
-kind `detector`, it is the person's own look, which their Dismiss or Resolve also closes (below, "A person's own look
+`finding` case has source `finding`, so it closes when its finding does; while its finding is a warn or a fail
+it is the person's own look, which their Dismiss or Resolve also closes (below, "A person's own look
 closes on their word"), and while it is a tool's note that `cases.note_refused` takes, Dismiss sets the note aside
 (Dismiss on a tool's note, below). It is decided (`none`) from the start with triage off, so `tick` never decides it, it
 never pushes, and it says no verdict is missing. Its colour is its finding's, and it is linked to the finding, so
@@ -1552,11 +1552,9 @@ as `dismiss_case` does, so a closed case can't spawn later.
 
 **A person's own look closes on their word** (the user, 2026-12-06, on a look they had opened by Look into it at a warn
 that stays up for a day after its last flag: "cannot resolve.."; their pick "Ask housekeepd to fix it (Recommended)").
-`CaseBook.own_look(case)` is the one rule: a `finding` case (only a tap opens one), linked to its open finding
-(`findings.case_id` is the case's id) at `warn` or `fail`, not of kind `detector`. A look at a detector's finding is no
-own look: at a detector's warn, `open_for_finding` keeps the look (kind `finding`) as the detector's case from its next
-sighting (above), which closes when its finding clears, so a look closed before that would come back as a detector case,
-with no Dismiss; at a detector's fail the look gives way to a rule case, as any fail's. It keeps the rules it had.
+`CaseBook.own_look(case)` is the one rule: an open `finding` case (only a tap opens one) or a `detector` case (neither
+ever pushes: `OWN_KINDS`), linked to its open finding (`findings.case_id` is the case's id) at `warn` or `fail`. A
+detector's case was left out until 2026-12-24, and the user tapped Resolve twice on one that stayed open.
 `_dismiss_refused` takes an own look as `own`, so `taps`, `dismiss_refused` and `resolve_refused` agree, and with them
 the case page, `hk case <id>`, `hk tui` and the API. Dismiss closes it `dismissed` (with the reason, as any Dismiss),
 and Resolve with no check closes it by the word. Resolve with a check runs it exactly as for any case; when the case is
@@ -1569,9 +1567,12 @@ it hides nothing: the finding is no note, so `note_dismissed` never reads it, an
 with no Dismiss on its row (`Engine._dismisses`; `dismiss_finding` refuses a warn's or a fail's row first, by
 `note_refused`, whatever its case takes). `Engine._observe` opens a rule case for a `fail` that has passed the debounce
 whatever case the row links, and `open_for_finding` looks only at open cases, so a rule or security case opens and
-pushes as it would have (a hog's finding is a note, and a detector's has no own look). At the close the finding lets go
+pushes as it would have (a hog's finding is a note). At the close the finding lets go
 of the case (`CaseBook._let_go`: `case_id` to NULL): a later Look into it opens a new case, and a note the finding later
-drops to shows and counts, where a link kept to a case closed `dismissed` would read as a dismissed note. The closed
+drops to shows and counts, where a link kept to a case closed `dismissed` would read as a dismissed note. A detector's
+finding keeps the link: by it `Engine._observe` knows the user closed the case (`CaseBook.closed_by_user`) and opens no
+other for the same warn, whose words may change at every run; it lets go when the level changes, so a note it drops to
+shows, and Look into it goes on in the closed case until then. The closed
 case keeps its timeline and conversation under Closed, where a reply still reaches Claude (the page's reply box and `hk
 ask --case N` take a closed case); a second Dismiss answers `already` (`dismiss_refused` answers so for every closed
 `finding` case, which no open finding names but a dismissed note's). A note's case keeps its own rules (Dismiss sets the
@@ -3341,7 +3342,7 @@ next look it was dismissed. `Store.thin` keeps a case an open finding points at,
 `Engine._observe` lets go of the case (`case_id` to NULL) when a run reports the row in other words or at another level,
 so a newer kernel, a new count or a note turned warn is counted and coloured again, in the digest and on the page (its age
 runs from its first sighting: the row is the same); and a detector's note opens no new case while it is dismissed
-(`_observe` asks `note_dismissed` after that let-go, so other words open one). A row that closes (two runs without it)
+(`_observe` asks `closed_by_user` after that let-go, so other words open one). A row that closes (two runs without it)
 keeps its link, which nothing reads for a note once the row is closed; a later report is a new row with no case. No new column, and
 nothing pushes: a `finding` case is decided `none` when it closes, and a detector's is decided `digest` at its deadline,
 or `none` by a Dismiss that comes first. Not a warn or a fail (no Dismiss, as the pick says), a security finding (it pushes, and Expected or its clearing ends

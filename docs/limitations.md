@@ -1903,20 +1903,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a hog the operator knows about stays on the card for days.
 - Approved: 2026-12-02, the user: "Accept it (Recommended)".
 
-### A look opened at a detector's warn has no Dismiss, and Resolve does not close it while the warn shows
-- Kind: known limitation.
-- What the operator sees: a look opened with Look into it at a warn or a fail is the operator's own and closes on their
-  Dismiss or Resolve, except at a finding of kind `detector` (of the shipped tools, only disk-trend's warn "fills in
-  about N h", at 3 to 24 hours to full). There the look becomes the detector's own case once the warn has shown in two
-  runs in a row, and closes as a detector's case does (when its finding clears, for one) or when a Resolve check finds
-  the finding gone: it has no Dismiss, and Resolve does not close it while the warn shows. disk-trend judges a 6-hour
-  slope, so after a clean-up its check may still find the warn for hours (not measured).
-- Why: a detector's case opens by itself and never pushes. Keeping it closed while the same warn shows would need the
-  detector's rule to remember that a person closed it (state per finding, as a dismissed note keeps), and closing only
-  the look would bring a new detector case at the next sighting, again with no Dismiss.
-- Revisit when: such a case is seen to bother the operator.
-- Approved: 2026-12-08, decided on the user's behalf (not their words; they may reverse it).
-
 ### A Claude turn's restart that is no fix is refused
 - Kind: known limitation.
 - What the operator sees: a Claude turn's `hk run` of a restart that is no fix (a unit that stops or isolates the

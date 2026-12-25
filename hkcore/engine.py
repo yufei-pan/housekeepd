@@ -1251,6 +1251,8 @@ class Engine:
         if prev and (prev["text"] != text or prev["level"] != level) and self.cases.note_dismissed(prev):
             # a dismissed note in other words, or at another level, is a new one: shown again, and counted
             self.store.set_finding_case(fid, None)
+        if prev and kind == "detector" and prev["level"] != level and self.cases.closed_by_user(prev):
+            self.store.set_finding_case(fid, None)    # the user's close was about the level it had then
         pushed = prev["pushed"] if prev else 0
         since = prev["first_seen"] if prev else now
         if prev and prev["case_id"] is not None:
@@ -1270,8 +1272,9 @@ class Engine:
         elif level == "fail":
             case_kind = "rule" if passed and not pushed else None
         elif kind == "detector":
-            # not for a note its person dismissed (read after the let-go above, so words that changed still open one)
-            case_kind = "detector" if passed and not self.cases.note_dismissed(self.store.finding(fid)) else None
+            # not again once the user closed its case (read after the let-go above, so another level, or a dismissed
+            # note's other words, still opens one)
+            case_kind = "detector" if passed and not self.cases.closed_by_user(self.store.finding(fid)) else None
         if case_kind:
             # the case pushes (or not) within WAIT_S (cases.py); open_for_finding finds the open one
             row = self.store.finding(fid)

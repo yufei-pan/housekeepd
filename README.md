@@ -320,10 +320,10 @@ and takes you to it. A case page has a reply box from the start (words that say 
 finding with no case of its own (a failed unit, a pending reboot) has **Look into it** too, on its row: one tap opens a
 case about it and takes you there, with a turn that finds out why and changes nothing without asking. That case doesn't
 push, closes when the finding clears, and steps aside if the finding later opens its own rule, security or hog case,
-which pushes as ever. On a warn or a fail it is your own look (not on a finding of kind `detector`, such as
-disk-trend's: that look is kept as the detector's case, which closes when the finding clears), so you can also close it
+which pushes as ever. On a warn or a fail it is your own look, so you can also close it
 yourself, with **Dismiss** or **Resolve** (see Resolve): the finding stays on its card and in the count until its tool
-stops reporting it, and a later Look into it opens a new case. A finding that has a case links to it, as always.
+stops reporting it, and a later Look into it opens a new case. The case a detector (disk-trend, say) opens for a warn
+closes on your word the same way, and none opens again for that warn while it goes on at the same level. A finding that has a case links to it, as always.
 Claude's text arrives as it is written, and the page follows it only while you are at the bottom: scroll up to read and
 it stays put. The tool it is running shows as `Running: <command> (3 min)`, and each finished tool is a folded line with
 its output on the timeline. While a turn has shown nothing yet (Claude is thinking), the page and `hk ask` say `Claude
@@ -453,7 +453,7 @@ case, or a detector's), closed as dismissed, under Closed, and no daily look see
 findings. The note's buttons go with it: a pending-reboot note's Reboot button is on its row, so a dismissed one has
 none until the note is new again (the Tools list and `hk run reboot --host H` still reboot). Warn and fail findings have
 no Dismiss, and neither does a hog (the model decides whether its case pushes) or a security finding (Expected, or it
-clears); a look you opened at a warn or a fail (not one of kind `detector`) takes Dismiss on its case, and the finding
+clears); a look you opened at a warn or a fail, and a detector's case, take Dismiss on the case, and the finding
 stays.
 
 **Expected.** On a security case, **Expected** (or `hk case <id> expected`) marks its item fine from then on. On a
@@ -462,7 +462,7 @@ group it marks all of them, and a later new one still alerts.
 **Resolve.** When you or Claude fixed what a case is about, tap **Resolve** (or `hk resolve <id> [reason]`). On a case
 about a finding (a failing check, a security item, a hog) it runs that finding's check on its host now, and the case
 closes only if the finding is gone; otherwise it stays open and says what is still there. A case you opened yourself
-with Look into it on a warn or a fail (not one of kind `detector`) closes as any when its check finds the finding gone;
+with Look into it on a warn or a fail, or a detector's, closes as any when its check finds the finding gone;
 when the check finds it still there or can't tell, it closes all the same, as resolved by you, and the answer says the
 finding stays on its card until its tool stops reporting it; when nothing can check it, it closes at once, as resolved
 by you. Any other case it takes (a note, a capture, a conversation, what a daily look raised) closes as `resolved by the
@@ -852,7 +852,7 @@ marked seeded and not reviewed.
                              stays away until its tool reports it in other words, at another level, or stops
     hk resolve <id> [reason] you or Claude fixed it (also: resolved, fixed): a finding's case runs its check now and
                              closes only if the finding is gone (exit 1 if still there or the check can't tell),
-                             but a look you opened at a warn or a fail closes all the same (not kind `detector`);
+                             but a look you opened at a warn or a fail, or a detector's case, closes all the same;
                              another case closes as resolved by you, never as dismissed
     hk show [<id>]           the same as hk cases and hk case <id>, and it never taps a case
     hk show --suggestions    the suggestions waiting, then the tasks
@@ -1619,8 +1619,6 @@ Each is explained in `docs/limitations.md`.
 - A note's Dismiss can't be taken back: a note dismissed by mistake stays hidden until its tool reports it in other
   words or at another level, or stops reporting it for two runs and then reports it again.
 - A hog's note has no Dismiss: it goes by itself once the process calms down.
-- A look opened at a disk-trend warn ("fills in about N h") becomes the detector's case: it has no Dismiss, and
-  Resolve does not close it while the warn shows.
 - A Claude turn's restart that is no fix (a unit that stops or isolates the host, a unit on your no-restart list, any
   unit while that list can't be read) is refused with the door's words, even if a prompt of Claude Code's own comes up
   for it and you allow it (none seen: the only prompts seen for such a restart came from an ask rule the core no longer

@@ -72,6 +72,7 @@ RESOLVE_WORDS = ("resolve", "resolved", "fixed")    # the route's and hk's, one 
 
 FINDING_CASE = "finding"    # a finding's case that only a tap opened: no rule behind it, no triage, it never pushes
 FINDING_KINDS = ("rule", "security", "hog", "detector", FINDING_CASE)
+OWN_KINDS = (FINDING_CASE, "detector")    # a finding's cases that never push: the user's word closes them (own_look)
 # the notifier kind a case pushes with; others push as themselves
 PUSH_KIND = {"rule": "fail", "autofix": "fail", "tool": "proposal"}
 SUFFIX = {"push": " (pushed)", "quiet": "", "digest": " (no verdict)"}    # quiet: Engine.status adds its suffix
@@ -443,7 +444,7 @@ class CaseBook:
         ident = "%s/%s" % (finding["tool"], finding["ident"])
         with self._locked():
             case = self.store.open_case_for("finding", finding["host"], ident)
-            if case is not None and case["kind"] == FINDING_CASE and kind not in (FINDING_CASE, "detector"):
+            if case is not None and case["kind"] == FINDING_CASE and kind not in OWN_KINDS:
                 self._close(case, "a %s case follows" % kind, now)
                 case = None
             if case is not None:
@@ -1755,8 +1756,8 @@ class CaseBook:
         stands). Dismiss: an open case that is not a finding's closes (`dismissed`, or `dismissed: <reason>`), with no push;
         an accepted suggestion closes `done`, or `done: <reason>`, since it was wanted. Two kinds of finding's case
         close the same way: one whose finding is an open note (tool_note), which stays linked to the note and so sets
-        it aside until it goes (note_dismissed), and a person's own look at a warn or a fail (own_look), which lets go
-        of its finding (_let_go), and the finding stays on its card. ValueError for any other finding's case (it closes
+        it aside until it goes (note_dismissed), and a person's own look or a detector's case at a warn or a fail
+        (own_look, _let_go), and the finding stays on its card. ValueError for any other finding's case (it closes
         when its finding clears) and for a security case not decided yet (it pushes first): a tap can never silence a
         rule fail or a security push. The reason is redacted before the cut, so no part of a secret survives it.
         A capture that has closed (it settles by itself once triage has decided) while its event note is still on the
@@ -1784,37 +1785,38 @@ class CaseBook:
 
     def dismiss_refused(self, case):
         """Why `dismiss` refuses this case, or None when it takes it (or answers that it had closed already): the one
-        rule, so Engine.dismiss_cases can check every case of a list before it closes any. A tap's `finding` case that
-        has closed answers that it had, however it closed: a person's own look let go of its finding as it closed, so
-        own_look can't tell it any more, and no open finding names a closed one but a dismissed note's."""
+        rule, so Engine.dismiss_cases can check every case of a list before it closes any. A tap's `finding` case or a
+        detector's that has closed answers that it had, however it closed: neither ever pushes, and own_look reads open
+        cases only."""
         note = self.tool_note(case) is not None
-        if case["closed"] is not None and (case["source"] != "finding" or case["kind"] == FINDING_CASE
+        if case["closed"] is not None and (case["source"] != "finding" or case["kind"] in OWN_KINDS
                                            or self.event_note(case) is not None or note):
             return None
         own = self.own_look(case) is not None
         return _dismiss_refused(case, self._off_orphan(case), self.zone, note=note, own=own)
 
     def own_look(self, case):
-        """The open warn or fail a person's own look is about, else None: a `finding` case, which only a tap opens
-        (Engine.finding_case), still linked to its open finding, which is not a note (a note's case is tool_note's) and
-        not of kind `detector` (open_for_finding keeps a look at a detector's warn as the detector's case, which
-        closes when its finding clears: a look closed before that would come back as a detector case, with no Dismiss).
-        Dismiss and Resolve's word close it (_dismiss_refused's `own`): that hides nothing, since the finding stays on
-        its card, counted, and the rule or security case it would open still opens and pushes (Engine._observe,
-        open_for_finding). The one rule for the case page, `hk`, the TUI and the API."""
-        if case["source"] != "finding" or case["kind"] != FINDING_CASE or case.get("finding_id") is None:
+        """The open warn or fail that a case of the user's to close is about, else None: a person's own look (a `finding`
+        case, which only a tap opens: Engine.finding_case) or a detector's case, still open and linked to its open finding,
+        which is not a note (a note's case is tool_note's). Dismiss and Resolve's word close it (_dismiss_refused's
+        `own`): neither kind ever pushes, so that hides nothing, since the finding stays on its card, counted, and the
+        rule or security case it would open still opens and pushes (Engine._observe, open_for_finding). The one rule for
+        the case page, `hk`, the TUI and the API."""
+        if (case["closed"] is not None or case["source"] != "finding" or case["kind"] not in OWN_KINDS
+                or case.get("finding_id") is None):
             return None
         f = self.store.finding(case["finding_id"])
-        if (f is None or f["closed"] is not None or f["case_id"] != case["id"] or f["level"] == "note"
-                or f["kind"] == "detector"):
+        if f is None or f["closed"] is not None or f["case_id"] != case["id"] or f["level"] == "note":
             return None
         return f
 
     def _let_go(self, own):
         """A person's own look has closed (Dismiss, Resolve): its finding lets go of it, so a later Look into it opens a
-        new case, and a note the finding turns into is never read as dismissed (note_dismissed reads a note's link). The
-        closed case keeps its timeline and conversation under Closed. Nothing for None (not an own look)."""
-        if own is not None:
+        new case, and a note the finding turns into is never read as dismissed (note_dismissed reads a note's link). A
+        detector's finding keeps the link, by which Engine._observe knows not to open a case again for the same warn (it
+        lets go when the level changes). The closed case keeps its timeline and conversation under Closed. Nothing for
+        None (not an own look)."""
+        if own is not None and own["kind"] != "detector":
             self.store.set_finding_case(own["id"], None)
 
     def check_of(self, case):
@@ -1836,8 +1838,8 @@ class CaseBook:
     def resolve_refused(self, case):
         """Why Resolve is refused for this case, or None when it takes it. With a check (check_of) it runs the check.
         Without one the user's word closes the case wherever Dismiss may close it (_dismiss_refused: not a finding's
-        case, which closes when its finding clears, but a person's own look at a warn or a fail (own_look), whose close
-        hides nothing; not a tool's note's, which Dismiss closes but whose note goes on; and not a security case before
+        case, which closes when its finding clears, but a person's own look or a detector's case at a warn or a fail
+        (own_look), whose close hides nothing; not a tool's note's, which Dismiss closes but whose note goes on; and not a security case before
         it has pushed), so a fixed matter reads `resolved by the user` and not `dismissed`. A tool, a scout and a
         suggestion have their own words to end, and a daily look is triage's read of a host, not a problem."""
         if case["closed"] is not None:
@@ -2109,12 +2111,17 @@ class CaseBook:
         or a detector's `note`, linked to this case), else None. Only a case of a kind that never pushes (a tap's
         `finding` case, a detector's): a rule case that holds an auto-fix failure's push stays at `fail`'s rules after its
         finding dropped to note, and no Dismiss may close it before it pushed."""
-        if case["source"] != "finding" or case["kind"] not in (FINDING_CASE, "detector") or case.get("finding_id") is None:
+        if case["source"] != "finding" or case["kind"] not in OWN_KINDS or case.get("finding_id") is None:
             return None
         f = self.store.finding(case["finding_id"])
         if f is None or f["closed"] is not None or f["case_id"] != case["id"] or note_refused(f):
             return None
         return f
+
+    def closed_by_user(self, f):
+        """True for open finding row `f` of a detector whose case has closed: the user's word is all that closes one while
+        its finding shows at that level (finding_changed lets go of the case it closes)."""
+        return f["case_id"] is not None and self._case_of_finding(f["id"])[0] is None
 
     def note_dismissed(self, f):
         """True for open finding row `f` when it is a note a person dismissed: its case, still linked, closed `dismissed`.

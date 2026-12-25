@@ -5532,28 +5532,81 @@ def test_resolve_stops_the_turn_of_an_own_look_it_closes_by_the_word_and_not_of_
     assert stops == [(still, "resolved"), (word, "resolved")]    # none for the fixed one
 
 
-def test_a_look_at_a_detectors_warn_is_no_own_look_and_keeps_its_rules(engine):
-    """A look at a detector's warn is kept as the detector's case at its next sighting (open_for_finding), which closes
-    when its finding clears: closed by a Dismiss before that, the look would come back as a detector case with no
-    Dismiss.
-    So it takes neither Dismiss nor Resolve's word, as on master, and a check that still shows it leaves it open."""
-    det = "warn [disk:/] / 85% full, full in about 9 h"
-    feed_kind(engine, "host", "vps", "status detector", [det])    # its first sighting: no case yet
-    cid = engine.finding_case(row_of(engine, "host", "vps", "disk:/")["id"], engine.clock.t)
-    case = engine.store.case(cid)
-    assert engine.cases.taps(case) == ["resolve"]    # the check's Resolve, and no Dismiss
-    with pytest.raises(ValueError, match="closes when its finding clears"):
-        engine.dismiss_case(cid, engine.clock.t)
-    engine.runner.script[("host", "vps")] = block("status detector", [det])
-    answer = engine.resolve_case(cid, engine.clock.t)
-    assert (answer["check"], answer["closed"]) == ("still", None) and "stays on its card" not in answer["words"]
-    feed_kind(engine, "host", "vps", "status detector", [det])    # past its debounce, the detector's case is the look
-    assert [c["id"] for c in engine.store.cases(limit=10)] == [cid] and engine.store.case(cid)["closed"] is None
-    engine.tools["host"].off = "testing"    # nothing can check it: the word is refused, as on a detector case
-    assert engine.cases.taps(engine.store.case(cid)) == []
-    with pytest.raises(ValueError, match="closes when its finding clears"):
-        engine.resolve_case(cid, engine.clock.t)
+DET = "warn [disk:/] / 85% full, full in about 9 h"
+
+
+def _detector_case(engine):
+    feed_kind(engine, "host", "vps", "status detector", [DET])
+    feed_kind(engine, "host", "vps", "status detector", [DET])
+    [case] = engine.store.cases(limit=10)
+    assert (case["kind"], case["closed"]) == ("detector", None)
+    return case["id"]
+
+
+@pytest.mark.parametrize("how", ["dismiss", "resolve", "resolve with no check"])
+def test_a_detectors_case_closes_on_the_users_word_and_stays_closed_while_the_warn_goes_on(engine, how):
+    """The user tapped Resolve twice on a detector's warn that kept showing, and its case stayed open. Dismiss and
+    Resolve close it as they close a look the user opened; the warn stays on its card, counted, and opens no second case."""
+    cid = _detector_case(engine)
+    assert engine.cases.taps(engine.store.case(cid)) == ["resolve", "dismiss"]
+    before = engine.status(engine.clock.t)["verdict"]
+    engine.runner.script[("host", "vps")] = block("status detector", [DET])    # the check still shows it
+    if how == "dismiss":
+        assert engine.dismiss_case(cid, engine.clock.t, "it is a scratch disk") is True
+        closed = "dismissed: it is a scratch disk"
+    else:
+        if how == "resolve with no check":
+            engine.tools["host"].off = "testing"
+        assert engine.resolve_case(cid, engine.clock.t)["closed"] == "resolved by the user"
+        engine.tools["host"].off = ""
+        closed = "resolved by the user"
+    assert engine.store.case(cid)["close_reason"] == closed
+    for _ in range(3):
+        feed_kind(engine, "host", "vps", "status detector", [DET.replace("9 h", "8 h")])    # its words change every run
+    assert [c["id"] for c in engine.store.cases(limit=10)] == [cid]
+    [row] = [f for f in findings(engine) if f["key"] == "disk:/"]
+    assert (row["level"], row["dismiss"]) == ("warn", False) and engine.status(engine.clock.t)["verdict"] == before
+    assert engine.dismiss_case(cid, engine.clock.t) is False    # a second tap: closed already
     assert calls(engine) == []
+
+
+def test_a_look_at_a_detectors_warn_closes_on_the_users_word_too(engine):
+    feed_kind(engine, "host", "vps", "status detector", [DET])    # its first sighting: no case yet
+    cid = engine.finding_case(row_of(engine, "host", "vps", "disk:/")["id"], engine.clock.t)
+    assert engine.dismiss_case(cid, engine.clock.t) is True
+    feed_kind(engine, "host", "vps", "status detector", [DET])    # past its debounce: no detector case beside it
+    feed_kind(engine, "host", "vps", "status detector", [DET])
+    assert [c["id"] for c in engine.store.cases(limit=10)] == [cid]
+
+
+def test_a_closed_detectors_case_holds_off_no_fail_and_hides_no_note(engine):
+    """The close holds for the warn it was about: a fail opens its rule case and pushes, and a note the finding drops to
+    shows and has a case of its own, never read as one the user dismissed."""
+    cid = _detector_case(engine)
+    engine.dismiss_case(cid, engine.clock.t)
+    low = "note [disk:/] / 70% full, full in about 6 days"
+    feed_kind(engine, "host", "vps", "status detector", [low])
+    [row] = [f for f in findings(engine) if f["key"] == "disk:/"]
+    assert (row["level"], row["case"], row["dismiss"]) == ("note", None, True)
+    feed_kind(engine, "host", "vps", "status detector", [low])
+    assert row_of(engine, "host", "vps", "disk:/")["case_id"] not in (None, cid)
+    feed_kind(engine, "host", "vps", "status detector", [DET])
+    engine.dismiss_case(row_of(engine, "host", "vps", "disk:/")["case_id"], engine.clock.t)
+    hot = "fail [disk:/] / 96% full, full in about 1 h"
+    feed_kind(engine, "host", "vps", "status detector", [hot])
+    feed_kind(engine, "host", "vps", "status detector", [hot])
+    wait(engine)
+    assert kinds(engine) == ["fail"]
+
+
+def test_a_detectors_warn_that_went_and_came_back_opens_a_new_case(engine):
+    cid = _detector_case(engine)
+    engine.dismiss_case(cid, engine.clock.t)
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])    # gone for two runs: the finding closes
+    feed_kind(engine, "host", "vps", "status detector", [DET])
+    feed_kind(engine, "host", "vps", "status detector", [DET])
+    assert [c["closed"] is None for c in engine.store.cases(limit=10)] == [True, False]
 
 
 def test_resolve_on_an_incomplete_run_that_prints_it_says_still_there(engine):
