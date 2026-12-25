@@ -353,7 +353,7 @@ def test_bundle_keeps_modes_skips_pycache_and_adds_hktool(tmp_path):
     (folder / "__pycache__").mkdir()
     (folder / "__pycache__" / "run.pyc").write_bytes(b"pyc")
     t = load_tools(tmp_path, ["hub"], local="hub")["t"]
-    members = tar_members(bundle(tool_files(t), overlay_files([LIB]), []))
+    members = tar_members(bundle(tool_files(t), overlay_files([LIB]), [], "hub"))
     tomli = {"tomli/" + n for n in ("__init__.py", "_parser.py", "_re.py", "_types.py", "LICENSE")}    # the parser the
     #   tunnel reader ships with, for hosts below Python 3.11
     assert set(members) == {"run", "data/x.txt", "hktool.py", "hkinv.py", "tunnel-programs.txt", "off-limits.txt"} | tomli
@@ -372,7 +372,7 @@ def two_layers(tmp_path):
     (pub / "_lib" / "__pycache__" / "hktool.pyc").write_bytes(b"pyc")
     make_tool(site, "sec", 'host = "hub"\n', "#!/bin/sh\necho site\n")
     (site / "sec" / "expected").mkdir()
-    (site / "sec" / "expected" / "a.txt").write_text("a\n")
+    (site / "sec" / "expected" / "hub.txt").write_text("a\n")
     (site / "sec" / ".git").mkdir()
     (site / "sec" / ".git" / "HEAD").write_text("x")
     (site / "_lib").mkdir()
@@ -382,24 +382,41 @@ def two_layers(tmp_path):
 
 def test_bundle_carries_the_overlaid_files_and_the_lib_files(tmp_path):
     pub, site, t = two_layers(tmp_path)
-    members = tar_members(bundle(tool_files(t), overlay_files([pub / "_lib", site / "_lib"]), []))
+    members = tar_members(bundle(tool_files(t), overlay_files([pub / "_lib", site / "_lib"]), [], "hub"))
     names = set(members)
-    assert {"run", "expected/a.txt", "hktool.py", "site.txt", "off-limits.txt"} <= names and "tool.toml" not in names
+    assert {"run", "expected/hub.txt", "hktool.py", "site.txt", "off-limits.txt"} <= names and "tool.toml" not in names
     assert not [n for n in names if "__pycache__" in n or n.startswith(".") or "/." in n]
     assert members["run"][1] == b"#!/bin/sh\necho site\n" and members["run"][0].mode & 0o111
+
+
+def test_a_host_gets_what_the_site_wrote_down_about_itself_alone(tmp_path):
+    """The expected lists and hosts.txt say what each host runs and listens on: a run carries its own host's part."""
+    pub, site, _ = two_layers(tmp_path)
+    (site / "sec" / "expected" / "vps.txt").write_text("vps's\n")
+    (site / "sec" / "expected" / "notes.md").write_text("no host's list\n")
+    (site / "sec" / "hosts.txt").write_text("# the vps is outside\nhub purpose  storage\nvps purpose web\n\n"
+                                            "HUB core smbd.service\nvps core frps.service")
+    t = load_tools([pub, site], ["hub", "vps", "router"], local="hub")["sec"]
+
+    def carried(host):
+        members = tar_members(runner._tool_tar(t, (pub / "_lib",), host))
+        return sorted(n for n in members if n.startswith("expected/")), members["hosts.txt"][1]
+    assert carried(HUB) == (["expected/hub.txt", "expected/notes.md"], b"hub purpose  storage\nHUB core smbd.service\n")
+    assert carried(VPS) == (["expected/notes.md", "expected/vps.txt"], b"vps purpose web\nvps core frps.service\n")
+    assert carried(DOWN) == (["expected/notes.md"], b"")    # it has no list, and the tool says so
 
 
 def test_tool_file_wins_a_name_clash_with_a_lib_file(tmp_path):
     pub, site, t = two_layers(tmp_path)
     (site / "sec" / "hktool.py").write_text("# the tool's own\n")
-    members = tar_members(bundle(tool_files(t), overlay_files([pub / "_lib", site / "_lib"]), []))
+    members = tar_members(bundle(tool_files(t), overlay_files([pub / "_lib", site / "_lib"]), [], "hub"))
     assert members["hktool.py"][1] == b"# the tool's own\n"
     assert list(members).count("hktool.py") == 1
 
 
 def test_overlaid_tool_runs_the_site_run_with_the_site_lib_file(tmp_path):
     pub, site, t = two_layers(tmp_path)
-    (site / "sec" / "run").write_text("#!/bin/sh\ncat site.txt expected/a.txt\n")
+    (site / "sec" / "run").write_text("#!/bin/sh\ncat site.txt expected/hub.txt\n")
     r = run_on(HUB, t, tmp_path, lib_dirs=(pub / "_lib", site / "_lib"))
     assert r.ok and r.output == "site lib\na\n", r
 
@@ -429,7 +446,7 @@ def test_site_folder_swapped_away_mid_run_fails_the_run(tmp_path, monkeypatch):
 
     monkeypatch.setattr(runner, "tool_files", swapped)
     with pytest.raises(FileNotFoundError, match=re.escape(str(site / "_lib"))):
-        runner._tool_tar(t, (pub / "_lib", site / "_lib"), [])
+        runner._tool_tar(t, (pub / "_lib", site / "_lib"), HUB)
     os.rename(tmp_path / "site.old-install", site)
     r = run_on(HUB, t, tmp_path, lib_dirs=(pub / "_lib", site / "_lib"))
     assert not r.ok and r.reason == "cannot start: %s: No such file or directory" % (site / "_lib")
@@ -451,10 +468,10 @@ print(repr(hktool.off_limits()))
 
 def test_bundle_always_writes_the_hosts_off_limits_file(tmp_path):
     t = tool_of(tmp_path, "#!/bin/sh\n")
-    members = tar_members(bundle(tool_files(t), overlay_files([LIB]), ["/srv/pool*", "/srv/parity"]))
+    members = tar_members(bundle(tool_files(t), overlay_files([LIB]), ["/srv/pool*", "/srv/parity"], "hub"))
     assert members["off-limits.txt"][1] == b"/srv/pool*\n/srv/parity\n"
     assert members["off-limits.txt"][0].uid == 0 and members["off-limits.txt"][0].mode == 0o644
-    assert tar_members(bundle(tool_files(t), overlay_files([LIB]), []))["off-limits.txt"][1] == b""
+    assert tar_members(bundle(tool_files(t), overlay_files([LIB]), [], "hub"))["off-limits.txt"][1] == b""
 
 
 def test_no_lib_or_tool_file_can_replace_the_hosts_off_limits_file(tmp_path):
@@ -463,7 +480,7 @@ def test_no_lib_or_tool_file_can_replace_the_hosts_off_limits_file(tmp_path):
     (site / "_lib" / "off-limits.txt").write_text("")
     (site / "sec" / "off-limits.txt").write_text("# nothing\n")
     with tarfile.open(fileobj=io.BytesIO(bundle(tool_files(t), overlay_files([pub / "_lib", site / "_lib"]),
-                                                ["/srv/pool*"]))) as tar:
+                                                ["/srv/pool*"], "hub"))) as tar:
         names = tar.getnames()
         assert names.count("off-limits.txt") == 1
         assert tar.extractfile("off-limits.txt").read() == b"/srv/pool*\n"
@@ -482,8 +499,20 @@ def test_a_tool_reads_its_hosts_off_limits_list(tmp_path, where):
 
 def test_wrapper_argv_shape():
     argv = wrapper_argv("python3", 30.0, "vps", "disk", True, {"day": "2026-11-01"})
-    assert argv[:2] == ["python3", "-c"] and argv[3:] == ["30.0", "vps", "disk", "1", "day=2026-11-01"]
-    assert wrapper_argv("p", 5, "h", "t", False, {})[3:] == ["5", "h", "t", "0"]
+    assert argv[:3] == ["python3", "-I", "-c"] and argv[4:] == ["30.0", "vps", "disk", "1", "day=2026-11-01"]
+    assert wrapper_argv("p", 5, "h", "t", False, {})[4:] == ["5", "h", "t", "0"]
+
+
+def test_a_stray_module_where_the_run_starts_is_not_imported(tmp_path, host, monkeypatch):
+    """A login starts in the user's folder, and `python3 -c` would import from it before the standard library."""
+    here = tmp_path / "login"
+    here.mkdir()
+    for name in ("json", "tarfile"):
+        (here / (name + ".py")).write_text("raise SystemExit('a stray module ran')\n")
+    monkeypatch.chdir(here)
+    r = run_on(host, tool_of(tmp_path, "#!/usr/bin/env python3\nimport json, hktool\nprint(json.dumps(hktool.host()))\n"),
+               tmp_path)
+    assert r.ok and r.output == '"%s"\n' % host.name, r
 
 
 def test_kvm_ssh_argv():

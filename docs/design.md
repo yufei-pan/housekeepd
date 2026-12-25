@@ -114,15 +114,13 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 
 **Running a tool** (`runner.run_tool`). The core builds a tar in memory: `off-limits.txt` (the host's list from
 `hosts.toml`, written even when empty, and a tool fails closed without it), the `_lib` files, then the tool's own
-files. A tool file wins a name clash with a `_lib` file; neither can replace `off-limits.txt`. `tool.toml` itself is never in the tar. The tar goes on stdin to `runner.WRAPPER`, a small Python 3.9
-program passed with `python3 -c`, locally or through `ssh -o BatchMode=yes`. The wrapper unpacks it in a temp
-folder, runs `run` in its own session with the arguments as `key=value`, kills the whole process group at the
-timeout, and reports the run's rusage on stderr. Output is capped at 1 MiB.
-
-Exit codes: 0 is a whole run; 3 means one of the tool's sources did not answer (findings it printed count, but
-none closes for being missing); 124 is a timeout; 255 from ssh is an unreachable host. Anything else fails the run.
-A run can also say, per key, that it could not look at one thing (`unknown [<key>] <why>`, "The markdown stream"):
-that key's open finding holds, and the rest of the run counts as whole.
+files. A tool file wins a name clash with a `_lib` file; neither can replace `off-limits.txt`. `tool.toml` itself is never in the tar, and
+what the site wrote down about another host isn't either: of the `expected/<host>.txt` lists only the run's own host's
+goes, and of `hosts.txt` only its own lines. The tar goes on stdin to `runner.WRAPPER`, a small Python 3.9
+program passed with `python3 -I -c` (so nothing in the folder a login starts in is imported), locally or through ssh.
+The wrapper unpacks it in a temp folder, runs `run` in its own session with the arguments as `key=value`, kills the whole
+process group at the timeout, and reports the run's rusage on stderr. Output is capped at 1 MiB. `run` learns the host
+(`HK_HOST`) and its name (`HK_TOOL`).
 
 **The host card's disks** (`tools/host/run`, `collect_disks`). Each measured mount's fill is read by a child process
 of its own (`ask_fill`: the tool's own interpreter, `sys.executable`, `-I -S -c <ASK> <mount point> <major:minor>`,

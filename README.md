@@ -138,7 +138,8 @@ installed, joined by "or". How that reads in the shapes that are not plain:
 
 Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
 `security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
-that the host has no list, and the host card shows no purpose or core units. You add them through the site layer.
+that the host has no list, and the host card shows no purpose or core units. You add them through the site layer. A
+run carries only its own host's list and its own host's lines of `hosts.txt`.
 The daemon alone reads `unit-restart/no-fix.txt`, the units whose restart is no fix (see Triage); without it no unit is
 on the list.
 `reboot/consoles.txt` (site data, the core ships none) gives a host's console link for its reboot's output: one

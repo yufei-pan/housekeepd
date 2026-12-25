@@ -133,6 +133,7 @@ class RunResult:
 
 
 OFF_LIMITS_FILE = "off-limits.txt"    # hktool.OFF_LIMITS_FILE
+HOSTS_LINES = "hosts.txt"    # the host card's site data: each line's first word names the host it is about
 
 
 def off_limits_text(globs) -> bytes:
@@ -140,37 +141,51 @@ def off_limits_text(globs) -> bytes:
     return "".join("%s\n" % g for g in globs).encode("utf-8")
 
 
-def bundle(files: dict[str, Path], lib_files: dict[str, Path], off_limits) -> bytes:
-    """An in-memory tar: off-limits.txt from `off_limits` (the host's globs, written even when there are none), the
-    lib files, then the tool's files (relative path -> source file, as toolspec.overlay_files gives them). A tool
-    file wins a name clash with a lib file; neither can replace off-limits.txt. Modes are kept, the owner is root."""
+def bundle(files: dict[str, Path], lib_files: dict[str, Path], off_limits, host: str) -> bytes:
+    """An in-memory tar for a run on `host`: off-limits.txt from `off_limits` (the host's globs, written even when there
+    are none), the lib files, then the tool's files (relative path -> source file, as toolspec.overlay_files gives them).
+    A tool file wins a name clash with a lib file; neither can replace off-limits.txt. What the site wrote down about
+    another host stays here: of the `expected/<host>.txt` lists only the host's own goes, and of hosts.txt only its own
+    lines. Modes are kept, the owner is root."""
+    def another(rel):
+        return rel.startswith("expected/") and rel.endswith(".txt") and rel != "expected/%s.txt" % host
+
+    def own_lines(path):
+        return b"".join(line + b"\n" for line in Path(path).read_bytes().splitlines()
+                        if line.split()[:1] and line.split()[0].lower() == host.lower().encode())
+
     def owner(info):
         info.uid = info.gid = 0
         info.uname = info.gname = "root"
         return info
 
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w") as tar:
-        data = off_limits_text(off_limits)
-        info = owner(tarfile.TarInfo(OFF_LIMITS_FILE))
+    def put(name, data):
+        info = owner(tarfile.TarInfo(name))
         info.size, info.mode, info.mtime = len(data), 0o644, int(time.time())
         tar.addfile(info, io.BytesIO(data))
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        put(OFF_LIMITS_FILE, off_limits_text(off_limits))
         for rel, path in [*((r, p) for r, p in lib_files.items() if r not in files), *files.items()]:
-            if rel != OFF_LIMITS_FILE:
+            if rel == HOSTS_LINES:
+                put(rel, own_lines(path))
+            elif rel != OFF_LIMITS_FILE and not another(rel):
                 tar.add(path, arcname=rel, recursive=False, filter=owner)
     return buf.getvalue()
 
 
-def _tool_tar(tool: Tool, lib_dirs, off_limits) -> bytes:
-    """bundle() for a run on a host with `off_limits` globs. `lib_dirs` are the `_lib` folders pinned at start
+def _tool_tar(tool: Tool, lib_dirs, host: Host) -> bytes:
+    """bundle() for a run on `host`. `lib_dirs` are the `_lib` folders pinned at start
     (toolspec.present_dirs); they and the tool's layers are walked strictly, so a site folder that has gone away
     (an install's swap, a half-installed copy) fails the run, never quietly runs the public files alone."""
-    return bundle(tool_files(tool), overlay_files(lib_dirs), off_limits)
+    return bundle(tool_files(tool), overlay_files(lib_dirs), host.off_limits, host.name)
 
 
 def wrapper_argv(python: str, timeout: float, host: str, tool: str, detail: bool,
                  args: dict[str, str]) -> list[str]:
-    return [python, "-c", WRAPPER, str(timeout), host, tool, "1" if detail else "0"] + [
+    # -I: nothing beside it is imported, such as a stray json.py in the folder a login starts in
+    return [python, "-I", "-c", WRAPPER, str(timeout), host, tool, "1" if detail else "0"] + [
         "%s=%s" % (k, v) for k, v in args.items()]
 
 
@@ -291,7 +306,7 @@ def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_
     out, err = _Output(on_output), _Stderr()
     started = time.time()
     try:
-        data = _tool_tar(tool, lib_dirs, host.off_limits)
+        data = _tool_tar(tool, lib_dirs, host)
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 env={**os.environ, **env})
     except OSError as e:
