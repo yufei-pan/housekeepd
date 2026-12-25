@@ -2787,8 +2787,20 @@ it; the scout reviews it, through `listeners:<host>`.
   `listed`, so a tool's return pushes only what the case never told, whatever its words now say. A case dismissed while
   its tool was off is gone, so what comes back is a new case with its own list, and one push.
 - A group has one row, so the digest has one line for it, and one Cleared line when it clears.
-- At most 100 pushes a day. The rest are held and counted in the digest. A security push is never held.
-- A failed send is retried after 1, 2, 4, 8 and 16 minutes. A 401 or 403 is never retried; a 429 is.
+- At most 100 pushes a day. The rest are held and counted in the digest. A security push is never held, nor is the
+  digest. The first one held in a local day queues one line (kind `held`, sent as `security`) that says alerts now wait
+  on the page and names it (`Notifier._hold`): a unit that keeps failing and coming back can use up a day's pushes, and
+  another host's fail would then wait unseen.
+- A failed send is tried again after 1, 2, 4, 8 and 16 minutes, then every 16 minutes until it goes out or is withdrawn
+  (its finding cleared, its prompt answered): an outage of three hours makes a push late, never lost. Only
+  ntfy's own word ends one: a 401 or 403 at once (`refused`), another 4xx but a 429 when the delays have run out
+  (`failed`), and the digest's `failed` counts those. A redirect is no sent push (`llm._NoRedirect`: it isn't followed),
+  and a URL that no request can go to is a failed try whose words don't quote it, since its path is the topic.
+- **Pushes fail** (`notify.failing`) while some push's last try failed and none has gone out since: read from the rows,
+  so it holds across a restart, and a withdrawn push says nothing. It is part of `Engine.health`, and so of what the
+  watchdog on another host tells the phone.
+- A title, a why, a description or a body that is cut ends at a word with `…` (`cut_words`, `cut_marked`). A header value
+  that holds `=?` is encoded like one that isn't ASCII, so ntfy decodes no word a text brought.
 - Every title and body goes through `scrub.redact()`, with the config's own secrets as known values, and is cut
   to ntfy's limits (see Secrets below). `notify.shown_body()` is the one transform of a body, for the send and for the check below.
 - **A prompt's push** (`agent.prompt_push`, kind `prompt`) is queued by the runner's tick once a prompt has been open

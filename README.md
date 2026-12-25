@@ -283,7 +283,8 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   it is still running, waiting for the usage limit, failed, or has stopped filing because the list is full) and, on a
   Monday, `Tasks: n waiting`. Nothing kept quiet is hidden: it stays on its case and on the page.
 - At most 4 pushes in 10 minutes; the rest merge into one summary. At most 100 a day; the rest are held back and
-  counted in the digest. A security alert is never held back.
+  counted in the digest, and the first one held back in a day sends one line that says so. A security alert and the
+  digest are never held back.
 - A **prompt from Claude** still unanswered after 20 s pushes, and is never held back either. Its push carries the whole
   command through the ntfy topic, where anyone with the topic can read it (see Known limits).
 

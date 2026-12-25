@@ -6002,7 +6002,7 @@ def test_the_description_is_one_line_and_cut_on_the_push(runner, clock):
     runner.config.page_url = PAGE
     prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "a\nb " + "c" * 500, "why": ""}
     push = prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)
-    assert push["body"] == "ls\n\nClaude's description: " + ("a b " + "c" * 500)[:200] + "\n\nClaude Code gave no reason" and push["buttons"] is True
+    assert push["body"] == "ls\n\nClaude's description: " + ("a b " + "c" * 500)[:199] + "…\n\nClaude Code gave no reason" and push["buttons"] is True
 
 
 def test_a_description_that_holds_a_bidi_character_costs_the_buttons(runner, clock):
@@ -6175,6 +6175,8 @@ def test_prompt_push_is_not_held_by_the_daily_cap_and_a_summary_names_it(runner,
     notifier.pump(clock.t)
     assert [s["title"] for s in sent] == ["hub: Claude wants to run on hub"]
     assert [a["label"] for a in sent[0]["actions"]] == ["Allow", "Deny"]
+    notifier.pump(clock.t)
+    assert [s["title"] for s in sent[1:]] == ["housekeepd: 0 pushes today, so alerts now wait on the page"]    # `plain` is held
     runner.answer(prompt_id=prompt["id"], allow=True, who="page", now=clock.t)
     settle(runner, clock, cid)
 

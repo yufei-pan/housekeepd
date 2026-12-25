@@ -455,6 +455,15 @@ class Store:
         sets = ", ".join("%s=?" % name for name in fields)
         self._write("UPDATE pushes SET %s WHERE id=?" % sets, (*fields.values(), push_id))
 
+    def last_sent(self):
+        """When a push last went out, or None."""
+        return self._query("SELECT max(sent) FROM pushes WHERE status='sent'")[0][0]
+
+    def unsent_pushes(self) -> list:
+        """The pushes ntfy didn't take, oldest first: queued ones tried at least once, and those given up."""
+        return self._dicts("SELECT * FROM pushes WHERE (status='queued' AND attempts > 0) "
+                           "OR status IN ('refused', 'failed') ORDER BY id")
+
     def last_created(self, kind: str):
         """When the newest push of this kind was made (whatever became of it), or None."""
         return self._query("SELECT max(created) FROM pushes WHERE kind=?", (kind,))[0][0]

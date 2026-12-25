@@ -935,12 +935,14 @@ def padded_tracker(size=1000):
 
 class FakeNtfy(ThreadingHTTPServer):
     """A local stand-in for ntfy.sh. posts: (path, headers dict, body) per POST; statuses: answers for
-    successive POSTs (200 once they run out); refuse_headers: header names (any case) that ntfy answers 400 for, as it
+    successive POSTs (200 once they run out; a 3xx names /moved, where a GET is answered 200); gets: the paths of the
+    GETs that came; refuse_headers: header names (any case) that ntfy answers 400 for, as it
     does for an Actions value it can't read: a POST that carries one is answered 400 and takes no entry of `statuses`."""
 
     def __init__(self, port=0, log=None):
         super().__init__(("127.0.0.1", port), _NtfyHandler)
         self.posts = []
+        self.gets = []
         self.statuses = []
         self.refuse_headers = []
         self.log = log
@@ -974,6 +976,13 @@ class _NtfyHandler(BaseHTTPRequestHandler):
         else:
             status = server.statuses.pop(0) if server.statuses else 200
         self.send_response(status)
+        if 300 <= status < 400:
+            self.send_header("Location", "http://127.0.0.1:%d/moved" % server.server_port)
+        self.end_headers()
+
+    def do_GET(self):
+        self.server.gets.append(self.path)
+        self.send_response(200)
         self.end_headers()
 
     def log_message(self, format, *args):

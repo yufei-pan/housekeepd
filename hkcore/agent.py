@@ -32,7 +32,7 @@ import uuid
 from hkcore import agentrules, scrub, triage
 from hkcore.blocks import _LINES, DESCRIPTION_LEAD, bidi_escaped, one_line, strip_spans
 from hkcore.cases import IDLE_STATES, REPLACED, look_on
-from hkcore.notify import PRIORITY, clean_text, shown_body
+from hkcore.notify import PRIORITY, clean_text, cut_words, shown_body
 
 # Every number here has its reason beside it (RULES.md rule 11). Measured figures are from the store of a real
 # fleet, 2026-11-02 to 2026-11-07. A prompt never ends by time: it waits for an answer, its turn's end, or the
@@ -473,16 +473,6 @@ def _wants_result(case):
     return case["agent_push_result"] == 1 or case["agent_push_result"] == 2 and case["closed"] is None
 
 
-def _words_cut(text, limit):
-    """`text` as one line of at most `limit` characters, cut at a word and marked with an ellipsis."""
-    text = one_line(text)
-    if len(text) <= limit:
-        return text
-    cut = text[:limit - 1]
-    space = cut.rfind(" ")
-    return (cut[:space] if space >= limit // 2 else cut).rstrip(" ,;:.") + "\u2026"
-
-
 def _asked_line(kind, raw, tool_input):
     """What a question or a plan asks, for its push: the first question's text, or the plan's first line (a heading's
     marks off), "" when there is none. A plan's lines end where the page's renderer ends them (`\\n`, `\\r\\n`, `\\r`:
@@ -512,10 +502,10 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
     pass for the line that follows; the lead stands outside the cut to PUSH_DESCRIPTION_MAX characters.
     Last on every push comes why Claude Code asked (`why_line`), redacted with today's secrets before its cut to
     PUSH_WHY_MAX, as every client shows it."""
-    description = one_line(prompt["description"] or "")[:PUSH_DESCRIPTION_MAX]
+    description = cut_words(prompt["description"] or "", PUSH_DESCRIPTION_MAX)
     description = DESCRIPTION_LEAD + description if description else ""
     here = prompt.get("here") or prompt["host"]
-    why = _words_cut(scrub.redact(why_line(prompt["kind"], prompt["why"]), config.secrets()), PUSH_WHY_MAX)
+    why = cut_words(scrub.redact(why_line(prompt["kind"], prompt["why"]), config.secrets()), PUSH_WHY_MAX)
     body = "\n\n".join([raw] + [part for part in (description, why) if part])
     if (config.page_url and prompt["kind"] == "tool" and prompt["tool"] == "Bash" and not requires_user
             and len(raw) <= PUSH_COMMAND_MAX and "   " not in raw and raw.isascii() and raw.isprintable()
@@ -526,9 +516,9 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
     # redacted before the cut: half a secret is one the notifier's redaction can't match. Only the first 4 KB can show,
     # cut by scrub.cut, so a key block redacted to one marker can't bring a cut token's half into the shown words.
     secrets = config.secrets()
-    asked = _words_cut(bidi_escaped(scrub.redact(scrub.cut(_asked_line(prompt.get("kind"), raw, tool_input), 4096,
-                                                           secrets), secrets)), PUSH_DESCRIPTION_MAX)
-    said = one_line(scrub.redact(scrub.cut(prompt["description"] or "", 4096, secrets), secrets))[:PUSH_DESCRIPTION_MAX]
+    asked = cut_words(bidi_escaped(scrub.redact(scrub.cut(_asked_line(prompt.get("kind"), raw, tool_input), 4096,
+                                                          secrets), secrets)), PUSH_DESCRIPTION_MAX)
+    said = cut_words(scrub.redact(scrub.cut(prompt["description"] or "", 4096, secrets), secrets), PUSH_DESCRIPTION_MAX)
     said = DESCRIPTION_LEAD + said if said else ""
     return {"title": "%s: Claude is waiting" % prompt["host"],
             "body": "\n\n".join(part for part in (asked or said or prompt["tool"], why) if part), "buttons": False}
@@ -1616,8 +1606,8 @@ class AgentRunner:
         cut to PROMPT_WHY_MAX characters at a word, so the cut counts what shows (`_open_prompt` says why each step
         comes where it does)."""
         known = self.config.secrets()
-        return _words_cut(bidi_escaped(self._seen(scrub.cut(prompt_why(fields), 4 * PROMPT_WHY_MAX, known))),
-                          PROMPT_WHY_MAX)
+        return cut_words(bidi_escaped(self._seen(scrub.cut(prompt_why(fields), 4 * PROMPT_WHY_MAX, known))),
+                         PROMPT_WHY_MAX)
 
     def _shown_questions(self, tool_input):
         """A question prompt's `questions`, each string redacted by itself, so what comes back from a client can be matched."""
