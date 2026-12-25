@@ -3,8 +3,11 @@
 beyond loopback and the tailnet, checked against the host's expected list (expected/<host>.txt), and every address and
 port a tunnel running here publishes.
 
-A socket on 127.0.0.0/8, ::1 or lo, or on the tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48, tailscale0), is ignored;
-every other one ("beyond": *, 0.0.0.0, [::], LAN, public, link-local, docker bridges; an SCTP one reads as `*`, as `ss`
+A socket on 127.0.0.0/8, ::1 or lo, or on the tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48, tailscale0), is ignored.
+One that only this host and its containers reach, on a private address of a bridge with nothing but containers on it (split,
+container_bridges), is named on the card when it is not on the list, and is no finding: it never pushes, and nor would a
+real container opened there (the user's pick, 2026-12-24).
+Every other one ("beyond": *, 0.0.0.0, [::], LAN, public, link-local, any other bridge; an SCTP one reads as `*`, as `ss`
 prints only one of its addresses) must match a `tcp`, `udp` or `sctp` line of the list or it is a warn. Firewalls are
 ignored on purpose. Apart from that, each target the configs of the site's tunnel programs name
 (hkinv.read_tunnels, the reading the inventory shares) is reviewed on its own, by its address and port,
@@ -45,6 +48,8 @@ names its first process's command line, masked (hktool.mask_cmdline). The `expec
 housekeepd's Expected taps cover (the engine fills it on every run): they print no finding and count as expected on the
 card, like a line of the list."""
 from collections import namedtuple
+import ipaddress
+import json
 from pathlib import Path
 import re
 import sys
@@ -74,6 +79,7 @@ SHARED = frozenset(("kernel", "systemd", "docker-proxy", "frps", "rootlessport",
 #   public port of each frp client's proxy; rootlessport, pasta (pasta.avx2 on CPUs with it) and slirp4netns hold the
 #   ports rootless podman and Docker publish, as docker-proxy does (named as their binaries). A socket any of these
 #   holds keeps its port, whoever else holds it too
+ALONE_SHOWN = 8    # listeners the card names as reached from this host alone; the most seen at once was 7 (to 2026-12-25)
 
 
 # -- readers ---------------------------------------------------------------------------------------------
@@ -152,6 +158,42 @@ def read_port_range(root="/"):
         return None
     low, high = int(words[0]), int(words[1])
     return (low, high) if 1 <= low <= high <= 65535 else None
+
+
+def container_bridges(text):
+    """({address: the interfaces that hold it}, the bridges with nothing but containers on them) from `ip -d -j addr`. Every
+    port of such a bridge is a veth whose other end is in another network namespace, as in Docker's and podman's networks;
+    one with no container up has no port at all. Any other port may lead out (a network card, a bond, a VLAN, a tunnel, a
+    veth into another bridge here) or to a machine of its own (a VM's tap), and one whose kind isn't said counts as such. A
+    text that is no such list gives neither."""
+    try:
+        links = [link for link in json.loads(text) if link]    # iproute2 prints an empty {} for a link it leaves out
+        kinds = {link["ifname"]: link.get("linkinfo", {}).get("info_kind") for link in links}
+        lead_out = {link["master"] for link in links if "master" in link
+                    and not (kinds[link["ifname"]] == "veth" and "link_netnsid" in link)}
+        held = {}
+        for link in links:
+            for a in link["addr_info"]:
+                held.setdefault(ipaddress.ip_address(a["local"]), set()).add(link["ifname"])
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return {}, set()
+    return held, {name for name, kind in kinds.items() if kind == "bridge"} - lead_out
+
+
+def split(socks, run):
+    """(sockets, sockets): those to be judged, and those that only this host and its containers reach, each bound to a
+    private address that no interface but a container bridge holds. `ip` is asked only when a socket is bound to a private
+    address; when it doesn't answer, or not as we read it, every socket is to be judged."""
+    at = [hkinv.listening(s)[0] for s in socks]
+    # is_private: RFC 1918, RFC 4193 and link-local, among others; any other address may be routed here from outside
+    private = [hkinv.beyond(s) and ip is not None and ip.is_private for s, ip in zip(socks, at)]
+    rc, text, _ = run(["ip", "-d", "-j", "addr"], hkinv.SS_TIMEOUT_S) if any(private) else (1, "", "")    # one read, as ss's
+    held, bridges = container_bridges(text) if rc == 0 else ({}, set())
+    judged, alone = [], []
+    for s, ip, is_private in zip(socks, at, private):
+        on = {name for name in held.get(ip, ()) if s.iface in ("", name)} if is_private else set()
+        (alone if on and on <= bridges else judged).append(s)
+    return judged, alone
 
 
 # -- judge -----------------------------------------------------------------------------------------------
@@ -295,13 +337,24 @@ def card_line(matches, tapped=()):
                          " " + color("dim", "(seeded %s, not reviewed)" % dates[0]) if dates else "")
 
 
-def detail_lines(matches, tapped=()):
+def alone_line(matches, tapped=()):
+    """The card's line for the listeners that only this host and its containers reach (split) and that are not on the list,
+    or "" with none."""
+    names = sorted(set("%s on %s port %d/%s" % (m.unit or clean_name(m.sock.names[0]), addr_text(m.sock), m.sock.port, m.sock.proto)
+                       for m in matches if unexpected(m, tapped)))
+    if not names:
+        return ""
+    return "Only this host and its containers reach, not on the list: %s%s" % (
+        ", ".join(names[:ALONE_SHOWN]), " and %d more" % (len(names) - ALONE_SHOWN) if len(names) > ALONE_SHOWN else "")
+
+
+def detail_lines(matches, tapped=(), unlisted="NOT EXPECTED"):
     lines = []
     for m in sorted(matches, key=lambda m: (m.sock.proto, m.sock.port, addr_text(m.sock))):
         s = m.sock
         who = ",".join(clean_name(n) for n in s.names) + (" (%s)" % m.unit if m.unit else "")
         if unexpected(m, tapped):
-            verdict = "NOT EXPECTED"
+            verdict = unlisted
         elif m.entry is None:
             verdict = "= expected in housekeepd"
         else:
@@ -490,10 +543,14 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
         return argvs[pid]
 
     span = read_port_range(root)    # read once a run, so the card and the warns key a port alike
-    matches = classify(socks, expected, sockets_text, cmdline, span)
+    judged, alone = split(socks, run)
+    matches, alone = (classify(part, expected, sockets_text, cmdline, span) for part in (judged, alone))
     tapped = expected_keys(hktool.args(argv).get("expected"))
     report = Report()
     report.md(card_line(matches, tapped))
+    inside = alone_line(alone, tapped)
+    if inside:
+        report.md(inside)
     published_line = tunnel_line(tunnels, expected, tapped)
     if published_line:
         report.md(published_line)
@@ -507,13 +564,15 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
         report.md("Tunnels not read: " + ", ".join(silent))
     for f in list_findings(list_errors) + no_list_findings(tunnels, tapped) + unknown_findings(tunnels.unknown, tapped) + \
             target_findings(tunnels, expected, tapped, socks, ctrs) + \
-            judge(socks, expected, name, sockets_text, tapped, cmdline, span):
+            judge(judged, expected, name, sockets_text, tapped, cmdline, span):
         if f.key.startswith(("listen:", TUNNEL + ":")):
             report.status(f.level, f.text, f.key, kind="security", known="warn")
         else:
             report.status(f.level, f.text, f.key)
     if hktool.detail(argv):
         report.log(detail_lines(matches, tapped), "listeners beyond loopback and the tailnet")
+        if alone:
+            report.log(detail_lines(alone, tapped, "not on the list"), "listeners that only this host and its containers reach")
         if tunnels.targets:
             report.log(tunnel_detail(tunnels, expected, tapped, socks, ctrs), "targets published by a tunnel")
     if silent:

@@ -267,7 +267,9 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   wait is not pushed. "Resolved" comes once when it clears, if its push reached the phone.
 - A **security alert** always pushes, once per new item: a new listener (its port and its program), setuid file (or
   container store that holds some, once for the whole store) or login address. What is there at the first run is the
-  baseline and never pushes.
+  baseline and never pushes. A listener that only the host itself and its containers reach (bound to a private address of a
+  bridge with nothing but containers on it, as Docker's networks are) never does either: the Security card names it when it
+  is not on the list. That holds for a real container opened there too.
 - An **event** and a **hog** push when the model says so. A hog it calls harmless goes from the page and its card, until it is
   judged afresh a day later. An event sent with `always_notify` always pushes. With no
   verdict in time they go to the digest, and a late "push" verdict still pushes them once. A pushed event's title is the

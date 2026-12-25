@@ -522,7 +522,17 @@ it doesn't know:
   gone. The Security card, the inventory and the CVE watch share this read (`hkinv.read_sockets`), so all three say
   the same of one socket. A listener the kernel holds is still there; nothing is stored between runs, and a second
   read that fails fails the Security run as the first would (and leaves the inventory's and the CVE watch's sockets
-  unanswered, as a failing first read does). An SCTP socket can hold several addresses and `ss` prints one of them
+  unanswered, as a failing first read does). A listener that only the host and its containers reach is no finding, so it
+  has no item, no case and no push; the card names it (at most 8, `ALONE_SHOWN`), and `--detail` lists them in a block of
+  their own (`split`; the user's pick of 2026-12-24, "Yes, show them on the card only (Recommended)": of 24 listener pushes in
+  eight weeks 11 were test servers bound so, and none of the 24 was a threat). It is bound to a private address (RFC 1918, RFC
+  4193, link-local) that no interface holds but bridges whose every port is a container's: a veth with its other end in
+  another network namespace. `ip -d -j addr` says so on the host itself (`container_bridges`), asked only when a socket is
+  bound to a private address. A bridge with a network card, a bond, a VLAN, a tunnel or a VM's tap on it, one whose public
+  address may be routed to the host, a wildcard bind, and a host where `ip` doesn't answer or says something else are judged by
+  the list as ever. When the same program later listens where something outside reaches it, that is its first sighting, and
+  it pushes. A tunnel's target at such an address is reviewed as any target is, and the inventory's `exposed:*` flags don't
+  read the rule. An SCTP socket can hold several addresses and `ss` prints one of them
   (iproute2 6.15, tried 2026-12-24: one open to all read as the address of its latest client), so `parse_ss` gives it
   the address `*`: it counts as beyond loopback unless it is bound to a device that isn't, and no text names an address
   of it. A container's published SCTP port is not read from `ss` and keeps the address docker names. No named tunnel
