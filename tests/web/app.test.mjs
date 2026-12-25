@@ -1778,6 +1778,10 @@ const CSS = readFileSync(new URL("../../web/style.css", import.meta.url), "utf8"
 const BASH = { id: 500, case: 300, host: "hub", kind: "tool", tool: "Bash", say: "Claude wants to run", shown: "df -h",
   cut: false, differs: false, allow_why: "", description: "", subagent: "", questions: [], opened: T - 5 };
 
+test("a long line of a run in the Tools list scrolls in its own box, and the page keeps its width", () => {
+  assert.match(CSS, /#tools \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);    // an `auto` column is as wide as its longest line
+});
+
 test("a case opens at the real bottom on its first open, under the prompt and the live line drawn after the rest",
   async () => {
     await pollWith({});
