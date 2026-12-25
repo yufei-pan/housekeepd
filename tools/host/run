@@ -1763,9 +1763,10 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
             report.unknown(key, u.words.unknown)
     for mount in errors_unknown:    # its count is not known: an open `fserrors:` finding holds, and none opens
         report.unknown("fserrors:" + mount, "%s: its error count (errors_count) could not be read" % cell(mount, 80))
-    for dev, state in sorted(ssd.items()):    # asleep and left so: an open fail holds
-        if state == "standby":
-            report.unknown("smart:" + dev, "%s is asleep, so its SMART health was not read" % dev)
+    for dev, state in sorted(ssd.items()):    # no health read, asleep or no answer: an open fail holds
+        if state not in ("ok", "fail"):
+            report.unknown("smart:" + dev, "%s is asleep, so its SMART health was not read" % dev if state == "standby"
+                           else "%s: its SMART health could not be read" % dev)
     for level, key, text, hold in judge_hogs(by_cpu, by_mem, mem_total, lambda pid: hktool.read_cmdline(pid, root),
                                              lambda pid: is_vm(pid, root)):
         report.status(level, text, key, kind="hog", hold=hold)

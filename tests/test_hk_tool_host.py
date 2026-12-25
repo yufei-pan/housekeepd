@@ -2955,6 +2955,41 @@ def test_a_smart_read_that_times_out_is_an_incomplete_run(tmp_path, monkeypatch,
         assert ("| nvme0 | NV1 | unknown |" in out.getvalue()) == (want == 0)
 
 
+UNREAD_SMART = [    # (what smartctl answers, the run's exit): none is a read of the disk's health
+    ((2, json.dumps({"smartctl": {"exit_status": 2}}), ""), 0),    # the disk can't be opened or identified
+    ((4, json.dumps({"smartctl": {"exit_status": 4}}), ""), 0),    # a SMART command to it failed
+    ((127, "", "smartctl: not found"), 0),
+    ((124, "", ""), 3),    # it timed out: the run is incomplete besides
+]
+
+
+@pytest.mark.parametrize("answer, want", UNREAD_SMART + [(ASLEEP, 0)], ids=["open", "command", "gone", "timeout", "asleep"])
+def test_a_failing_ssd_that_then_cannot_be_read_keeps_its_finding(tmp_path, monkeypatch, answer, want):
+    """Through the real Engine: a disk that failed is not gone because it stops answering."""
+    root = build_root(tmp_path / "root")
+    monkeypatch.setenv("HK_HOST", "hub")
+    engine = make_engine(tmp_path / "engine")
+
+    def run(smart, rc, times):
+        for _ in range(times):
+            out = io.StringIO()
+            table = {**RUN_TABLE, ("smartctl",): smart}
+            assert host.main([], root=root, run=fake_run(table), interval=0, out=out) == rc
+            feed(engine, "host", "hub", [], extra=out.getvalue(), exit=rc)
+
+    try:
+        run((8, json.dumps({"smart_status": {"passed": False}}), ""), 0, 2)
+        wait(engine)
+        assert "smart:sda" in open_idents(engine) and "fail" in kinds(engine)
+        run(answer, want, 5)
+        assert "smart:sda" in open_idents(engine) and "resolved" not in kinds(engine)
+        run((0, json.dumps({"smart_status": {"passed": True}}), ""), 0, 2)    # it answers again, and passes
+        assert "smart:sda" not in open_idents(engine)
+    finally:
+        engine.close()
+        engine.store.close()
+
+
 def test_a_failing_ssd_that_goes_to_sleep_keeps_its_finding_and_a_pulled_one_loses_it(tmp_path, monkeypatch):
     """Through the real Engine. The sleeping disk is asked the one way that never wakes it, and the run stays whole; a
     healthy disk that sleeps opens nothing and draws nothing."""
