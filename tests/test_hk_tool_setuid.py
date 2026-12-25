@@ -65,6 +65,15 @@ def test_setuid_path_with_newline_is_one_key():
     assert any("/tmp/�bad" in t for t in texts)
 
 
+def test_setuid_a_date_no_calendar_holds_is_said_and_costs_nothing():
+    """The owner of a file sets its time, and a filesystem with no limit of its own keeps any 64-bit number."""
+    fake = Find("".join(rec("/usr/bin/f%d" % n, mtime=t) for n, t in enumerate((2**63 - 1, -2**63, 253402300800 + 86400, T))))
+    rc, text, p = go(fake, ["--detail"])
+    assert rc == 0 and len(p.findings) == 4
+    assert [f.text.endswith("changed on an impossible date)") for f in p.findings] == [True, True, True, False]
+    assert text.count("| on an impossible date |") == 3
+
+
 def test_setuid_find_timeout_is_incomplete():
     fake = Find(rec("/usr/bin/su") + "4755\troot\troot\t10\t1.0\t/usr/bin/cu", rc=124)    # the last record was cut
     rc, text, p = go(fake)

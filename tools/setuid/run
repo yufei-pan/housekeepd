@@ -165,7 +165,10 @@ def shown(text, limit=200):
 
 
 def changed(ts):
-    return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+    try:
+        return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+    except (OverflowError, OSError, ValueError):    # a file's owner sets its time, and some filesystems keep any number
+        return "on an impossible date"
 
 
 def main(argv=None, run=run_cmd, out=None, starts=None, added=()):

@@ -42,7 +42,7 @@ def test_logins_one_item_per_user_and_address_newest_wins():
     rc, text, p = go(fake, ["--detail"])
     assert rc == 0
     argv, timeout = fake.calls[0]
-    assert argv == ["journalctl", "--no-pager", "-o", "short-unix", "--since", "@%d" % (NOW - 86400),
+    assert argv == ["journalctl", "--no-pager", "-r", "-o", "short-unix", "--since", "@%d" % (NOW - 86400),
                     "SYSLOG_IDENTIFIER=sshd", "SYSLOG_IDENTIFIER=sshd-session", "_UID=0"]
     assert timeout <= 60
     by_key = {f.key: f for f in p.findings}
@@ -85,6 +85,18 @@ def test_logins_forged_line_from_a_non_root_uid_is_ignored():
     real = line(NOW - 20, "Accepted publickey for root from 100.64.0.5 port 2 ssh2")
     rc, _, p = go(Journal([(1000, forged), (0, real)]))
     assert rc == 0 and [f.key for f in p.findings] == ["login:root@100.64.0.5"]
+
+
+def test_logins_a_cut_read_loses_the_oldest_and_keeps_the_newest():
+    """journalctl prints newest first (`-r`): what it printed before its time ran out holds the newest login."""
+    every = [line(NOW - n, "Accepted publickey for root from 203.0.113.%d port 5 ssh2" % n) for n in range(1, 9)]
+
+    class Cut(Fake):
+        def __call__(self, argv, timeout=10):
+            shown = every if "-r" in argv else every[::-1]
+            return 124, "\n".join(shown[:2]) + "\n" + shown[2][:60], ""
+    rc, text, p = go(Cut())
+    assert rc == 3 and {f.key for f in p.findings} == {"login:root@203.0.113.1", "login:root@203.0.113.2"}
 
 
 def test_logins_journalctl_timeout_is_incomplete_and_failure_fails():
