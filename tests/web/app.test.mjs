@@ -537,6 +537,13 @@ test("a joined line names its kind", async () => {
   assert.ok(panelBody().textContent.includes("joined: 2 more"));
 });
 
+test("the lines of a counted repeat and of a withdrawal name their kind", async () => {
+  await showCase({ ...CASE, id: 39, fix: null, lines: [{ ts: T - 10, kind: "again", text: "case 9: a short stall", detail: null, run_id: null },
+    { ts: T - 5, kind: "withdrew", text: "case 3 (an old job): done", detail: null, run_id: null }] });
+  assert.ok(panelBody().textContent.includes("again: case 9: a short stall"));
+  assert.ok(panelBody().textContent.includes("withdrew: case 3 (an old job): done"));
+});
+
 test("fix button confirms once and posts the code", async () => {
   await showCase({ ...CASE, id: 40 });
   confirms.length = 0;

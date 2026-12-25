@@ -2942,7 +2942,9 @@ def test_what_a_tool_verb_means_under_hk_agent():
     (["prompts", "--socket", "b"], ["prompts"], "b"),
     (["prompt", "1", "answer", "x", "--socket", "b"], ["prompt", "1", "answer", "x"], "b"),
     (["prompt", "--other", "--socket", "1", "answer", "--socket", "b"],
-     ["prompt", "--other", "--socket", "1", "answer"], "b")])
+     ["prompt", "--other", "--socket", "1", "answer"], "b"),
+    (["suggest", "--withdraw", "5", "--socket", "b", "gone", "--socket", "that"],
+     ["suggest", "--withdraw", "5", "gone", "--socket", "that"], "b")])
 def test_for_ask_settle_and_a_prompts_reason_the_global_options_end_at_the_first_word(argv, rest, sock, monkeypatch):
     monkeypatch.delenv("HK_SOCKET", raising=False)
     got, found, _ = cli.take_globals(argv)

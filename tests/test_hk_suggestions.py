@@ -638,6 +638,7 @@ def test_an_accepted_idea_whose_turn_was_cut_off_waits_under_needs_you_and_never
     store.update_case(cid, agent_state="idle", agent_last="failed")
     book.dismiss(cid, NOW + 301 * DAY)
     assert store.case(cid)["close_reason"] == "done" and not needs_you(book.brief(store.case(cid)), ())
+    assert book.brief(store.case(cid))["level"] == "ok"    # closed, its last turn still failed: not amber
 
 
 def test_only_accepted_work_is_held_open_by_a_failed_turn(store, book, scout):
