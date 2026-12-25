@@ -1764,7 +1764,8 @@ times had nine closed cases, and the suggestion the user had answered "Watch onl
 triage model is shown the host's earlier cases with a capture's evidence (`CaseBook.earlier_cases`: a line each with the
 id, the kind, the day and the title, and a capture's first why line), and its verdict may name the one this is a repeat of,
 `"repeats": <id>`, the number alone. `CaseBook._repeatable` is the one rule for what it is shown and what counts: on the same
-host, a suggestion (the newest filing of its key), a plain item a daily look raised, or a capture that pushed and was not
+host, a suggestion that names it (the newest filing of its key; one about several hosts counts on each), a plain item a
+daily look raised, or a capture that pushed and was not
 itself counted on another case; open, or closed in the last 30 days (`REPEAT_S`) by anything but the user's own word or the
 scout's withdrawal (`_ended_by_word`). `CaseBook._count` runs before the push, and only for a verdict that says push: the named case gets an
 `again` line at the capture's time (`case <n>: <first why line>`) and, if it had closed by itself, opens again; the

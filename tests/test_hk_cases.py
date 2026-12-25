@@ -2517,6 +2517,14 @@ def test_a_repeat_the_verdict_keeps_quiet_is_not_counted(store, book, notifier):
         "not counted on case %d: the verdict says no push" % watch]
 
 
+def test_a_suggestion_about_several_hosts_counts_a_repeat_on_each(store, book):
+    watch = watched(store, book)    # filed on vps, its first host
+    store.update_case(watch, card="vps, web1")    # as a filing for both stores them
+    assert "id %d," % watch in book.earlier_cases(store.case(capture_at(store, book, NOW, host="web1")), NOW)
+    again_at(store, book, NOW + 3600, watch, host="web1")
+    assert store.case(watch)["closed"] is None and yours(book, store, watch)
+
+
 def test_the_model_is_shown_the_cases_a_capture_may_repeat_with_their_ids(store, book):
     watch = watched(store, book)
     pushed = again_at(store, book, NOW - DAY, None, why="the pool was full")
