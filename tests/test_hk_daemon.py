@@ -16,12 +16,13 @@ import sys
 import tempfile
 import threading
 import time
+from unittest.mock import ANY
 import zoneinfo
 
 import pytest
 
-from hk_testlib import HK, FakeNtfy, make_fake_claude, make_tool, unix_request
-from hkcore.config import _system_timezone
+from hk_testlib import HK, FakeEngine, FakeNtfy, make_fake_claude, make_tool, unix_request
+from hkcore.config import Config, _system_timezone
 from hkcore.store import Store
 from hkcore.toolspec import UNAPPROVED, folder_digest
 
@@ -39,7 +40,7 @@ def free_port():
 
 PORT_TRIES = 3    # the port is free when picked and bound later, so another worker can take it in between: seen once at
 #   32 workers; three tries need three losses in a row
-TAKEN = "cannot listen: [Errno 98]"    # the daemon's start log for EADDRINUSE (bin/housekeepd)
+TAKEN = "no event can arrive: 127.0.0.1:"    # the daemon's start log when its events port is taken (bin/housekeepd)
 
 
 class Daemon:
@@ -63,11 +64,12 @@ class Daemon:
         self.proc = None
 
     def start(self):
-        """Starts the daemon and waits for its start log. A start that died because another worker took its events port
-        in the meantime starts again on a new one."""
+        """Starts the daemon and waits for its start log. One that runs without its events listener, because another
+        worker took the port in the meantime, starts again on a new one."""
         for _ in range(PORT_TRIES - 1):
             if self._start():
                 return self
+            self.stop()
             self._new_port()
         assert self._start(), self.log.read_text()
         return self
@@ -79,7 +81,7 @@ class Daemon:
                                                'events_listen = "127.0.0.1:%d"' % self.port))
 
     def _start(self):
-        """True when it started; False when it exited because its events port was taken."""
+        """True when it started; False when it runs without its events listener, its port taken."""
         # Today's digest counts as sent, so it is never the push a test waits for, whatever the time of day.
         (self.base / "db").mkdir(exist_ok=True)
         before = self.log.read_text() if self.log.exists() else ""
@@ -94,13 +96,11 @@ class Daemon:
                                          start_new_session=True)
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
-            if self.proc.poll() is not None:
-                assert TAKEN in self.log.read_text()[len(before):], self.log.read_text()
-                return False
+            assert self.proc.poll() is None, self.log.read_text()
             try:
                 if (unix_request(self.sock, "GET", "/api/health", timeout=2)[0] == 200
                         and self.log.read_text().count("started: ") > started):    # the web comes up before the start log
-                    return True
+                    return TAKEN not in self.log.read_text()[len(before):]
             except OSError:
                 pass
             time.sleep(0.1)
@@ -198,7 +198,8 @@ def test_daemon_starts_runs_cards_and_serves_status(daemon):
     # the event opens a capture case (it pushes after the 3-minute wait, too long to wait for here)
     event = wait_for(lambda: next((f for f in daemon.get("/api/status")["findings"]
                                    if f["key"] == "event:1" and f["case"]), None), 10, 0.2)
-    assert event and event["text"] == "disk stall" and event["host"] == "vps", daemon.get("/api/status")
+    # vps is no host of this daemon's: the client speaks for itself
+    assert event and event["text"] == "disk stall" and event["host"] == "vps-firewatcher", daemon.get("/api/status")
     assert daemon.ntfy.posts == []    # nothing pushed at once; the warn is digest-only
     assert "triage off (no triage_url or triage_key)" in daemon.log.read_text()
 
@@ -355,11 +356,83 @@ def test_a_start_whose_events_port_another_worker_took_starts_on_a_new_one(daemo
     conn.close()
 
 
+def test_a_taken_events_port_costs_only_the_events(daemon):
+    """Another program holds the listener's port: the daemon starts, checks and serves the page, and says so."""
+    make_tool(daemon.tools, "calm", 'title = "Calm"\ncard = true\nhost = "hub"\n', CALM)
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", daemon.port))
+        taken.listen()
+        assert daemon._start() is False
+        assert unix_request(daemon.sock, "GET", "/api/health") == (200, ANY, b'{"ok": true}')
+        assert daemon.get("/api/self")["events_error"] == "127.0.0.1:%d: Address already in use" % daemon.port
+        assert "started: " in daemon.log.read_text() and ", events on" not in daemon.log.read_text()
+        assert wait_for(lambda: card_colors(daemon.get("/api/status")) == {"calm": "green"}, 10)
+
+
+def test_the_events_listener_starts_once_its_port_is_free():
+    module, engine, port = _daemon_module(), FakeEngine(), free_port()
+    base = Path(tempfile.mkdtemp(prefix="hkd-", dir="/tmp"))
+    config = Config(socket=base / "run" / "web.sock", events_listen=("127.0.0.1", port), cli_token=base / "none")
+    try:
+        with socket.socket() as taken:
+            taken.bind(("127.0.0.1", port))
+            taken.listen()
+            servers = module.web.make_servers(engine, config)
+            assert len(servers) == 1 and engine.events_error
+            module.retry_events(engine, config, servers)
+            assert len(servers) == 1
+        module.retry_events(engine, config, servers)
+        assert len(servers) == 2 and engine.events_error == ""
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/api/health")
+        assert conn.getresponse().status == 200
+        conn.close()
+        module.retry_events(engine, config, servers)    # and is not made twice
+        assert len(servers) == 2
+        servers[1].shutdown()
+    finally:
+        for s in servers:
+            s.server_close()
+        shutil.rmtree(base, ignore_errors=True)
+
+
 def test_daemon_bad_config_exits_with_the_reason(tmp_path):
     cfg = tmp_path / "hk.toml"
     cfg.write_text('digest_at = "25:00"\n')
     r = subprocess.run([sys.executable, str(DAEMON), "--config", str(cfg)], capture_output=True, text=True, timeout=30)
     assert r.returncode == 2 and "digest_at" in r.stderr and "Traceback" not in r.stderr
+
+
+def test_a_process_name_that_is_not_utf8_is_read_at_a_stop():
+    """The kernel cuts a name at 15 bytes, which can fall inside a character."""
+    child = subprocess.Popen([sys.executable, "-c", "import sys; open('/proc/self/comm', 'wb').write(b'caf\\xc3'); "
+                                                    "print('named', flush=True); sys.stdin.read()"],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert child.stdout.readline() == b"named\n"
+        assert child.pid in [pid for pid, _ in _daemon_module()._descendants(os.getpid())]
+    finally:
+        child.communicate()
+
+
+def test_the_start_makes_the_token_known_to_the_redaction(daemon):
+    """The token the daemon writes at its start is redacted in what it shows: here an event that quotes it."""
+    daemon.start()
+    token = daemon.token_file.read_text()
+    conn = http.client.HTTPConnection("127.0.0.1", daemon.port, timeout=5)
+    conn.request("POST", "/api/events", body=json.dumps({"title": "read " + token + " somewhere"}),
+                 headers={"Authorization": "Bearer t-vps", "Content-Type": "application/json"})
+    assert conn.getresponse().status == 202
+    conn.close()
+    said = json.dumps([f["text"] for f in daemon.get("/api/status")["findings"]])
+    assert token not in said and "read [redacted] somewhere" in said
+
+
+def test_the_cli_token_is_one_of_the_configs_secrets_and_never_in_its_repr(tmp_path):
+    token = _daemon_module().write_token(tmp_path / "cli.token")
+    assert token == (tmp_path / "cli.token").read_text() and len(token) >= 32
+    config = Config(cli_secret=token, triage_key="the-triage-key")
+    assert config.secrets() == ("the-triage-key", token) and token not in repr(config)
 
 
 def test_a_second_daemon_leaves_the_live_one_alone(daemon):
@@ -573,7 +646,7 @@ def test_clean_out_takes_only_digit_named_run_folders_and_counts_only_those_towa
     assert sorted(p.name for p in state.iterdir()) == sorted(others + ["5", "history.sqlite"])
 
 
-def test_digest_extras_merge_the_cases_and_the_safe_list_for_the_same_window():
+def test_digest_extras_merge_the_cases_the_safe_list_and_what_claude_waits_on():
     module = _daemon_module()
     asked = []
 
@@ -581,15 +654,16 @@ def test_digest_extras_merge_the_cases_and_the_safe_list_for_the_same_window():
         def __init__(self, parts):
             self.parts = parts
 
-        def digest_parts(self, since, now):
-            asked.append((since, now))
+        def digest_parts(self, *window):
+            asked.append(window)
             return self.parts
 
     cases = Part({"look_lines": ["hub: ok"], "inbox_lines": [], "needs_claude": 1, "quiet": {}, "look_pending": False})
     safe = Part({"autofix_lines": ["vps: Restart app.service at 08:02 (app.service failed at 08:01)"],
                  "paused_lines": [], "autofixed_findings": [7]})
-    extras = module.digest_extras(cases, safe, 100.0, 200.0)
-    assert extras == {**cases.parts, **safe.parts} and asked == [(100.0, 200.0), (100.0, 200.0)]
+    agent = Part({"prompt_lines": ["hub: Claude is waiting: Which disk?"]})    # what waits now, whatever the window
+    extras = module.digest_extras(cases, safe, agent, 100.0, 200.0)
+    assert extras == {**cases.parts, **safe.parts, **agent.parts} and asked == [(100.0, 200.0), (100.0, 200.0), ()]
 
 
 def test_agent_tools_load_after_the_store_opens(daemon):

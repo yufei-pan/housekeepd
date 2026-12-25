@@ -2634,6 +2634,228 @@ entries go last, in the same commit as the change:
   a name", for a label that is missing, and RULES' "An absence counts as evidence only when the source was asked and
   answered".
 
+## 2026-12-24 A tool that can't name what it could not look at says it for a whole kind
+- Changed: an `unknown [<key>] <why>` line of a status block names one finding's key, and now one more form stands for
+  the keys a tool can't name: `<prefix>:*/*` is every finding of that prefix with a `/` after it (the engine's
+  `_could_not_tell_about`); nothing else in a key is a pattern. The Security card prints `unknown [tunnel:*/*]` while a
+  tunnel program's targets aren't known or the tunnel-programs list is missing, so an open `tunnel:<address>/<port>`
+  finding holds for as long as that lasts. The parsers are unchanged (`blocks.parse`, `md.js`): the key was text to them
+  already. The same day two tools that can name their keys learned to print the line: the host card for an SSD it finds
+  asleep (`smart:<disk>`), and the CVE watch for a kept container with no package list or no feed
+  (`cve:kev/container/<name>` and `cve:net/container/<name>`).
+- Why we had to change: an untapped tunnel finding closed as cleared about 10 minutes after its config stopped reading,
+  while frp could still be publishing the service. The tool keeps no state, so it can't name the targets it no longer
+  sees. All three were known limitations written before the `unknown` line existed (2026-11-23), and stayed for a month
+  after it did.
+- Original design was wrong because: the line took a key per thing on the view that a tool knows what it could not read. A
+  mount that hangs has a name; the targets in a config that doesn't parse have none.
+- Lesson: where a source says "I could not look" per key, let it say it for a set of keys too, since the thing it could
+  not read may be the very list of names. Give that one written form, shaped so that it takes only what was not looked
+  at: `tunnel:*` would also have held `tunnel:unknown:<program>` and `tunnel:no-list`, the states' own findings, which
+  every run knows, so one program's lasting state would have kept another's open after it was fixed. One form is all the
+  job needs, not a pattern language: every other key names itself, a mount's path with a `*` in it included, and a
+  narrow form can be widened later where a wide one can't be taken back. And when a new part ends a limitation, look for
+  the entries that were written before it: their revisit lines named this one.
+
+## 2026-12-25 What a check could not look at, the person's word can end
+- Changed: Resolve (the page's, `hk resolve`), on a case whose check ran whole and answered `unknown` only because the
+  run has an `unknown` line for the finding's key, closes the case by word and the finding with it, with no Resolved
+  push. The answer is `check: "unknown"` as before, its words now end `; closed on your word`, `closed` is set and `hk`
+  exits 1, as for a person's own look. Before, the case stayed open. A Resolve whose run printed the finding, or could
+  not tell at all, answers as before, and a security case that has not pushed yet stays open.
+- Why we had to change: an `unknown` line holds a finding for as long as its state lasts, and some states last for good
+  (a kept container moved to an image with no package list, which may be the fix; a tunnel program whose targets are
+  never readable). The one way out was Expected, which approves the thing for good, so the same target published again
+  would never push.
+- Original design was wrong because: the hold was made for a state that passes (a mount that hangs) and left "could not
+  tell" the last word.
+- Lesson: every state that holds a finding open needs a way to end it that approves nothing. Where no run can ever say
+  the thing is gone, the person's word does, and a later run that sees it raises it again.
+
+## 2026-12-24 A site's `[params]` merges one param at a time
+- Changed: a site's `tool.toml` merges its `[params]` over the public tool's param by param: a param it writes replaces
+  the public one of that name whole, and the others stay. Before, a site that set any param replaced the whole table, so
+  it had to copy every param it wanted to keep. A site can no longer take a public param away by leaving it out.
+- Why we had to change: a site that wanted one other default copied the public tool's three other params to keep them.
+  Each change to the public descriptions then had to be made twice (three commits in one day did only that), and a test
+  held the copy equal to its source. The limitation's own "revisit when" (a site needs to change a single param) had come.
+- Original design was wrong because: the merge stopped at the top-level keys, since a deeper one "would need rules for
+  removing a param and for merging each param's fields". It needs neither: the thing a site changes is one param, which
+  it writes whole, and no site ever wanted one gone.
+- Lesson: merge a layered file at the level of the thing a layer changes, and replace that thing whole. A copy that a
+  test has to hold equal to its source says the merge is one level too coarse. A rule for taking something away waits
+  until someone needs it.
+
+## 2026-12-24 A param only a program can fill has a default for the person
+- Changed: `update-hold`'s `weigh_start` is `now` when it is left out or blank (its type is text for that; epoch seconds
+  still work, and anything else is still exit 2, from the tool and no longer from housekeepd's check of a number). The
+  scout's `hk hold` gives its own start, as before. A hold from `now` is never refused `run_started`, so one made while
+  the night's run is going may come too late for that run, as one with the present time typed did.
+- Why we had to change: the param was made for the scout, whose start the server fills in. A person who holds a
+  container by hand had to be given a command with a ten-digit time in it, and could not write one from memory.
+- Original design was wrong because: it asked every caller for a value that has a meaning only for one of them. A person
+  who decides now has no weigh that began earlier.
+- Lesson: when one tool serves a program and a person, each param is asked of the person as they would say it, and what
+  they would not know has the default that fits them. The program passes its own value.
+
+## 2026-12-24 A read that decides one finding holds that finding, not the card
+- Changed: when the Updates card's pending-reboot check gives no answer, the card prints everything else it read, one
+  line `pending reboot not read: <what> gave no answer`, and `unknown [reboot]`, with exit 0. Before, the whole card was
+  the one line `update status not read: the pending-reboot check (<command>) gave no answer`, with exit 3.
+- Why we had to change: on a dnf host without dnf-plugins-core the check never answers, so the card never said whether
+  the daily update worked, and a failed one was not shown. It was written down as a known limitation.
+- Original design was wrong because: it gave every read of the card the one answer that a failed run's journal needs
+  (2026-11-16, "A reader that can't answer raises, and a card prints no finding it can't back with its buttons"). The
+  reboot check backs one note and one button of its own, and nothing else on the card reads it. Exit 3 with the rest
+  printed, the notes' way, was the next idea and is wrong here too: a check that never answers would keep every finding
+  from closing, so an update that failed once would read as failed for good.
+- Lesson: ask of each read which findings it decides. One that decides findings whose keys are known says `unknown` for
+  those keys, and the rest of the run counts as whole; exit 3 is for a read that fails for a run or two, or whose keys
+  neither can be named nor share a `<prefix>:*/*` (a run's notes, keyed by their own text), and one line in place of the
+  card only for a read that everything on it needs.
+
+## 2026-12-24 A count over a list counts the list's rows
+- Changed: the verdict's notes (`verdict.notes` and the words of `verdict.text` in `GET /api/status`, so the page's first
+  line, `hk`'s and the digest's title) are counted after the fold of event notes that read the same: a fold is one note.
+  Before, each note under it counted. `hk`'s own counts of the rows it was sent (a view of one host, and `N notes: hk
+  status` in a short window) changed with it. `needs you` counts as before: nothing there is folded.
+- Why we had to change: a digest was titled `150 notes` when 136 of them were quiet repeats of one capture, which the page
+  shows as one row.
+- Original design was wrong because: when repeats were folded into one row (2026-11-11, "Repeats are folded at the source,
+  and one tap takes the fold"), the count above the list was left as it was, so the first number read stood for something
+  the reader could not see. The row's own `×136` already says how many there were.
+- Lesson: a count shown over a list is taken from the rows the list shows, after every fold and filter, at the one place
+  that builds both. How many things one row stands for is said on that row.
+
+## 2026-12-25 A container store is known by its layers' paths, and is one finding
+- Changed: the `setuid` tool prints a setuid or setgid file that sits in a container store's image layer no longer as
+  a finding of its own (`setuid:<path>`) but as part of one finding for the store, `setuid-store:<folder>`, whose
+  words hold the count. A layer is told by its path (`LAYER`: the overlay and vfs drivers of Podman and Docker,
+  containerd's snapshots, BuildKit's own), wherever the store sits. `/var/lib/docker` and `/var/lib/containers` stay
+  skipped. The count in the head line, the `files` metric and the detail table still hold every file.
+- Why we had to change: a session ran Podman with a storage folder of its own (`--root`) for its tests, and the next
+  daily run opened 139 security cases, one per `passwd`, `mount` or `su` in an image layer. They filled "needs you" and
+  the triage model's queue, where a real alert would have waited behind them.
+- Original design was wrong because: it knew a container store only by the two default paths, though the folder is an
+  option of both programs, and it had no answer for a store elsewhere but one finding per file.
+- Lesson: know another program's data by the shape that program gives it, not by the folder it uses by default. Where
+  outsiders can imitate the shape, fold what matches into one finding that says so, never skip it: a wrong match then
+  costs one alert, not a blind spot. Pin the shapes from the real program, in every layout it has and
+  after each thing it does: a store that only pulled an image showed neither the names BuildKit gives its layers, nor
+  the `-init` copy a container adds, nor the snapshotter that keeps its files one folder higher.
+
+## 2026-12-24 A line of a tool's output is cut where the output is read once
+- Changed: a line of a tool's output over 4,096 characters is cut by the one reader every run passes (`blocks.Walker`),
+  before the store, the stream or any later reader sees it, and ends in `… (line cut: over 4096 characters)`. The lines
+  of an `action`, `image` or `inventory` fence, a top-level `chart`'s JSON and a line that starts as a fence does pass
+  whole. A colour span's text holds no `{{` (`hktool.color` never wrote one), a `detail` inside a `detail` is text, and
+  every pattern that outside text meets reads it in one pass (`tests/test_hk_one_pass.py`). What a run does once a finding
+  is asked by an index. In a terminal, a table's column that would start past the terminal's width is no longer lined up,
+  a wrapped finding continues four spaces in, not two, and a history chart asks for at most 8 metrics, as the page does.
+- Why we had to change: outside text is stored, sent and drawn by many readers, and what each of them costs has to follow
+  from the length of the text and the number of its records.
+- Original design was wrong because: one number, for a run's whole output and chosen for memory, stood for every unit a
+  reader works in, while the readers work a line, a cell and a finding at a time.
+- Lesson: give what comes from outside a bound in the unit its readers work in (a line, a cell, a finding), at the one
+  place all of it passes, and say in the text that it was cut; put the cut where it is known what may be long on purpose,
+  and outside anything a later door hides. The bound is no excuse for a reader: each reads a text in one pass, and a test
+  sweeps its own marks to hold it to that. Work that every record of a run needs is done once a run, not once a record,
+  and what has to be asked once a record is asked by an index.
+
+## 2026-12-24 What one run or one answer may add is counted where it is stored, and the card says what was left out
+- Changed: a scheduled run stores its first 500 metrics (`engine.METRICS_MAX`), and a tool has at most 1000 findings open
+  on one host, and as many security findings (`engine.FINDINGS_MAX`). A run that brings more opens the first new ones up
+  to that, counted after the security baseline and the fold of a group; the others are on the card alone until there is
+  room, and the run closes what it does not print as any whole run does. The card's first line says either: `metrics:
+  1200 in this run, the first 500 kept`, `findings: 400 of this run not opened: at most 1000 plain and 1000 security
+  findings are open at once`. The triage model's answer got its bounds
+  in the same change: 1 MiB, and the request's time for the whole of it. The ids a daily look's `resolved` names that are
+  no open item of a look share one line on the look's case; before, each had its own.
+- Why we had to change: a review asked, for each source, how much one run or one answer may add to the store, and for
+  metrics, findings and the ids a model names the only answer was the number of bytes read. The most the real tools and the
+  real model brought: 101 metrics a run, 172 findings in one run of one tool on one host (2026-12-25), and an answer of
+  6,188 bytes.
+- Original design was wrong because: it took a limit on the bytes read for a limit on the work and the store that follow.
+  A row of its own costs far more than the few bytes that ask for it.
+- Lesson: bound the count where it is stored, at one place, from the most the real thing ever brought, with room, and say
+  on the same screen what was left out. Count only what would be stored, after what is dropped or folded on the way, or
+  lines that are never kept take the place of new ones; and a source that was read whole is not a cut one because part of
+  it was not kept. Where a cut or silent source closes nothing (2026-11-01, "a tool's exit 3 means incomplete"), a limit
+  on each run alone adds up without end: count what is already open toward it. This is 2026-11-07
+  "A number has a reason, and a cap waits for a problem", for a cap whose problem has come.
+
+## 2026-12-24 A health answer speaks for the work, and says what is wrong
+- Changed: `/api/health` answers 200 `{"ok": true}` only while housekeepd does its work: its scheduler ticks, a run has
+  reached some host within 10 minutes, and its pushes have not been failing for 10 minutes. Otherwise it is a 503 with `{"ok": false, "why": "<words>"}`,
+  the words computed at the server (`Engine.health`), and `/api/self` gives the housekeepd card the same words and the
+  last error (`pushes.failing`). hk-watchdog, on another host with its own way to ntfy, pushes that `why` once, once
+  more when it then turns into not answering (or not answering turns into a `why`), and the end once ("housekeepd works
+  again"; it was "is back"). Its state file has two keys more, both optional on reading (`heard`, `other`). A failed push is tried again every 16 minutes until it goes out
+  or is withdrawn; `failed` is left for a push ntfy itself keeps answering 4xx for. A redirect is no sent push, in the
+  notifier and in the watchdog. The watchdog exits 1 when it can't save its state, and the day's first held push sends
+  one line that says alerts now wait on the page.
+- Why we had to change: on 2026-12-13 every push of the hub failed for three hours. The retries ended after 31 minutes,
+  so the four alerts of that time were dropped, and nothing said so: `/api/health` read only the scheduler's clock, which
+  ticked on, and the digest that counts failed pushes is itself a push. A probe found the same silence with every run
+  ending "cannot start".
+- Original design was wrong because: health was taken to mean "the process is alive", which is what is easy to read from
+  inside, and the thing that watches it from outside could tell only that much. The one channel that tells the user of
+  trouble was also the only one that could tell of its own failure. A retry limit was written for a short outage, with
+  nothing for a long one but a count.
+- Lesson: a health answer is true only while the program does what it is for, judged by its results (something was
+  reached, something was delivered), never by a loop that still turns; and it names what is wrong, in words a stranger
+  may read, so whoever watches it can pass them on. A channel that carries alerts needs a second one, elsewhere, that
+  says when it is broken. An alert waits out an outage however long, and ends only when it is delivered or no longer true.
+
+## 2026-12-24 A caller who isn't let in costs one answer
+- Changed: a caller is judged by the head of its request; a refusal is its answer, and the connection ends within a
+  second. A body is waited for only from a caller we know. A listener that holds 128 connections answers one more with a
+  503, and the unit sets `LimitNOFILE`. After a chunked body the connection closes. The CLI token counts only on the
+  socket itself: a request that carries `Tailscale-User-Login` or `X-Forwarded-For` is never `cli`, and the token is a
+  value the redaction knows. The journal holds at most 200 characters of a refused request's line, and http.server's own
+  errors answer the status's phrase only. A client's events are bounded at 5000 in 24 hours (429), and the housekeepd card
+  names a client past it. When the loopback listener's port is taken, the daemon runs without it and says so.
+- Why we had to change: the page, the pushes and the tool runs share one process, its threads and its files, with everyone
+  who can reach its doors.
+- Original design was wrong because: it was about who may act. What a caller may cost is a question of its own, answered
+  from what the known callers need.
+- Lesson: know who is asking before spending anything on the request, and give a refusal its answer only. Size what a door
+  holds at once by what its known callers need, apart from the files and threads the main work runs on. An optional part
+  that can't start is reported and tried again, never a reason for the whole not to start.
+
+## 2026-12-24 What a host says holds for that host alone
+- Changed: a button has no host of its own. The tool stream's `action` loses a `host` among its arguments, however hk
+  would spell it (it named another host to run on), and a button always runs on the host whose run printed it; `blocks.Action` has no `host`, and
+  each client is told the host an output came from. An event's host is the one its token's client stands for: the watched
+  host the client's name in `[tokens]` names, whole or before its last `-`, else the client's own name. The payload's
+  `host` is still accepted and decides nothing; the case's first line names the client and quotes a host sent that is
+  another, and the host `unknown` for a name that was no name is gone. A run's tar leaves out what the site wrote down
+  about other hosts: their `expected/<host>.txt` lists, and their lines of `hosts.txt`. A tool without `changes` runs
+  under 1 GiB of `RLIMIT_DATA`, so what it reads from one host or service costs that run alone.
+- Why we had to change: these formats let a message say more than its source knows, and nothing used it: no shipped or
+  site tool ever named another host in a button, no fix in the store did, and every real event came from the host its
+  client was named for. One host's events were filed under its long hostname, so its look, notes and fixes never saw them.
+- Original design was wrong because: it let the message say whom it is about, though the hub knows that better from
+  where the message came: which host it ran the tool on, which token the request carried.
+- Lesson: take the subject of a message from the channel it came by, never from its text. A field that names it anyway is
+  a second answer to a question already settled: remove it, or keep it as a quoted note that decides nothing. The same
+  holds the other way: send a host only what is about that host. This is 2026-11-05 "A label from outside is data, not a
+  name", for who a message is about.
+
+## 2026-12-24 Ask the state of a thing before keeping a list of names
+- Changed: `unit-restart` asks systemd what state the unit is in and restarts one that is meant to run (it runs, failed,
+  is enabled or generated, or has run since boot); any other only for a person's own run, which a tool can now read
+  (`hktool.by_hand()`, `HK_BY_HAND`). It takes no target, not by hand either. The core's list of units whose restart stops
+  the host went from 28 names to 13: only services that can have run or failed since boot.
+- Why we had to change: the list was meant to hold every unit whose restart stops or isolates the host, and it could not
+  stay whole: a unit has aliases, and each systemd release can add more.
+- Original design was wrong because: it answered "is a restart a fix here?" with the names of the units where it is not,
+  a list with no end that somebody else extends. What makes a restart a fix is that the unit is meant to run, and systemd
+  says that of any unit.
+- Lesson: when a rule keeps a list of someone else's names, look for the property the names share and ask for that. A name
+  list then holds only what the property gets wrong. This is 2026-11-11 "Read a config by an allow rule", for a list of
+  what is refused.
+
 ## 2026-12-24 A program that reads its surroundings is told each input, and who said each message
 - Changed: every spawn of the CLI passes `agentrules.DECLARED` (`--strict-mcp-config`, `--setting-sources user`,
   `--system-prompt-snapshot off`), which only the scout's had in part. A turn that could use the user's MCP servers has

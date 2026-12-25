@@ -4,7 +4,8 @@ changes = true
 auto = true
 label = "Restart {unit}"
 host = "any"
-timeout = "60s"    # systemctl restart gets 40 s (run:46); the measured runs took at most 0.36 s (2026-11-07)
+timeout = "60s"    # the measured runs took at most 0.36 s (2026-11-07). In run, systemctl restart gets 40 s, and the show
+#   before it, the status and the show after it 10 s each: past 60 s only when every systemctl hangs
 
 [params]
 unit = { type = "text", description = "systemd unit, e.g. smbd or smbd.service" }

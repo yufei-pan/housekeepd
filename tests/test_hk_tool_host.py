@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -14,7 +15,8 @@ import time
 import pytest
 
 from hk_testlib import HK, HOSTS_TOML, load_run, py39
-from hkcore.blocks import strip_spans
+from hkcore.blocks import parse, strip_spans
+from test_hk_engine import feed, kinds, make_engine, open_idents, wait
 
 host = load_run("host")
 HOSTS = ["hub", "router", "vm1", "gpu1", "web1", "vps", "kvm"]
@@ -2298,16 +2300,24 @@ def test_rotational_disks_are_never_queried(tmp_path):
     run = fake_run({("smartctl",): (0, json.dumps({"smart_status": {"passed": True}}), "")}, calls)
     health = host.collect_ssd_health(ssds, run)
     assert health == {"sda": "ok"}
-    assert calls == [["smartctl", "-n", "standby", "-H", "-j", "/dev/sda"]]
+    assert calls == [["smartctl", "-n", "standby,3", "-H", "-j", "/dev/sda"]]
+
+
+ASLEEP = (3, json.dumps({"json_format_version": [1, 0], "smartctl": {"version": [7, 5], "messages": [
+    {"string": "Device is in STANDBY mode, exit(3)", "severity": "information"}], "exit_status": 3},
+    "device": {"name": "/dev/sda", "type": "sat", "protocol": "ATA"}, "power_mode": {"ata_value": 0, "name": "STANDBY"}}), "")
+#   smartctl 7.5's real answer to `-n standby,3 -H -j`, with the disk's own answer to CHECK POWER MODE read as standby's
+#   (2026-12-24); before 7.5 it has no `power_mode`
 
 
 def test_ssd_health_states():
     passed = (0, json.dumps({"smart_status": {"passed": True}}), "")
     failed = (4, json.dumps({"smart_status": {"passed": False}}), "")
-    standby = (2, "", "Device is in STANDBY mode, exiting\n")
     assert host.ssd_health(fake_run({("smartctl",): passed}), "sda") == "ok"
     assert host.ssd_health(fake_run({("smartctl",): failed}), "sda") == "fail"
-    assert host.ssd_health(fake_run({("smartctl",): standby}), "sda") == "standby"
+    assert host.ssd_health(fake_run({("smartctl",): ASLEEP}), "sda") == "standby"
+    unopened = (2, json.dumps({"smartctl": {"exit_status": 2}}), "")    # the status a sleeping disk has by default
+    assert host.ssd_health(fake_run({("smartctl",): unopened}), "sda") is None
     assert host.ssd_health(fake_run({}), "sda") is None
     assert host.ssd_health(fake_run({("smartctl",): (1, "not json", "")}), "sda") is None
     f = host.judge_ssds({"sda": "fail", "sdb": "standby", "sdc": "ok", "sdd": None})
@@ -2317,20 +2327,21 @@ def test_ssd_health_states():
 # -- units -----------------------------------------------------------------------------------------
 
 def test_failed_core_unit_is_fail_other_is_warn_with_restart_action():
-    r = host.judge_units("vps", failed={"logrotate.service": "loaded", "frps.service": "loaded"}, states={}, core=host.load_hosts(HOSTS_TXT)["vps"]["core"])
+    r = host.judge_units(failed={"logrotate.service": "loaded", "frps.service": "loaded"}, states={}, core=host.load_hosts(HOSTS_TXT)["vps"]["core"])
     assert ("warn", "unit:logrotate.service") in keys(r) and ("fail", "unit:frps.service") in keys(r)
     acts = {a.args["unit"]: a for a in r.actions}
-    assert acts["logrotate.service"].args == {"host": "vps", "unit": "logrotate.service"}
+    assert acts["logrotate.service"].args == {"unit": "logrotate.service"}
     assert acts["logrotate.service"].tool == "unit-restart" and acts["logrotate.service"].label == "Restart logrotate.service"
     assert acts["logrotate.service"].for_key == "unit:logrotate.service"
     text = {f.key: f.text for f in r.findings}
     assert text["unit:frps.service"] == "frps.service failed"
 
 
-def test_a_failed_scope_slice_or_device_gets_no_restart_button():
-    # vm1's renderer leaves failed transient scopes behind; systemctl cannot restart them (2026-11-01 live page)
-    failed = ["h3cap-t2v226-1793587750.scope", "user-1000.slice", "dev-sdz.device", "logrotate.service"]
-    r = host.judge_units("vm1", failed=dict.fromkeys(failed, "loaded"), states={}, core=[])
+def test_a_failed_scope_slice_device_or_target_gets_no_restart_button():
+    # vm1's renderer leaves failed transient scopes behind; systemctl cannot restart them (2026-11-01 live page), and
+    # unit-restart takes no target
+    failed = ["h3cap-t2v226-1793587750.scope", "user-1000.slice", "dev-sdz.device", "app.target", "logrotate.service"]
+    r = host.judge_units(failed=dict.fromkeys(failed, "loaded"), states={}, core=[])
     assert {k for _, k in keys(r)} == {"unit:" + u for u in failed}    # every failure is still reported
     assert [a.args["unit"] for a in r.actions] == ["logrotate.service"]
 
@@ -2339,7 +2350,7 @@ def test_a_masked_failed_unit_gets_no_restart_button():
     # masked on purpose (`systemctl mask --now`), it can stay marked failed; systemctl refuses to start a masked unit,
     # and a Restart would argue against the mask
     failed = {"firmware-refresh.timer": "masked", "llm.service": "masked", "logrotate.service": "loaded"}
-    r = host.judge_units("gpu1", failed=failed, states={}, core=["llm.service"])
+    r = host.judge_units(failed=failed, states={}, core=["llm.service"])
     assert keys(r) == [("warn", "unit:firmware-refresh.timer"), ("fail", "unit:llm.service"),
                        ("warn", "unit:logrotate.service")]    # still reported, at its usual level
     text = {f.key: f.text for f in r.findings}
@@ -2350,7 +2361,7 @@ def test_a_masked_failed_unit_gets_no_restart_button():
 
 
 def test_update_units_are_left_to_the_updates_card():
-    r = host.judge_units("gpu1", failed=dict.fromkeys(["update.service", "apt-daily-upgrade.service",
+    r = host.judge_units(failed=dict.fromkeys(["update.service", "apt-daily-upgrade.service",
                                                        "dnf-automatic.service"], "loaded"),
                          states={}, core=["llm.service"])
     assert r.findings == [] and r.actions == []
@@ -2359,19 +2370,19 @@ def test_update_units_are_left_to_the_updates_card():
 def test_activating_core_service_is_not_failed():
     st = {"llm.service": ("loaded", "activating"), "sshd.service": ("loaded", "reloading"),
           "a.service": ("loaded", "deactivating")}
-    r = host.judge_units("gpu1", [], st, ["llm.service", "sshd.service", "a.service"])
+    r = host.judge_units([], st, ["llm.service", "sshd.service", "a.service"])
     assert r.findings == []
 
 
 def test_stopped_core_service_is_fail():
     st = {"llm.service": ("loaded", "inactive"), "sshd.service": ("loaded", "active")}
-    r = host.judge_units("gpu1", [], st, ["llm.service", "sshd.service"])
+    r = host.judge_units([], st, ["llm.service", "sshd.service"])
     assert keys(r) == [("fail", "core:llm.service")]
     assert r.findings[0].text == "llm.service is not running"
 
 
 def test_core_unit_not_found_is_a_warn_about_hosts_txt():
-    r = host.judge_units("gpu1", [], {"gone.service": ("not-found", "inactive")}, ["gone.service"])
+    r = host.judge_units([], {"gone.service": ("not-found", "inactive")}, ["gone.service"])
     assert keys(r) == [("warn", "core:gone.service")]
     assert r.findings[0].text == "gone.service not found on this host (check hosts.txt)"
 
@@ -2380,33 +2391,33 @@ def test_core_unit_not_found_is_a_warn_about_hosts_txt():
 def test_a_core_unit_that_cannot_load_and_is_not_running_is_fail(load):    # I8
     st = {"frps.service": host.State(load, "inactive", "dead", "", "frps.service"),
           "llm.service": host.State(load, "active", "running", "", "llm.service")}    # masked while running: up
-    r = host.judge_units("gpu1", [], st, ["frps.service", "llm.service"])
+    r = host.judge_units([], st, ["frps.service", "llm.service"])
     assert keys(r) == [("fail", "core:frps.service")] and r.findings[0].text == "frps.service cannot start (%s)" % load
     failed = {"frps.service": host.State(load, "failed", "failed", "", "frps.service")}
-    assert keys(host.judge_units("gpu1", {"frps.service": "loaded"}, failed, ["frps.service"])) == [("fail", "unit:frps.service")]
+    assert keys(host.judge_units({"frps.service": "loaded"}, failed, ["frps.service"])) == [("fail", "unit:frps.service")]
 
 
 def test_core_unit_in_auto_restart_is_fail():
     st = {"llm.service": host.State("loaded", "activating", "auto-restart", "enabled", "llm.service"),
           "frps.service": host.State("loaded", "activating", "start", "enabled", "frps.service")}
-    r = host.judge_units("gpu1", [], st, ["llm.service", "frps.service"])
+    r = host.judge_units([], st, ["llm.service", "frps.service"])
     assert keys(r) == [("fail", "core:llm.service")] and r.findings[0].text == "llm.service keeps restarting"
 
 
 def test_auto_restart_queued_counts_too():
     st = {"llm.service": host.State("loaded", "activating", "auto-restart-queued", "enabled", "llm.service")}
-    assert keys(host.judge_units("gpu1", [], st, ["llm.service"])) == [("fail", "core:llm.service")]
+    assert keys(host.judge_units([], st, ["llm.service"])) == [("fail", "core:llm.service")]
 
 
 def test_failed_core_unit_matches_through_its_alias():
     st = {"sshd.service": host.State("loaded", "failed", "failed", "enabled", "ssh.service")}
-    r = host.judge_units("vps", {"ssh.service": "loaded"}, st, ["sshd.service"])
+    r = host.judge_units({"ssh.service": "loaded"}, st, ["sshd.service"])
     assert keys(r) == [("fail", "unit:ssh.service")]
 
 
 def test_a_failed_core_unit_is_reported_once():
     st = {"llm.service": ("loaded", "failed")}
-    r = host.judge_units("gpu1", {"llm.service": "loaded"}, st, ["llm.service"])
+    r = host.judge_units({"llm.service": "loaded"}, st, ["llm.service"])
     assert keys(r) == [("fail", "unit:llm.service")]
 
 
@@ -2416,34 +2427,34 @@ TS_INACTIVE = host.State("loaded", "inactive", "dead", "enabled")
 def test_tailscaled_installed_but_disabled_is_left_alone():
     for enabled in ("disabled", "static", "masked", ""):
         off = host.State("loaded", "inactive", "dead", enabled)
-        assert host.judge_units("router", [], {"tailscaled.service": off}, []).findings == []
+        assert host.judge_units([], {"tailscaled.service": off}, []).findings == []
     on = host.State("loaded", "inactive", "dead", "enabled-runtime")
-    assert keys(host.judge_units("router", [], {"tailscaled.service": on}, [])) == [("fail", "tailscaled")]
+    assert keys(host.judge_units([], {"tailscaled.service": on}, [])) == [("fail", "tailscaled")]
 
 
 def test_tailscaled_down_is_fail_and_absent_is_fine():
-    down = host.judge_units("vps", [], {"tailscaled.service": TS_INACTIVE}, [])
+    down = host.judge_units([], {"tailscaled.service": TS_INACTIVE}, [])
     assert keys(down) == [("fail", "tailscaled")] and down.findings[0].text == "tailscaled is inactive"
-    r = host.judge_units("vps", {"tailscaled.service": "loaded"}, {"tailscaled.service": host.State("loaded", "failed", "failed", "enabled")}, [])
+    r = host.judge_units({"tailscaled.service": "loaded"}, {"tailscaled.service": host.State("loaded", "failed", "failed", "enabled")}, [])
     assert keys(r) == [("fail", "tailscaled")]    # once, with the button
-    assert r.actions[0].args == {"host": "vps", "unit": "tailscaled.service"} and r.actions[0].for_key == "tailscaled"
+    assert r.actions[0].args == {"unit": "tailscaled.service"} and r.actions[0].for_key == "tailscaled"
     for ok in ("active", "activating", "reloading"):
-        assert host.judge_units("vps", [], {"tailscaled.service": host.State("loaded", ok, "", "enabled")}, []).findings == []
-    assert host.judge_units("router", [], {"tailscaled.service": ("not-found", "inactive")}, []).findings == []
-    assert host.judge_units("router", [], {}, []).findings == []
+        assert host.judge_units([], {"tailscaled.service": host.State("loaded", ok, "", "enabled")}, []).findings == []
+    assert host.judge_units([], {"tailscaled.service": ("not-found", "inactive")}, []).findings == []
+    assert host.judge_units([], {}, []).findings == []
 
 
 def test_nextcloud_container_ignored_while_update_runs():
     cont = {"nextcloud-aio-nextcloud": False}
-    r = host.judge_units("web1", [], {"update.service": ("loaded", "activating")}, [], cont)
+    r = host.judge_units([], {"update.service": ("loaded", "activating")}, [], cont)
     assert r.findings == []
-    r = host.judge_units("web1", [], {"update.service": ("loaded", "active")}, [], cont)
+    r = host.judge_units([], {"update.service": ("loaded", "active")}, [], cont)
     assert r.findings == []
-    r = host.judge_units("web1", [], {"update.service": ("loaded", "inactive")}, [], cont)
+    r = host.judge_units([], {"update.service": ("loaded", "inactive")}, [], cont)
     assert keys(r) == [("fail", "container:nextcloud-aio-nextcloud")]
     assert r.findings[0].text == "nextcloud-aio-nextcloud is not running"
-    assert host.judge_units("web1", [], {}, [], {"nextcloud-aio-nextcloud": True}).findings == []
-    assert host.judge_units("web1", [], {}, [], {"nextcloud-aio-nextcloud": None}).findings == []
+    assert host.judge_units([], {}, [], {"nextcloud-aio-nextcloud": True}).findings == []
+    assert host.judge_units([], {}, [], {"nextcloud-aio-nextcloud": None}).findings == []
 
 
 def test_parse_show_pairs_by_order_so_aliases_match():
@@ -2475,11 +2486,60 @@ def test_collect_units_makes_one_show_call(tmp_path):
     assert shows[0][4:] == ["a.service", "tailscaled.service", "update.service"]
 
 
+def test_containers_are_asked_in_one_inspect_and_only_a_running_one_is_up():
+    """docker's real shape for a list with a name it has no container of: a line a container on stdout, an error line a
+    missing name on stderr, exit 1. A container in a restart loop is `restarting` (its State.Running is true)."""
+    calls = []
+    answer = (1, "/a running\n/b restarting\n/c exited\n/d paused\n", "Error response from daemon: No such container: e\n")
+    got = host.collect_containers(["a", "b", "c", "d", "e"], fake_run({("docker",): answer}, calls))
+    assert got == {"a": True, "b": False, "c": False, "d": False, "e": False}
+    assert calls == [["docker", "inspect", "--type", "container", "-f", "{{.Name}} {{.State.Status}}",
+                      "a", "b", "c", "d", "e"]]
+    assert host.collect_containers([], fake_run({}, calls)) == {} and len(calls) == 1    # none watched: nothing asked
+
+
+def test_a_container_down_before_the_update_keeps_its_finding_through_it(tmp_path, monkeypatch):
+    """Through the real Engine. While update.service runs, a container that isn't up is not judged: one that was down
+    before holds (no "Resolved", no second push), and one the update has down to recreate it opens nothing."""
+    monkeypatch.setenv("HK_HOST", "web1")
+    engine = make_engine(tmp_path / "engine")
+
+    def run(status, update, times):
+        for _ in range(times):
+            out = io.StringIO()
+            table = {("systemctl", "list-units"): (0, "", ""),
+                     ("systemctl", "show"): (0, "Id=update.service\nLoadState=loaded\nActiveState=%s\n" % update, ""),
+                     ("docker",): (0, "/web-app %s\n" % status, "")}
+            assert host.main([], root=tmp_path, run=fake_run(table), interval=0, out=out) == 0
+            feed(engine, "host", "web1", [], extra=out.getvalue())
+        return parse(out.getvalue())
+
+    try:
+        run("running", "inactive", 1)
+        assert run("exited", "activating", 3).unknown != {} and open_idents(engine) == set()    # being recreated
+        run("restarting", "inactive", 2)    # a crash loop is not up
+        wait(engine)
+        assert open_idents(engine) == {"container:web-app"} and kinds(engine) == ["fail"]
+        assert run("exited", "activating", 4).unknown == {
+            "container:web-app": "web-app is not up, and is not judged while the update runs"}
+        assert run("running", "activating", 1).unknown == {}    # up again while the update still runs: it may close
+        run("exited", "activating", 3)
+        run("exited", "inactive", 2)
+        assert open_idents(engine) == {"container:web-app"} and kinds(engine) == ["fail"]
+        run("running", "inactive", 2)
+        assert open_idents(engine) == set() and kinds(engine) == ["fail", "resolved"]
+    finally:
+        engine.close()
+        engine.store.close()
+
+
 def test_container_only_a_real_answer_counts():
     def one(rc, out="", err=""):
         return host.collect_containers(["c"], fake_run({("docker",): (rc, out, err)}))["c"]
-    assert one(0, "true\n") is True and one(0, "false\n") is False
-    assert one(1, "", "Error response from daemon: No such object: c") is False
+    assert one(0, "/c running\n") is True and one(0, "/c exited\n") is False
+    assert one(1, "", "Error response from daemon: No such container: c") is False
+    assert one(1, "", "error: no such object: c") is False
+    assert one(1, "", "Error response from daemon: No such container: c-old") is None    # another name's line
     assert one(1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock") is None
     assert one(126) is None and one(124) is None and one(127) is None
 
@@ -2648,7 +2708,7 @@ def test_main_local_fixture(tmp_path, monkeypatch):
     assert any(l.startswith("fail [unit:frps.service]") for l in blocks["status"][0].splitlines())
     action = json.loads(blocks["action"][0])
     assert action == {"label": "Restart frps.service", "tool": "unit-restart",
-                      "args": {"host": "hub", "unit": "frps.service"}, "for": "unit:frps.service"}
+                      "args": {"unit": "frps.service"}, "for": "unit:frps.service"}
 
 
 def test_main_detail_has_the_tables(tmp_path, monkeypatch):
@@ -2945,6 +3005,77 @@ def test_a_smart_read_that_times_out_is_an_incomplete_run(tmp_path, monkeypatch,
         assert ("| nvme0 | NV1 | unknown |" in out.getvalue()) == (want == 0)
 
 
+UNREAD_SMART = [    # (what smartctl answers, the run's exit): none is a read of the disk's health
+    ((2, json.dumps({"smartctl": {"exit_status": 2}}), ""), 0),    # the disk can't be opened or identified
+    ((4, json.dumps({"smartctl": {"exit_status": 4}}), ""), 0),    # a SMART command to it failed
+    ((127, "", "smartctl: not found"), 0),
+    ((124, "", ""), 3),    # it timed out: the run is incomplete besides
+]
+
+
+@pytest.mark.parametrize("answer, want", UNREAD_SMART + [(ASLEEP, 0)], ids=["open", "command", "gone", "timeout", "asleep"])
+def test_a_failing_ssd_that_then_cannot_be_read_keeps_its_finding(tmp_path, monkeypatch, answer, want):
+    """Through the real Engine: a disk that failed is not gone because it stops answering."""
+    root = build_root(tmp_path / "root")
+    monkeypatch.setenv("HK_HOST", "hub")
+    engine = make_engine(tmp_path / "engine")
+
+    def run(smart, rc, times):
+        for _ in range(times):
+            out = io.StringIO()
+            table = {**RUN_TABLE, ("smartctl",): smart}
+            assert host.main([], root=root, run=fake_run(table), interval=0, out=out) == rc
+            feed(engine, "host", "hub", [], extra=out.getvalue(), exit=rc)
+
+    try:
+        run((8, json.dumps({"smart_status": {"passed": False}}), ""), 0, 2)
+        wait(engine)
+        assert "smart:sda" in open_idents(engine) and "fail" in kinds(engine)
+        run(answer, want, 5)
+        assert "smart:sda" in open_idents(engine) and "resolved" not in kinds(engine)
+        run((0, json.dumps({"smart_status": {"passed": True}}), ""), 0, 2)    # it answers again, and passes
+        assert "smart:sda" not in open_idents(engine)
+    finally:
+        engine.close()
+        engine.store.close()
+
+
+def test_a_failing_ssd_that_goes_to_sleep_keeps_its_finding_and_a_pulled_one_loses_it(tmp_path, monkeypatch):
+    """Through the real Engine. The sleeping disk is asked the one way that never wakes it, and the run stays whole; a
+    healthy disk that sleeps opens nothing and draws nothing."""
+    root = build_root(tmp_path / "root")
+    monkeypatch.setenv("HK_HOST", "hub")
+    engine = make_engine(tmp_path / "engine")
+    calls = []
+
+    def run(answer, times):
+        for _ in range(times):
+            out = io.StringIO()
+            table = {**RUN_TABLE, ("smartctl",): answer}
+            assert host.main([], root=root, run=fake_run(table, calls), interval=0, out=out) == 0
+            feed(engine, "host", "hub", [], extra=out.getvalue())
+        return parse(out.getvalue())
+
+    passed = (0, json.dumps({"smart_status": {"passed": True}}), "")
+    failed = (8, json.dumps({"smart_status": {"passed": False}}), "")
+    try:
+        assert run(passed, 1).unknown == {}
+        assert run(ASLEEP, 2).unknown == {"smart:sda": "sda is asleep, so its SMART health was not read"}
+        assert "smart:sda" not in open_idents(engine)
+        run(failed, 2)
+        wait(engine)
+        assert "smart:sda" in open_idents(engine) and "fail" in kinds(engine)
+        run(ASLEEP, 5)
+        assert "smart:sda" in open_idents(engine) and "resolved" not in kinds(engine)
+        assert {tuple(c) for c in calls if c[0] == "smartctl"} == {
+            ("smartctl", "-n", "standby,3", "-H", "-j", "/dev/sda")}
+        shutil.rmtree(root / "sys/block/sda")    # pulled: no disk, so nothing is unknown
+        assert run(ASLEEP, 2).unknown == {} and "smart:sda" not in open_idents(engine)
+    finally:
+        engine.close()
+        engine.store.close()
+
+
 def test_a_failing_ssd_whose_smartctl_exits_124_is_still_failing():    # smartctl's exit is a bit mask: 124 can be real
     failing = json.dumps({"smart_status": {"passed": False}})
     assert host.ssd_health(fake_run({("smartctl",): (124, failing, "")}), "sda") == "fail"
@@ -2973,7 +3104,7 @@ def test_docker_not_answering_is_an_incomplete_run(tmp_path, monkeypatch):
     monkeypatch.setenv("HK_HOST", "web1")
     table = {("systemctl", "list-units"): (0, "", ""), ("systemctl", "show"): (0, "", "")}
     for rc, err, want in ((1, "Cannot connect to the Docker daemon", 3), (124, "", 3),
-                          (1, "Error: No such object: nextcloud-aio-nextcloud", 0)):
+                          (1, "Error response from daemon: No such container: web-app", 0)):
         out = io.StringIO()
         got = host.main([], root=tmp_path, run=fake_run({**table, ("docker",): (rc, "", err)}), interval=0, out=out)
         assert got == want, err

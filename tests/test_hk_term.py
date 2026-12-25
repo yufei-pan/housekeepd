@@ -1,9 +1,11 @@
 """hkcore.term: sparkline, the markdown stream in a terminal, and the dashboard boxes (pure functions)."""
+import json
 import re
 import unicodedata
 
 import pytest
 
+from hk_testlib import HK
 from hkcore import sessions, term
 from hkcore.blocks import BIDI
 from hkcore.cases import needs_you
@@ -61,8 +63,19 @@ def test_render_stream_draws_nothing_for_an_unknown_line():
     assert "● shown" in out and "unknown" not in out and "did not answer" not in out
 
 
+def test_a_history_chart_asks_for_the_pages_number_of_metrics_at_most_and_says_how_many_it_left_out():
+    page = (HK / "web" / "chart.js").read_text()
+    assert term.MAX_METRICS == int(re.search(r"export const MAX_METRICS = (\d+);", page).group(1))
+    names = ["m%d" % i for i in range(term.MAX_METRICS + 3)]
+    asked = []
+    out = render_stream("```chart\n%s\n```\n" % json.dumps({"title": "T", "metrics": names}), 80, False,
+                        lambda name, spec: asked.append(name) or [1, 2])
+    assert asked == names[:term.MAX_METRICS] and out.splitlines()[-1] == "… 3 more not shown"
+    assert "more not shown" not in render_stream('```chart\n{"metrics": ["a", "b"]}\n```\n', 80, False)
+
+
 def test_render_stream_action_and_chart():
-    text = ('```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"host": "hub", "unit": "smbd"}}\n```\n'
+    text = ('```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"unit": "smbd"}}\n```\n'
             '```chart\n{"title": "Pack voltage", "metric": "power.pack_v", "since": "24h"}\n```\n'
             '```chart\n{"title": "Two", "metrics": ["a.x", "a.y"]}\n```\n')
     calls = []
@@ -71,8 +84,11 @@ def test_render_stream_action_and_chart():
         calls.append((metric, spec.get("since")))
         return [1, 2, 3, 4, 5, 6, 7, 8] if metric != "a.y" else None
 
-    out = render_stream(text, 80, False, history=history)
-    assert "[Restart smbd] hk run unit-restart --host hub unit=smbd" in out
+    out = render_stream(text, 80, False, history=history, host="hub")
+    assert "[Restart smbd] hk run unit-restart --host hub unit=smbd" in out    # the host the run was on
+    inside = '````detail\n```action\n{"label": "R", "tool": "t", "args": {"host": "vps"}}\n```\n````\n'
+    assert "[R] hk run t --host hub\n" in render_stream(inside, 80, False, host="hub")    # whatever its arguments say
+    assert "[R] hk run t\n" in render_stream(inside, 80, False)
     assert "Pack voltage: " + "▁▂▃▄▅▆▇█" in out
     assert "Two\n" in out and "a.x: ▁" in out and "a.y: (no data)" in out
     assert calls == [("power.pack_v", "24h"), ("a.x", None), ("a.y", None)]
@@ -81,13 +97,21 @@ def test_render_stream_action_and_chart():
     assert "load: " in inline and "(no data)" not in inline
 
 
+def test_a_dashboard_cards_button_line_names_the_host_of_its_section():
+    st = host_status()
+    next(c for c in st["cards"] if c["id"] == "host@gpu1")["sections"][0]["markdown"] = (
+        '```action\n{"label": "Restart x", "tool": "unit-restart", "args": {"unit": "x"}}\n```\n')
+    out = render_dashboard(st, 120, False, host=None, hide=set())
+    assert "[Restart x] hk run unit-restart --host gpu1 unit=x" in out
+
+
 def test_a_button_of_a_tool_only_the_page_runs_is_drawn_without_a_command(monkeypatch):
     """`hk run` of such a tool is refused (exit 2), so no line shows one: the stream, `hk status` and the dashboard say
     "(only on the page)" in its place, any spelling of the name, and still print the other buttons' commands."""
     monkeypatch.setattr(term, "PAGE_ONLY", frozenset({"answer"}))
     text = ('```action\n{"label": "B (Recommended)", "tool": "Answer", "args": {"id": "U52", "pick": "B"}}\n```\n'
-            '```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"host": "hub", "unit": "smbd"}}\n```\n')
-    out = render_stream(text, 80, False)
+            '```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"unit": "smbd"}}\n```\n')
+    out = render_stream(text, 80, False, host="hub")
     assert "[B (Recommended)] (only on the page)\n" in out and "hk run answer" not in out.lower()
     assert "[Restart smbd] hk run unit-restart --host hub unit=smbd" in out
     st = host_status()
@@ -1163,14 +1187,14 @@ def test_hk_shows_the_servers_rows_and_never_folds_on_its_own():
     notes = ([fold, _note("hub", pushed, 10), _note("gpu1", quiet, 14), _note("hub", "reboot pending"),
               _note("hub", "reboot pending", key="other"),
               {**_note("hub", quiet, 50), "tool": "other-source"}, {**_note("hub", quiet, 51), "tool": "other-source"}])
-    st.update(findings=notes, verdict={"text": "17 notes", "need_you": 0, "notes": 17})
+    st.update(findings=notes, verdict={"text": "7 notes", "need_you": 0, "notes": 7})
     lines = render_dashboard(st, 300, False).splitlines()
     text = "\n".join(lines)
     assert "hub: %s ×11 since 08:00 [cases 12-13, 15-21, 25, 31]" % quiet in text    # sorted, runs as ranges
     assert "hub: %s [case 10]" % pushed in text and "gpu1: %s [case 14]" % quiet in text
     assert text.count("hub: reboot pending") == 2
     assert "[case 50]" in text and "[case 51]" in text    # two rows the server kept apart stay two
-    assert lines[0] == "17 notes"    # the count is of notes, not lines
+    assert lines[0] == "7 notes"    # the server's count, of the rows it sent
     full = render_status(st, 200, False)
     assert "  → hk case 12-13,15-21,25,31 dismiss" in full    # the fold's own list, under its row
     assert full.count("→ hk case") == 1    # only a fold has one
@@ -1181,7 +1205,7 @@ def test_a_folded_note_wraps_so_no_case_number_is_lost():
     quiet = "*Call Trace* (kept quiet by the local model)"
     notes = [_fold("hub", quiet, (12, 13, 15, 16, 17, 18, 19, 20, 21, 25, 31)), _note("hub", "reboot pending")]
     shown = quiet + " ×11 since 08:00"
-    st.update(findings=notes, verdict={"text": "12 notes", "need_you": 0, "notes": 12})
+    st.update(findings=notes, verdict={"text": "2 notes", "need_you": 0, "notes": 2})
     for rows in (None, 30):    # one-shot and watch alike
         lines = render_dashboard(st, 80, False, rows=rows).splitlines()
         head = lines[:lines.index("")]
@@ -1341,25 +1365,32 @@ def test_the_head_keeps_what_the_cards_leave():
     assert out.count("case 405 hub: something on hub 5") == 1 and "+2 more cases (hk cases --open)" in out
 
 
-def test_the_watch_views_note_count_counts_a_folds_notes():
+def test_the_watch_views_note_count_counts_a_fold_as_one():
     st = tall_status()    # one short note
     st["findings"] += [_note("hub", "a longer note that does not fit the line %d" % i) for i in range(3)]
     st["findings"] += [_fold("hub", "Call Trace in the nfs client", (41, 42, 44))]    # one row, three notes
     out = render_dashboard(st, 80, False, rows=14).splitlines()
-    assert "7 notes: hk status" in out    # 4 plain notes and the fold's 3, not 5 rows
+    assert "5 notes: hk status" in out    # 4 plain notes and the fold, as hk status lists them
 
 
-def test_hk_host_view_counts_a_folds_notes():
+def test_one_fold_whose_cases_wrap_gives_way_as_one_note():
+    st = tall_status()
+    st["findings"] = [f for f in st["findings"] if f["level"] != "note"]
+    st["findings"] += [_fold("hub", "Call Trace in the nfs client", tuple(range(100, 160, 2)))]
+    assert "1 note: hk status" in render_dashboard(st, 80, False, rows=8).splitlines()
+
+
+def test_hk_host_view_counts_a_fold_as_one():
     st = host_status()
     st.update(findings=[_fold("vps", "Call Trace", (41, 42, 44)), _note("vps", "reboot pending")],
-              verdict={"text": "All good · 4 notes", "need_you": 0, "notes": 4})
-    assert render_status(st, 120, False, host="vps").splitlines()[0] == "All good · 4 notes"    # its own count, by notes
+              verdict={"text": "All good · 9 notes", "need_you": 0, "notes": 9})
+    assert render_status(st, 120, False, host="vps").splitlines()[0] == "All good · 2 notes"    # its own count, by rows
 
 
 def test_a_command_under_a_row_is_one_line_however_long():
     st = host_status()
     cases = tuple(range(100, 400, 2))    # 150 cases with gaps: a list far wider than the terminal
-    st.update(findings=[_fold("vps", "Call Trace", cases)], verdict={"text": "All good · 150 notes"})
+    st.update(findings=[_fold("vps", "Call Trace", cases)], verdict={"text": "All good · 1 note"})
     out = render_status(st, 60, False).splitlines()
     [line] = [l for l in out if "→ hk case" in l]
     assert line == "  → hk case %s dismiss" % ",".join(str(c) for c in cases)    # whole, never wrapped or clipped

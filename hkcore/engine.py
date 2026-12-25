@@ -24,15 +24,16 @@ import urllib.parse
 
 from hkcore import scrub, sessions, subagents, toolspec
 from hkcore.agent import AgentOff, AgentRunner
-from hkcore.blocks import (LEVEL_ORDER, Walker, buttons_for, drop_detail, drop_status_lines, group_face, one_line,
-                           parse, verdict_text)
+from hkcore.blocks import (LEVEL_ORDER, LINE_CUT, LINE_MAX, Walker, buttons_for, drop_detail, drop_status_lines,
+                           group_face, one_line, parse, verdict_text)
 from hkcore.buttons import ButtonFilter
 from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S,
-                          UNREACHABLE, CaseBook, _reason, needs_you, note_refused, scout_turn_on, weigh_due)
+                          UNREACHABLE, CaseBook, _dismiss_refused, _reason, needs_you, note_refused, scout_turn_on,
+                          weigh_due)
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.inventory import InventoryFilter
-from hkcore.notify import DAILY_CAP, PRIORITY, clean_text
+from hkcore.notify import DAILY_CAP, PRIORITY, clean_text, failing
 from hkcore.proposals import Proposals
 from hkcore.runner import RunResult, run_tool
 from hkcore.safelist import SafeList
@@ -41,12 +42,19 @@ from hkcore.triage import button_note, refused_restart
 
 GREY_WARN_S = 600
 #   ten 60 s runs: nothing stayed grey that long in the measured week, so it never misfired
+HEALTH_STALE_S = 120    # the tick is "stale" past this: its longest ordinary gap in a week was 70.4 s
 DEBOUNCE_RUNS = 2
 #   one missed run of a 60 s tool is a blip: unreachable streaks of one run were seen in the week
 UNREACHABLE_AFTER_S = 180
 #   three 60 s runs: it filtered the one-run blips and let every real outage (373 s and longer) through
 EVENT_KEEP_S = 86400
-EVENT_HOST = re.compile(r"[A-Za-z0-9._-]{1,64}")    # a host name an event may bring that nobody configured
+METRICS_MAX = 500    # metrics one run stores. The most a real run stored is 101 (the host card's, 2026-12-24): five times that
+#   leaves room for a bigger host
+FINDINGS_MAX = 1000    # findings a tool has open on one host, and security findings as many again: a run opens none past
+#   it. The most a real run of one tool on one host printed is 172 (2026-12-25), so this is nearly six times that
+EVENTS_DAY_MAX = 5000    # events one client may bring in 24 h, then TooManyEvents. It is there for the disk: the largest
+#   event takes 194 KB of the store, so a sender gone wrong stops at about 1 GB a day, and 5000 is 34 times the busiest
+#   real day (145 in 24 h)
 
 GREY = "hk:grey"
 STOPPED = "stopped by housekeepd shutdown"
@@ -56,7 +64,7 @@ NO_DEBOUNCE_EVERY_S = 3600    # a security finding from a tool this slow opens i
 EXPECTED_PARAM = "expected"    # a tool with this param gets the host's Expected item keys on every run
 # An old security listener item's text: `<who>[, <who>...] listens on ..., not on the expected list[ (<command line>)]`.
 _LISTEN_WHO = re.compile(r"(.+?)(?:, | listens on )")
-_LISTEN_CMD = re.compile(r"not on the expected list \((.*)\)$")
+_LISTEN_CMD = "not on the expected list ("    # what stands before the command line, which ends the text with its ")"
 WHO_ODD = re.compile(r"[^\w.@+-]")    # as the security tool cleans a key's program part (KEY_ODD)
 # The same rules as script_of in tools/_lib/hkinv.py (a tool library, not importable from here).
 _INTERPRETER = re.compile(r"(python[\d.]*|node|nodejs|perl[\d.]*|ruby[\d.]*|php[\d.]*|bash|sh|dash|zsh|java)$")
@@ -99,8 +107,8 @@ def _listen_who(text):
     m = _LISTEN_WHO.match(text or "")
     if m is None:
         return None
-    who, cmd = m.group(1), _LISTEN_CMD.search(text)
-    words = cmd.group(1).split() if cmd else []
+    who, cmd = m.group(1), text.partition(_LISTEN_CMD)[2]
+    words = cmd[:-1].split() if cmd.endswith(")") else []
     script = _script_of(who, words[1:]) if words else ""
     return _key_part(who) + ("+" + _key_part(script) if script else "")
 
@@ -202,6 +210,11 @@ class HoldRefused(ValueError):
         self.code = code
 
 
+class TooManyEvents(Exception):
+    """A client past EVENTS_DAY_MAX (429): its event is not taken. What the sender does with it then is its own rule, so
+    the housekeepd card names the client (`events_refused`)."""
+
+
 class Stopping(Exception):
     """Engine.start_worker once close() has returned: the daemon exits next, so nothing starts (503 `stopping`)."""
 
@@ -286,16 +299,28 @@ def _could_not_tell(r, known=()):
 
 def _could_not_tell_about(ident, unsure, parsed):
     """Why a run can't say whether the finding `ident` is gone, or "" when it can: the run's own answer (`unsure`,
-    _could_not_tell's), else the words of the run's `unknown [<ident>]` line (the tool says it could not look at that
-    key, `Parsed.unknown`). The two places that act on one finding's absence ask it: `_apply_ok`'s close of a missing
-    finding and a Resolve check. `_apply_ok` looks at what the run printed first and never asks about a printed
-    finding; the Resolve check asks about its case's finding, printed or not, and counts a printed one as there only
-    when the run was applied (`applied and ident in printed`)."""
+    _could_not_tell's), else the words of the run's `unknown` line for it (the tool says it could not look there,
+    `Parsed.unknown`): the line of its own key, or, for a key with a `/` after its prefix, the line `<prefix>:*/*`,
+    which a tool prints when it can't name the keys it could not look at (`tunnel:*/*`). That one form is all that
+    stands for more than its own text. The two places that act on one finding's absence ask it: `_apply_ok`'s close of
+    a missing finding and a Resolve check. `_apply_ok` looks at what the run printed first and never asks about a
+    printed finding; the Resolve check asks about its case's finding, printed or not, and counts a printed one as there
+    only when the run was applied (`applied and ident in printed`)."""
     if unsure:
         return unsure
-    if ident in parsed.unknown:
-        return one_line(parsed.unknown[ident]) or "it could not look at %s" % one_line(ident)
+    prefix, _, rest = ident.partition(":")
+    for key in (ident, prefix + ":*/*") if "/" in rest else (ident,):
+        if key in parsed.unknown:
+            return one_line(parsed.unknown[key]) or "it could not look at %s" % one_line(ident)
     return ""
+
+
+def _by_finding(actions):
+    """A run's buttons by the finding key each is for, so a finding looks only at its own."""
+    out = {}
+    for a in actions:
+        out.setdefault(a.for_key, []).append(a)
+    return out
 
 
 def _fold(current):
@@ -354,9 +379,9 @@ def fold_notes(findings, zone, now):
     `cases` lists every note's case, oldest first; its `since` is the newest note's, so a repeat a minute ago reads as now;
     and its text ends with FOLD_MARK, how many and the first one's local time ("yesterday" before it when that was
     the day before today, its date when that was any other day: a note lives 24 h, but a night the clocks go forward
-    holds two dates in 24 h), words that never go stale between polls. The verdict still counts each note. Every other
-    finding stays as it is, a tool's note too (its Dismiss is its own row's). One fold, at the source, for the page, hk
-    and the digest alike."""
+    holds two dates in 24 h), words that never go stale between polls. The verdict counts the rows, so a fold is one
+    note there. Every other finding stays as it is, a tool's note too (its Dismiss is its own row's). One fold, at the
+    source, for the page, hk and the digest alike."""
     out, at, first = [], {}, {}
     for f in findings:
         if f["dismiss"] is not True or not f["key"].startswith("event:"):
@@ -431,6 +456,8 @@ class Engine:
         self._closed = False    # close() found no worker left: start_worker starts none from then on
         self.started = clock()
         self.last_tick = self.started
+        self.events_error = ""    # why the loopback listener isn't there (web.make_events_server), "" when it is
+        self.events_refused = {}    # client -> when one of its events was last refused (EVENTS_DAY_MAX)
         self.stopping = False
         self._apply_tool_states()
         self._close_departed()
@@ -704,16 +731,18 @@ class Engine:
             env["HK_AGENT_PATH"] = ":".join(self.config.agent.path)
         return env
 
-    def _run(self, tool, host, args, detail, on_output, scheduled, case=None):
+    def _run(self, tool, host, args, detail, on_output, scheduled, case=None, by_hand=False):
         """One run, with an output folder of its own (removed again when it stays empty). Its output is read once on
-        the way through (blocks.Walker), with a block for each kind that leaves the text: an image block is decoded
-        into that folder (images.ImageFilter), and an inventory block's rows go to the result's `rows`
-        (inventory.InventoryFilter): `on_output` and the returned output both carry the walked text, never the base64
-        or a row. A `unit-restart` button that is no fix leaves the same way (buttons.ButtonFilter, `_button_note`), so
-        no card, finding, case, push, offer or auto-run is made with one from this run on: that is what a card shows,
-        and no guard. The guard is run_now's door, which every run for a button, a code or a rule passes. Only a local tool learns the folder. A `run_on = "local"` tool
+        the way through (blocks.Walker), which cuts a line over blocks.LINE_MAX (`_cut_line`), with a block for each
+        kind that leaves the text: an image block is decoded into that folder (images.ImageFilter), and an inventory
+        block's rows go to the result's `rows` (inventory.InventoryFilter): `on_output` and the returned output both
+        carry the walked text, never the base64 or a row. A `unit-restart` button that is no fix leaves the same way
+        (buttons.ButtonFilter, `_button_note`), so no card, finding, case, push, offer or auto-run is made with one from
+        this run on: that is what a card shows, and no guard. The guard is run_now's door, which every run for a button, a
+        code or a rule passes. Only a local tool learns the folder. A `run_on = "local"` tool
         runs here for every host, as that host (HK_HOST); a tool with an `expected` param gets the host's Expected item
-        keys in it. An agent tool that isn't as approved raises LookupError instead."""
+        keys in it. `by_hand` says a person asked for this run itself, and the tool can read it (hktool.by_hand). An agent
+        tool that isn't as approved raises LookupError instead."""
         self._verify_agent_tool(tool)
         if tool.run_on == "local" and not host.local:    # every run of it, scheduled, manual or triage's
             here = next((h for h in self.hosts if h.local), None)
@@ -728,7 +757,8 @@ class Engine:
         inv = InventoryFilter()
         walker = Walker({"action": ButtonFilter(lambda action: self._button_note(action, host.name)),
                          "image": ImageFilter(out_dir, run_id, self.config.secrets()),
-                         "inventory": inv})    # last: its bad-rows line follows what a block left open gives
+                         "inventory": inv},    # last: its bad-rows line follows what a block left open gives
+                        self._cut_line)
         fed, passed, lock = [], [], threading.Lock()
         listener, done = [on_output], []
 
@@ -750,7 +780,8 @@ class Engine:
 
         try:
             r = self.runner(tool, host, args, detail, lib_dirs=self.lib_dirs,
-                            env=self._tool_env(host), on_output=sink)
+                            env=self._tool_env(host), on_output=sink, by_hand=by_hand,
+                            runtime=Path(self.config.socket).parent)
         except Exception as e:    # the run row is finished like any failed run
             self._log("running %s on %s" % (tool.name, host.name), e)
             r = RunResult(tool.name, host.name, started, self.clock(), None, False, False, "", False, "", None, None,
@@ -774,6 +805,11 @@ class Engine:
                                            reason=STOPPED if self.stopping else r.reason,
                                            rows=inv.rows if inv.seen else None, rows_whole=inv.whole,
                                            detail=bool(detail))
+
+    def _cut_line(self, line):
+        """What passes of an output line over LINE_MAX, and words saying it was cut. The door redacts what is left, so the
+        cut never falls inside what the door hides (scrub.cut_back)."""
+        return line[:scrub.cut_back(line, LINE_MAX, self.config.secrets())] + LINE_CUT
 
     def _button_note(self, action, host_name):
         """Why a card's button goes (buttons.ButtonFilter's `refuse`), or None: a restart that is no fix
@@ -907,7 +943,7 @@ class Engine:
                 if twin:
                     self._running.add(key)
         try:
-            run_id, r = self._run(tool, host, args, detail, on_output, False, case)
+            run_id, r = self._run(tool, host, args, detail, on_output, False, case, by_hand=by_hand and case is None)
             self.apply(tool, host, run_id, r, self.clock(), scheduled=twin)
         finally:
             if twin:
@@ -1038,34 +1074,56 @@ class Engine:
         silent source, or the output past the cut, would have shown is not known to be gone. A group's level and the
         open case's buttons follow what it printed, as for a whole run. A key the run says it could not look at (an
         `unknown [<key>]` line, `_could_not_tell_about`) is the same for that one finding alone: it neither closes nor
-        moves its miss streak, and the rest of the run counts as whole. The key is a finding's own: a group's key holds
-        the group's row, and its members with it, when the run prints none of them (a run that prints one makes the
-        group a printed finding, and the group's drop of the members it did not print (`set_group`) follows the
-        run-wide answer alone); the key of one member of a group holds nothing. No shipped tool prints `unknown` for a
-        member."""
+        moves its miss streak, and the rest of the run counts as whole. The key is a finding's own (or the form
+        `<prefix>:*/*`): a group's key holds the group's row, and its members with it, when the run prints none of them
+        (a run that prints one makes the group a printed finding, and the group's drop of the members it did not print
+        (`set_group`) follows the run-wide answer alone); the key of one member of a group holds nothing. No shipped
+        tool prints `unknown` for a member.
+        A run stores its first METRICS_MAX metrics, and opens no finding past FINDINGS_MAX open ones for its tool and
+        host, security findings counted apart. A finding with no room is on the card alone until there is some; the run
+        is whole all the same, so what it does not print closes as ever and makes that room. The card says either on its
+        first line: at the end, a block the run left open would take the line in."""
         unsure = _could_not_tell(r)    # an ok or incomplete run: incomplete, cut off, or ""
         parsed = parse(r.output)
-        if parsed.metrics:
-            self.store.add_samples(tool.name, host.name, parsed.metrics, now)
-        self.store.set_latest(tool.name, host.name, run_id, r.output, now, None, None, detail=r.detail,
-                              exit=r.exit)
-        self._unsure[(tool.name, host.name)] = unsure    # always the answer of the run latest.run_id names
-        if r.rows is not None and tool.name == INVENTORY_TOOL:    # another tool's block can't close the host's rows
-            self.store.inventory_apply(host.name, r.rows, r.rows_whole and not unsure, now)
+        said, metrics = "", dict(list(parsed.metrics.items())[:METRICS_MAX])
+        if metrics:
+            self.store.add_samples(tool.name, host.name, metrics, now)
+        if len(parsed.metrics) > METRICS_MAX:
+            said += "{{dim:metrics: %d in this run, the first %d kept}}\n\n" % (len(parsed.metrics), METRICS_MAX)
         current = _printed(parsed)
         rows = {row["ident"]: row for row in self.store.open_findings()
                 if row["tool"] == tool.name and row["host"] == host.name}
+        expected = self._baseline(tool, host, current, rows, r.incomplete, now)
+        groups = _fold(current)
+        # The bound, on what would open now, so after the baseline and the fold: what is open already, a group's members
+        # and what the baseline rules no finding take no room. Security findings have a room of their own, so plain ones
+        # never take the place of one that would push
+        room = {security: FINDINGS_MAX - sum((row["kind"] == "security") == security for row in rows.values())
+                for security in (False, True)}
+        left = 0
+        for ident, f in list(current.items()):
+            if ident not in rows:
+                room[f.kind == "security"] -= 1
+                if room[f.kind == "security"] < 0:
+                    del current[ident]
+                    left += 1
+        if left:
+            said += ("{{dim:findings: %d of this run not opened: at most %d plain and %d security findings are open at "
+                     "once}}\n\n" % (left, FINDINGS_MAX, FINDINGS_MAX))
+        self.store.set_latest(tool.name, host.name, run_id, said + r.output, now, None, None, detail=r.detail, exit=r.exit)
+        self._unsure[(tool.name, host.name)] = unsure    # always the answer of the run latest.run_id names
+        if r.rows is not None and tool.name == INVENTORY_TOOL:    # another tool's block can't close the host's rows
+            self.store.inventory_apply(host.name, r.rows, r.rows_whole and not unsure, now)
         if GREY in rows:
             self._close(rows[GREY], now)
-        expected = self._baseline(tool, host, current, rows, r.incomplete, now)
         if tool.name == CVE_TOOL and not unsure:
             self._drop_copied(host.name)
-        groups = _fold(current)
+        fixes = {(tool.name, host.name): _by_finding(parsed.actions)}    # read once, however many findings it printed
         quick = tool.every is not None and tool.every >= NO_DEBOUNCE_EVERY_S
         for ident, f in current.items():
             self._observe(tool.name, host.name, ident, rows.get(ident), key=f.key, level=f.level, text=f.text,
                           now=now, kind=f.kind, hold=f.hold if f.kind == "hog" else None,
-                          debounce=not (quick and f.kind == "security"), members=groups.get(ident))
+                          debounce=not (quick and f.kind == "security"), members=groups.get(ident), fixes=fixes)
             if ident in groups:
                 self.store.set_group(tool.name, host.name, ident, [m.ident for m in groups[ident]], not unsure)
         for ident, row in rows.items():
@@ -1079,16 +1137,16 @@ class Engine:
                 self._close(row, now)
             else:
                 self.store.update_finding(row["id"], missing_streak=missing, seen_streak=0)
-        self._auto_fixes(tool, host, parsed, current, now)
+        self._auto_fixes(tool, host, fixes[tool.name, host.name], current, now)
 
-    def _auto_fixes(self, tool, host, parsed, current, now):
+    def _auto_fixes(self, tool, host, fixes, current, now):
         """The safe list looks at each warn or fail this run shows, with this run's buttons for it (its own, never
         older ones; none is still a look: a problem that came back pauses its entry only when the run shows the entry's
         own button, or none), and each auto-run it starts goes on a thread of its own: it never waits for triage."""
         for ident, f in current.items():
             if f.level not in ("warn", "fail"):
                 continue
-            buttons = buttons_for(parsed.actions, host.name, ident)
+            buttons = buttons_for(fixes.get(ident, ()), host.name, ident)
             try:
                 start = self.safe.consider(tool, host, self.store.open_finding(tool.name, host.name, ident), buttons,
                                            now)
@@ -1240,9 +1298,11 @@ class Engine:
                      if r["tool"] == tool and r["host"] == host and r["ident"] == ident), None)
 
     def _observe(self, tool, host, ident, prev, *, key, level, text, now, debounce=True, expires=None, kind="",
-                 hold=None, members=None):
+                 hold=None, members=None, fixes=None):
         """One sighting of a finding. The streak counts consecutive sightings at the same level, so a
-        finding that turns `fail` after a long `warn` still needs DEBOUNCE_RUNS sightings to push. By `kind`:
+        finding that turns `fail` after a long `warn` still needs DEBOUNCE_RUNS sightings to push. `fixes` is the
+        buttons of the run that shows it, as `_actions` caches them; without it they are read from the card's stored
+        output, when a case asks. By `kind`:
         - "" (a card finding): a `fail` opens a rule case;
         - security (new, _baseline): a security case, at any level. `members`, for a group's finding, are its lines: a
           member with no item is new to the watch, and one its open case hasn't told is one more push (group_changed);
@@ -1250,6 +1310,12 @@ class Engine:
         - hog: always a note, hidden until `hold` has passed; then a hog case, at most one a day (HOG_AGAIN_S)."""
         if kind == "hog":
             level = "note"    # triage decides whether a hog pushes: never a warn or fail of its own
+        fixes = {} if fixes is None else fixes
+
+        def buttons(row):    # the card's current fix buttons for it
+            card = {} if (tool, host) in fixes else {(tool, host): self.store.latest(tool, host) or {}}
+            return self._actions(row, card, fixes)
+
         seen = prev["seen_streak"] + 1 if prev and prev["level"] == level else 1
         fid = self.store.upsert_finding(tool, host, ident, key=key, level=level, text=text, now=now,
                                         seen_streak=seen, missing_streak=0, expires=expires, kind=kind, hold=hold)
@@ -1261,8 +1327,7 @@ class Engine:
         if prev and prev["case_id"] is not None:
             self.cases.finding_changed(fid, level, now)    # a rule case closes when its finding leaves fail
             # its open case takes the card's current buttons for it, from this run's output (refresh_actions)
-            latest = {(tool, host): self.store.latest(tool, host) or {}}
-            self.cases.refresh_actions(prev["case_id"], self._actions(self.store.finding(fid), latest, {}), now)
+            self.cases.refresh_actions(prev["case_id"], buttons(self.store.finding(fid)), now)
         passed = seen >= DEBOUNCE_RUNS or not debounce
         case_kind = None
         fresh = []
@@ -1280,9 +1345,7 @@ class Engine:
         if case_kind:
             # the case pushes (or not) within WAIT_S (cases.py); open_for_finding finds the open one
             row = self.store.finding(fid)
-            latest = {(tool, host): self.store.latest(tool, host) or {}}
-            self.cases.open_for_finding(row, case_kind, now, card=self._card_title(tool, host),
-                                        actions=self._actions(row, latest, {}))
+            self.cases.open_for_finding(row, case_kind, now, card=self._card_title(tool, host), actions=buttons(row))
             if case_kind == "security":
                 for k, t in fresh:
                     self.store.set_item(tool, host, k, "seen", t, now)    # it has been new once
@@ -1690,15 +1753,18 @@ class Engine:
     def on_event(self, client, payload, now):
         """An event (a firewatcher capture): stored, shown as a note for EVENT_KEEP_S, and a capture case opened,
         which triage judges and which pushes within WAIT_S by the rules (cases.py); nothing is pushed here. When it
-        cannot be stored this raises, so the sender is told and pushes it itself. `always_notify` (older senders:
-        `push`) says the capture always pushes; `excerpt` is the capture's text, cut at EXCERPT_MAX bytes."""
+        cannot be stored this raises, so the sender is told and can push it itself. `always_notify` (older senders:
+        `push`) says the capture always pushes; `excerpt` is the capture's text, cut at EXCERPT_MAX bytes. A client past
+        EVENTS_DAY_MAX is refused too (TooManyEvents), so a sender gone wrong doesn't fill the store.
+        Its host is the one `client`, the token's name in the config, stands for (_client_host). The host the payload
+        names decides nothing: the case's first line quotes it when it names another."""
         if not isinstance(payload, dict):
             raise ValueError("an event is a JSON object")
         title = payload.get("title")
         if not isinstance(title, str) or not title.strip():
             raise ValueError("title: required text")
         fields = {}
-        for name, default in (("host", client), ("body", ""), ("source", "firewatcher"), ("excerpt", "")):
+        for name, default in (("host", ""), ("body", ""), ("source", "firewatcher"), ("excerpt", "")):
             value = payload.get(name, default)
             if value is None and name == "excerpt":
                 value = ""
@@ -1708,20 +1774,13 @@ class Engine:
         always = payload.get("always_notify", payload.get("push", True))
         if not isinstance(always, bool):
             raise ValueError("%s: expected true or false" % ("always_notify" if "always_notify" in payload else "push"))
-        known = find_host(self.hosts, fields["host"]) if fields["host"] else None
-        if known:
-            host = known.name
-        elif not fields["host"]:
-            host = client
-        elif fields["host"] == client or EVENT_HOST.fullmatch(fields["host"]):
-            host = fields["host"]    # the client's name (a key in the root-only config), or a plain name nobody configured
-        else:    # free text is never a case's host: it is printed in headers. The words stay in the evidence.
-            sent = "Host as sent: %s" % json.dumps(fields["host"][:scrub.cut_back(fields["host"], 200,
-                                                                                    self.config.secrets())])
-            fields["body"] = "%s\n%s" % (fields["body"], sent) if fields["body"] else sent
-            host, fields["host"] = "unknown", ""
+        watched, sent = self._client_host(client), fields["host"]
+        host = watched.name if watched else client
+        named = find_host(self.hosts, sent)
+        own = named == watched if watched else sent == client
         title = title.strip()
-        for prefix in (host, fields["host"]):    # the core adds "<host>: " itself (firewatcher's titles carry it)
+        # the core adds "<host>: " itself (firewatcher's titles carry it); a name that is another watched host's stays
+        for prefix in (host, sent if watched and named in (None, watched) else ""):
             rest = title[len(prefix) + 1:].strip() if prefix else ""
             if rest and title[:len(prefix) + 1].lower() == prefix.lower() + ":":
                 title = rest
@@ -1730,12 +1789,21 @@ class Engine:
         excerpt = scrub.cut(fields["excerpt"], EXCERPT_MAX, self.config.secrets())
         stored = {k: v for k, v in payload.items() if k != "excerpt"}    # the excerpt is kept on the case
         with self._lock:
+            if self.store.events_of(client, now - 86400) >= EVENTS_DAY_MAX:
+                self.events_refused[client] = now
+                raise TooManyEvents("%s has sent %d events in 24 h: this one is not taken" % (client, EVENTS_DAY_MAX))
             eid = self.store.add_event(now, client, source, host, title, fields["body"], always, stored)
             fid = self.store.upsert_finding(source, host, "event:%d" % eid, key="event:%d" % eid, level="note",
                                             text=title, now=now, seen_streak=1, missing_streak=0,
                                             expires=now + EVENT_KEEP_S)
-            self.cases.open_for_event(eid, host, title, fields["body"], excerpt, always, now, finding_id=fid)
+            self.cases.open_for_event(eid, host, title, fields["body"], excerpt, always, now, finding_id=fid,
+                                      client=client, sent_host="" if own else sent)
         return eid
+
+    def _client_host(self, client):
+        """The watched host an event client stands for: the one its name in `[tokens]` names, whole or before its last
+        `-` (`vps-firewatcher`), or None."""
+        return find_host(self.hosts, client) or find_host(self.hosts, client.rpartition("-")[0])
 
     # -- status --------------------------------------------------------------------------------------
 
@@ -1878,7 +1946,12 @@ class Engine:
         finding it doesn't print closes on that one read unless it can't tell. Each check adds a `check` line with the
         run's whole output. The reason goes on that line and after the close reason. A person's own look
         (CaseBook.own_look) that the check left open, `still` or `unknown`, then closes by their word (CaseBook.resolve:
-        `resolved by the user`), its turn stops as with no check, and the words say the finding stays on its card."""
+        `resolved by the user`), its turn stops as with no check, and the words say the finding stays on its card.
+
+        One `unknown` is the person's to end, since no run will say the finding is gone: the run could tell as a whole,
+        didn't print the finding, and has an `unknown` line for its key. Then their word closes the case, whatever its
+        kind (CaseBook.resolve), and the finding with it, with no Resolved push; its turn stops and the words end
+        `; closed on your word`. A security case still to push stays open, as for any close by word."""
         with self._lock:
             case = self.cases._case(case_id)
             if case["closed"] is not None:
@@ -1917,10 +1990,16 @@ class Engine:
                 unsure, applied = self._unsure.get((tool.name, host.name), "its answer was not kept"), True
             else:
                 unsure, applied = _could_not_tell(r, self.config.secrets()), r.ok or r.incomplete    # what apply applies
+            run_told = not unsure    # the run could tell as a whole: only a line for this key can still be in the way
             unsure = _could_not_tell_about(ident, unsure, read)    # or the run says it could not look at this key
-            gone = False
+            gone = held = False
             if unsure and not (applied and ident in printed):    # a run that was applied and printed it: still there
                 state, words = "unknown", "%s could not tell: %s" % (where, unsure)
+                # `own`: the case's finding is no bar here; a closed case and a security case still to push are
+                held = (run_told and row["closed"] is None
+                        and _dismiss_refused(self.store.case(case_id), own=True) is None)
+                if held:
+                    words += "; closed on your word"
             elif live is not None and ident in printed:    # whatever became of the case (a rule case that closed as its
                 state, words = "still", "%s still shows it: %s %s" % (    # fail dropped to warn)
                     where, live["level"], one_line(live["text"]))
@@ -1934,10 +2013,14 @@ class Engine:
             if gone and not self._close(row, now):    # its Resolved push could not be queued: the next run tries again
                 words += "; the case closes at its next run (its Resolved push could not be queued)"
             case = self.store.case(case_id)
-            word = state != "fixed" and case["closed"] is None and self.cases.own_look(case) is not None
-            if word:    # a person's own look the check left open closes by their word; its finding stays on its card
+            own = not held and state != "fixed" and case["closed"] is None and self.cases.own_look(case) is not None
+            word = held or own    # closes by the person's word
+            if word:
                 self.cases.resolve(case_id, now)    # its reason is on the check line, and joins the close reason below
-                words += "; the finding stays on its card until %s stops reporting it" % tool.name
+                if held:    # after its case, which so reads `resolved by the user`: no run would ever end the finding
+                    self._close(row, now, resolve=False)
+                else:    # a person's own look the check left open: its finding stays on its card
+                    words += "; the finding stays on its card until %s stops reporting it" % tool.name
                 case = self.store.case(case_id)
             if why and case["closed"] is not None and case["closed"] >= now:    # it closed in this check: the reason too
                 self.store.update_case(case_id, close_reason="%s: %s" % (case["close_reason"], why))
@@ -2003,7 +2086,6 @@ class Engine:
         closed_waiting = {p["case"] for p in agent["prompts"]} - {c["id"] for c in open_cases}
         need = (sum(r["level"] in ("warn", "fail") for r in rows) + sum(c["needs_you"] for c in open_cases)
                 + len(closed_waiting))
-        notes = sum(r["level"] == "note" for r in rows)
         actions = {}
         findings = [{"id": r["id"], "tool": r["tool"], "host": r["host"], "key": r["ident"], "level": r["level"],
                      "text": r["text"], "since": r["first_seen"], "actions": self._actions(r, latest, actions),
@@ -2022,6 +2104,7 @@ class Engine:
             if f["autofix"]:
                 f["text"] += " (auto-fix %s)" % f["autofix"]
         findings = fold_notes(findings, self.zone, now)
+        notes = sum(f["level"] == "note" for f in findings)    # rows, as the page, hk and the digest list them
         worst = {}
         for r in rows:
             k = (r["tool"], r["host"])
@@ -2131,8 +2214,9 @@ class Engine:
         k = (row["tool"], row["host"])
         if k not in cache:
             output = (latest.get(k) or {}).get("output")
-            cache[k] = parse(output).actions if output else []
-        return [b for b in buttons_for(cache[k], row["host"], row["ident"]) if not self._off(b["tool"])
+            cache[k] = _by_finding(parse(output).actions) if output else {}
+        return [b for b in buttons_for(cache[k].get(row["ident"], ()), row["host"], row["ident"])
+                if not self._off(b["tool"])
                 and refused_restart(self.tools, b["tool"], b["host"], b["args"]) is None]
 
     def _off(self, tool_name):
@@ -2174,6 +2258,34 @@ class Engine:
         """The hosts that have history for `metric` (the API's host is optional when there is one)."""
         return self.store.metric_hosts(metric)
 
+    def _pushes_failing(self):
+        """notify.failing, or None with no `ntfy_url`: nothing is pushed then, and an old refusal is no news."""
+        return failing(self.store) if self.config.ntfy_url else None
+
+    def health(self, now):
+        """"" while housekeepd does its work, else what stops it, for /api/health: its scheduler stopped (which says it
+        all), no run has reached any host, or its pushes have not gone out for GREY_WARN_S. Anyone who reaches the route
+        may read the words, so they are only these and a time: no host, no error's text. Takes no lock of the engine's."""
+        if now - self.last_tick > HEALTH_STALE_S:
+            return "no check started since %s" % self._at(self.last_tick)
+        out = []
+        reached = max([self.started, *list(self._last_ok.values())])
+        # Judged only while some tool asks a host that should be up at least twice in that time: with every such card
+        # turned off, or every such host one that may be off, a gap this long says nothing. Either way round: a clock
+        # set back leaves the schedule waiting for a time far ahead, with the scheduler still ticking
+        if abs(now - reached) > GREY_WARN_S and any(
+                t.run_on != "local" and t.every <= GREY_WARN_S / 2 and not h.may_be_off for t, h in self.instances()):
+            out.append("no host reached since %s" % self._at(reached))
+        stuck = self._pushes_failing()
+        # not at the first failed try: an outage of a minute or two is over at a retry (at 1 and 3 minutes), and whoever
+        # watches this route speaks after a few checks
+        if stuck and now - stuck[0] >= GREY_WARN_S:
+            out.append("pushes failing since %s" % self._at(stuck[0]))
+        return "; ".join(out)
+
+    def _at(self, ts):
+        return datetime.datetime.fromtimestamp(ts, self.zone).strftime("%a %H:%M")
+
     def _own_cpu_1h(self, cpu_s):
         """The daemon's own CPU seconds over the last hour, scaled to an hour when the samples cover less than that
         but at least 10 minutes; None before that. Samples are kept at most one a minute, back to an hour ago."""
@@ -2198,6 +2310,7 @@ class Engine:
         boot = float(Path("/proc/uptime").read_text().split()[0])
         rss_pages = int(Path("/proc/self/statm").read_text().split()[1])
         counts = self.store.push_counts(now - 86400)
+        stuck = self._pushes_failing()
         day = datetime.datetime.fromtimestamp(now, self.zone).date()
         midnight = datetime.datetime.combine(day, datetime.time(0), tzinfo=self.zone).timestamp()
         tools = []
@@ -2216,6 +2329,8 @@ class Engine:
                 "threads": threads, "db_bytes": self.store.size_bytes(), "out_bytes": tree_bytes(self.config.out_dir),
                 "pushes": {"sent_24h": counts.get("sent", 0), "failed_24h": counts.get("failed", 0),
                            "refused_24h": counts.get("refused", 0), "held_24h": counts.get("held", 0),
+                           # health's words, at once, and for the user's own card the reason
+                           "failing": "pushes failing since %s (%s)" % (self._at(stuck[0]), stuck[1]) if stuck else "",
                            "queued": self.store.push_counts(0).get("queued", 0),
                            "sent_today": self.store.sent_since(midnight), "daily_cap": DAILY_CAP,
                            "ntfy_url_set": bool(self.config.ntfy_url)},
@@ -2223,6 +2338,9 @@ class Engine:
                 # those ran in the hour (a tool since removed has runs but is not held), and how many are off
                 "tools_loaded": len(self.tools), "tools_off": sum(1 for t in self.tools.values() if t.off),
                 "tools_ran": len({s["tool"] for s in tools} & set(self.tools)),
+                "events_error": self.events_error,
+                # listed for a day after the last refusal: what was refused is gone unless its sender kept it
+                "events_refused": sorted(c for c, t in list(self.events_refused.items()) if now - t < 86400),
                 "tools": tools, "secret_paths": self.config.secret_problems(),
                 "broken_tools": [{"name": t.name, "error": t.error} for _, t in sorted(self.tools.items())
                                  if t.error and not t.off]}

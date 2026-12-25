@@ -253,7 +253,7 @@ def test_a_run_that_names_a_case_is_a_turns_and_a_listed_restart_is_refused_even
     listed.write_text(LIST)
     scheduled(e, [NIGHT], night())
     for unit in ("night.service", "poweroff.target"):
-        with pytest.raises(ValueError, match="^not run: unit-restart .* (is on your site's list|would stop or isolate)"):
+        with pytest.raises(ValueError, match="^not run: unit-restart .* (is on your site's list|is a target)"):
             e.run_now("unit-restart", "vps", {"unit": unit}, False, None, by_hand=True, confirm=True, case=7)
     listed.write_text("night.servise\n")
     with pytest.raises(ValueError, match="can't be offered while no-fix.txt line 1"):

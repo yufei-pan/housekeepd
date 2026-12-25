@@ -16,9 +16,11 @@ whose read failed while the rest of the run stands (a mount that did not answer)
 that key's open finding as it is (no miss counted, nothing closed, and a Resolve check on it answers the state
 `unknown`, "<tool> on <host> could not tell: <text>"), opens nothing for it, and counts every other finding of the run
 as on any whole run. A finding the run prints under the same key is that finding, and the line is ignored for it. The
-key is a finding's own: a security group's key holds the group's row, and its members with it, when the run prints none
-of them (a run that prints one makes the group a printed finding, which still drops a member the run did not print on a
-whole run); the key of one member holds nothing, and no shipped tool prints `unknown` for a member.
+key is a finding's own; where the tool can't name what it could not look at, `<prefix>:*/*` stands for every key of
+that prefix with a `/` after it (`tunnel:*/*`, every target's key), and nothing else in a key is a pattern. A security
+group's key holds the group's row, and its members with it, when the run prints none of them (a run that prints one
+makes the group a printed finding, which still drops a member the run did not print on a whole run); the key of one
+member holds nothing, and no shipped tool prints `unknown` for a member.
 
 A `detail` block (detail(text)) is markdown only the detail view shows: the card leaves it out, and a whole run, the
 stored detail, hk read and a case's timeline draw it in place. Findings, metrics and card buttons never come from it;
@@ -132,7 +134,7 @@ def _status_info(kind, hold, known, again, group):
     return " ".join(words)
 
 
-_SPAN = re.compile(r"\{\{([ \tA-Za-z]+):([^\n\r]+?)\}\}")    # a colour span (hkcore/blocks.py SPAN)
+_SPAN = re.compile(r"\{\{([ \tA-Za-z]+):((?:(?!\{\{)[^\n\r])+?)\}\}")    # a colour span (hkcore/blocks.py SPAN)
 
 
 def color(level, text):
@@ -165,6 +167,12 @@ def _unbrace(text):
 
 def host():
     return os.environ.get("HK_HOST") or os.uname().nodename
+
+
+def by_hand():
+    """A person asked for this run itself (a typed `hk run`, the page's Tools list): no button, fix code, rule, triage
+    or Claude turn did."""
+    return os.environ.get("HK_BY_HAND") == "1"
 
 
 OFF_LIMITS_FILE = "off-limits.txt"    # housekeepd writes the host's list (hosts.toml off_limits) into every tool's tar
@@ -313,8 +321,8 @@ class Report:
 
     def unknown(self, key, text=None):
         """"I could not look at `key`": an `unknown [<key>] <text>` line in the plain status block (see the module's
-        docstring). The key is required and cleaned as status() cleans one; the words are optional, one line, no
-        colour."""
+        docstring). The key (or `<prefix>:*/*`) is required and cleaned as status() cleans one; the words are optional,
+        one line, no colour."""
         k = _one_line(key).replace("]", ")") if key is not None else ""
         if not k:
             raise ValueError("unknown needs a key")
@@ -894,10 +902,10 @@ def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run", mod
     the reboot tool says it boots into. A source that did not answer gives None, never "": on a pacman host the modules
     folder, a kernel's `modules.order` or its `pkgbase` there and unreadable; dnf timing out, not found or without its
     needs-restarting command; the reboot-required flag unreadable, or /boot unreadable with no flag. A source that
-    answered "nothing here" gives "": no /boot folder, no modules folder or no kernel in it. The Updates card turns None
-    into its one line and exit 3 (it can't vouch for the reboot note), and the reboot tool's `if_pending` goes ahead on
-    it (tools/reboot/run). With no package manager nothing is asked: the Updates card never calls it (it shows "update
-    status unknown" and exits 0)."""
+    answered "nothing here" gives "": no /boot folder, no modules folder or no kernel in it. On None the Updates card says
+    so in a line of its own and leaves an open reboot note as it is (`unknown [reboot]`), and the reboot tool's
+    `if_pending` goes ahead (tools/reboot/run). With no package manager nothing is asked: the Updates card never calls it
+    (it shows "update status unknown" and exits 0)."""
     if has("pacman"):
         # The installed kernels by their folders (`kernel_kinds`), so a host with two kinds compares each with its own.
         # pacman is not asked: no package name to guess, no package version to turn into a release.

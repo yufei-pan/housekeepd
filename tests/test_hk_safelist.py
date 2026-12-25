@@ -172,17 +172,15 @@ def test_tool_without_auto_gets_no_offer(plain):
     assert actions is None and offers(plain) == []
 
 
-def test_button_for_another_host_gets_no_offer(engine):
+def test_a_button_is_its_own_hosts_and_a_fix_on_another_host_gets_no_offer(engine):
     other = ('```action\n{"label": "Restart it", "tool": "unit-restart", '
              '"args": {"unit": "app.service", "host": "web1"}, "for": "unit:app.service"}\n```\n')
     cid, code = new_case(engine, extra=other)
     row = engine.store.fix_code(code)
-    assert (row["host"], row["source"], row["finding_key"]) == ("web1", "card", "unit:app.service")
-    engine.runner.script[("unit-restart", "web1")] = ""
-    n = len(fixresults(engine))
-    engine.run_fix(code, engine.clock.t)
-    assert wait_for(lambda: len(fixresults(engine)) > n)
-    assert engine.notifier.extras[fixresults(engine)[-1]]["actions"] is None and offers(engine) == []
+    assert (row["host"], row["source"], row["finding_key"]) == ("vps", "card", "unit:app.service")
+    fix = engine._fix_of_code(row, engine.store.case(cid))
+    assert engine.safe.offer_for_fix({**fix, "fix_host": "web1"}, engine.clock.t) is None and offers(engine) == []
+    assert engine.safe.offer_for_fix(fix, engine.clock.t) is not None
 
 
 def test_no_offer_while_an_active_entry_has_the_rule(engine):

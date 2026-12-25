@@ -32,7 +32,7 @@ import uuid
 from hkcore import agentrules, scrub, triage
 from hkcore.blocks import _LINES, DESCRIPTION_LEAD, bidi_escaped, one_line, strip_spans
 from hkcore.cases import IDLE_STATES, REPLACED, look_on
-from hkcore.notify import PRIORITY, clean_text, shown_body
+from hkcore.notify import PRIORITY, clean_text, cut_words, shown_body
 
 # Every number here has its reason beside it (RULES.md rule 11). Measured figures are from the store of a real
 # fleet, 2026-11-02 to 2026-11-07. A prompt never ends by time: it waits for an answer, its turn's end, or the
@@ -46,6 +46,9 @@ CLOSE_GRACE_S = 1.0    # after a result: a message crossing it, or the CLI's nex
 # look again about 2026-12-14
 STOP_WAIT_S = 1.0    # a process that didn't end by itself: the unit's SIGTERM can reach it before the daemon's stop event
 # (systemd signals the whole cgroup at once, so the race is milliseconds; the measured stops took 0 to 3 s in all)
+NIGHT_FROM = datetime.time(1, 0)    # from here to `digest_at` a prompt of a turn nobody asked for goes into the digest,
+# with no push of its own: it would wake someone for a turn that waits for its answer anyway. The hour is a call: late
+# enough for a person still up, and in time for the looks that start in the night
 PROMPT_PUSH_S = 20    # a prompt still open after this long pushes, so someone at the page isn't pinged: half of the
 # measured prompts were answered within 9.2 s and 36% were still open at 20 s (2026-11-07)
 TYPED_PUSH_S = 120    # a typed turn this long pushes its result when it ends: 79% of measured turns ended inside it,
@@ -330,7 +333,8 @@ def _key_lines(key, value):
     return "%s:\n%s" % (key, "\n".join("    " + line if line else line for line in value.split("\n")))
 
 
-_NOT_PLAIN = re.compile(r"[^\n -~]| (?= *(?:\n|\Z))")    # anything but printable ASCII, and a space at a line's end
+# anything but printable ASCII, and the spaces that end a line: a run of them is looked at from its first, once
+_NOT_PLAIN = re.compile(r"[^\n -~]|(?<! ) +(?=\n|\Z)")
 ESCAPED_MARK = ("Not printable ASCII (a tab, a bidi mark, a look-alike letter) or a space at a line's end is shown as an "
                 "escape such as \\u202e or \\x20.")
 
@@ -339,7 +343,8 @@ def visible(text):
     """`text` as every client draws what would run: printable ASCII and newline as they are, anything else (a tab too)
     as a Python escape (`\\t`, `\\x1b`, `\\u202e`), and so is a space that ends a line, `\\x20`: after a backslash it
     makes `echo \\ ` and the next line two commands that read as one. Built here once; the page and hk show it as sent."""
-    return _NOT_PLAIN.sub(lambda m: "\\x20" if m.group() == " " else m.group().encode("unicode_escape").decode(), text)
+    return _NOT_PLAIN.sub(lambda m: "\\x20" * len(m.group()) if m.group()[0] == " "
+                          else m.group().encode("unicode_escape").decode(), text)
 
 
 def _questions_of(tool_input):
@@ -479,16 +484,6 @@ def _wants_result(case):
     return case["agent_push_result"] == 1 or case["agent_push_result"] == 2 and case["closed"] is None
 
 
-def _words_cut(text, limit):
-    """`text` as one line of at most `limit` characters, cut at a word and marked with an ellipsis."""
-    text = one_line(text)
-    if len(text) <= limit:
-        return text
-    cut = text[:limit - 1]
-    space = cut.rfind(" ")
-    return (cut[:space] if space >= limit // 2 else cut).rstrip(" ,;:.") + "\u2026"
-
-
 def _asked_line(kind, raw, tool_input):
     """What a question or a plan asks, for its push: the first question's text, or the plan's first line (a heading's
     marks off), "" when there is none. A plan's lines end where the page's renderer ends them (`\\n`, `\\r\\n`, `\\r`:
@@ -518,10 +513,10 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
     pass for the line that follows; the lead stands outside the cut to PUSH_DESCRIPTION_MAX characters.
     Last on every push comes why Claude Code asked (`why_line`), redacted with today's secrets before its cut to
     PUSH_WHY_MAX, as every client shows it."""
-    description = one_line(prompt["description"] or "")[:PUSH_DESCRIPTION_MAX]
+    description = cut_words(prompt["description"] or "", PUSH_DESCRIPTION_MAX)
     description = DESCRIPTION_LEAD + description if description else ""
     here = prompt.get("here") or prompt["host"]
-    why = _words_cut(scrub.redact(why_line(prompt["kind"], prompt["why"]), config.secrets()), PUSH_WHY_MAX)
+    why = cut_words(scrub.redact(why_line(prompt["kind"], prompt["why"]), config.secrets()), PUSH_WHY_MAX)
     body = "\n\n".join([raw] + [part for part in (description, why) if part])
     if (config.page_url and prompt["kind"] == "tool" and prompt["tool"] == "Bash" and not requires_user
             and len(raw) <= PUSH_COMMAND_MAX and "   " not in raw and raw.isascii() and raw.isprintable()
@@ -532,9 +527,9 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
     # redacted before the cut: half a secret is one the notifier's redaction can't match. Only the first 4 KB can show,
     # cut by scrub.cut, so a key block redacted to one marker can't bring a cut token's half into the shown words.
     secrets = config.secrets()
-    asked = _words_cut(bidi_escaped(scrub.redact(scrub.cut(_asked_line(prompt.get("kind"), raw, tool_input), 4096,
-                                                           secrets), secrets)), PUSH_DESCRIPTION_MAX)
-    said = one_line(scrub.redact(scrub.cut(prompt["description"] or "", 4096, secrets), secrets))[:PUSH_DESCRIPTION_MAX]
+    asked = cut_words(bidi_escaped(scrub.redact(scrub.cut(_asked_line(prompt.get("kind"), raw, tool_input), 4096,
+                                                          secrets), secrets)), PUSH_DESCRIPTION_MAX)
+    said = cut_words(scrub.redact(scrub.cut(prompt["description"] or "", 4096, secrets), secrets), PUSH_DESCRIPTION_MAX)
     said = DESCRIPTION_LEAD + said if said else ""
     return {"title": "%s: Claude is waiting" % prompt["host"],
             "body": "\n\n".join(part for part in (asked or said or prompt["tool"], why) if part), "buttons": False}
@@ -602,6 +597,9 @@ class _Process:
         self.cancelled = None    # the uuids the answer listed as cancelled; None when it listed none
         self.kept = False    # its row holds its copy of what it was told (`_hold_words`), to change as the CLI takes it
         self.typed_at = None    # when the first typed word reached it (None: nobody typed any): `_claim` and `_flush`
+        # A person's tap reached it (an Approve or a Reject it was told of, an answer to its prompt): someone is there.
+        # Read by `_for_the_digest` alone
+        self.tapped = False
         self.long_typed = False    # a typed turn passed TYPED_PUSH_S, and its row says to push the result
 
 
@@ -750,12 +748,12 @@ class AgentRunner:
             self.cases.add_agent_line(cid, now, "agent", "can't carry on after the restart: %s" % why)
             self._gone_idle(cid)
             if case["agent_state"] != "queued":    # a queued case never ran: only a cut-off turn is news
-                self._push(cid, "Claude was cut off by the restart and can't carry on", why)
+                self._push(cid, "Claude was cut off by the restart and can't carry on: %s" % case["title"], why)
         elif case["agent_continued"]:
             self.cases.add_agent_line(cid, now, "agent", "housekeepd restarted again before this turn finished: it "
                                                          "stays stopped until you reply")
             self._gone_idle(cid)
-            self._push(cid, "Claude was cut off by a second restart", "open the case to carry on")
+            self._push(cid, "Claude was cut off by a second restart: %s" % case["title"], "open the case to carry on")
         else:
             self.store.update_case(cid, agent_continued=1)    # first: a death from here on doesn't get a second go
             self.cases.add_agent_line(cid, now, "agent", "restarted: housekeepd restarted")
@@ -895,12 +893,13 @@ class AgentRunner:
         self._deliver(cid, text, True, now)
         return cid
 
-    def tell(self, case_id, text, now):
+    def tell(self, case_id, text, now, *, tapped=False):
         """What a person decided, in housekeepd's words (a tool's verdict): delivered as `ask` is, but untyped, so a turn it
         starts goes through the slots unless a typed reply held for the case goes along, and with no `you` line. Claude
-        gets it as the person's (`_user_line`), so nothing else may come this way."""
+        gets it as the person's (`_user_line`), so nothing else may come this way. `tapped`: a person's tap made these
+        words, so the turn that takes them pushes its questions at night too."""
         self._require_on()
-        self._deliver(self._case(case_id)["id"], str(text), False, now)
+        self._deliver(self._case(case_id)["id"], str(text), False, now, tapped)
 
     def look(self, case_id, now, *, push_result=False, pickup=False, words=""):
         """The no-words start: find out what happened. A live turn, or a case waiting for the limit to lift, makes it a
@@ -945,7 +944,7 @@ class AgentRunner:
         return case["kind"] == "scout" and case["closed"] is None and not case["agent_reply"] and (
             not typed or case["agent_state"] in HOLDING_STATES and not (_held_of(case) or {}).get("typed"))
 
-    def _deliver(self, case_id, text, typed, now):
+    def _deliver(self, case_id, text, typed, now, tapped=False):
         """By state: a live process's stdin; held while it closes, or for a queued or limited case (typed words don't
         wait there); otherwise a spawn, through the slots unless typed. A typed reply on a queued case starts now and
         takes what was queued along, so a verdict's words are never lost. The test is the process, not the row: a row
@@ -957,6 +956,8 @@ class AgentRunner:
         with self._lock:
             case = self._case(case_id)
             proc = self._procs.get(case_id)
+            if proc is not None and tapped:
+                proc.tapped = True    # a closing one too: `_finish` hands it on to its successor
             if proc is not None and case["agent_state"] != "closing":
                 if not self._stopping():    # else it waits unwritten, and `_hold_words` holds it for the restart
                     if proc.saw_init:    # the word starts a turn, whose result closes again; before an init it is written
@@ -970,6 +971,8 @@ class AgentRunner:
             else:
                 words, typed = _words_for(case, text, typed)    # what a failed spawn left waiting goes along
                 spawn = self._admit(case, words, typed, now)
+                if spawn is not None:
+                    spawn.tapped = tapped
         if send is not None:
             self._flush(send)
         if spawn is not None:
@@ -1240,32 +1243,58 @@ class AgentRunner:
             self._log("queueing a push of case %d" % case_id, e)
 
     def _push_result(self, case, last):
-        """A turn's end, for a case `_wants_result`. A failed turn quotes nobody: `agent_why` may be an older turn's."""
+        """A turn's end, for a case `_wants_result`, named by its title. A failed turn quotes nobody: `agent_why` may be
+        an older turn's."""
         failed = last == "failed"
-        self._push(case["id"], "Claude failed" if failed else "Claude finished",
+        self._push(case["id"], "Claude %s: %s" % ("failed" if failed else "finished", case["title"]),
                    "open the case" if failed else case["agent_why"] or "open the case",
                    security=bool(case["kind"] == "note" and case["security"]))
 
     def _push_prompts(self, now):
-        """Each prompt open for PROMPT_PUSH_S with no push yet. Under the lock, where `_prompt_over` takes it out of
-        memory: an answer either stops this or finds the push_id it has to withdraw. A failure waits for the next tick."""
+        """Each prompt open for PROMPT_PUSH_S with no push yet, but one the digest carries (`_for_the_digest`). Under
+        the lock, where `_prompt_over` takes it out of memory: an answer either stops this or finds the push_id it has to
+        withdraw. A failure waits for the next tick."""
         if self.notifier is None:
             return
         with self._lock:
             for id, asked in self._asked.items():
                 if now - asked["opened"] >= self.PROMPT_PUSH_S:
                     try:
-                        self._push_prompt(id, asked)
+                        if not self._for_the_digest(asked):
+                            self._push_prompt(id, asked)
                     except Exception as e:
                         self._log("queueing the push of prompt %d" % id, e)
+
+    def _for_the_digest(self, asked):
+        """Under the lock: the prompt goes into the digest and is never pushed: asked between NIGHT_FROM and `digest_at`,
+        by a turn that nobody typed or tapped (`no_words`, `typed_at`, `tapped`), and whose result nobody waits for either (`_wants_result`: an urgent or a
+        security note's question pushes at any hour, as its result does). It is the hour it was asked at that counts, so
+        it isn't pushed as well once the digest has gone."""
+        proc = asked["proc"]
+        at = datetime.datetime.fromtimestamp(asked["opened"], self.config.zone).time()
+        return (NIGHT_FROM <= at < self.config.digest_at.replace(tzinfo=None) and proc.no_words
+                and proc.typed_at is None and not proc.tapped and not _wants_result(self._case(proc.case_id)))
+
+    def digest_parts(self):
+        """What the digest adds (Notifier.maybe_digest's `extras`): `prompt_lines`, `<host>: <what its push would say>`
+        for each prompt that waits and that no push told, oldest first."""
+        lines = []
+        with self._lock:
+            for id, asked in self._asked.items():
+                if self._for_the_digest(asked):
+                    push = self._prompt_text(self.store.prompt(id), asked)
+                    lines.append("%s: %s" % (push["title"], push["body"].split("\n\n", 1)[0]))
+        return {"prompt_lines": lines}
+
+    def _prompt_text(self, row, asked):
+        return prompt_push({**row, "host": self._case(row["case_id"])["host"], "here": self._here}, asked["raw"],
+                           asked["requires_user"], asked["input"], self.config)
 
     def _push_prompt(self, id, asked):
         row = self.store.prompt(id)
         if row["push_id"] is not None or row["state"] != "open":
             return
-        host = self._case(row["case_id"])["host"]
-        push = prompt_push({**row, "host": host, "here": self._here}, asked["raw"], asked["requires_user"],
-                           asked["input"], self.config)
+        push = self._prompt_text(row, asked)
         page = self.config.page_url
         link = page + "#case/%d" % row["case_id"] if page else None
         # security: never held by the daily cap, and named first in a summary, where its buttons are lost
@@ -1422,6 +1451,7 @@ class AgentRunner:
         if allow and row["kind"] != "question" and (row["differs"] or scrub.redact(asked["raw"], self.config.secrets())
                                                     != asked["raw"]):
             raise AllowRefused(ALLOW_WHY)    # at the source: an old page, the API and a typed allow read redacted text too
+        asked["proc"].tapped = True    # a person is answering: they are there for what it asks next
         if not allow:
             typed = str(message) if message is not None and str(message).strip() else ""
             seen = self._seen(typed)
@@ -1623,8 +1653,8 @@ class AgentRunner:
         cut to PROMPT_WHY_MAX characters at a word, so the cut counts what shows (`_open_prompt` says why each step
         comes where it does)."""
         known = self.config.secrets()
-        return _words_cut(bidi_escaped(self._seen(scrub.cut(prompt_why(fields), 4 * PROMPT_WHY_MAX, known))),
-                          PROMPT_WHY_MAX)
+        return cut_words(bidi_escaped(self._seen(scrub.cut(prompt_why(fields), 4 * PROMPT_WHY_MAX, known))),
+                         PROMPT_WHY_MAX)
 
     def _shown_questions(self, tool_input):
         """A question prompt's `questions`, each string redacted by itself, so what comes back from a client can be matched."""
@@ -2155,12 +2185,12 @@ class AgentRunner:
                                                    "started": self.clock()}
 
     def _why_of(self, text):
-        """The first line with words in it, plain. The cut comes after the redaction, so it can't leave half a secret
-        that no pattern matches."""
+        """The first line with words in it, plain, cut at a word. The cut comes after the redaction, so it can't leave
+        half a secret that no pattern matches."""
         for line in scrub.redact(clean_text(text), self.config.secrets()).splitlines():
             plain = one_line(strip_spans(line))
             if plain:
-                return plain[:WHY_MAX]
+                return cut_words(plain, WHY_MAX)
         return ""
 
     def _tool_label(self, name, tool_input):
@@ -2425,6 +2455,7 @@ class AgentRunner:
         if outage:
             self._push_failing(proc.case_id)
         if spawn is not None:
+            spawn.tapped = proc.tapped    # the same conversation, going on
             self._launch(spawn, now)
 
     # -- what the page and hk read -------------------------------------------------------------------------------
