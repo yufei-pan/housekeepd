@@ -1038,11 +1038,11 @@ class Engine:
         silent source, or the output past the cut, would have shown is not known to be gone. A group's level and the
         open case's buttons follow what it printed, as for a whole run. A key the run says it could not look at (an
         `unknown [<key>]` line, `_could_not_tell_about`) is the same for that one finding alone: it neither closes nor
-        moves its miss streak, and the rest of the run counts as whole. The key is a finding's own: a group's key holds
-        the group's row, and its members with it, when the run prints none of them (a run that prints one makes the
-        group a printed finding, and the group's drop of the members it did not print (`set_group`) follows the
-        run-wide answer alone); the key of one member of a group holds nothing. No shipped tool prints `unknown` for a
-        member."""
+        moves its miss streak, and the rest of the run counts as whole. The key is a finding's own (or the form
+        `<prefix>:*/*`): a group's key holds the group's row, and its members with it, when the run prints none of them
+        (a run that prints one makes the group a printed finding, and the group's drop of the members it did not print
+        (`set_group`) follows the run-wide answer alone); the key of one member of a group holds nothing. No shipped
+        tool prints `unknown` for a member."""
         unsure = _could_not_tell(r)    # an ok or incomplete run: incomplete, cut off, or ""
         parsed = parse(r.output)
         if parsed.metrics:

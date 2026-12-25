@@ -1591,8 +1591,9 @@ still open after it (`still`, or `unknown`), it closes by the word as well (`Cas
 which keeps the reason; the close reason `resolved by the user[: <reason>]`), its turn stops out of the locks as with no
 check, and the answer's words end `; the finding stays on its card until <tool> stops reporting it` (the answer keeps
 `check`; `closed` says it closed: the page shows the words in amber, then `Closed: resolved by the user.`; `hk` prints
-`(closed: resolved by the user)` and exits 1, since the check found the finding still there or could not tell). Closing
-it hides nothing: the finding is no note, so `note_dismissed` never reads it, and it stays on its card and in the count,
+`(closed: resolved by the user)` and exits 1, since the check found the finding still there or could not tell). Where
+only the finding's `unknown` line was in the way, the finding closes with it ("A check"); otherwise closing it hides
+nothing: the finding is no note, so `note_dismissed` never reads it, and it stays on its card and in the count,
 with no Dismiss on its row (`Engine._dismisses`; `dismiss_finding` refuses a warn's or a fail's row first, by
 `note_refused`, whatever its case takes). `Engine._observe` opens a rule case for a `fail` that has passed the debounce
 whatever case the row links, and `open_for_finding` looks only at open cases, so a rule or security case opens and
