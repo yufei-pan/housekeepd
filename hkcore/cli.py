@@ -349,9 +349,10 @@ several cases is one entry naming them all, wrapped onto more lines when it is l
 With --watch or -n the view also fits the terminal's height (LINES, or the tty, default 24), so
 the top shows. When it doesn't fit, the notes become a count first (only when they take more than
 one line). Then the head gives way to the cards while it has more than half the rows: the "→"
-button lines go, then the cases list is cut to "+N more cases". The verdict, the findings, the
-prompts and the suggestions line are never cut that way, so the head can be longer. The tallest
-boxes are cut first, each keeping at least its header lines and one more, and ending "… N more
+button lines go, then the cases list is cut to "+N more cases". Where dropping those buttons
+makes room for the notes too, the notes stay whole. The verdict, the findings, the prompts and
+the suggestions line are never cut that way, so the head can be longer. The tallest boxes are
+cut first, each keeping at least its header lines and one more, and ending "… N more
 lines: run without -n". A terminal too short for the verdict and the findings shows their top and
 a last line saying how many lines are cut. Without --watch or -n the whole view is printed.
 

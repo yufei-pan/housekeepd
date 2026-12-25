@@ -1420,6 +1420,23 @@ def test_the_buttons_go_before_a_finding_or_a_card(rows):
     assert "CVE watch" in "\n".join(out)    # and the cards the buttons took the room of
 
 
+def test_the_notes_come_back_when_the_buttons_made_room_for_them():
+    """While a card would be cut the notes are their count. Where dropping the buttons then makes room for the whole notes
+    too, they come back whole, rather than leaving their rows blank under the card."""
+    st = _need_with_buttons(n=6, per=1)
+    st["findings"] += [_note("h%d" % i, "reboot pending (kernel 7.2.%d -> 7.2.%d)" % (i, i + 1)) for i in range(4)]
+    st["cards"] = [_card("host", [("hub", "cpu 3%\nmem 41%\ndisk 12%")])]
+    whole = render_dashboard(st, 80, False).splitlines()
+    noted = [l for l in whole if l.startswith("● note: ")]
+    assert len(noted) == 4 and len(whole) == 23
+    for rows in (18, 19, 20):    # the buttons go; the card, the findings and all the notes are whole
+        out = render_dashboard(st, 80, False, rows=rows).splitlines()
+        assert [l for l in out if l.startswith("● note: ")] == noted and not any("→" in l for l in out)
+        assert out == [l for l in whole if "→" not in l], rows
+    out = render_dashboard(st, 80, False, rows=17).splitlines()    # one row too few for the notes: their count
+    assert "4 notes: hk status" in out and not any("more lines" in l for l in out)
+
+
 def test_the_buttons_stay_while_the_head_fits_half_the_rows():
     st = _need_with_buttons()    # a head of 25 lines: the verdict, 8 findings, their 16 buttons
     for rows, buttons in ((60, 16), (51, 16), (50, 0)):    # half the frame's lines: 25 at 51 rows, so it fits; 24 at 50

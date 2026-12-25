@@ -836,8 +836,9 @@ def _head(status, host, width, compact=False, room=None, keep=0, color=True):
     several cases folded into one). `room` (compact only, the watch view) is the rows that the cards leave when none of
     them is cut, `keep` the rows the head has whatever they take. A head with more lines than `room` gives up its notes,
     which become one count line (when they take more than one); one that also has more than `keep`, the findings' "→"
-    button lines, then the end of the cases list, down to its "+N more" line. The verdict, the Claude line (claude_line),
-    the findings, the prompts and the suggestions line are never cut, so the head can still have more."""
+    button lines, then the end of the cases list, down to its "+N more" line. Where the buttons alone made room for the
+    notes with no card cut, they are whole again. The verdict, the Claude line (claude_line), the findings, the prompts
+    and the suggestions line are never cut, so the head can still have more."""
     findings = [f for f in status.get("findings") or [] if host is None or f.get("host") == host]
     need = [f for f in findings if f["level"] in ("warn", "fail")]
     notes = [f for f in findings if f["level"] == "note"]
@@ -899,6 +900,7 @@ def _head(status, host, width, compact=False, room=None, keep=0, color=True):
             def size():
                 return (len(lines) + len(need_lines) + len(more_need) + len(note_lines) + len(ideas_line) + shown
                         + (len(listed) > shown))
+            whole_notes, uncut = note_lines, room    # `uncut`: the rows of a head that cuts no card
             if size() > room and len(note_lines) > 1:    # a card would be cut: the notes go first, where a count is shorter
                 note_lines = []
                 _emit(note_lines, "%d note%s: hk status" % (len(notes), "" if len(notes) == 1 else "s"), "dim", width,
@@ -906,6 +908,8 @@ def _head(status, host, width, compact=False, room=None, keep=0, color=True):
             room = max(room, keep)
             if size() > room:
                 need_lines = bare    # then the buttons
+                if size() - len(note_lines) + len(whole_notes) <= uncut:    # which made room for the notes themselves
+                    note_lines = whole_notes
             while shown and size() > room:
                 shown -= 1    # last the cases, down to the "+N more" line that takes the place of those cut
         lines.extend(need_lines + more_need + note_lines + ideas_line)
