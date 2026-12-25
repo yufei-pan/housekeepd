@@ -709,8 +709,9 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   `Running kernel 7.2.14: none of the 12 known-exploited kernel CVEs with version data is open; 25 more have none and
   are not judged`; `--detail`'s section `The running kernel, by the
   known-exploited list` gives the version, the open entries with their fixes, the others, and the not judged by reason.
-  A record read that fails is `OSV did not answer`: the reading stops (`Run.ask`), what it judged before stands, and the
-  card prints no count of the kernel's. KEV not answering reads no record. Only the list's own CVE IDs leave the host
+  A record read that fails is `the kernel's known-exploited records did not answer`: the reading stops (`Run.ask`), what it
+  judged before stands, and the card prints no count of the kernel's. It is the kernel's alone: OSV is still asked about
+  the host's programs and tools and the containers. KEV not answering reads no record. Only the list's own CVE IDs leave the host
   for it. This replaced the earlier translation (`hkinv.replaced_kernel`, 2026-11-17), which turned the running release
   back into a package version where kernel-modules-hook kept its folder (lesson 2026-11-28).
 - **On a RHEL-family host the running kernel is also judged by Red Hat's record of each of the list's kernel entries**
