@@ -3159,8 +3159,9 @@ runs (`scrub.key_spans`), and only the runs are hidden, never the text between t
 and its words, and the armour stays, so a reader sees that a key was there. A run is 12 or more characters of base64,
 padding counted, with both cases (hex ids, sha256 sums and overlay2 paths are one case). It is a key's when it is within
 `KEY_REACH` (4,096 characters) after a BEGIN line; after a run that starts as every DER or OpenSSH private key does,
-which is a key's too, so a key with no BEGIN line is found from its first line; or after a key's run of 40 or more, a
-whole line (`KEY_LINE`). And the same way back from an END line, so the last lines of a key are found with no BEGIN
+which is a key's too, so a key with no BEGIN line is found from its first line; or after a key's run of 48 or more, a
+whole line (`KEY_LINE`; a key fingerprint in an ssh server's log is 43, and no key's line). An `=` that more base64
+follows is no padding, so `Version=OpenSSL` is two short words. And the same way back from an END line, so the last lines of a key are found with no BEGIN
 line. Any other armour line ends the reach, so a certificate after a key stays readable. The walk reads the text once
 each way. What it costs: a word of 12 or more letters with both cases (`NetworkManager`) behind a line that names a
 BEGIN line, or behind a key cut short, is hidden. Measured on throwaway keys of 23 types in every shape the tests print

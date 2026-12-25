@@ -604,6 +604,20 @@ def test_a_key_ends_at_its_end_line_at_any_other_armour_and_past_its_reach():
     assert _shows(b1 + b2, redact(one.rstrip("\n") + two)) == []
 
 
+def test_a_key_fingerprint_carries_the_walk_no_further_and_a_short_word_before_a_value_is_no_run():
+    """An ssh server's log names a fingerprint (43 characters of base64) at each login: behind a line that names a BEGIN
+    line, none of them is a key's line, so the walk ends at its reach. And `Name=Word` is two words, not one run of 12."""
+    filler = "".join("2026-11-08T10:00:00+0000 host-01 sshd[7]: Accepted publickey for root: ED25519 SHA256:%s\n" % run
+                     for run in _runs(2 * scrub.KEY_REACH // 110 + 1, 33, 43))
+    text = "2026-11-08T10:00:00+0000 host-01 app[1]: grep found " + PK_HEAD + "\n" + filler + "NetworkManager is up\n"
+    out = redact(text)
+    assert out.endswith(filler[scrub.KEY_REACH:] + "NetworkManager is up\n")
+    words = PK_HEAD + "\nGroup=Daemon Version=OpenSSL-3.0 UsePAM=yesPlease\n"
+    assert redact(words) == words and redact("x " + words.replace("\n", "\\n")) == "x " + words.replace("\n", "\\n")
+    padded = _runs(1, 34, 10)[0] + "=="    # 12 with its padding: a last line
+    assert redact(PK_HEAD + "\n" + padded) == PK_HEAD + "\n" + scrub.REDACTED
+
+
 def test_text_that_names_a_begin_line_keeps_its_words():
     for last in ("last deploy: 3e79b19fb11d9bf272d063182ef39cdb7162cc20", "image id 3E79B19FB11D9BF272D063182EF39CDB",
                  "the word internationalization", "sha256:" + "0123456789abcdef" * 4):

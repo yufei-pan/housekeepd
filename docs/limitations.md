@@ -1050,7 +1050,8 @@ change takes it. Reviewers read this first and don't raise these again.
     both, one that ends as a host or a file name does);
   - a private key that shows neither its BEGIN line, its first line nor its END line (a `diff` of two keys, a pasted middle),
     the rest of one whose next line stands more than 4,096 characters away (other services' records or very large ones between
-    its lines), what is left of a key's line under 12 characters, and a PuTTY or SSH2 private key;
+    its lines, or a large key folded narrower than 48 columns, far from its BEGIN and END lines), what is left of a key's
+    line under 12 characters, and a PuTTY or SSH2 private key;
   - in a run's live output alone, the lines of a key before its END line when neither its BEGIN line nor its first line is in
     the output: the stored copy hides them;
   - a token right after a URL-encoded delimiter (`%3D`) whose rule refuses a start after a letter or digit (Hugging Face,

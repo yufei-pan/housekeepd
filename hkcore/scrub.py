@@ -225,10 +225,14 @@ _KEY_START = re.compile(
     "|MI[I-L]..[DTjz][A-D].Bg[ko]qhkiG9w0B(?:BQ|DAE)|MI[GH].M..GC(?:SqGSIb3DQEF|iqGSIb3DQEM)|M[A-H].w.AYKKoZIhvcNAQwB)")
 # An armour line (BEGIN or END, and its label), or a run of base64: 12 characters or more, padding counted, with both cases,
 # as nearly every key line has and hex ids, sha256 sums and most words have not. What is left of a line under 12 shows.
+# An `=` that more base64 follows is no padding: `Version=OpenSSL` is two short words.
 _KEY_PARTS = re.compile(
     r"-----(BEGIN|END) ([A-Z0-9 ]+)-----"
-    r"|(?:\\[nrt]|(?<![A-Za-z0-9+/]))((?=[A-Za-z0-9+/=]{12})(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])[A-Za-z0-9+/]++={0,2})")
-KEY_LINE = 40    # a run this long is a key's line and no word, so the walk goes on from it: the narrowest wrap tested
+    r"|(?:\\[nrt]|(?<![A-Za-z0-9+/]))((?=[A-Za-z0-9+/=]{12})(?![A-Za-z0-9+/]{1,11}+=[A-Za-z0-9+/])"
+    r"(?=[A-Za-z0-9+/]*[a-z])(?=[A-Za-z0-9+/]*[A-Z])[A-Za-z0-9+/]++={0,2})")
+# A run this long is a key's line, so the walk goes on from it. 48: over a key fingerprint's 43 characters, which are no
+# key's line and stand all through an ssh server's log; a key's own lines are 64 (PEM) or 70 (OpenSSH).
+KEY_LINE = 48
 # How far from an armour line or a key's line the next run may start. 4,096: of the reaches measured from 1,024 to 12,288 the
 # smallest at which no line of 23 types of throwaway keys shows in the tests' 17 shapes, nor in journalctl's JSON at the
 # size of the largest real entries (1,606 characters each; that JSON inside another JSON string shows a few). A longer one
