@@ -1872,7 +1872,9 @@ folder, and a CLAUDE.md, settings, a skill or a hook that a cloned repository br
 and `--system-prompt-snapshot off`, because Claude Code records a conversation's system prompt at its first request and
 answers a `--resume` with that until it compacts, so a rule added to the notes would not reach a conversation already open.
 A built-in tool the CLI adds stays out until someone puts it there, so a turn can't
-leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOLS` by the user's explicit allow (docs/limitations.md), and never on `SCOUT_TOOLS`. 
+leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOLS` by the user's explicit allow (2026-11-06: "I want to
+explicitly allow this"; in `auto` the classifier reviews a message before it goes, and the session that gets it takes it
+as information, not orders), and never on `SCOUT_TOOLS`.
 - *Whose words* (`_user_line`, `_first_texts`; since 2026-12-24). Most of what housekeepd sends the user never typed, so
   every line says what it is, in the fields the Agent SDK reference documents for a message (`SDKUserMessage`). All are
   `client_composed`: the text is delivered as written, with no `@path` in it expanded and no leading `/` run as a command

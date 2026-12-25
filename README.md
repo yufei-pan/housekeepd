@@ -1440,7 +1440,8 @@ Each is explained in `docs/limitations.md`.
 - A direction control in saved text acts inside the page's box that edits it (the host notes box, a tool form's default
   values, a draft brought back after a reload), so the words around it may read reordered there; every other view shows
   it as an escape.
-- Every turn in `auto`, the scout's included, has only the model's judgment and the classifier against planted text;
+- Every turn in `auto`, the scout's included, has only the model's judgment and the classifier against planted text, for
+  what it runs, what a skill it loads does and what it sends in a search or an address;
   an `hk` command that changes something takes no tap there: the classifier judges it, a turn's reboot included (it is
   told to block a reboot your message didn't ask for), but for `hk settle` and the scout's `hk suggest` and `hk hold`,
   which an allow rule lets through (the server checks the last two).
@@ -1518,8 +1519,6 @@ Each is explained in `docs/limitations.md`.
   status row (never a button).
 - A script run by hand on the distro's own interpreter, with no unit, has no inventory row; its port shows on the
   interpreter's package row.
-- The agent's Claude can load a skill without a prompt; what the skill then does goes through the same rules.
-- An agent turn can message your other live Claude sessions with no tap; the receiver treats it as information, not orders.
 - A daily look can push the same matter as a `--security` filing held for the digest, half an hour before it, or as a
   security case a finding opened while the look ran.
 - A daily look's security item that names an open security case on its host adds a line there and pushes nothing, even
@@ -1636,8 +1635,6 @@ Each is explained in `docs/limitations.md`.
   has), and you run it yourself (`hk run`, or the page's Tools list); written so the environment is cleared (`env -i`,
   `sudo`), or posted to `/api/run` with the CLI token a root turn can read, it reaches housekeepd as if you had typed it
   and runs.
-- The scout reads the web as every turn can, so planted text could steer it as it could any turn in `auto`: only the
-  model and the classifier stand in the way (see Known limits).
 - A session's `shell` link opens its zellij session on whatever tab zellij last showed, not the session's own tab:
   sessions that are tabs of one zellij session share one link.
 - The public tests don't check a test fixture for real addresses. The maintainer's private leak gate does, before a push
