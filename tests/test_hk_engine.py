@@ -5889,6 +5889,21 @@ def test_a_look_at_a_detectors_warn_closes_on_the_users_word_too(engine):
     assert [c["id"] for c in engine.store.cases(limit=10)] == [cid]
 
 
+@pytest.mark.parametrize("how", ["dismiss", "resolve"])
+def test_a_closed_detectors_warn_that_becomes_a_plain_note_shows_and_can_be_dismissed(engine, how):
+    """The note comes in a plain status block, not a detector's: the close was about the detector's warn all the same."""
+    cid = _detector_case(engine)
+    if how == "dismiss":
+        engine.dismiss_case(cid, engine.clock.t)
+    else:
+        engine.tools["host"].off = "testing"    # no check to run: Resolve closes by the word
+        assert engine.resolve_case(cid, engine.clock.t)["closed"] == "resolved by the user"
+        engine.tools["host"].off = ""
+    feed_kind(engine, "host", "vps", "status", ["note [disk:/] / 70% full, full in about 6 days"])
+    [row] = [f for f in findings(engine) if f["key"] == "disk:/"]
+    assert (row["level"], row["case"], row["dismiss"]) == ("note", None, True)
+
+
 def test_a_closed_detectors_case_holds_off_no_fail_and_hides_no_note(engine):
     """The close holds for the warn it was about: a fail opens its rule case and pushes, and a note the finding drops to
     shows and has a case of its own, never read as one the user dismissed."""

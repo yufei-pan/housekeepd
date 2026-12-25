@@ -1317,7 +1317,7 @@ class Engine:
         if prev and (prev["text"] != text or prev["level"] != level) and self.cases.note_dismissed(prev):
             # a dismissed note in other words, or at another level, is a new one: shown again, and counted
             self.store.set_finding_case(fid, None)
-        if prev and kind == "detector" and prev["level"] != level and self.cases.closed_by_user(prev):
+        if prev and prev["kind"] == "detector" and prev["level"] != level and self.cases.closed_by_user(prev):
             self.store.set_finding_case(fid, None)    # the user's close was about the level it had then
         pushed = prev["pushed"] if prev else 0
         since = prev["first_seen"] if prev else now

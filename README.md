@@ -345,8 +345,10 @@ case about it and takes you there, with a turn that finds out why and changes no
 push, closes when the finding clears, and steps aside if the finding later opens its own rule, security or hog case,
 which pushes as ever. On a warn or a fail it is your own look, so you can also close it
 yourself, with **Dismiss** or **Resolve** (see Resolve): the finding stays on its card and in the count until its tool
-stops reporting it, and a later Look into it opens a new case. The case a detector (disk-trend, say) opens for a warn
-closes on your word the same way, and none opens again for that warn while it goes on at the same level. A finding that has a case links to it, as always.
+stops reporting it, and a later Look into it opens a new case. A detector's warn (disk-trend, say) differs: the case
+on it, your look or the one the detector opens by itself, closes on your word the same way and stays the warn's own, so
+while the warn goes on at the same level no other case opens for it, and you go on in that one. A finding that has a case
+links to it, as always.
 Claude's text arrives as it is written, and the page follows it only while you are at the bottom: scroll up to read and
 it stays put. The tool it is running shows as `Running: <command> (3 min)`, and each finished tool is a folded line with
 its output on the timeline. While a turn has shown nothing yet (Claude is thinking), the page and `hk ask` say `Claude
