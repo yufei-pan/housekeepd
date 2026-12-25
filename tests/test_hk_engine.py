@@ -1851,8 +1851,8 @@ def test_self_stats_shape(engine):
     s = engine.self_stats(engine.clock.t)
     assert set(s) == {"pid", "uptime_s", "rss_kb", "cpu_s", "cpu_s_1h", "threads", "db_bytes", "out_bytes", "pushes", "tools",
                       "tools_loaded", "tools_off", "tools_ran", "secret_paths", "broken_tools", "events_error",
-                      "events_refused"}
-    assert s["events_error"] == ""
+                      "events_refused", "triage_error"}
+    assert s["events_error"] == s["triage_error"] == ""
     assert s["tools_loaded"] == len(engine.tools) and s["tools_off"] == sum(1 for t in engine.tools.values() if t.off)
     assert s["tools_ran"] == len({t["tool"] for t in s["tools"]} & set(engine.tools)) >= 1
     assert s["secret_paths"] == []
@@ -1955,6 +1955,27 @@ def test_health_and_the_card_say_that_pushes_fail(engine):
     feed(engine, "host", "hub", [], step=720)
     engine.last_tick = engine.clock.t
     assert engine.health(engine.clock.t) == ""
+
+
+def test_the_card_says_that_the_model_does_not_answer(tmp_path):
+    """Before, its outage showed nowhere: reports went to the digest with no verdict, and the looks were missing from it."""
+    from hkcore.triage import Verdict
+    e = make_engine(tmp_path, triage_url="http://127.0.0.1:9/v1", triage_key="k", triage_name="owl")
+    try:
+        first, second = (e.cases.open_note(text, urgent=True, now=NOW) for text in ("one", "two"))
+        e.cases.triage_failed(first, "bad answer", NOW + 5, answered=True)    # it answered: nothing is down
+        e.cases.verdict(first, Verdict(["x"]), None, NOW + 6)
+        e.cases.triage_failed(second, "unreachable", NOW + 10)
+        assert e.self_stats(NOW + 10 + GREY_WARN_S - 1)["triage_error"] == ""    # a restart of its server is over by then
+        said = "owl has not answered since %s, " % at(NOW + 10)
+        assert e.self_stats(NOW + 10 + GREY_WARN_S)["triage_error"] == said + "a case waits"
+        e.cases.triage_failed(e.cases.open_note("three", urgent=True, now=NOW + 700), "timeout", NOW + 710)
+        assert e.self_stats(NOW + 710)["triage_error"] == said + "2 cases wait"
+        e.cases.retry_ready(NOW + 720)
+        assert e.self_stats(NOW + 720)["triage_error"] == ""
+    finally:
+        e.close()
+        e.store.close()
 
 
 def test_own_cpu_over_the_last_hour(engine, monkeypatch):

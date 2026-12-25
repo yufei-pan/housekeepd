@@ -98,7 +98,7 @@ def test_a_plain_item_naming_the_reboot_note_with_its_button_opens_no_case(e):
     assert items_on(e) == {} and e.notifier.calls == []
     # the line names the finding by its own text, so a wrong number shows as one; the look's digest line is its own
     assert look_lines(e, look) == ["still shown as finding %d (%s): Reboot vps to load kernel 2" % (reboot, REBOOT)]
-    assert e.cases.digest_parts(look["opened"], e.clock.t + 120)["look_lines"] == [
+    assert e.cases.digest_parts(look["opened"], e.clock.t + 120)["look_lines"][1:] == [    # [0]: the other hosts' looks
         "vps: kernel 2 is waiting for a reboot"]    # no "needs you" line: there is no case of its own
 
 
@@ -159,7 +159,7 @@ def test_an_item_naming_a_finding_without_a_number_opens_its_case_as_ever(e):
     answer(e, look, *[{"title": "about %s" % name, "finding": number} for name, number in named.items()])
     assert sorted(items_on(e)) == sorted("about %s" % name for name in named)    # each opened, as on master
     assert look_lines(e, look) == []
-    assert e.cases.digest_parts(look["opened"], e.clock.t + 120)["look_lines"] == [
+    assert e.cases.digest_parts(look["opened"], e.clock.t + 120)["look_lines"][1:] == [    # [0]: the other hosts' looks
         "vps: needs you: about %s" % name for name in named]
 
 

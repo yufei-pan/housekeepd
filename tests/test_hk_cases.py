@@ -1253,6 +1253,33 @@ def test_digest_parts_reads_answers_since_the_last_digest(store, book, notifier)
     assert later["inbox_lines"] == [] and later["look_lines"] == [] and later["needs_claude"] == 1
 
 
+def test_the_digest_names_the_hosts_that_got_no_look(store, book):
+    """Before, a night with the model down read as a quiet one: the digest had no Daily look section and no word of it."""
+    book.maybe_look(NOW)
+    looks = {c["host"]: c["id"] for c in store.triage_rows(("queued",))}
+    for host, cid in looks.items():
+        if host in ("hub", "vps"):    # one that nothing answered, one that gave two bad answers
+            book.triage_failed(cid, "unreachable", NOW + 5)
+        else:
+            book.verdict(cid, Verdict(["ok"], digest=["%s is fine" % host]), None, NOW + 60)
+    for _ in range(2):
+        book.retry_ready(NOW + 100)
+        book.triage_failed(looks["vps"], "bad answer", NOW + 120)
+        book.triage_failed(looks["hub"], "unreachable", NOW + 120) if store.case(looks["hub"])["tries"] < 1 else None
+    assert store.case(looks["vps"])["close_reason"] == "triage gave up"
+    parts = book.digest_parts(NOW - 1, NOW + 1800)
+    assert parts["look_lines"][0] == "No daily look at hub, vps: the model gave none in time"
+    assert parts["look_lines"][1].endswith(" is fine")
+    assert not [x for x in book.digest_parts(NOW + 1, NOW + 1900)["look_lines"] if x.startswith("No daily look")]    # once
+
+
+def test_a_look_the_user_dismissed_is_not_missing(store, book):
+    book.maybe_look(NOW)
+    for c in store.triage_rows(("queued",)):
+        book.dismiss(c["id"], NOW + 5) if c["host"] == "hub" else book.verdict(c["id"], Verdict(["ok"]), None, NOW + 60)
+    assert book.digest_parts(NOW - 1, NOW + 1800)["look_lines"] == []
+
+
 # -- the digest's cap, the baseline review, old open cases --------------------------------------------------
 
 def test_attention_cases_reach_the_digest_inside_the_8_line_cap(store, book):

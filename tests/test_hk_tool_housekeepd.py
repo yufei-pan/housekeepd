@@ -119,6 +119,12 @@ def test_a_loopback_listener_that_isnt_there_is_a_warn():
     assert f.text == "no event can arrive (a firewatcher's captures): 127.0.0.1:8446: Address already in use"
 
 
+def test_a_triage_model_that_does_not_answer_is_a_warn():
+    assert keys(hd.judge_self(self_with(triage_error=""))) == []
+    words = "the model has not answered since Sun 12:25, 3 cases wait"
+    assert [f[:] for f in hd.judge_self(self_with(triage_error=words))] == [("warn", "triage", words)]
+
+
 def test_a_client_whose_events_are_refused_is_a_warn_that_names_it():
     assert keys(hd.judge_self(self_with(events_refused=[]))) == []
     [f] = hd.judge_self(self_with(events_refused=["vps-firewatcher"]))

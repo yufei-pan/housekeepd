@@ -1017,7 +1017,8 @@ class CaseBook:
 
     def digest_parts(self, since, now):
         """What the digest adds (Notifier.maybe_digest's `extras`), for what happened since the last digest:
-        - `look_lines`: the daily looks' digest lines, `<host>: <line>`, in host order;
+        - `look_lines`: the hosts whose look has not ended, in one line, then the daily looks' digest lines, `<host>: <line>`,
+          in host order;
         - `inbox_lines`: `<title>: <why's first line>` per note answered since then, open or closed;
         - `needs_claude`: open cases waiting for Claude Code;
         - `quiet`: {"capture": n, "hog": m} the triage model kept quiet;
@@ -1041,6 +1042,10 @@ class CaseBook:
             # own lines; each in host order
             look_lines = ["%s: needs you: %s" % (c["host"], c["title"]) for c in cases
                           if _attention(c) and c["closed"] is None and c["opened"] >= since]
+            missing = [c["host"] for c in cases if c["kind"] == "look" and c["ident"] == "daily" and c["opened"] >= since
+                       and (c["close_reason"] or "") in ("", "triage gave up", "triage off")]
+            if missing:    # first: a digest with fewer looks reads as a quiet morning
+                look_lines.insert(0, "No daily look at %s: %s gave none in time" % (", ".join(missing), self.triage_name))
             closed = ["%s: %s" % (c["host"], c["title"]) for c in cases if _resolved_by_look(c) and c["closed"] >= since]
             if closed:
                 names = "; ".join(closed)
@@ -2341,6 +2346,15 @@ class CaseBook:
                 elif case["kind"] == "note":
                     self._needs_claude(case_id, now)
             self._settle(self.store.case(case_id), now)
+
+    def unanswered(self):
+        """(since when, how many): the open cases that wait for the triage model to answer again, and when it first did not
+        answer one of them. None when no case waits for it."""
+        with self._lock:
+            waiting = [c["id"] for c in self.store.triage_rows(("retry",))]
+            failed = [ln["ts"] for cid in waiting for ln in self.store.lines(cid)
+                      if ln["kind"] == "triage" and ln["text"].startswith("triage failed: ")]
+        return (min(failed), len(waiting)) if failed else None
 
     def retry_ready(self, now):
         """The triage model answers again: every case waiting for its retry goes back in the queue."""

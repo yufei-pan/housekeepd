@@ -564,7 +564,8 @@ Every triage thinks at `xhigh` and has 600 s and at most 8 tool runs. Each reque
 thinking included. A reply stopped at that limit fails the triage, and the case's timeline says `triage failed: reply
 cut at the token limit (32768 tokens)`. An answer over 1 MiB, or one still coming when the 600 s are up, fails it the
 same way (`answer over 1 MiB`, `timeout`). A failed triage runs once more: at once when the model had answered and its reply
-was no use, else when it next answers. A review
+was no use, else when it next answers. When it has not answered for 10 minutes, the housekeepd card says since when and
+how many cases wait, and the digest names the hosts whose daily look is missing. A review
 lists only the entries that need you; a suggestion naming no item of the review is dropped, and its timeline says so
 (`suggestions: 1 dropped, not an item of this review: …`).
 

@@ -2257,6 +2257,16 @@ class Engine:
             out.append("pushes failing since %s" % self._at(stuck[0]))
         return "; ".join(out)
 
+    def _model_silent(self, now):
+        """What the housekeepd card says of a triage model that does not answer, or "". Not in its first GREY_WARN_S: its
+        server's restart takes a minute or two, and the next probe finds it back."""
+        silent = self.cases.unanswered()
+        if silent is None or now - silent[0] < GREY_WARN_S:
+            return ""
+        since, n = silent
+        return "%s has not answered since %s, %s" % (self.cases.triage_name, self._at(since),
+                                                    "a case waits" if n == 1 else "%d cases wait" % n)
+
     def _at(self, ts):
         return datetime.datetime.fromtimestamp(ts, self.zone).strftime("%a %H:%M")
 
@@ -2313,6 +2323,7 @@ class Engine:
                 "tools_loaded": len(self.tools), "tools_off": sum(1 for t in self.tools.values() if t.off),
                 "tools_ran": len({s["tool"] for s in tools} & set(self.tools)),
                 "events_error": self.events_error,
+                "triage_error": self._model_silent(now),
                 # listed for a day after the last refusal: what was refused is gone unless its sender kept it
                 "events_refused": sorted(c for c, t in list(self.events_refused.items()) if now - t < 86400),
                 "tools": tools, "secret_paths": self.config.secret_problems(),

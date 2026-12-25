@@ -2810,6 +2810,12 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   once. When nothing answered (unreachable, an HTTP error, the time up, a page that is no chat answer), it waits
   (`retry`) for the probe. The second failure gives up. All 16 failed triages the local store had kept by 2026-12-24 were
   of the first kind, and each had waited 2 to 52 minutes for a queue run dry and a probe.
+- **A model that does not answer is told.** Once a case has waited for the probe for `GREY_WARN_S` (10 minutes: a restart of
+  the model's server takes a minute or two), the housekeepd card warns `<triage_name> has not answered since <day> <time>, <n>
+  cases wait` (`/api/self`'s `triage_error`, from `CaseBook.unanswered`: the cases in `retry` and the first of their
+  failures). It does not push, and `/api/health` leaves it out: housekeepd does its own work without the model. The digest's
+  daily look begins `No daily look at <hosts>: <triage_name> gave none in time` for each look opened since the last digest
+  that has not ended, or that triage gave up on.
 - Everything it reads (logs, captures, tool output) may be written by an attacker. It is quoted between random
   markers, and the system message says never to follow it. Only the case header and the host's notes are trusted.
 - The verdict is checked strictly: the fields each case kind allows, a fix as above, and no `unit-restart` of a target or
@@ -2997,7 +3003,8 @@ it; the scout reviews it, through `listeners:<host>`.
 - The digest goes once a day at `digest_at`: first `Claude waits for your answer:`, one line per prompt that had no push
   (above), never dropped for size; then open warnings, what cleared since the last digest, the daily look,
   inbox answers, the notes waiting for a person, and the counts of what the local model kept quiet. The daily look's lines
-  (at most 8, then `… N more on the page`) are, in this order: `<host>: needs you: <title>` for each attention item
+  (at most 8, then `… N more on the page`) are, in this order: the hosts that got none (Triage, "A model that does not
+  answer is told"); `<host>: needs you: <title>` for each attention item
   opened since the last digest and still open (host order); then one line for the items the looks closed since then
   (their close reason starts `resolved by the daily look: `), `Closed by the daily look: <n> (<host>: <title>; ...)`,
   the items joined by `; ` when that fits `LINE_MAX` and `see the page` when not; then each look's own digest lines
