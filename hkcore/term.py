@@ -858,8 +858,11 @@ def _head(status, host, width, compact=False, room=None, color=True):
     if host is None and isinstance(status.get("verdict"), dict) and status["verdict"].get("text"):
         verdict = status["verdict"]["text"]
     else:
-        waiting = {p.get("case") for p in _open_prompts(status, host)} - {c.get("id") for c in cases}
-        verdict = verdict_text(len(need) + len(cases) + len(waiting), len(notes))    # a closed case's prompt still waits
+        # as the server counts (Engine.status): a prompt counts by itself only on a closed case, since an open one's case
+        # or its finding is counted already
+        waiting = ({p.get("case") for p in _open_prompts(status, host)}
+                   - {c.get("id") for c in status.get("open_cases") or [] if isinstance(c, dict)})
+        verdict = verdict_text(len(need) + len(cases) + len(waiting), len(notes))
     prompts = _open_prompts(status, host)
     asking = {p.get("case") for p in prompts}
     listed = [c for c in cases if c.get("id") not in asking]    # a case with a prompt is named by the prompt's lines

@@ -1028,6 +1028,18 @@ def test_a_hosts_verdict_counts_a_prompt_on_a_closed_case():
     assert render_status(own, 100, False, host="gpu1").splitlines()[0] == "1 thing needs you"    # its prompt's case, once
 
 
+def test_a_hosts_verdict_counts_a_finding_whose_open_case_has_a_prompt_once():
+    """The server counts the warn finding, so its case is not `needs_you` (cases.needs_you): the host's view said two
+    things where hk status and the page say one."""
+    finding = {"tool": "updates", "host": "gpu1", "key": "k1", "level": "warn", "text": "daily update failed", "since": NOW,
+               "actions": [], "case": 3}
+    st = {**with_prompts(prompt_view(host="gpu1")), "hosts": [{"name": "gpu1"}], "findings": [finding],
+          "open_cases": [_case(3, "gpu1", "rule", "daily update failed", needs_you=False)]}
+    assert st["agent"]["prompts"][0]["case"] == 3
+    for out in (render_status(st, 100, False, host="gpu1"), render_dashboard(st, 100, False, host="gpu1")):
+        assert out.splitlines()[0] == "1 thing needs you"
+
+
 def test_a_waiting_prompt_colours_the_verdict():
     out = render_status(with_prompts(prompt_view()), 80, True)
     assert out.startswith("\x1b[1;33m1 thing needs you")
