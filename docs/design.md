@@ -1987,6 +1987,8 @@ server back in the script its `[agent] command` names); `--setting-sources user`
 folder, and a CLAUDE.md, settings, a skill or a hook that a cloned repository brings there is no instruction of the user's (their own CLAUDE.md, settings and hooks stay; whether an AGENTS.md there follows the flag, the CLI reference doesn't say);
 and `--system-prompt-snapshot off`, because Claude Code records a conversation's system prompt at its first request and
 answers a `--resume` with that until it compacts, so a rule added to the notes would not reach a conversation already open.
+Auto memory is no matter for a flag: it loads whatever `--setting-sources` says, from one folder for the working folder
+all turns share, so `settings_for` sets `autoMemoryEnabled` false, under the site's own keys.
 A built-in tool the CLI adds stays out until someone puts it there, so a turn can't
 leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOLS` by the user's explicit allow (2026-11-06: "I want to
 explicitly allow this"; in `auto` the classifier reviews a message before it goes, and the session that gets it takes it

@@ -148,7 +148,7 @@ def test_the_deny_list_is_the_off_limits_then_the_walls_in_order():
                  "Bash(*find / *)", "Bash(*find /)", "Bash(* /\\**)",
                  "Bash(* /disks)", "Bash(* /disks *)", "Bash(* /disks/)", "Bash(* /disks/ *)", "Bash(* /disks\\**)",
                  "Bash(* /disks/\\**)"]},
-        "autoMode": {"soft_deny": ["$defaults", STANDING_CHANGES]}}
+        "autoMode": {"soft_deny": ["$defaults", STANDING_CHANGES]}, "autoMemoryEnabled": False}
 
 
 def test_no_deny_is_a_spelling_filter_on_a_word():
@@ -286,7 +286,16 @@ def test_deny_rules_take_each_glob_once_and_a_trailing_slash_changes_nothing(tmp
 def test_settings_without_a_site_file_are_the_cores(tmp_path):
     hosts = load_hosts(HOSTS_TOML)
     assert settings_for(Config(), hosts) == {"permissions": {"allow": list(ALLOW), "ask": [], "deny": deny_rules(hosts)},
-                                             "autoMode": {"soft_deny": ["$defaults", STANDING_CHANGES]}}
+                                             "autoMode": {"soft_deny": ["$defaults", STANDING_CHANGES]},
+                                             "autoMemoryEnabled": False}
+
+
+def test_no_turn_has_auto_memory_unless_the_sites_file_turns_it_on(tmp_path):
+    """Claude Code loads auto memory whatever `--setting-sources` says, from one folder for every turn that starts in the
+    same working folder, so what one turn saved there every later one would start from."""
+    for kind in ("", "scout"):
+        assert settings_for(Config(), DISKS, kind)["autoMemoryEnabled"] is False, kind
+    assert settings_for(_config(tmp_path, settings=json.dumps({"autoMemoryEnabled": True})), [])["autoMemoryEnabled"] is True
 
 
 def test_site_settings_are_merged(tmp_path):

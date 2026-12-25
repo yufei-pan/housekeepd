@@ -611,8 +611,9 @@ permission rules say: no crons, no routines; messaging your other live sessions 
 turn also passes `--strict-mcp-config` and starts with no MCP server, neither yours nor your account's. To give the turns
 one back, name a small script in `[agent] command` that ends in `exec claude "$@" --mcp-config <file>`; the mode then
 decides each call of its tools (a tap in `default`). A turn loads your own Claude Code files (`~/.claude`), never settings,
-a `CLAUDE.md`, a skill or a hook that something left in the working folder (`--setting-sources user`), and it gets today's
-notes and rules in a conversation already open too (`--system-prompt-snapshot off`). This needs Claude Code 2.1.257 or
+a `CLAUDE.md`, a skill or a hook that something left in the working folder (`--setting-sources user`), keeps no auto memory
+of its own (`autoMemoryEnabled` is false unless your `[agent] settings` file sets it), and gets today's notes and rules in
+a conversation already open too (`--system-prompt-snapshot off`). This needs Claude Code 2.1.257 or
 later.
 
 **What a turn may do.** A turn's settings ask you for nothing of the core's (a site may add asks of its own), refuse what

@@ -36,6 +36,7 @@ AGENT_TOOLS = ("Bash", "Read", "Edit", "Write", "NotebookEdit", "Task", "AskUser
 #   follows the flag.)
 # - the system prompt of this spawn: Claude Code records a conversation's first one and answers a `--resume` with that
 #   until it compacts, so a rule added since would not reach a conversation already open.
+# And no auto memory, which no flag governs: `settings_for` turns it off.
 DECLARED = ("--strict-mcp-config", "--setting-sources", "user", "--system-prompt-snapshot", "off")
 RULE_LISTS = ("allow", "ask", "deny")
 SYSTEM_FILE = Path(__file__).with_name("agent-system.md")
@@ -234,13 +235,16 @@ def settings_for(config, hosts, kind=""):
     first, and `autoMode` joined as `_auto_mode` joins it; the site's other keys stay. The core has no ask rule (a run of
     any tool is the mode's to judge, the classifier in `auto`), so `ask` is the site's list alone. For kind `scout`, its
     allow list is SCOUT_ALLOW and its reads, not the site's or the general one; its ask and deny lists are every turn's.
-    Any other kind is a general turn."""
+    Any other kind is a general turn. Auto memory is off unless the site's file sets `autoMemoryEnabled`: Claude Code
+    loads it whatever `--setting-sources` says, from one folder for the working folder all turns share (its SDK's page on
+    Claude Code features, read 2026-12-25), so what one turn saved every later one would start from."""
     site = _site_settings(config.agent.settings)
     rules = site.get("permissions", {})
     allow = list(SCOUT_ALLOW) + _scout_reads(config.scout.reads) if kind == "scout" \
         else list(ALLOW) + rules.get("allow", [])
     core = {"allow": allow, "ask": list(rules.get("ask", [])), "deny": deny_rules(hosts) + rules.get("deny", [])}
-    return {**site, "permissions": {**rules, **core}, "autoMode": _auto_mode(site.get("autoMode", {}))}
+    return {"autoMemoryEnabled": False, **site, "permissions": {**rules, **core},
+            "autoMode": _auto_mode(site.get("autoMode", {}))}
 
 
 def system_prompt(config, hosts, kind=""):
