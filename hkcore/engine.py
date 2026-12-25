@@ -2191,7 +2191,7 @@ class Engine:
         # watches this route speaks after a few checks
         if stuck and now - stuck[0] >= GREY_WARN_S:
             out.append("pushes failing since %s" % self._at(stuck[0]))
-            tell_failing(self.store, stuck)    # from here on only a push that goes out ends it
+            tell_failing(self.store, stuck, now)    # from here on only a push that goes out ends it
         return "; ".join(out)
 
     def _at(self, ts):

@@ -35,7 +35,8 @@ BODY_MAX = 4000    # bytes: ntfy's message limit is 4096 bytes (its server's "me
 TITLE_MAX = 250    # characters: display only; the longest real title is 186
 # ntfy priority per push kind. Every kind the CaseBook pushes is here: a case pushes with its own kind.
 PRIORITY = {"fail": 4, "resolved": 3, "digest": 3, "security": 4, "capture": 4, "note": 4, "hog": 4, "fixresult": 3,
-            "proposal": 4, "prompt": 4, "agent": 3, "held": 4}
+            "proposal": 4, "prompt": 4, "agent": 3, "held": 4,
+            "back": 2}    # low: nothing to do on it, it only ends an outage that was told (tell_failing)
 LINE_MAX = 160     # characters per title line in a summary push
 LABEL_MAX = 40     # characters per action button label
 ACTIONS_MAX = 3    # ntfy refuses a push with more than three actions
@@ -340,12 +341,16 @@ def failing(store):
     return (max(sent, min(p["created"] for p in stuck)), stuck[-1]["error"]) if stuck else None
 
 
-def tell_failing(store, stuck):
+def tell_failing(store, stuck, now):
     """Someone is told what `failing` gave (Engine.health, which the watchdog reads): kept in the store, so a restart
-    doesn't take it back either."""
+    doesn't take it back either. Only a push that goes out ends it, so when none waits any more (their findings cleared,
+    or ntfy refused them) a quiet one is queued to be that one. Once an outage: a refused one is not queued again."""
     words = json.dumps(stuck)
     if store.meta_get(TOLD_FAILING) != words:
         store.meta_set(TOLD_FAILING, words)
+    store.queue_push_once("back", "housekeepd: pushes go out again",
+                          "What was over before it could go out was not sent. The page shows what is open.",
+                          PRIORITY["back"], now, stuck[0])
 
 
 class Notifier:
@@ -353,6 +358,8 @@ class Notifier:
         self.store, self.config, self.clock, self.send = store, config, clock, send
         self.zone = config.zone
         self._lock = threading.Lock()    # one sender at a time (pump and maybe_digest); not the engine's
+        if not config.ntfy_url:    # nothing is pushed now, so an outage that was told is over with it, also once a URL is back
+            store.meta_set(TOLD_FAILING, "")
 
     def queue(self, kind, title, body, priority, *, click=None, actions=None, security=False, case_id=None):
         """Queues a push; returns its id. `click` is the link it opens (`page_url` when None); `actions` a list

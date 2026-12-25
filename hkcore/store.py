@@ -448,6 +448,14 @@ class Store:
                            "actions, security, case_id) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)",
                            (now, kind, title, body, priority, now, click, actions, int(bool(security)), case_id))
 
+    def queue_push_once(self, kind, title, body, priority, now, since) -> None:
+        """Queues a push unless some push still waits, or one of this kind was made at or after `since`. One statement, so
+        two that ask at once queue one."""
+        self._write("INSERT INTO pushes (created, kind, title, body, priority, status, next_try) "
+                    "SELECT ?, ?, ?, ?, ?, 'queued', ? WHERE NOT EXISTS "
+                    "(SELECT 1 FROM pushes WHERE status='queued' OR (kind=? AND created >= ?))",
+                    (now, kind, title, body, priority, now, kind, since))
+
     def due_pushes(self, now: float) -> list:
         return self._dicts("SELECT * FROM pushes WHERE status='queued' AND next_try <= ? ORDER BY id", (now,))
 

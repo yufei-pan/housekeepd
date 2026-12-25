@@ -2972,8 +2972,11 @@ it; the scout reviews it, through `listeners:<host>`.
   so it holds across a restart, and a withdrawn push says nothing. With no `ntfy_url` nothing fails. Once it has lasted
   `GREY_WARN_S` it is part of `Engine.health`, and so of what the watchdog on another host tells the phone. From then on
   only a push that goes out ends it (`tell_failing` keeps what health said, in meta `pushes_failing_told`): the last failing push
-  withdrawn proves nothing of ntfy, and the watchdog would say "works again". With nothing to push it lasts until the next
-  digest at most. A shorter outage leaves no such mark, so it is over as soon as nothing waits.
+  withdrawn proves nothing of ntfy, and the watchdog would say "works again". So when it was told and no push waits any
+  more, one is queued to be that push (kind `back`, priority 2, "pushes go out again"): else it would last up to the next
+  digest, and the watchdog, which pushes one kind of trouble once, would say nothing of a second one meanwhile. One an
+  outage: a refused one (401, 403) is not queued again, so then it lasts until some other push goes out. A shorter outage
+  leaves no mark, so it is over as soon as nothing waits. A start with no `ntfy_url` takes the mark away.
 - A title, a why, a description or a body that is cut ends at a word with `…` (`cut_words`, `cut_marked`). A header value
   that holds `=?` is encoded like one that isn't ASCII, so ntfy decodes no word a text brought.
 - Every title and body goes through `scrub.redact()`, with the config's own secrets as known values, and is cut

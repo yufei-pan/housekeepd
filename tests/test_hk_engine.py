@@ -18,7 +18,7 @@ from hkcore.cases import HOG_AGAIN_S, WAIT_S
 from hkcore.config import AgentConfig, Config, find_host, load_hosts
 from hkcore.engine import (CUT_NOTE, DEBOUNCE_RUNS, EVENT_KEEP_S, EXPECT_SETTLE_S, GREY_WARN_S, HEALTH_STALE_S,
                            METRICS_MAX, UNREACHABLE, UNREACHABLE_AFTER_S, Engine, fold_notes)
-from hkcore.notify import PushError, digest_text
+from hkcore.notify import Notifier, PushError, digest_text
 from hkcore.runner import RunResult
 from hkcore.store import Store
 from hkcore.term import render_dashboard
@@ -2091,6 +2091,66 @@ def test_pushes_told_to_fail_fail_until_one_goes_out(engine, tmp_path, told):
         assert store.push_counts(0) == {} and health(NOW + 40 * 86400, again) == ""
     finally:
         again.close()
+
+
+@pytest.mark.parametrize("ntfy_takes_it", [True, False], ids=["ntfy is back", "ntfy refuses"])
+def test_a_told_outage_with_nothing_left_to_send_ends_with_one_quiet_push(engine, tmp_path, ntfy_takes_it):
+    """The one failing push is withdrawn, so nothing would ever go out to end what health was told: the watchdog would wait
+    for the next digest, and say nothing of a second trouble meanwhile. One push an outage, refused or not, and no second
+    one after a restart."""
+    store, sent = engine.store, []
+
+    def send(url, title, body, priority, click, timeout=10, actions=None):
+        if not ntfy_takes_it:
+            raise PushError("ntfy answered 403", 403)
+        sent.append((title, priority))
+
+    def health(t, e=engine):
+        e.last_tick = e.started = t
+        return e.health(t)
+
+    def backs():
+        return [(p["status"], p["priority"]) for p in store._dicts("SELECT * FROM pushes WHERE kind = 'back'")]
+
+    notifier = Notifier(store, engine.config, send=send)
+    pid = store.queue_push("fail", "t", "b", 4, NOW)
+    store.update_push(pid, attempts=4, next_try=NOW + 900, error="ntfy unreachable: x")
+    at_ten, says = NOW + GREY_WARN_S, "pushes failing since " + at(NOW)
+    assert health(at_ten - 1) == "" and backs() == []    # not told yet: nothing to end
+    assert health(at_ten) == says and backs() == []    # the failing push still waits
+    assert store.cancel_push(pid)    # its finding cleared
+    assert [health(at_ten + t) for t in (1, 61)] == [says, says] and backs() == [("queued", 2)]
+    notifier.pump(at_ten + 62)
+    again = make_engine(tmp_path / "again", store=store)
+    try:
+        if ntfy_takes_it:
+            assert sent == [("housekeepd: pushes go out again", 2)] and backs() == [("sent", 2)]
+            assert health(at_ten + 63, again) == ""
+        else:
+            for t in (120, 3600, 86400):
+                assert health(at_ten + t, again) == says
+                notifier.pump(at_ten + t)
+            assert backs() == [("refused", 2)]
+            store.update_push(store.queue_push("digest", "d", "b", 3, at_ten + 90000), status="sent", sent=at_ten + 90000)
+            assert health(at_ten + 90001, again) == "" and backs() == [("refused", 2)]
+    finally:
+        again.close()
+
+
+def test_a_told_outage_is_over_once_no_ntfy_url_is_set(engine):
+    """A URL taken out turns the waiting pushes off: put back days later, the old mark would read "pushes failing since
+    weeks ago" with no push behind it."""
+    pid = engine.store.queue_push("fail", "t", "b", 4, NOW)
+    engine.store.update_push(pid, attempts=4, next_try=NOW + 900, error="ntfy unreachable: x")
+    engine.last_tick = NOW + GREY_WARN_S
+    assert engine.health(NOW + GREY_WARN_S) != ""
+    url, engine.config.ntfy_url = engine.config.ntfy_url, ""
+    Notifier(engine.store, engine.config).pump(NOW + 1000)    # the start with no URL: what waited is turned off
+    engine.config.ntfy_url = url
+    Notifier(engine.store, engine.config)    # the start with it back
+    later = NOW + 40 * 86400
+    engine.last_tick = engine.started = later
+    assert engine.health(later) == "" and engine.self_stats(later)["pushes"]["failing"] == ""
 
 
 def test_own_cpu_over_the_last_hour(engine, monkeypatch):
