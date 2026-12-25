@@ -73,7 +73,7 @@ _PGPASS_ESCAPE = re.compile(r"\\(.)")
 # named values, but the line is no value whole (a key's comment, `alice@laptop`, or a known host's name would be hidden
 # wherever it shows).
 _PUBLIC = re.compile(r"-----BEGIN ((?:[A-Z0-9]+ )*(?:CERTIFICATE|CERTIFICATE REQUEST|CRL|PUBLIC KEY))-----[^-]+-----END \1-----"
-                     r"|(?<![\w@.-])(?:ssh-|ecdsa-|sk-)[\w@.-]+[ \t]+AAAA[A-Za-z0-9+/]+=*")
+                     r"|(?<![\w@.-])(?:sk-)?(?:ssh-|ecdsa-)[\w@.-]+[ \t]+AAAA[A-Za-z0-9+/]+=*")    # `sk-`: a FIDO type
 
 
 def _password_name(name):

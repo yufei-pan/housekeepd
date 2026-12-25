@@ -691,6 +691,13 @@ def test_public_material_is_no_value_and_a_secret_beside_it_is(tmp_path):
     assert values_of('environment="API=%s" %s' % (typed, line)) == [typed]
     known = values_of(line + "\nPASSWORD=%s\n" % typed)
     assert scrub.redact("alice@laptop: %s on %s" % (typed, host), known) == "alice@laptop: [redacted] on %s" % host
+    # a FIDO key's type starts `sk-ssh-` or `sk-ecdsa-`: its line is public; an API key that starts `sk-` before a word of
+    # `AAAA...` is no type name, and both are values
+    blob = "AAAA" + typed + typed
+    for kind in ("sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com"):
+        assert values_of("%s %s alice@laptop\n" % (kind, blob)) == [], kind
+    api = "sk-" + typed + typed
+    assert {api, blob} <= set(values_of(api + " " + blob + "\n"))
 
 
 def test_a_key_folder_hides_nothing_of_another_keys_public_line(tmp_path, monkeypatch):
