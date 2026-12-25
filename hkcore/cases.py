@@ -60,6 +60,7 @@ DETAIL_MAX = 16384    # bytes of a conversation line's detail kept, head and tai
 #   95% of measured tool lines fit whole; it is display only (Claude sees the real output)
 EXCERPT_MAX = 16384    # bytes of a capture's excerpt kept on its case
 #   the sender's own cap is 16 KiB too, so the whole event stays under the route's 64 KiB
+SENT_HOST_MAX = 253    # characters of the host name an event's sender gave: the longest a DNS name can be (RFC 1035)
 HOST_NOTES_MAX = 8192    # bytes (UTF-8) of one host's notes for the triage model
 #   not measured: one host has notes, 361 bytes (2026-11-14); look again about 2026-12-14
 TITLE_IN_NOTE = 80    # characters of a case title quoted in a Noise or Should-have-pushed line
@@ -466,9 +467,11 @@ class CaseBook:
                 self._ensure_fix(self.store.case(cid), None, now)
             return cid
 
-    def open_for_event(self, event_id, host, title, body, excerpt, always_notify, now, *, finding_id=None):
+    def open_for_event(self, event_id, host, title, body, excerpt, always_notify, now, *, finding_id=None, client="",
+                       sent_host=""):
         """A capture case for event `event_id`; `finding_id` is the event's note finding (its text says what
-        became of the push, and its expiry closes the case)."""
+        became of the push, and its expiry closes the case). Its first line names the `client` whose token sent it, before
+        any word of the sender's, and quotes `sent_host`, the host the sender named when that is not the case's own."""
         with self._locked():
             cid = self.store.add_case(
                 host=host, source="event", kind="capture", title=title, ident="event:%d" % event_id,
@@ -477,8 +480,12 @@ class CaseBook:
                 always_notify=int(bool(always_notify)))
             if finding_id is not None:
                 self.store.set_finding_case(finding_id, cid)
-            self.store.add_line(cid, now, "opened", "capture: %s%s" % (title, " (always notify)" if always_notify
-                                                                        else ""),
+            by = " from " + client if client else ""
+            if sent_host:    # the sender's own text: in quotes, on one line, cut
+                known = self.config.secrets()
+                by += " (host as sent: %s)" % json.dumps(sent_host[:scrub.cut_back(sent_host, SENT_HOST_MAX, known)])
+            self.store.add_line(cid, now, "opened", "capture%s: %s%s" % (by, title, " (always notify)" if always_notify
+                                                                           else ""),
                                 detail=scrub.cut(excerpt, EXCERPT_MAX, self.config.secrets()) if excerpt else None)
             return cid
 

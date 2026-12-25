@@ -936,10 +936,10 @@ the token is one of `[tokens]` in `housekeepd.toml` and its key names the client
 
     {"title": "smbd crashed", "host": "nas", "body": "…", "excerpt": "…the log lines…", "always_notify": false}
 
-Only `title` is required. `host` defaults to the client's name, and `always_notify` to true. A `host` you send
-should be a configured host, your own client name (kept as it is), or a plain name (letters, digits, `.`, `_`, `-`,
-up to 64 characters); anything else is stored under the host `unknown`, with the text you sent in the case's evidence, and the event is still accepted.
-firewatcher (a journal watcher) speaks this.
+Only `title` is required, and `always_notify` defaults to true. The event's host is the one the client stands for, by
+its name: a watched host's name or alias, whole (`vps`) or before the last `-` (`vps-firewatcher`). A client that names no
+watched host speaks for itself, under its own name. A `host` you send decides nothing: the case's first line, which names
+the client, quotes it when it is another. firewatcher (a journal watcher) speaks this.
 
 ## Writing a tool
 

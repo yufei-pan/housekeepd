@@ -3386,10 +3386,12 @@ Dismiss of a note whose capture had settled leaves a Claude turn on it running, 
 Claude on a closed capture is what the button is for), and so does a Dismiss of any case closed already.
 
 **Events.** `POST /api/events` takes a bearer token from `[tokens]`; the token's key names the client. The event is
-stored and opens a capture case. If it cannot be stored the sender gets an error and can push on its own. A `host`
-the payload itself sends must be a configured host or a plain name (letters, digits, `.`, `_`, `-`, up to 64);
-anything else is stored under the host `unknown` with the sent text in the case's evidence, so no header ever prints
-free text. The client's own name, a key in the config's `[tokens]`, is trusted, and is the default host.
+stored and opens a capture case. If it cannot be stored the sender gets an error and can push on its own. The event's
+host is the one the client stands for (`Engine._client_host`): the watched host its name names, whole or before its last
+`-` (`vps-firewatcher`), else the client's own name, a key in the root-only config. The `host` in the payload decides
+nothing, so no event speaks for another host and no header ever prints a sender's free text. The case's first line says
+who sent it before any word of the sender's, and quotes the host as sent when that is another: `opened: capture from
+vps-firewatcher (host as sent: "web1"): <title>`.
 
 **Prompts on the page.** `promptEl(p, where)` draws the server's `say` and never rebuilds it. On a case page `p` is the
 whole one from the detail, and a `<pre>` set as text holds `shown` (the command, or a non-Bash tool's whole input), never

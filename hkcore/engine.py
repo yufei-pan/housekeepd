@@ -46,7 +46,6 @@ DEBOUNCE_RUNS = 2
 UNREACHABLE_AFTER_S = 180
 #   three 60 s runs: it filtered the one-run blips and let every real outage (373 s and longer) through
 EVENT_KEEP_S = 86400
-EVENT_HOST = re.compile(r"[A-Za-z0-9._-]{1,64}")    # a host name an event may bring that nobody configured
 
 GREY = "hk:grey"
 STOPPED = "stopped by housekeepd shutdown"
@@ -1686,14 +1685,16 @@ class Engine:
         """An event (a firewatcher capture): stored, shown as a note for EVENT_KEEP_S, and a capture case opened,
         which triage judges and which pushes within WAIT_S by the rules (cases.py); nothing is pushed here. When it
         cannot be stored this raises, so the sender is told and pushes it itself. `always_notify` (older senders:
-        `push`) says the capture always pushes; `excerpt` is the capture's text, cut at EXCERPT_MAX bytes."""
+        `push`) says the capture always pushes; `excerpt` is the capture's text, cut at EXCERPT_MAX bytes.
+        Its host is the one `client`, the token's name in the config, stands for (_client_host). The host the payload
+        names decides nothing: the case's first line quotes it when it names another."""
         if not isinstance(payload, dict):
             raise ValueError("an event is a JSON object")
         title = payload.get("title")
         if not isinstance(title, str) or not title.strip():
             raise ValueError("title: required text")
         fields = {}
-        for name, default in (("host", client), ("body", ""), ("source", "firewatcher"), ("excerpt", "")):
+        for name, default in (("host", ""), ("body", ""), ("source", "firewatcher"), ("excerpt", "")):
             value = payload.get(name, default)
             if value is None and name == "excerpt":
                 value = ""
@@ -1703,20 +1704,11 @@ class Engine:
         always = payload.get("always_notify", payload.get("push", True))
         if not isinstance(always, bool):
             raise ValueError("%s: expected true or false" % ("always_notify" if "always_notify" in payload else "push"))
-        known = find_host(self.hosts, fields["host"]) if fields["host"] else None
-        if known:
-            host = known.name
-        elif not fields["host"]:
-            host = client
-        elif fields["host"] == client or EVENT_HOST.fullmatch(fields["host"]):
-            host = fields["host"]    # the client's name (a key in the root-only config), or a plain name nobody configured
-        else:    # free text is never a case's host: it is printed in headers. The words stay in the evidence.
-            sent = "Host as sent: %s" % json.dumps(fields["host"][:scrub.cut_back(fields["host"], 200,
-                                                                                    self.config.secrets())])
-            fields["body"] = "%s\n%s" % (fields["body"], sent) if fields["body"] else sent
-            host, fields["host"] = "unknown", ""
+        watched, sent = self._client_host(client), fields["host"]
+        host = watched.name if watched else client
+        own = find_host(self.hosts, sent) == watched if watched else sent == client
         title = title.strip()
-        for prefix in (host, fields["host"]):    # the core adds "<host>: " itself (firewatcher's titles carry it)
+        for prefix in (host, sent if watched else ""):    # the core adds "<host>: " itself (firewatcher's titles carry it)
             rest = title[len(prefix) + 1:].strip() if prefix else ""
             if rest and title[:len(prefix) + 1].lower() == prefix.lower() + ":":
                 title = rest
@@ -1729,8 +1721,14 @@ class Engine:
             fid = self.store.upsert_finding(source, host, "event:%d" % eid, key="event:%d" % eid, level="note",
                                             text=title, now=now, seen_streak=1, missing_streak=0,
                                             expires=now + EVENT_KEEP_S)
-            self.cases.open_for_event(eid, host, title, fields["body"], excerpt, always, now, finding_id=fid)
+            self.cases.open_for_event(eid, host, title, fields["body"], excerpt, always, now, finding_id=fid,
+                                      client=client, sent_host="" if own else sent)
         return eid
+
+    def _client_host(self, client):
+        """The watched host an event client stands for: the one its name in `[tokens]` names, whole or before its last
+        `-` (`vps-firewatcher`), or None."""
+        return find_host(self.hosts, client) or find_host(self.hosts, client.rpartition("-")[0])
 
     # -- status --------------------------------------------------------------------------------------
 

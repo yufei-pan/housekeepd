@@ -59,7 +59,8 @@ look_at = "07:30"
 secret_paths = []
 
 # One token per client allowed to post events: the key is the client's name (here firewatcher on a VPS, through
-# tailscale serve, and firewatcher on this machine, on events_listen).
+# tailscale serve, and firewatcher on this machine, on events_listen). Its events are the host's that the name starts
+# with, before the last `-`: a name or an alias in hosts.toml. A client named for no host speaks under its own name.
 # Make each with: python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 [tokens]
 # vps-firewatcher = "<python3 -c 'import secrets; print(secrets.token_urlsafe(32))'>"
