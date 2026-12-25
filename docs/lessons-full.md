@@ -2860,8 +2860,9 @@ entries go last, in the same commit as the change:
 - Changed: a capture's verdict may hold `repeats`, the id of an earlier case on the host that this is the same problem as.
   The model is shown those cases with their ids (`CaseBook.earlier_cases`), the code takes only an id from that same list
   (`_repeatable`), and the case named gets an `again` line, opens again if it had closed by itself, and says its count after
-  its title everywhere (the brief's `title`), and in the capture's push. The brief has a new field, `yours`: only the user's word
-  ends this case. A line of kind `again` or `repeats` is new on timelines.
+  its name everywhere (the brief's `title`), and in the capture's push; a capture is named by its why's first sentence. The
+  brief has a new field, `yours`: only the user's word ends this case, and a suggestion that counts is no longer one of the
+  waiting ones. A line of kind `again` or `repeats` is new on timelines.
 - Why we had to change: one disk stalled nine times in five weeks. Every capture opened and settled a case of its own, the
   model wrote "Recurrence of case N" into seven of them from the user's host notes, and case N, a suggestion the user had
   answered "Watch only for now", closed itself as idle after three of those stalls. The user had to remember the count.
