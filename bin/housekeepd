@@ -285,8 +285,8 @@ def main(argv=None):
                          "PATH": PATH})
     recovered = engine.proposals.recover()    # what a crash left between two renames, before anything runs
     # triage off (no url or no key): every case pushes by the rules after the wait, without a why
-    llm = LLM(config.triage_url, config.triage_key, config.triage_model, timeout=triage.REQUEST_TIMEOUT_S) \
-        if config.triage_on else None
+    llm = LLM(config.triage_url, config.triage_key, config.triage_model, timeout=triage.REQUEST_TIMEOUT_S,
+              extra=config.triage_extra) if config.triage_on else None
     triager = triage.Triage(cases, engine, llm)
     try:
         servers = web.make_servers(engine, config)

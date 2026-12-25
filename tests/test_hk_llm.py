@@ -25,6 +25,17 @@ def test_chat_sends_key_effort_and_returns_content(fake_llm):
                                 "temperature": 0.2, "reasoning_effort": "low", "stream": False}
 
 
+def test_the_operators_own_fields_go_with_every_chat_and_never_over_the_clients(fake_llm):
+    fake_llm.replies = ["a", "b"]
+    g = LLM(fake_llm.url, KEY, "m1", timeout=5, extra={"cache_persist": False, "stream": True, "model": "other",
+                                                       "options": {"n": 1}})
+    g.chat([], effort="low")
+    g.chat([], effort="low")
+    for body in fake_llm.bodies():
+        assert (body["cache_persist"], body["options"]) == (False, {"n": 1})
+        assert (body["stream"], body["model"]) == (False, "m1")
+
+
 def test_model_from_models_when_unset(fake_llm):
     fake_llm.models = ["first", "second"]
     fake_llm.replies = ["a", "b"]

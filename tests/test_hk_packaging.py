@@ -45,6 +45,7 @@ def test_example_config_has_the_triage_keys_and_loads():
     text = (HK / "housekeepd.toml.example").read_text()
     lines = text.splitlines()
     want = {"triage_url": 'triage_url = ""', "triage_key": 'triage_key = ""', "triage_model": 'triage_model = ""',
+            "triage_extra": "triage_extra = {}",
             "triage_name": 'triage_name = "the model"', "fix_buttons": 'fix_buttons = "http"',
             "look_at": 'look_at = "07:30"'}
     for key, line in want.items():

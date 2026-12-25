@@ -515,12 +515,19 @@ opens scrolled to its end, the prompt and the reply box in view.
     triage_url = "http://127.0.0.1:8080/v1"
     triage_key = "…"
     triage_model = ""          # empty: the first model its /v1/models lists
+    triage_extra = {}          # fields your own server takes, sent with every request
     triage_name = "the model"  # what pushes, the page and hk call it ("kept quiet by <name>")
 
 Triage is on only when both `triage_url` and `triage_key` are set. The start line says `triage on at <url> (<name>)`,
 or `triage off (no triage_key)` naming what is missing.
 The keys were once called `gufo_url`, `gufo_key` and `gufo_model`; those old names are still read, and a `triage_*`
 key wins when both are set.
+
+`triage_extra` is a table of fields that go into every request beside the standard ones, for a server that knows more of
+them. Triage reads each prompt a few times within minutes and never again, so a server that saves its prompt cache to disk
+does that for nothing: `triage_extra = { cache_persist = false }` stops it where the server knows that field. A server that
+knows none of them may refuse the request, so it is empty by default. The fields housekeepd sends itself (the model, the
+messages, `max_tokens`, `temperature`, `reasoning_effort`, `stream`) can't be changed here.
 
 The model gets one case at a time and may run only read-only tools: the cards with `--detail`, `journal` and
 `unit-status`. Everything it reads is quoted as untrusted, and its answer is checked strictly: a fix must name an

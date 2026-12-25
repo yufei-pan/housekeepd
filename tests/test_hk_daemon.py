@@ -574,6 +574,20 @@ def test_triage_off_names_what_is_missing_in_the_log(daemon):
     assert ", triage off (no triage_url)\n" in log and "k-only" not in log
 
 
+def test_the_configs_own_fields_reach_the_model(daemon, fake_llm):
+    fake_llm.replies = ['{"why": "a test"}']
+    conf = daemon.base / "hk.toml"
+    conf.write_text('triage_url = "%s"\ntriage_key = "k-1"\ntriage_extra = { cache_persist = false }\n' % fake_llm.url
+                    + conf.read_text())
+    make_tool(daemon.tools, "calm", 'title = "Calm"\ncard = true\n', CALM)
+    daemon.start()
+    token = daemon.token_file.read_text().strip()
+    code, _, body = unix_request(daemon.sock, "POST", "/api/tell", {"text": "is it there?", "urgent": True},
+                                 headers={"Authorization": "Bearer " + token})
+    assert code == 201, body
+    assert wait_for(fake_llm.bodies, 20) and fake_llm.bodies()[0]["cache_persist"] is False
+
+
 def test_triage_line_says_on_with_the_name_or_what_is_missing():
     from hkcore.config import Config
     module = _daemon_module()

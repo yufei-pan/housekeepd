@@ -42,6 +42,11 @@ triage_key = ""
 # The model to ask; empty means the first id its /v1/models lists. Also read under its old name, gufo_model.
 triage_model = ""
 
+# Fields your own server takes beyond the standard ones, sent with every triage request. Triage never comes back to a
+# prompt once it has its verdict, so a server that keeps prompts on its disk can be told not to:
+# triage_extra = { cache_persist = false }
+triage_extra = {}
+
 # What the page, hk and the digest call the triage model, as written ("kept quiet by <name>").
 triage_name = "the model"
 

@@ -2831,6 +2831,10 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   by the case's kind (a review and a look take no fix: `suggestions` and `attention`), and its text leaves the kind out,
   since the page and `hk case` add it. A look's `resolved` keeps only an id with a why (`triage._resolved`); the store
   says which ids it may close (`CaseBook._look_resolved`).
+- `triage_extra` (a table in housekeepd.toml, `LLM.extra`) goes into every chat request under the client's own fields,
+  which win: what only the operator's server knows is theirs to say, and the core names no server. It was made for a server
+  that saved 591 GB of triage's prompts to its disk in a week and read 129,000 tokens of them back, 88 s of reading: its
+  field `cache_persist = false` keeps them in memory alone. A value that JSON can't hold is refused at the start.
 - `llm.py` uses `http.client`, which reads no proxy settings and follows no redirect, so the key goes only to
   `triage_url`. Errors never quote the key. What the server sends is bounded: an answer over 1 MiB (`ANSWER_MAX`, eight
   times what 32768 tokens come to) fails the triage as `answer over 1 MiB`, and a request's time is for all of it, its
