@@ -414,7 +414,20 @@ def test_a_process_name_that_is_not_utf8_is_read_at_a_stop():
         child.communicate()
 
 
-def test_the_start_makes_the_token_known_to_the_redaction(tmp_path):
+def test_the_start_makes_the_token_known_to_the_redaction(daemon):
+    """The token the daemon writes at its start is redacted in what it shows: here an event that quotes it."""
+    daemon.start()
+    token = daemon.token_file.read_text()
+    conn = http.client.HTTPConnection("127.0.0.1", daemon.port, timeout=5)
+    conn.request("POST", "/api/events", body=json.dumps({"title": "read " + token + " somewhere"}),
+                 headers={"Authorization": "Bearer t-vps", "Content-Type": "application/json"})
+    assert conn.getresponse().status == 202
+    conn.close()
+    said = json.dumps([f["text"] for f in daemon.get("/api/status")["findings"]])
+    assert token not in said and "read [redacted] somewhere" in said
+
+
+def test_the_cli_token_is_one_of_the_configs_secrets_and_never_in_its_repr(tmp_path):
     token = _daemon_module().write_token(tmp_path / "cli.token")
     assert token == (tmp_path / "cli.token").read_text() and len(token) >= 32
     config = Config(cli_secret=token, triage_key="the-triage-key")

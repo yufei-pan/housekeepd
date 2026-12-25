@@ -1088,22 +1088,35 @@ def test_a_full_listener_answers_at_once_and_the_other_goes_on(srv, listener):
         return c
 
     ask = {"unix": lambda: unix_request(srv.sock, "GET", "/api/health"), "tcp": lambda: tcp_request(srv, "GET", "/api/health")}
+
+    def kept():
+        """A connection the listener holds, or None: one it has no room for is told so as soon as it is accepted."""
+        c = connect()
+        c.settimeout(1)    # an accept and a 503 take milliseconds; a held connection says nothing until asked
+        try:
+            c.recv(1)
+        except TimeoutError:
+            return c
+        c.close()
+
+    def answered():
+        try:
+            return ask[listener]()[0] == 200
+        except OSError:    # refused as full, and closed before the request was all written
+            return False
+
     held = []
     try:
         for _ in range(web.CONNECTIONS_MAX - 1):
             held.append(connect())
         assert ask[listener]()[0] == 200    # the last slot
-        server = srv.servers[listener == "tcp"]
-        wait_until(lambda: server._slots._value == 1)    # which that request gives back
-        held.append(connect())
-        wait_until(lambda: server._slots._value == 0)
+        held.append(wait_until(kept))    # which that request gives back, a moment after its answer
         with connect() as extra:
             got = answer_of(extra)
         assert got.startswith(b"HTTP/1.1 503 ") and got.endswith(web.FULL)
         assert ask["tcp" if listener == "unix" else "unix"]()[0] == 200
         held.pop().close()
-        wait_until(lambda: server._slots._value == 1)
-        assert ask[listener]()[0] == 200
+        wait_until(answered)
     finally:
         for c in held:
             c.close()

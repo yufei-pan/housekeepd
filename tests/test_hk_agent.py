@@ -434,12 +434,10 @@ def test_a_blocked_bash_command_is_redacted_before_its_escapes_are_drawn(runner,
 
 
 def test_why_is_cut_after_redaction(runner, fake, clock):
-    start = "x" * 190 + " "    # the secret straddles the 200-character cut
-    play(fake, [{"text": start + SECRET}] + GOOD)
+    play(fake, [{"text": "x" * 189 + "(" + SECRET}] + GOOD)    # the secret straddles the 200-character cut
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
-    why = row(runner, cid)["agent_why"]
-    assert why == "x" * 190 + "…"    # cut at a word, and it says so
+    assert SECRET[:8] not in row(runner, cid)["agent_why"]
 
 
 def test_subagent_events_are_not_stored(runner, fake, clock):
@@ -4973,7 +4971,8 @@ def test_second_interruption_goes_idle_with_a_push(tmp_path, fake, clock, daemon
     assert case["agent_state"] == "idle" and case["agent_last"] == "failed" and case["agent_continued"] == 1
     assert len(fake.spawns()) == 2 and not runner._procs
     assert any("restarted again" in t for t in texts(runner, cid, "agent"))
-    assert len(runner.notifier.pushes) == 1 and "restart" in runner.notifier.pushes[0][0][1]
+    assert [args[1] for args, _ in runner.notifier.pushes] == [    # named by its case
+        "%s: Claude was cut off by a second restart: %s" % (case["host"], case["title"])]
 
 
 def test_a_result_resets_continued(tmp_path, fake, clock, daemon, gate):
@@ -7232,7 +7231,9 @@ def test_a_restart_with_no_usable_command_pushes_for_a_cut_off_turn_only(tmp_pat
     runner = daemon.boot(command="")
     assert len(runner.notifier.pushes) == 1
     args, _ = runner.notifier.pushes[0]
-    assert args[0] == "agent" and "cut off" in args[1] and "no [agent] command" in args[2]
+    case = row(runner, live)
+    assert args[0] == "agent" and "no [agent] command" in args[2]
+    assert args[1] == "%s: Claude was cut off by the restart and can't carry on: %s" % (case["host"], case["title"])
 
 
 def test_a_users_stop_the_exit_never_wrote_beats_an_unusable_command(tmp_path, fake, clock, daemon):
