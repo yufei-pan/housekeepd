@@ -1708,9 +1708,11 @@ class Engine:
             raise ValueError("%s: expected true or false" % ("always_notify" if "always_notify" in payload else "push"))
         watched, sent = self._client_host(client), fields["host"]
         host = watched.name if watched else client
-        own = find_host(self.hosts, sent) == watched if watched else sent == client
+        named = find_host(self.hosts, sent)
+        own = named == watched if watched else sent == client
         title = title.strip()
-        for prefix in (host, sent if watched else ""):    # the core adds "<host>: " itself (firewatcher's titles carry it)
+        # the core adds "<host>: " itself (firewatcher's titles carry it); a name that is another watched host's stays
+        for prefix in (host, sent if watched and named in (None, watched) else ""):
             rest = title[len(prefix) + 1:].strip() if prefix else ""
             if rest and title[:len(prefix) + 1].lower() == prefix.lower() + ":":
                 title = rest
