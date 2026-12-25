@@ -93,7 +93,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `inventory` | what is on each host, every 6 hours: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes; housekeepd keeps the rows as the host's history |
 | `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (the running kernel of a pacman host by the known-exploited list's kernel entries, and of a RHEL-family host by Red Hat's record of each for its main product, which Rocky and Alma follow, an entry Red Hat doesn't judge for its release counted as not judged; a RHEL host on extended support may see a kernel flaw it already fixed shown as open, naming the main release's newer build or, where the main product says the flaw stands, no build ("no fix yet" with Red Hat's word, or "no fix" for Will not fix and Out of support scope), until it runs the main release's fix, once Red Hat lists one there); pushes only what is known exploited and runs, or remote, no login and high impact on an exposed program, and on Ubuntu not what Ubuntu's own record says this release doesn't have (or, for an exposed one, hasn't triaged yet); its card is one summary line (counting what it could not tell), the findings, and two lines where they apply (a source that didn't answer; a known-exploited push Debian rates unimportant), and its detail names the rest |
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
-| `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files, new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
+| `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files (a container store in a folder of its own is one finding, with its count), new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
 | `journal`, `unit-status` | read-only evidence the triage model may ask for |
 | `unit-restart` | restarts one unit, on your tap or by a rule you approved |
 | `update-retry` | reruns a failed daily update, only its failed steps, on your tap or by a rule you approved |
@@ -268,8 +268,9 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 
 - A **rule fail** (seen in two runs in a row: a disk full, a host down) always pushes. One that clears during the
   wait is not pushed. "Resolved" comes once when it clears, if its push reached the phone.
-- A **security alert** always pushes, once per new item: a new listener (its port and its program), setuid file or
-  login address. What is there at the first run is the baseline and never pushes.
+- A **security alert** always pushes, once per new item: a new listener (its port and its program), setuid file (or
+  container store that holds some, once for the whole store) or login address. What is there at the first run is the
+  baseline and never pushes.
 - An **event** and a **hog** push when the model says so. An event sent with `always_notify` always pushes. With no
   verdict in time they go to the digest, and a late "push" verdict still pushes them once.
 - An **urgent note** (`hk tell --urgent`) pushes unless the model says no. A `--security` note always pushes.
