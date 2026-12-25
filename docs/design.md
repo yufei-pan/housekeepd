@@ -1040,7 +1040,8 @@ reports it in its journal) and is no hold anywhere.
   compose recreates the held one with its stack, while a container on its own reference keeps its id, restarted only
   when it depends on a recreated one); journalctl not answering (`no_answer` again, asked after the checks above);
   `update.service` started since the weigh began, read from systemd's own start line (`_PID=1`,
-  `SD_MESSAGE_UNIT_STARTING`) in the journal (`run_started`); and the 8th night in a row (`held_too_long`). A hold of a
+  `SD_MESSAGE_UNIT_STARTING`) in the journal (`run_started`); and the 8th night in a row (`held_too_long`). docker's
+  answer is read as JSON, a label being whatever its image says; another shape is no answer. A hold of a
   container whose line is for the same night or the night before keeps its first night; anything else starts it again.
   No check reads another container's line: each hold is one container for one night (the user's pick of 2026-11-26,
   to hold one container for one night when installing it would lose data or leave it down), and how many one

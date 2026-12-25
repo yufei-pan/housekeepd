@@ -35,6 +35,7 @@ Before this runs, the engine's door (Engine.run_now, the tool.toml mark `holds_c
 container, one the inventory has no row for, and one with an open known-exploited or exposed CVE finding (`hold_*`),
 and a run that names a case (a turn's `hk run`, the scout's included: a turn holds with `hk hold`, which gives the
 weigh's start itself; `no_scout_turn`)."""
+import json
 import math
 import sys
 import time
@@ -86,7 +87,8 @@ def image_key(ref):
 
 def compose_containers(run):
     """{name: image reference} of the running compose containers (COMPOSE_DIR_LABEL non-empty), or None when docker did
-    not answer. The reference is the one the container was made from (`.Config.Image`): `docker ps` shows an image id
+    not answer, or answered in another shape. The reference is the one the container was made from (`.Config.Image`):
+    `docker ps` shows an image id
     there once the tag moved."""
     rc, out, _ = run(["docker", "ps", "-q", "--no-trunc"], DOCKER_S)
     if rc != 0:
@@ -94,16 +96,16 @@ def compose_containers(run):
     ids = out.split()
     if not ids:
         return {}
-    form = '{{.Name}}\t{{.Config.Image}}\t{{index .Config.Labels "%s"}}' % COMPOSE_DIR_LABEL
+    # JSON, one array a line: a label is its image's own text, line breaks and tabs included, and json writes them out
+    form = '[{{json .Name}},{{json .Config.Image}},{{json (index .Config.Labels "%s")}}]' % COMPOSE_DIR_LABEL
     rc, out, _ = run(["docker", "inspect", "--format", form] + ids, DOCKER_S)
     if rc != 0:
         return None
-    found = {}
-    for line in out.splitlines():
-        f = line.split("\t", 2)
-        if len(f) == 3 and f[2]:
-            found[f[0].lstrip("/")] = f[1]
-    return found
+    try:
+        rows = [json.loads(line) for line in out.split("\n") if line]
+        return {name.lstrip("/"): image for name, image, folder in rows if folder}
+    except (AttributeError, TypeError, ValueError):    # not what was asked for
+        return None
 
 
 def started_since(run, start):
