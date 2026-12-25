@@ -1,6 +1,6 @@
-"""scrub.cut and cap_output: text stored cut, before the door redacts it, never ends (or, for a kept tail, starts) in a
-piece of a span the door hides. One test per place the daemon cuts such text. Every value here is made up, and each is
-built by concatenation, so no line of this file is itself a secret."""
+"""scrub.cut, scrub.head and cap_output: text that is cut before the door redacts it is cut as the door shows it, so no
+piece of a hidden span is left at the cut. One test per place the daemon cuts such text. Every value here is made up, and
+each is built by concatenation, so no line of this file is itself a secret."""
 import json
 
 import pytest
@@ -12,7 +12,7 @@ from hk_testlib import make_tool
 from hkcore.toolspec import load_tools
 from test_hk_engine import HOSTS, LABELLED_RESTART, RUN, calls, fix_case, make_engine, make_tools, result, wait_for
 from test_hk_safelist import KEY, STILL, add_entry, restart_script, rule_case, settled, sight, ticks
-from test_hk_scrub import _rule_lines
+from test_hk_scrub import _prefixed_key, _rule_lines, _runs
 
 TOKEN = "ghp" + "_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"    # a GitHub token's shape: only a pattern knows it
 VALUE = "Zq9xWv7uTs5r"
@@ -62,14 +62,13 @@ def safe_engine(tmp_path):
 # -- the helpers ----------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("secret, hidden", SECRETS)
-def test_cut_moves_back_to_the_start_of_a_span_it_would_split(secret, hidden):
+def test_a_cut_keeps_the_start_of_what_the_door_shows(secret, hidden):
     for k in range(len(secret) + 2):
         text = straddle(secret, 1000, k)
         out = scrub.cut(text, 1000)
-        assert len(out.encode()) <= 1000
+        assert len(out.encode()) <= 1000 and out == scrub.redact(text)[:len(out)]
         no_piece(out, hidden)
-        if 0 < k - secret.index(hidden) < len(hidden):    # inside the hidden part: cut where it starts
-            assert out == text[:text.index(hidden)]
+        assert scrub.head(text, 1000) == out    # one byte a character here
 
 
 def test_cut_keeps_a_text_that_fits_and_never_cuts_mid_character():
@@ -78,14 +77,15 @@ def test_cut_keeps_a_text_that_fits_and_never_cuts_mid_character():
     assert scrub.cut("a\ud800b", 10) == "a�b"    # a lone surrogate, as the store can hold it
 
 
-def test_cut_does_not_split_a_known_value_or_a_private_key():
+def test_a_cut_reads_a_known_value_and_a_private_key_whole():
     known = ("plain-" + "value-of-a-key-file",)
-    out = scrub.cut(straddle(known[0], 500, 9), 500, known)
-    assert out.endswith("x ")
+    text = straddle(known[0], 500, 12)
+    assert scrub.cut(text, 500, known) == text[:488] + "[redacted]"
     head = "-----BEGIN " + "PRIVATE KEY-----\n"
     key = head + (("MIIEvQ" + "IBADANBgkqhkiG9w0BAQEFAASC") * 2 + "\n") * 40 + "-----END " + "PRIVATE KEY-----\n"
-    out = scrub.cut("log line\n" + key + "after\n", 1000)
-    assert out == "log line\n"
+    text = "log line\n" + key + "after\n"
+    out = scrub.cut(text, 1000)
+    assert out.startswith("log line\n" + head + "[redacted]\n[redacted]\n") and out == scrub.redact(text)[:len(out)]
 
 
 @pytest.mark.parametrize("secret, hidden", SECRETS)
@@ -97,12 +97,12 @@ def test_cap_output_neither_ends_its_head_nor_starts_its_tail_in_a_span(secret, 
     whole = "z" * 20000 + " " + secret + rest
     tail = cap_output(whole, cap).split("bytes cut ...]\n", 1)[1]
     no_piece(tail, hidden)
-    assert tail == rest
+    assert tail == "[redacted]" + rest
 
 
 # Every rule's line in a long line of plain text, after a JSON escape, after a colour code, and in CRLF lines: many
-# rules hide only part of what they match (a label before, an `@` or a closing quote after, an edge character), so a
-# cut that keeps the hidden part without its context would show it.
+# rules hide only part of what they match (a label before, an `@` or a closing quote after, an edge character), and a
+# cut can fall between the two.
 CONTEXTS = {
     "plain": lambda s: "x" * 300 + " " + s + " and more " + "y" * 300,
     "json-escape": lambda s: "x" * 300 + " \\n" + s + "\\n and more " + "y" * 300,
@@ -110,7 +110,7 @@ CONTEXTS = {
     "crlf": lambda s: "x" * 300 + "\r\n" + s + "\r\nand more " + "y" * 300,
 }
 SYMBOLS = "ab,cd" + ";ef12" + "!Q"    # a quoted value with characters the unquoted rule refuses
-EXTRA = ['pass' 'word: "' + SYMBOLS + '"', '{"pass' 'word": "' + SYMBOLS + '"}']
+EXTRA = [('pass' 'word: "' + SYMBOLS + '"', SYMBOLS), ('{"pass' 'word": "' + SYMBOLS + '"}', SYMBOLS)]
 
 
 def windows(secret):
@@ -119,19 +119,15 @@ def windows(secret):
 
 @pytest.mark.parametrize("context", CONTEXTS)
 def test_a_cut_at_any_offset_of_any_rule_keeps_what_it_keeps_hidden(context):
-    """Head and tail, at every offset around each line: no 8-character window of a secret the whole text hides
-    survives in what the door makes of the kept part, read alone."""
+    """Head and tail, at every offset around each line of the proof: no 8-character window of its secret is in the part
+    that is kept, as stored and as the door shows it."""
     failures = []
-    for line in _rule_lines() + EXTRA:
+    for line, secret in _rule_lines() + EXTRA + [(_prefixed_key(), run) for run in _runs(2, 5)]:
         text = CONTEXTS[context](line)
-        secrets = [text[x:y] for x, y in scrub.hidden_spans(text)]
-        if not secrets:
-            continue    # the known-value line: no pattern knows it
         i = text.index(line)
         for at in range(max(0, i - 4), i + len(line) + 4):
-            for side, kept in (("head", text[:scrub.cut_back(text, at)]), ("tail", text[scrub.cut_forward(text, at):])):
-                shown = scrub.redact(kept)
-                if any(w in shown for secret in secrets for w in windows(secret)):
+            for side, kept in (("head", scrub.part(text, 0, at)), ("tail", scrub.part(text, at, len(text)))):
+                if any(w in shown for shown in (kept, scrub.redact(kept)) for w in windows(secret)):
                     failures.append((side, line[:30], at - i))
     assert failures == []
 
@@ -140,18 +136,15 @@ def test_a_head_cut_just_before_a_url_passwords_at_keeps_none_of_it():
     url = "redis://alice:" + VALUE + "@db.example.com:6379/0"
     text = "x" * 500 + " " + url + " and more"
     out = scrub.cut(text, 501 + len(url) - len("@db.example.com:6379/0"))
-    assert out.endswith(" redis://alice:") and VALUE[:4] not in scrub.redact(out)
+    assert out.endswith(" redis://alice:[redacted]")
 
 
-def test_a_cut_reads_up_to_its_reach_not_the_whole_text():
+def test_a_cut_reads_up_to_its_reach_not_the_whole_text(monkeypatch):
     """CUT_REACH: the cost of a cut follows its limit, not the size of what is cut."""
     calls_seen = []
-    real = scrub.hidden_spans
-    try:
-        scrub.hidden_spans = lambda text, known=(): calls_seen.append(len(text)) or real(text, known)
-        scrub.cut("w " * 32768, EXCERPT_MAX)
-    finally:
-        scrub.hidden_spans = real
+    real = scrub._spans
+    monkeypatch.setattr(scrub, "_spans", lambda text, known, left=0: calls_seen.append(len(text)) or real(text, known, left))
+    scrub.cut("w " * 32768, EXCERPT_MAX)
     assert calls_seen == [EXCERPT_MAX + scrub.CUT_REACH]
 
 
@@ -284,25 +277,8 @@ def test_the_sweeps_character_cuts_keep_no_piece(engine, secret, hidden):
     no_piece(json.loads(sent.removesuffix("): odd host (always notify)")), hidden)
 
 
-@pytest.mark.parametrize("form", ["plain", "json"])
-def test_a_labelled_value_longer_than_the_reach_stays_hidden_either_way(form):
-    """A value's match ends at a space, so a value longer than CUT_REACH is one run: a tail cut deep in it still reads
-    back to its label, and a head's window ending inside it still matches."""
-    value = ("Ab1x" * scrub.CUT_REACH)[:scrub.CUT_REACH + 800]
-    text = "x" * 500 + " " + "pass" + "word=" + value + " and more " + "y" * 500
-    if form == "json":
-        text = json.dumps({"message": text})
-    i = text.index(value)
-    probes = [value[j:j + 8] for j in range(0, len(value) - 8, 250)]
-    for k in [5, 100, 4000] + list(range(scrub.CUT_REACH - 50, len(value), 61)):
-        at = i + k
-        for kept in (text[scrub.cut_forward(text, at):], text[:scrub.cut_back(text, at)]):
-            shown = scrub.redact(kept)
-            assert not any(p in shown for p in probes), (k, shown[:80])
-
-
 # A key file's values, as secretfiles reads them: a key-shaped one (it has pieces) and two human passwords, which have
-# none, so only a cut that knows them keeps them whole or out (N16).
+# none, so only a cut that knows them hides them.
 KEY_FILE_VALUES = [pytest.param("Ab3dE" + "f6Gh8" + "Jk0LmN2pQr", id="key-shaped"),
                    pytest.param("Summer" + "2024!x" + "Qz", id="human-symbol"),
                    pytest.param("correct" + "horse" + "battery", id="human-words")]
@@ -340,45 +316,18 @@ def test_every_cut_of_outside_text_knows_the_key_files_values(engine, value):
     hides(engine.store.case(cid)["title"], value)
 
 
-@pytest.mark.parametrize("form", ["plain", "json"])
-def test_an_unlabelled_known_value_longer_than_the_reach_stays_hidden_either_way(form):
-    """A key file's 17 KB passphrase line: no label, no pieces (it has spaces), longer than CUT_REACH. The window
-    reaches as far as the longest known value can, so the value is whole in it wherever the cut falls."""
-    words = ["Tr4" + "mpo", "lin9", "Qu" + "ar7z", "vex2" + "Ul"]
-    value = " ".join(words[i % 4] for i in range(4000))[:scrub.CUT_REACH + 800]
-    text = "x" * 500 + " " + value + " and more " + "y" * 500
-    if form == "json":
-        text = json.dumps({"message": text})
-    i = text.index(value[:20])
-    probes = [value[j:j + 12] for j in range(0, len(value) - 12, 997)]
-    for k in [50, 4000, scrub.CUT_REACH + 300, len(value) - 50]:
-        for kept in (text[scrub.cut_forward(text, i + k, (value,)):], text[:scrub.cut_back(text, i + k, (value,))]):
-            shown = scrub.redact(kept, (value,))
-            assert not any(p in shown for p in probes), (k, shown[:60])
-
-
-def test_the_reach_counts_a_letter_or_digit_once_and_any_other_character_as_its_longest_form():
-    letters = ("Ab3d" * 5000)[:20000]    # a base64-like key-file line: always itself in the text
-    assert scrub._reach((letters,)) == 20000
-    mixed = "Ab3" + "/" * 2 + "Cd4" + "é"
-    assert scrub._reach((mixed + "x" * 20000,)) == 20006 + 3 * scrub.ENCODED_MAX
-    assert scrub._reach(("short" + "Ab1",)) == scrub.CUT_REACH
-
-
-def test_a_cut_inside_a_prefixed_key_keeps_none_of_it():
+@pytest.mark.parametrize("end", (["-----END " "PRIVATE KEY-----"], []), ids=("whole", "no END line"))
+def test_a_cut_inside_a_prefixed_key_keeps_none_of_it(end):
     """A 100-line key in journal lines (about 11.2 KB, an RSA-8192 key's size in that shape), 20 KB of log on each
     side, cut at 10 to 90% into the key: the kept head or tail, read alone, shows no body line. The tail's window
-    reaches CUT_REACH back for the key's head: at 8192 a tail kept from 90% in showed its lines."""
-    from test_hk_scrub import _runs
+    reaches CUT_REACH back for the key's BEGIN line, which is all that marks a tail of a key with no END line."""
     prefix = lambda i: "2026-11-08T10:%02d:%02d+0000 host-01 sshd-keygen[1234]: " % (i // 60 % 60, i % 60)
     body = _runs(100, 71)
-    key = "".join(prefix(i) + x + "\n" for i, x in enumerate(["-----BEGIN " "PRIVATE KEY-----"] + body +
-                                                              ["-----END " "PRIVATE KEY-----"]))
+    key = "".join(prefix(i) + x + "\n" for i, x in enumerate(["-----BEGIN " "PRIVATE KEY-----"] + body + end))
     log = "".join(prefix(i) + "request %d done in 12 ms\n" % i for i in range(500))
     assert len(key) // 1000 == 11 and len(log) // 1000 >= 20    # about 11.2 KB of key, 20 KB of log each side
     text = log + key + log
     for pct in (10, 30, 50, 70, 90):
         at = len(log) + len(key) * pct // 100
-        for kept in (text[:scrub.cut_back(text, at)], text[scrub.cut_forward(text, at):]):
-            shown = scrub.redact(kept)
-            assert not any(b[:12] in shown or b[-12:] in shown for b in body), pct
+        for kept in (scrub.part(text, 0, at), scrub.part(text, at, len(text))):
+            assert not any(b[:12] in kept or b[-12:] in kept for b in body), pct

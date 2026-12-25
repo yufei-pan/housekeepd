@@ -525,7 +525,7 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
             and shown_body(body, config.secrets()) == body):
         return {"title": "%s: %s" % (prompt["host"], _say_of("tool", "Bash", here)), "body": body, "buttons": True}
     # redacted before the cut: half a secret is one the notifier's redaction can't match. Only the first 4 KB can show,
-    # cut by scrub.cut, so a key block redacted to one marker can't bring a cut token's half into the shown words.
+    # cut by scrub.cut, so no half of a token is left at the cut.
     secrets = config.secrets()
     asked = cut_words(bidi_escaped(scrub.redact(scrub.cut(_asked_line(prompt.get("kind"), raw, tool_input), 4096,
                                                           secrets), secrets)), PUSH_DESCRIPTION_MAX)
@@ -1596,7 +1596,7 @@ class AgentRunner:
     def _open_prompt(self, proc, request_id, request):
         """A `can_use_tool` becomes a row and a memory entry. In `closing` nothing can answer it: the Stop path. Its
         `why` is `prompt_why`'s line, read to at most 4 * PROMPT_WHY_MAX bytes (`scrub.cut`: never mid-character, and
-        back to the start of a secret it would split), redacted, its characters of blocks.BIDI written out as escapes,
+        a cut one as the door shows it), redacted, its characters of blocks.BIDI written out as escapes,
         as the description's are, so the page, the push and the terminal show the same text (not in `_seen`: `shown` is
         what an Allow compares), and only then cut to PROMPT_WHY_MAX characters (half a secret is one no redaction can
         match, and the cut counts what shows). The description is Claude's own words and is stored as one line, escaped

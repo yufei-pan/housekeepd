@@ -9,7 +9,6 @@ when a push is due); this module only keeps the rows. A database an older housek
 in place when it is opened."""
 import itertools
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -615,26 +614,12 @@ class Store:
         rows = self._query("SELECT text FROM host_notes WHERE host=?", (host,))
         return (rows[0][0] or "") if rows else ""
 
-    def host_note_row(self, host: str) -> tuple:
-        """(text, updated) of a host's notes; ("", None) when they were never written."""
-        rows = self._query("SELECT text, updated FROM host_notes WHERE host=?", (host,))
-        return ((rows[0][0] or ""), rows[0][1]) if rows else ("", None)
-
-    def set_host_note(self, host: str, text: str, now: float) -> float:
-        """Stores a host's notes; gives their `updated`. Every write changes it, since the notes view's tag names the
-        write the view shows (scrub.view_tag): a write at or before the last one's time (a clock that steps back, two
-        writes in one tick of a fake clock) is stamped the next float after it, so `updated` only grows for a host."""
-        with self._lock, self._db:
-            row = self._db.execute("SELECT updated FROM host_notes WHERE host=?", (host,)).fetchone()
-            last = row[0] if row and row[0] is not None else None
-            stamp = float(now) if last is None or now > last else math.nextafter(last, math.inf)
-            self._db.execute("INSERT OR REPLACE INTO host_notes (host, text, updated) VALUES (?, ?, ?)",
-                             (host, text, stamp))
-        return stamp
+    def set_host_note(self, host: str, text: str, now: float) -> None:
+        self._write("INSERT OR REPLACE INTO host_notes (host, text, updated) VALUES (?, ?, ?)", (host, text, now))
 
     def all_host_notes(self) -> dict:
-        """{host: (text, updated)} for every host whose notes were written."""
-        return {r[0]: (r[1] or "", r[2]) for r in self._query("SELECT host, text, updated FROM host_notes ORDER BY host")}
+        """{host: text} for every host whose notes were written."""
+        return {r[0]: r[1] or "" for r in self._query("SELECT host, text FROM host_notes ORDER BY host")}
 
     # -- baseline items (state: known, seen or expected) -------------------------------------------
 

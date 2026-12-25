@@ -477,18 +477,7 @@ def test_host_notes(store):
     store.set_host_note("vps", "busy sshd", NOW)
     store.set_host_note("hub", "the pool sleeps", NOW + 1)
     assert store.host_note("hub") == "the pool sleeps"
-    assert store.all_host_notes() == {"hub": ("the pool sleeps", NOW + 1), "vps": ("busy sshd", NOW)}
-    assert store.host_note_row("hub") == ("the pool sleeps", NOW + 1) and store.host_note_row("gpu1") == ("", None)
-
-
-def test_every_notes_write_changes_its_updated_even_in_one_clock_tick(store):
-    """The notes view's tag names the write it shows, so no two writes of a host's notes share an `updated`: one at or
-    before the last one's time (a fake clock, a clock stepped back) is stamped just after it."""
-    stamps = [store.set_host_note("hub", "same text", NOW) for _ in range(3)]
-    stamps.append(store.set_host_note("hub", "same text", NOW - 50))
-    assert len(set(stamps)) == 4 and stamps == sorted(stamps) and stamps[0] == NOW
-    assert store.host_note_row("hub") == ("same text", stamps[-1])    # stored exactly as given back
-    assert store.set_host_note("hub", "later", NOW + 10) == NOW + 10    # a later clock is taken as it is
+    assert store.all_host_notes() == {"hub": "the pool sleeps", "vps": "busy sshd"}
 
 
 def test_use_fix_code_once_and_never_after_expiry(store):

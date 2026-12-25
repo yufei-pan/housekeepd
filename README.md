@@ -299,29 +299,20 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   (below) tells you from another host.
 
 Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns copied from claude-scrub). It also
-takes out the exact contents of the files under `secret_paths` (your key folder, say; not what is positively public: an
-SSH public key's blob, a whole certificate or public-key block, a `.ppk`'s public lines), and the same redaction runs on
+takes out the exact contents of the files under `secret_paths` (your key folder, say; not what is public in them: a
+certificate, a public key), and the same redaction runs on
 everything the triage model is sent, so it never reads a key and can't pass one on. housekeepd's answers are
 redacted too: a key in a log reads `[redacted]` on the page, in `hk` and to Claude Code, while the store keeps the text
 as it came (a few texts are stored in another form: docs/design.md has one table of every outside text's stored,
 served and drawn form). A private key is hidden in the shapes it is printed in: with something before every line (journal
-timestamps, `> ` quotes, a colour code), in journal and log formats and journalctl's JSON, verbose and export forms,
-re-wrapped as narrow as 40 columns, cut short at either end or without its BEGIN line, and as a DER or OpenSSH key's
-base64 with no head, on one line too; so is a value or key split by
-colour codes (`grep --color` on a
-common letter, `bat`, OSC 8 links, `cat -v`'s `^[`). Host notes keep their keys through a save: the notes show each hidden value numbered and named by the copy of the
-notes it came from (`[redacted 1 7lwg7]`, `[redacted 2 7lwg7]`, ...), and a save puts each one back by its number, wherever you moved or copied it; delete a marker and
-its value goes. A marker that names no value (a bare `[redacted]`, a number not shown, an edited or damaged one) is
-refused (409) with the words to keep it, delete it or retype its secret; so is moving a value away from the label that
-hides it (it would show), a marker from another copy of the notes (an older one pasted back after a reload, or another
-host's), and a save made after the notes or a secret changed ("reload the notes"). With `hk notes
-HOST --set TEXT`, add `--read FILE` (the `hk notes HOST` output you edited) so a change in between is refused too; a marker from an older print is
-refused with or without it. A marker typed with no name, `[redacted 2]`, means value 2 of the notes as you read them. `hk notes HOST --append` adds a line at the server. A run's live output is held after a line that names a private-key header
-until no key rule can reach past it: about 12 KB more after a header with no key (a line with five dashes in a row, as
-key armour has, restarts that wait when it comes within about 1 KB of the header or of the last such line, so a run
-of lines like `----- STEP 3 -----` holds until they stop or the run ends), but to the end of the run while every line after it is made only of letters, digits, spaces and `+/=:-.,()_` (an
-`ls -l` listing, compiler command lines); a line with any other character ends that hold. It is then sent as the stored
-copy reads. A value under 8 characters in
+timestamps, `> ` quotes, a colour code), in journalctl's JSON, verbose and export forms, re-wrapped, cut short at either
+end, and without its BEGIN line when its END line or a first line that marks a key (a DER or an OpenSSH key's) is there;
+each run of its base64 becomes `[redacted]`, and the text between them stays. So is a value or key split by colour codes
+(`grep --color` on a common letter, `bat`), or with only a terminal code between it and the word before it.
+Host notes are stored as they are shown: a secret typed into them is saved as `[redacted]`, and a save made after the notes
+changed is refused ("reload the notes"). With `hk notes HOST --set TEXT`, add `--read FILE` (the `hk notes HOST` output you
+edited) so a change in between is refused too; `hk notes HOST --append` adds a line at the server, and `--set` says when
+part of what it saved is hidden. A value under 8 characters in
 those files is left alone. A path that doesn't exist (yet) doesn't stop the start: the housekeepd card goes amber
 and names it, and nothing in it is redacted until it is back.
 
@@ -1496,59 +1487,15 @@ Each is explained in `docs/limitations.md`.
   which an allow rule lets through (the server checks the last two).
 - In a `secret_paths` file, a password marked only by its section or parent name, or one that doesn't look like a key
   under a plain name, is redacted only as its whole line: keep it under a password, token or secret name.
-- A `secret_paths` value that looks like a key and starts or ends with a word (`Password...`) hides that word in other
-  text too.
-- A slice from the middle of a `secret_paths` value (`cut -c3-30` of a key file) shows; a cut head or tail is hidden
-  unless more output is glued straight onto it.
-- A `secret_paths` value that is no secret but has a dot or `~` and a hash-like run (`myapp-release.2024.g3a9f8c2d1e7b`)
-  hides text naming its start or end too; hosts and host/path values don't.
-- A cut of a random `secret_paths` token with no run of 12 letters and digits holding both (about one 24-character
-  base64url token in ten) shows its piece; the whole token is always hidden.
-- A stored host under a private suffix of 19 or more letters, with a hash-like run, hides text naming its start too.
-- A `secret_paths` value cut by `head -c` or `tail -c` with more output glued straight on (`head -c 20 f; echo ---`)
-  shows the cut piece.
-- A known value or a key file in `secret_paths` encoded whole shows: as base64 (docker `config.json`'s `auths`,
-  `kubectl get secret -o yaml` under a plain name, GitHub's contents API), as hex, or in a dump with a text column
-  (`xxd`, `hexdump -C`, `od -tx1z`), where only a head or tail slice of the text column is hidden; `od -c` and the other
-  dumps without one show it whole. An `Authorization: Basic` line is hidden.
-- A Python bytes literal is read only as the text it is: a known value with its letters as `\x` escapes, or split
-  across three or more adjacent literals (`pprint` of a long value; two literals hide it), shows, and so does a private
-  key's DER printed as bytes (`print(der)`).
-- A private key printed raw, as binary (`cat key.der`, `base64 -d` of its body, a binary OpenPGP export), shows about
-  half its private bytes, keys in `secret_paths` included.
-- A private key printed as its numbers (`openssl pkey -text`, `asn1parse`, a JWK's `d`, a decimal private exponent)
-  shows every secret digit, keys in `secret_paths` included (a JWK of such a key loses the stretches that fall on its
-  stored PEM lines).
-- `cat -v` or `cat -A` of a binary key, a key's bytes as decimal numbers (`print(list(der))`), and `basenc --base32`
-  or `--base2msbf` of a key file or a file holding a known value show it whole.
-- A PuTTY `.ppk` or SSH2 (four-dash armour) private key not in `secret_paths` shows its private lines.
-- A known value written through some mixes of character encodings (`\&quot;`, a backslash run part raw and part encoded,
-  HTML then URL as `%26%2392%3B`) or holding a backslash (or a character written as a reference ending in `92;` or
-  `5c;`, such as `&#192;`) then `x5c`, `134` or `u005c` right before its own backslash, that one encoded, shows when it
-  is held whole (a config token); a value read from a `secret_paths` file shows only the parts of it that are not
-  key-shaped on their own (a part ends at any character other than a letter, a digit or `+/_-`; one under 16
-  characters, or with no run of 12 or more letters and digits holding both a letter and a digit, shows).
-- A cut of a stored token with `%` or other punctuation in it (a password with symbols) and no token rule of its own
-  can show a piece; the whole token is hidden.
-- A token right after a URL-encoded delimiter (`%3D`, `%20`) shows when its rule refuses a start after a letter or digit
-  (Hugging Face, Stripe, xAI, Replicate, AWS key id, the legacy OpenAI `sk-` form). It is hidden when it is a `Bearer`
-  value, an X app bearer token after one of the eight delimiters its rule reads (`%20 %22 %26 %27 %2C %3A %3D %3F`;
-  after `%0A`, `%0D` or `%09` it shows unless stored), or a token whose rule has no such edge (for example GitHub's,
-  Anthropic's, Google's `AIza`, OpenAI's `sk-proj-` forms).
-- A private key not in `secret_paths` shows where nothing marks it as a key (a plain `diff` of two OpenSSH keys without
-  a passphrase, two OpenPGP exports or two passphrase-encrypted traditional keys, a pasted middle, a key's base64 with
-  its first lines and its END line cut off), where every line is cut under 48 characters behind a prefix, where other
-  services' journal records sit between its lines, where a short format's key has no END line, or where it is
-  double-spaced under 48 columns; a byte cut of one shows the cut piece when glued to output behind a prefix (`head -c`
-  inside a later line) or behind a word on its line (`tail -c`).
-- Text between a long base64 run and a private key's END line named after it is hidden, and a PKCS#7 bundle under
-  `secret_paths` is hidden wherever it shows.
-- While a run is live, the page and `hk run` show a private key outside `secret_paths` whose BEGIN line is not in the
-  output (a `tail`, a journal window or a grep that starts inside the key, or its body with no armour); the stored copy,
-  pushes and the local model's input hide it when its END line is in the output, or the first body line of a PEM or
-  OpenSSH key. A key with its BEGIN line is hidden live wherever the stored copy hides it, unless other output comes
-  between its lines or it is logged as journal entries larger than real hosts write: then the rest may show live, as
-  for a key whose BEGIN line is not in the output.
+- A secret in a rare shape can show: encoded (as base64, hex or a dump) or written in two encodings at once; a piece of a
+  `secret_paths` value under 16 characters, from its middle or with more output glued straight on (`head -c 20 f; echo ---`);
+  a private key that shows neither its BEGIN line, its first line nor its END line, or as raw binary, as its numbers or in
+  PuTTY's format; a password on a command line far behind its command (`curl`, then `-u name:password` more than about 300
+  characters later; `mysql` or `docker login`, then `-p`, or `redis-cli`, then `-a`, more than about 200) or on a line of
+  its own after a trailing backslash. While a run is live, the lines of a private key before its END line show when neither
+  its BEGIN line nor a first line that marks a key is in the output; the stored copy hides them.
+- Ordinary text can be hidden: a line of a `secret_paths` file that is no secret, wherever a text holds it, and a long word with
+  both cases near a private key's BEGIN or END line.
 - A run that draws a progress bar with carriage returns alone shows it only when the run ends or a line feed comes.
 - An alert pushes without the local model's why when its verdict takes over 180 s (a burst of alerts); the case
   page shows the why once it lands.

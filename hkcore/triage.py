@@ -161,8 +161,8 @@ def _clean(value):
 def cap_output(text, cap=TOOL_OUTPUT_CAP, known=()):
     """`text` when it fits in `cap` UTF-8 bytes; else its first quarter and last three quarters of the cap, joined by
     `[... N bytes cut ...]`. Each part is cut at a line boundary when that keeps at least half of it, else mid-line
-    (never mid-character), so one very long line still shows its head and tail. Neither cut splits a span the door
-    hides (scrub.cut_back, scrub.cut_forward, with these `known` values): text not yet redacted can be capped too."""
+    (never mid-character), so one very long line still shows its head and tail. Both are as the door shows them with these
+    `known` values (scrub.part), so text not yet redacted can be capped too."""
     text = str(text)
     data = text.encode()
     if len(data) <= cap:
@@ -176,10 +176,10 @@ def cap_output(text, cap=TOOL_OUTPUT_CAP, known=()):
     start = tail.find(b"\n") + 1
     if start and tail_n - start >= tail_n // 2:
         tail = tail[start:]
-    end = scrub.cut_back(text, len(head.decode(errors="ignore")), known)
-    start = scrub.cut_forward(text, len(text) - len(tail.decode(errors="ignore")), known)
-    head_text, tail_text = text[:end], text[start:]
-    cut = len(data) - len(head_text.encode()) - len(tail_text.encode())
+    head, tail = head.decode(errors="ignore"), tail.decode(errors="ignore")
+    cut = len(data) - len(head.encode()) - len(tail.encode())
+    head_text = scrub.part(text, 0, len(head), known)
+    tail_text = scrub.part(text, len(text) - len(tail), len(text), known)
     if not head_text.endswith("\n"):
         head_text += "\n"
     return "%s[... %d bytes cut ...]\n%s" % (head_text, cut, tail_text)
@@ -192,10 +192,9 @@ def quote(output, marker):
 # -- the verdict check ----------------------------------------------------------------------------------------
 
 def _cut(text, n, known=()):
-    """`text` in at most `n` characters, a cut marked `…`. The cut never leaves part of a span the door hides with the
-    `known` values (scrub.cut_back): the model's words and exception text are outside text, and a known value that
-    isn't key-shaped (a human password) has no pieces for the door to find."""
-    return text if len(text) <= n else text[:scrub.cut_back(text, n - 1, known)].rstrip() + "…"
+    """`text` in at most `n` characters, a cut marked `…` and made as the door shows the text with the `known` values: the
+    model's words and exception text are outside text."""
+    return text if len(text) <= n else scrub.head(text, n - 1, known).rstrip() + "…"
 
 
 def _lines(value, most):

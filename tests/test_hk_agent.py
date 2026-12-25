@@ -6176,9 +6176,8 @@ def test_pem_spanning_command_and_description_loses_the_buttons(runner, fake, cl
     plain = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "plain", "why": ""}
     runner.config.page_url = PAGE
     assert prompt_push(plain, command, False, {"command": command}, runner.config)["buttons"] is True    # each half alone would pass
-    # the head here, an OpenSSH key's first body line there (built from pieces): alone it is no key (no head, no second
-    # line), joined it is one
-    first = "b3BlbnNzaC1r" + "ZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW"
+    # the head here, a line of base64 there (made up): alone it is no key, behind the head it is one
+    first = "Qm9Wv3Lp8Zt2" + "Hk9Rd4Fn7Gs1Bj6Cm0Ea8Qw3Ri5Ty2Uo7Ip4Ls9Dk1Hz6Xn"
     assert prompt_push({**plain, "description": first}, "ls", False, {"command": "ls"}, runner.config)["buttons"] is True
     prompting(runner, fake, clock, bash(command, first))
     push = last_push(runner)

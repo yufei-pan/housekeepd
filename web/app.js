@@ -2256,12 +2256,10 @@ function refreshCase(cid, message) {
 // -- notes and expected items under a host --------------------------------------------------------------------
 
 // `draft`: the textarea's text to keep across a redraw (after Expected or Undo), saved or not, and the notes it was
-// edited from ({ text, read }). The notes show each hidden value numbered and named by its view (`[redacted 1 7lwg7]`);
-// a save sends `read`, the notes as this page was shown them, so housekeepd can put each value back by its number and
-// refuse a save made after the notes changed. A save's answer `notes` is the saved notes as shown now: it replaces the
-// text (whose numbers are the old view's) and becomes the next `read`, unless the person typed meanwhile; then the old
-// `read` stays, and the next save is refused as stale. A copy pasted back from an older view is refused by its
-// markers' tag, so no value goes to the wrong marker.
+// edited from ({ text, read }). A save sends `read`, the notes as this page was shown them, so housekeepd can refuse one made
+// after the notes changed. A save's answer `notes` is the notes as they are stored (a secret in them as [redacted]): it
+// replaces the text and becomes the next `read`, unless the person typed meanwhile; then the old `read` stays, and the
+// next save is refused as stale.
 async function drawHostNotes(box, host, signal, draft) {
   let data;
   try {
