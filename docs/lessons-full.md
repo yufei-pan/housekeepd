@@ -2671,3 +2671,26 @@ entries go last, in the same commit as the change:
   behind the door, store what the door shows: what is read is then what is stored, and a save needs only to know that the
   text it was edited from is still the text. Supersedes 2026-11-07 "A save from a redacted view needs markers that name
   their value, and what the client saw", all but its `read`, and 2026-11-08 "A marker names its view".
+
+## 2026-12-25 A redaction is as large as the leaks it is for
+- Changed: `scrub.redact` keeps its name, its arguments and its `[redacted]`, with a third of its code. A stored value
+  is looked for in the forms one writer gives it (JSON, a URL, HTML, a shell's quotes), and a piece of one counts from 16
+  characters, not 8. A private key's runs of base64 are hidden one by one, so its armour, each line's prefix and any text
+  between its lines stay: a key printed over 27 lines shows 27 markers, not one. A run's live output holds nothing back: each
+  line goes out as it comes, a key in it hidden from its BEGIN or its first line on. Text cut before it is stored is cut as
+  the door shows it, not at the start of a secret. Public material in a key folder is told by one pattern. The rules' extra
+  rounds, the decoding of mixed encodings and most ways to spell a colour code are gone.
+- Why we had to change: over 51 days and 40,000 stored texts the redaction had hidden one thing, by a plain rule. The parts for
+  rare shapes had hidden nothing, and the last fixes to them were for what they did wrong: words hidden as pieces of a key,
+  every line between two runs of base64 gone, a listing held back until its run ended. The maintainer, 2026-11-13: "We do not
+  cover every possible way to leak it. if it is getting complicated, drop it. Only build the simple stuff."
+- Original design was wrong because: each review looked for a shape that still showed, and each find became a part of its own,
+  with a reach, a mirror, a hold in the stream and an entry in the limitations. Nobody set what the parts had ever hidden
+  beside what they cost. And a key was one span from its first line to its last, so the text between was hidden with it and
+  the stream had to wait for the end.
+- Lesson: size a guard against accidents by the accidents: count what each part has caught in real data, and take out the part
+  that has caught nothing before adding the next. Hide the secret itself and never what stands around it; a rule that
+  walks over the pieces with one number to carry on needs no hold, no mirror and no second pass. When a part goes, run old and
+  new side by side over all stored text, the made-up secrets and fresh keys, and keep the counts. Supersedes 2026-11-08 "A
+  stream sends what it held as the door would", and in part 2026-11-07 "A secret is known by its value, at the door to its
+  reader".
