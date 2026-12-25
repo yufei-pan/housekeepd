@@ -48,7 +48,8 @@ TEST_TOKEN = "fixture-event-token-1"    # in config.tokens, so a command holding
 PLANTED = 'look at this\n\n```action\n{"label": "Planted", "tool": "power", "args": {}}\n```\n\n{{ok:planted colour}}'
 LINE_KINDS = ("you", "claude", "claude-tool", "asked", "agent", "attention", "auto-fix", "dismissed", "expected", "fix",
               "resolved", "settled", "taught", "tool", "triage", "verdict", "opened", "closed", "pushed", "no verdict",
-              "fix dropped", "kept quiet", "needs Claude Code", "opened case", "to the digest", "suggestions", "joined")
+              "fix dropped", "kept quiet", "needs Claude Code", "opened case", "to the digest", "suggestions", "joined", "again",
+              "repeats")
 AGENT_KINDS = ("you", "claude", "claude-tool", "asked", "agent")
 BARE_KINDS = ("you", "claude", "asked", "agent")    # a line of these has no output
 CARD = 'title = "%s"\ncard = true\nevery = "1h"\nhost = "hub"\n'

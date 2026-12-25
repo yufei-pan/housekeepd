@@ -364,9 +364,10 @@ function renderSummary(s, now) {
   const ofIdea = (idea) => open.filter((c) => c.kind === "suggestion" && c.idea === idea);    // an accepted one is a case
   const ideas = ofIdea("new");
   const tasks = ofIdea("task");
-  // One with a prompt waiting is that prompt's row, as any case is: not in its list as well.
-  renderSuggestions(s, ideas.filter((c) => !asking.has(c.id)), tasks.filter((c) => !asking.has(c.id)), now, caseSeen,
-    ideas.length);
+  // One with a prompt waiting is that prompt's row, as any case is, and one that needs you is a row there: not in its
+  // list as well.
+  const listed = (c) => !asking.has(c.id) && !c.needs_you;
+  renderSuggestions(s, ideas.filter(listed), tasks.filter(listed), now, caseSeen, ideas.length);
   // a fold's row stands for every case in its `cases`: none of them is listed again under Cases
   const rowCases = findings.flatMap((f) => (Array.isArray(f.cases) && f.cases.length ? f.cases : [f.case]));
   const shown = new Set([...rowCases, ...own.map((c) => c.id), ...ideas.map((c) => c.id), ...tasks.map((c) => c.id)]);
@@ -1164,7 +1165,7 @@ function hhmm(ts, now) {
   return now - ts > DAY_S * 0.9 ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${t}` : t;
 }
 
-const LINE_PREFIX = new Set(["opened", "closed", "resolved", "attention", "opened case", "no verdict", "fix dropped", "settled", "suggestions", "joined"]);
+const LINE_PREFIX = new Set(["opened", "closed", "resolved", "attention", "opened case", "no verdict", "fix dropped", "settled", "suggestions", "joined", "again"]);
 
 function lineText(ln, name) {
   if (ln.kind === "verdict") return `${name} triaged`;

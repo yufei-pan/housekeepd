@@ -2633,3 +2633,21 @@ entries go last, in the same commit as the change:
   carry the reason, show them as its reason fields would be shown. This is 2026-11-05 "A label from outside is data, not
   a name", for a label that is missing, and RULES' "An absence counts as evidence only when the source was asked and
   answered".
+
+## 2026-12-24 A repeat is counted on the case it repeats, by an id the model was shown
+- Changed: a capture's verdict may hold `repeats`, the id of an earlier case on the host that this is the same problem as.
+  The model is shown those cases with their ids (`CaseBook.earlier_cases`), the code takes only an id from that same list
+  (`_repeatable`), and the case named gets an `again` line, opens again if it had closed by itself, and says its count after
+  its title everywhere (the brief's `title`), and in the capture's push. The brief has a new field, `yours`: only the user's word
+  ends this case. A line of kind `again` or `repeats` is new on timelines.
+- Why we had to change: one disk stalled nine times in five weeks. Every capture opened and settled a case of its own, the
+  model wrote "Recurrence of case N" into seven of them from the user's host notes, and case N, a suggestion the user had
+  answered "Watch only for now", closed itself as idle after three of those stalls. The user had to remember the count.
+- Original design was wrong because: a case closed when its one event was dealt with, and the only link between two events of
+  one problem was a sentence in the model's words, which no code read. An idle close asks "has anyone written here", which is
+  not whether the problem is over.
+- Lesson: when a model already writes that this is the same thing as record N, give it a field for N, show it the records it
+  may name with their ids, and check the answer against the list it was shown by one rule; then count on the record named, from
+  its own lines, not in a number beside them. A record that counts something still going on ends only by a person's word: no idle
+  close, no later read that finds nothing at the moment. The 2026-11-16 and 2026-11-26 lessons (a model names a record by a
+  number it was shown), for repeats.

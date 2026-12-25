@@ -272,6 +272,11 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   login address. What is there at the first run is the baseline and never pushes.
 - An **event** and a **hog** push when the model says so. An event sent with `always_notify` always pushes. With no
   verdict in time they go to the digest, and a late "push" verdict still pushes them once.
+- A **problem that comes back** is counted on one case. When the model pushes an event and names an earlier case of that
+  host as the same problem (a suggestion, what a daily look raised, or an event that pushed), that case opens again and
+  waits under Needs you with its count, as in `(came back 6 times since 11-26, last 12-22 07:41)`; the push says it too
+  and opens that case. It never closes by itself, a "watch only" you accepted included: Dismiss, Resolve or Done ends it,
+  and what comes back after that is a new case.
 - An **urgent note** (`hk tell --urgent`) pushes unless the model says no. A `--security` note always pushes.
 - With **triage off**: rule fails, security alerts and urgent notes push after the wait, without a why. An event
   pushes only with `always_notify`. A hog goes to the digest.

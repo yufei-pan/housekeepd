@@ -93,6 +93,7 @@ UNREACHABLE = "hk:unreachable"    # the engine's host-down finding: no daily loo
 # day and far inside the model's 262,144-token context.
 LOOK_EVIDENCE_MAX = 65536
 LOOK_KINDS = ("look", "review")
+REPEATED_KINDS = ("suggestion", "look", "capture")    # a problem that comes back is counted on a case of these (_repeatable)
 CONVERSATION_KINDS = ("ask", "tool", "scout", "suggestion")    # no finding of their own: their colour is the conversation's
 NO_VERDICT_KINDS = CONVERSATION_KINDS + (FINDING_CASE,)    # triage never looks at these: nothing says a verdict is missing
 SEEDED = re.compile(r"#.*\bseeded\b.*\bnot reviewed\b", re.I)    # a repo list entry nobody has reviewed yet
@@ -117,6 +118,9 @@ IDEA_DONE_IDLE = "done: idle for 7 days"    # an accepted idea nobody closed: no
 IDEA_RECENT_S = 90 * 86400    # how far back the scout is told of closed ideas one by one
 #   three months, the user kept it (2026-11-14): the oldest idea is 8 days old, so none has aged past it yet; older
 #   ones are counted, never dropped
+REPEAT_S = 30 * 86400    # a closed case that a capture's problem may be counted on again: closed this long ago at most
+#   three times the longest gap measured between two stalls of one disk (9 days, 2026-11-17 to 12-22). One that counts
+#   repeats already stays open until the user ends it, so this bounds only the first time a problem comes back
 HOST_LINES_MAX = 8    # New on hosts lines in the digest, then "… N more"
 SCOUT_FIRST_WINDOW_S = 86400    # how far a first scout's inventory changes go back: it has no last run to start from
 #   a day: the inventory runs every 6 hours, so a first look sees four reads of changes
@@ -287,6 +291,13 @@ def _turned_down(case):
     return word == "dismissed" or (word == "done" and bool(words) and case["close_reason"] != IDEA_DONE_IDLE)
 
 
+def _ended_by_user(case):
+    """A person's own word closed the case: Dismiss, Resolve, or Done on an accepted idea. A problem that comes back
+    after that is a new one."""
+    reason = case["close_reason"] or ""
+    return reason.partition(": ")[0] in ("dismissed", "done", RESOLVED_BY_USER) and reason != IDEA_DONE_IDLE
+
+
 def _attention(case):
     """A case a daily look opened (an attention item, or a security problem it found)."""
     return case.get("source") == "look" and (case.get("ident") or "").startswith("attention:")
@@ -439,6 +450,68 @@ class CaseBook:
     @staticmethod
     def _log(what, exc):
         sys.stderr.write("housekeepd: %s: %s\n%s" % (what, exc, "".join(traceback.format_exception(exc))))
+
+    # -- a problem that comes back -----------------------------------------------------------------------
+
+    def _repeatable(self, case, now):
+        """{id: case} of what capture `case` may be counted on, the oldest first: the suggestions, the plain items a
+        daily look raised and the captures that pushed on its host, open or closed at most REPEAT_S ago. Not one the
+        user's own word closed (_ended_by_user), an older filing of a key filed again since, or a capture that was
+        itself counted on another case. One rule: what the triage model is shown (earlier_cases) and what its answer
+        may name (_count)."""
+        rows = {}
+        for c in self.store.cases(since=now - REPEAT_S, limit=1000000) + self.store.cases(open_only=True, limit=1000000):
+            if c["host"] != case["host"] or c["id"] == case["id"] or _ended_by_user(c):
+                continue
+            if (c["kind"] == "look" and _attention(c)) or (
+                    c["kind"] == "suggestion" and self.store.suggestion_by_key(c["ident"][len(IDEA_PREFIX):])["id"] == c["id"]) or (
+                    c["kind"] == "capture" and c["decided"] == "push" and not (_verdict_of(c) or {}).get("repeats")):
+                rows[c["id"]] = c
+        return dict(sorted(rows.items()))
+
+    def earlier_cases(self, case, now):
+        """The cases a capture's verdict may name as the one it repeats, as text for the triage model: a line each with
+        its id, its title and a capture's first why line (its title is only the log pattern that matched)."""
+        lines = []
+        for c in self._repeatable(case, now).values() if case.get("kind") == "capture" else ():
+            why = ((_verdict_of(c) or {}).get("why") or [""]) if c["kind"] == "capture" else [""]
+            words = self.came_back(c)
+            lines.append("- id %d, %s of %s: %s%s%s" % (
+                c["id"], {"look": "a daily look's item"}.get(c["kind"], c["kind"]), self._day(c["opened"]).isoformat(),
+                one_line(c["title"] or ""), " (%s)" % one_line(str(why[0])) if why[0] else "", ", " + words if words else ""))
+        return "\n".join(lines)
+
+    def came_back(self, case):
+        """How often the open case's problem came back (its `again` lines), in the words every client shows: "came back 6
+        times since 11-26, last 12-22 07:41". "" for a case that counts none, or has closed."""
+        if case["closed"] is not None or case["kind"] not in REPEATED_KINDS:
+            return ""
+        n, first, last = self.store.came_back(case["id"])
+        if not n:
+            return ""
+        first, last = (datetime.datetime.fromtimestamp(ts, self.zone).strftime("%m-%d %H:%M") for ts in (first, last))
+        return "came back once, %s" % last if n == 1 else "came back %d times since %s, last %s" % (n, first[:5], last)
+
+    def _count(self, case, v, now):
+        """A capture's verdict `v` names the case it repeats (`repeats`, an id). When it says push too and that case is
+        one _repeatable allows, the case gets an `again` line at the capture's time and opens again if it had closed by
+        itself, so one case counts the problem and waits under Needs you until the user ends it (_yours). The verdict
+        keeps only an id that counted, for the push (_push). A line on the capture says which case, by its own title, so
+        a wrong id shows as one."""
+        named = v["repeats"]
+        other = self._repeatable(case, now).get(named) if v.get("push") is True else None    # quiet: nothing to count
+        if other is None:
+            v["repeats"] = None
+            self.store.update_case(case["id"], verdict=json.dumps(v))
+            self.store.add_line(case["id"], now, "repeats", "not counted on case %d: %s" % (
+                named, "no suggestion, item or pushed capture on %s that may count it" % case["host"]
+                if v.get("push") is True else "the verdict says no push"))
+            return
+        self.store.add_line(named, case["opened"], "again", "case %d: %s" % (case["id"], (v.get("why") or [""])[0]))
+        if other["closed"] is not None:
+            self.store.update_case(named, closed=None, close_reason=None)
+        self.store.add_line(case["id"], now, "repeats", "counted on case %d (%s): %s" % (
+            named, one_line(other["title"] or ""), self.came_back(self.store.case(named))))
 
     # -- opening -------------------------------------------------------------------------------------
 
@@ -799,11 +872,10 @@ class CaseBook:
         elif case["idea"] == "accepted":
             self._close_if_idle(case, now, IDEA_DONE_IDLE)
 
-    @staticmethod
-    def _yours(case):
+    def _yours(self, case):
         """An open case that only the user's word ends, so it waits under Needs you (needs_you) and never closes by
-        itself: accepted work that was cut off (_cut_off)."""
-        return _cut_off(case)
+        itself: accepted work that was cut off (_cut_off), and one that counts a problem that comes back (_count)."""
+        return _cut_off(case) or bool(self.came_back(case))
 
     def add_agent_line(self, case_id, now, kind, text, detail=None):
         """One line of a conversation; returns its id. A lone surrogate (a stream-json escape can carry one) becomes
@@ -1124,6 +1196,9 @@ class CaseBook:
         if case.get("push_id") is not None and joined:    # one more push on a group's case: what it is for leads
             lines.insert(0, "%s since the last push" % joined[-1])
         v = _as_dict(verdict)
+        same = self.store.case(v["repeats"]) if v and v.get("repeats") else None    # the case that counts it (_count)
+        if same is not None and self.came_back(same):
+            lines.append("%s: %s" % (one_line(same["title"] or ""), self.came_back(same)))
         why_at = None
         if v and v.get("why"):
             lines.append(scrub.push_why(v["why"], self.config.secrets()))
@@ -1161,8 +1236,8 @@ class CaseBook:
             lines[why_at] = cut_marked(lines[why_at], max(0, len(lines[why_at].encode()) - over))
             body = "\n".join(x for x in lines if x) or OPEN_CASE
         try:
-            pid = self.notifier.queue(kind, "%s: %s" % (case["host"], text), body,
-                                      PRIORITY[kind], click=page + "#case/%d" % case["id"] if page else None,
+            pid = self.notifier.queue(kind, "%s: %s" % (case["host"], text), body, PRIORITY[kind],
+                                      click=page + "#case/%d" % (same or case)["id"] if page else None,
                                       actions=actions, security=bool(case.get("security")), case_id=case["id"])
         except Exception as e:
             self._log("queueing the push of case %d" % case["id"], e)
@@ -1434,6 +1509,8 @@ class CaseBook:
             case = self.store.case(case_id)
             if case["closed"] is not None:
                 return
+            if v and case["kind"] == "capture" and v.get("repeats") is not None:
+                self._count(case, v, now)    # before the push, which says the count
             if case["decided"] is None and self.held(case, now):
                 return    # an auto-fix decides first: the hold lifts at its verdict, and the next tick decides it
             if case["decided"] is None:
@@ -1565,6 +1642,8 @@ class CaseBook:
                 refused = "a turn is at work on it"
             elif case["agent_held"]:
                 refused = "it holds your words for Claude Code"
+            elif self.came_back(case):
+                refused = "it counts a problem that comes back: it closes by your own word"
             else:
                 refused = self.resolve_refused(case)
             if refused:
@@ -1662,7 +1741,7 @@ class CaseBook:
                     # pushes (and settles, see _settle)
                     self._close(self.store.case(other["id"]), "its tool is off: %s" % off if off else "resolved", now)
             case, _ = self._case_of_finding(finding_id)
-            if case is None:
+            if case is None or self.came_back(case):    # a capture open again for its count outlives its event's note
                 return
             if off and case["kind"] == "security" and case["source"] == "finding":
                 self._left_open(case, off, now)
@@ -1994,8 +2073,9 @@ class CaseBook:
     def brief(self, case):
         why = (_verdict_of(case) or {}).get("why") or []
         quiet = case["decided"] == "quiet"
+        again = self.came_back(case)    # the title says it, as sent: one place for the page, `hk` and the TUI
         return {"id": case["id"], "host": case["host"], "kind": case["kind"], "source": case["source"],
-                "title": case["title"], "opened": case["opened"], "closed": case["closed"],
+                "title": "%s (%s)" % (case["title"], again) if again else case["title"], "opened": case["opened"], "closed": case["closed"],
                 "decided": case["decided"], "quiet": quiet,
                 "quiet_text": "kept quiet by %s" % self.triage_name if quiet else "",
                 "needs_claude": bool(case.get("needs_claude")), "claude_label": _claude_label(case),

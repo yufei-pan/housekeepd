@@ -1643,6 +1643,24 @@ answer is `{check, words, closed, run}`. A person's own look that the check left
 "A person's own look closes on their word"). The daily look's evidence says how each closed case closed (`closed (<reason>)`),
 so a fixed case never reads like a dismissed one; `hk case` and the page show `close_reason` already.
 
+**A problem that comes back is counted on one case.** An event's case settles within minutes, so a disk that stalled nine
+times had nine closed cases, and the suggestion the user had answered "Watch only for now" had closed itself as idle. The
+triage model is shown the host's earlier cases with a capture's evidence (`CaseBook.earlier_cases`: a line each with the
+id, the kind, the day and the title, and a capture's first why line), and its verdict may name the one this is a repeat of,
+`"repeats": <id>`, the number alone. `CaseBook._repeatable` is the one rule for what it is shown and what counts: on the same
+host, a suggestion (the newest filing of its key), a plain item a daily look raised, or a capture that pushed and was not
+itself counted on another case; open, or closed in the last 30 days (`REPEAT_S`) by anything but the user's own word
+(`_ended_by_user`). `CaseBook._count` runs before the push, and only for a verdict that says push: the named case gets an
+`again` line at the capture's time (`case <n>: <first why line>`) and, if it had closed by itself, opens again; the
+capture gets a `repeats` line with that case's id, title and count, so a wrong id shows as one, or with why it was not
+counted. There is no column for the count: `CaseBook.came_back` reads the `again` lines (`Store.came_back`) and gives the one
+wording every client shows, which `brief` puts after the title (as `Engine.status` does with a finding's suffixes) and `_push`
+leads the capture's body with; the push's click opens the case that counts. Such a case is `yours` (`CaseBook._yours`): under
+Needs you at level `warn`, on the page there and not in the Suggestions list as well, and never closed by itself: not by
+idleness, nor with its event's note, nor by a daily look's `resolved` (a disk that is well this morning has still stalled).
+Dismiss, Resolve, or Done on an accepted suggestion ends it, and a repeat after that starts a case of its own. Two captures of
+one occurrence count as two when the model names the case for both.
+
 **Scouts and suggestions.** A `scout` case is one turn of the daily scout (`[scout]`, off until `at` is set), and a
 `suggestion` is an idea it filed. Both have source `scout`, open decided (`none`) with triage off, as a `finding` case does,
 and are in `CONVERSATION_KINDS`, so neither ever reaches `_push`, says a verdict is missing, or is in `NEEDS_YOU_KINDS`.
@@ -1667,7 +1685,8 @@ one line, and a body has no size of its own beyond the route's 64 KiB: a push cu
 `CaseBook.accept` returns False on a repeat, so the engine starts a turn only on True. `Engine.accept_case` checks the agent is on first (`AgentOff`, a 503, nothing changed), then `accept`, then `look` with `cases.ACCEPT_WORDS`: a person's look, with no slot, the words where `NO_WORDS` would be, the title and body quoted as all evidence is. Where `look` starts no turn it returns False, and the words go as typed words go, with no `you` line (`ask(..., you=False)`), so they take no slot: a live process takes them on stdin, a process closing holds them for its `--resume`, and a limited case starts now. Its turns run in `turn_mode`, as every turn does. An accepted idea whose last turn failed (`agent_last` is `failed`, no turn at work) offers Accept again, which starts the turn again; nothing is stored for it, and `CaseBook.accept` clears `agent_last` in the same step so a double tap is a repeat. A repeat answers 200 with `already`, so a double tap starts nothing. `Engine.dismiss_case(case_id, now, reason="")` hands the reason to `dismiss`, or to a tool case's Reject, and returns False for a case closed already (the route answers `already`, with how it closed). `tick` closes a `new` one `expired` 30 days after its last line (its filing, when it has no other) and an `accepted` one after 7 days idle, as an ask (`done: idle for 7 days`), but leaves one
 with a turn at work, and never touches a `task`. An accepted one whose last turn failed (`_cut_off`, the read that offers
 Accept again; it reads the last turn only, not Accept's own) is what the user approved and nobody did: it never closes by
-itself and counts as needing them (`CaseBook._yours`, the brief's `yours`, level `warn`) until Accept or Done. Until
+itself and counts as needing them (`CaseBook._yours`, the brief's `yours`, level `warn`) until Accept or Done, as does any
+that counts a problem that comes back (above). Until
 2026-12-24 it closed `expired` after the 7 days, and four accepted fixes that a restart had cut off went that way, one of
 them built and tested. `verdict.suggestions` counts the waiting ones and joins `verdict.text`; `need_you` and `hk
 status`'s exit never see any other suggestion.
@@ -2715,6 +2734,11 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
 Stored text never holds the model's name: the code writes the token `{model}` and `CaseBook.detail()` puts in
 `triage_name` when it shows the text. At every start, `store.py` rewrites text an older version stored with the
 model's old fixed name, matching on structure (the field, the timeline kind, the case's state), never on text alone.
+
+A capture's verdict has `why`, `push`, `repeats` (the id of the earlier case it repeats: "A problem that comes back is counted
+on one case", under Cases) and `fix`. The earlier cases stand in the quoted evidence, capped as a tool's output is, and are no
+place a fix's unit may be named: they name other days' units. The local store's fullest host had 37 such lines, 6.7 KB, when
+this was built.
 
 **The daily look.** At `look_at` each reachable host gets a look case: processes, services, its findings and recent
 cases, and the inbox notes that are due. Its lines go into the digest, which waits up to 15 minutes for them.

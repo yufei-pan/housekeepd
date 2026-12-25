@@ -1115,6 +1115,36 @@ def test_a_fix_for_a_unit_only_the_captures_excerpt_names_keeps_its_button(world
     assert not [ln for ln in store.lines(cid) if ln["kind"] == "fix dropped"]
 
 
+def test_a_capture_is_judged_beside_the_cases_it_may_repeat(world):
+    """The model is shown the earlier cases with their ids and names one; what an earlier case names adds no fix."""
+    store, book, engine, llm, t, notifier = world
+    old = store.add_case(host="hub", source="scout", kind="suggestion", title="frps.service dies every night",
+                         ident="idea:frps", opened=NOW - 86400, decided="none", triage="off", idea="accepted")
+    eid = store.add_event(NOW, "c", "firewatcher", "hub", "a service keeps dying", "again", False, {})
+    cid = book.open_for_event(eid, "hub", "a service keeps dying", "again", "", False, NOW)
+    llm.replies = [_json.dumps({"why": ["the same service again"], "push": True, "repeats": " %d " % old,
+                                "fix": {"tool": "unit-restart", "args": {"unit": "frps.service"}}})]
+    t.run_one(book.next_triage())
+    system, user = (m["content"] for m in llm.bodies()[0]["messages"])
+    assert '"repeats" (optional)' in system
+    assert "- id %d, suggestion of 2026-10-31: frps.service dies every night" % old in user
+    assert user.index("- id %d," % old) < user.index("<<END ")    # quoted, as all evidence
+    assert _json.loads(store.case(cid)["verdict"])["repeats"] == old
+    assert [ln["text"] for ln in store.lines(old) if ln["kind"] == "again"] == ["case %d: the same service again" % cid]
+    assert [ln["text"] for ln in store.lines(cid) if ln["kind"] == "fix dropped"] == [
+        "unit-restart: unit frps.service is not named in the case or in what the tools returned"]
+
+
+@pytest.mark.parametrize("given, want", [(12, 12), ("12", 12), ("#12", None), ("case 12", None), (True, None), ([12], None),
+                                         (None, None)])
+def test_repeats_is_a_case_id_or_nothing_and_a_captures_alone(given, want):
+    obj = {"why": "w", "push": True, "repeats": given}
+    v, _ = check_verdict(obj, {"kind": "capture", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
+    assert v.repeats == want
+    for kind in ("hog", "rule", "note", "look"):
+        assert check_verdict(obj, {"kind": kind, "host": "hub"}, TOOLS, W_HOSTS, TODAY)[0].repeats is None
+
+
 def test_a_fix_for_a_unit_the_case_never_names_is_dropped():
     """Live 2026-11-05: triage offered `Restart housekeepd.service` on a host that has no such unit."""
     case = dict(RULE, title="hub: stray listener on port 47990", evidence="tcp 0.0.0.0:47990 python3 pid 4242")
