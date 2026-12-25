@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from hk_testlib import HK, FakeEngine, FakeRun
+from hk_testlib import HK, FakeEngine, FakeRun, wait_until
 from hkcore import triage
 from hkcore.cases import WAIT_S, CaseBook
 from hkcore.config import Config, Host
@@ -826,16 +826,53 @@ def test_eight_runs_then_a_ninth_request_fails_the_triage(world):
     assert msgs[-1]["content"].endswith("no more tool runs: give your verdict now")
     assert "no more tool runs" not in llm.bodies()[7]["messages"][-1]["content"]
     case = store.case(cid)
-    assert case["triage"] == "retry" and case["tries"] == 1
+    assert case["triage"] == "queued" and case["tries"] == 1
     assert [ln["text"] for ln in store.lines(cid) if ln["kind"] == "triage"][-1].startswith("triage failed: bad answer")
 
 
-def test_an_unreadable_answer_fails_the_triage(world):
+BAD = ['Sure! {"why": "x"}', '{"push": true}',    # no object, no why; then an answer with no words, and one cut short
+       {"choices": [{"message": {"content": None}}]}, {"choices": [{"message": {"content": "{"}, "finish_reason": "length"}]}]
+
+
+@pytest.mark.parametrize("reply", BAD)
+def test_a_case_the_model_answered_badly_is_asked_again_at_once(world, reply):
+    """Every failed triage the local store ever kept (16 by 2026-12-24) was one the model had answered. Each waited up to 52
+    minutes for the queue to run dry and a probe, and two went to the digest without their verdict."""
     store, book, engine, llm, t, notifier = world
     cid = rule_case(store, book)
-    llm.replies = ['Sure! {"why": "x"}']
+    llm.replies = [reply, '{"why": "a stale lock"}']
+    stop = threading.Event()
+    thread = threading.Thread(target=t.loop, args=(stop,), daemon=True)
+    thread.start()
+    try:
+        wait_until(lambda: store.case(cid)["triage"] == "done", timeout=10)    # PROBE_EVERY_S is 120
+    finally:
+        stop.set()
+        thread.join(5)
+    assert store.case(cid)["tries"] == 1 and notifier.calls[0][2].startswith("a stale lock")
+    assert [ln["kind"] for ln in store.lines(cid)] == ["opened", "triage", "verdict", "pushed"]
+    assert not [r for r in llm.requests if r[0] == "GET"]    # nor was the model asked whether it is there
+
+
+def test_a_second_bad_answer_gives_up(world):
+    store, book, engine, llm, t, notifier = world
+    cid = rule_case(store, book)
+    llm.replies = ["no", "no"]
     t.run_one(book.next_triage())
-    assert store.case(cid)["triage"] == "retry" and notifier.calls == []
+    assert notifier.calls == []
+    t.run_one(book.next_triage())
+    assert (store.case(cid)["triage"], store.case(cid)["tries"]) == ("gave-up", 2) and book.next_triage() is None
+
+
+@pytest.mark.parametrize("reply", [("status", 503), ("raw", [b"HTTP/1.1 200 OK\r\n\r\n<html>starting</html>"])])
+def test_a_case_nothing_answered_waits_for_the_probe(world, reply):
+    """A page that is no chat answer comes from whatever stands in the model's place: asking again at once would only spend
+    the second try."""
+    store, book, engine, llm, t, notifier = world
+    cid = rule_case(store, book)
+    llm.replies = [reply]
+    t.run_one(book.next_triage())
+    assert store.case(cid)["triage"] == "retry" and book.next_triage() is None and book.has_retry()
 
 
 def test_a_cut_reply_fails_the_triage_naming_the_cut(world):
@@ -844,7 +881,7 @@ def test_a_cut_reply_fails_the_triage_naming_the_cut(world):
     half = '{"why": "w", "suggestions": [{"item": "a", "sugg'
     llm.replies = [{"choices": [{"message": {"content": half}, "finish_reason": "length"}]}]
     t.run_one(book.next_triage())
-    assert store.case(cid)["triage"] == "retry" and notifier.calls == []
+    assert store.case(cid)["triage"] == "queued" and notifier.calls == []
     failed = [ln["text"] for ln in store.lines(cid) if ln["text"].startswith("triage failed: ")]
     assert failed == ["triage failed: reply cut at the token limit (32768 tokens)"]
 

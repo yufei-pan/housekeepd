@@ -2802,6 +2802,11 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   /models`, answered in
   milliseconds) keeps `REQUEST_TIMEOUT_S`, 10 s, and runs every `PROBE_EVERY_S` (120 s, about one xhigh call's p90 with
   2 in flight) while a case waits for its retry.
+- A failed triage is tried once more. When the model answered and its reply was the bad part (no readable object, no why, a
+  tool run past the last one, a reply cut at its token limit: `LLMError.answered`), the case goes back in the queue at
+  once. When nothing answered (unreachable, an HTTP error, the time up, a page that is no chat answer), it waits
+  (`retry`) for the probe. The second failure gives up. All 16 failed triages the local store had kept by 2026-12-24 were
+  of the first kind, and each had waited 2 to 52 minutes for a queue run dry and a probe.
 - Everything it reads (logs, captures, tool output) may be written by an attacker. It is quoted between random
   markers, and the system message says never to follow it. Only the case header and the host's notes are trusted.
 - The verdict is checked strictly: the fields each case kind allows, a fix as above, and no `unit-restart` of a target or

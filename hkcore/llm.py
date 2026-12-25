@@ -17,11 +17,12 @@ ANSWER_MAX = 1 << 20    # bytes of one answer. The 32,768 tokens it may hold are
 
 class LLMError(Exception):
     """`reason` is "unreachable", "timeout", "http <code>", "bad answer", "answer over 1 MiB" or
-    "reply cut at the token limit (<max_tokens> tokens)"."""
+    "reply cut at the token limit (<max_tokens> tokens)". `answered`: the server took the chat and answered it, and the
+    reply is what is bad, so asking again at once is worth it."""
 
-    def __init__(self, reason):
+    def __init__(self, reason, answered=False):
         super().__init__("llm: " + reason)
-        self.reason = reason
+        self.reason, self.answered = reason, answered
 
 
 def _shut(sock):
@@ -118,10 +119,10 @@ class LLM:
         try:
             choice = answer["choices"][0]
             if isinstance(choice, dict) and choice.get("finish_reason") == "length":
-                raise LLMError("reply cut at the token limit (%d tokens)" % int(max_tokens))
+                raise LLMError("reply cut at the token limit (%d tokens)" % int(max_tokens), answered=True)
             content = choice["message"]["content"]
         except (KeyError, IndexError, TypeError):
-            raise LLMError("bad answer") from None
+            raise LLMError("bad answer", answered=True) from None
         if not isinstance(content, str):
-            raise LLMError("bad answer")
+            raise LLMError("bad answer", answered=True)
         return content

@@ -878,9 +878,9 @@ class Triage:
             except Exception as e2:
                 self._log("recording the failed triage of case %d" % cid, e2)
 
-    def _fail(self, cid, reason):
+    def _fail(self, cid, reason, answered=False):
         if self._stop is None or not self._stop.is_set():    # cut short by the shutdown: it runs again at the next start
-            self.cases.triage_failed(cid, reason, self.clock())
+            self.cases.triage_failed(cid, reason, self.clock(), answered)
 
     def _triage(self, case):
         cid = case["id"]
@@ -917,14 +917,14 @@ class Triage:
             try:
                 reply = self.llm.chat(self._redacted(messages), effort=EFFORT)
             except LLMError as e:
-                return self._fail(cid, e.reason)
+                return self._fail(cid, e.reason, e.answered)
             obj = parse_reply(reply)
             if obj is None:
-                return self._fail(cid, "bad answer")
+                return self._fail(cid, "bad answer", answered=True)
             request = request_of(obj)
             if request is not None:
                 if calls >= MAX_CALLS:
-                    return self._fail(cid, "bad answer (a tool run after the last one)")
+                    return self._fail(cid, "bad answer (a tool run after the last one)", answered=True)
                 calls += 1
                 text, output, run_id = self._run_tool(request, case, names)
                 outputs.append(text)
@@ -944,7 +944,7 @@ class Triage:
                                           self._today(), "\n".join([self._evidence(case), *outputs]), keys,
                                           self._known())
             if verdict is None:
-                return self._fail(cid, "bad answer (%s)" % note)
+                return self._fail(cid, "bad answer (%s)" % note, answered=True)
             self.cases.verdict(cid, verdict, note, self.clock())
             return
 

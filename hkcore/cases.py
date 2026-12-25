@@ -2311,14 +2311,15 @@ class CaseBook:
         with self._lock:
             self.store.update_case(case_id, triage="running")
 
-    def triage_failed(self, case_id, reason, now):
-        """The first failure waits for a retry once the triage model answers again; the second gives up."""
+    def triage_failed(self, case_id, reason, now, answered=False):
+        """The first failure goes back in the queue at once when the model `answered` and only its reply was bad, and else
+        waits for a retry once the model answers again; the second gives up."""
         with self._locked():
             case = self.store.case(case_id)
             if case is None:
                 return
             tries = (case["tries"] or 0) + 1
-            state = "retry" if tries == 1 else "gave-up"
+            state = "gave-up" if tries > 1 else "queued" if answered else "retry"
             self.store.add_line(case_id, now, "triage", "triage failed: %s" % reason)
             if case["closed"] is not None:
                 self.store.update_case(case_id, tries=tries)

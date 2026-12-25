@@ -554,8 +554,9 @@ finding says it is masked and that `systemctl reset-failed` clears the mark.
 
 Every triage thinks at `xhigh` and has 600 s and at most 8 tool runs. Each request asks for at most 32768 tokens,
 thinking included. A reply stopped at that limit fails the triage, and the case's timeline says `triage failed: reply
-cut at the token limit (32768 tokens)`; like any failed triage it runs once more when the model next answers. An answer
-over 1 MiB, or one still coming when the 600 s are up, fails it the same way (`answer over 1 MiB`, `timeout`). A review
+cut at the token limit (32768 tokens)`. An answer over 1 MiB, or one still coming when the 600 s are up, fails it the
+same way (`answer over 1 MiB`, `timeout`). A failed triage runs once more: at once when the model had answered and its reply
+was no use, else when it next answers. A review
 lists only the entries that need you; a suggestion naming no item of the review is dropped, and its timeline says so
 (`suggestions: 1 dropped, not an item of this review: …`).
 
