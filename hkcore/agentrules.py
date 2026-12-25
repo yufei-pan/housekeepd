@@ -21,12 +21,22 @@ SCOUT_ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(
                "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)", "Bash(hk suggest:*)",
                "Bash(hk hold:*)")
 # What a turn has. Rules aren't a turn's reach: some tools never ask, so no mode or rule stops them. `--tools` is,
-# for the built-in ones. It names no MCP tool: the scout's spawn adds `--strict-mcp-config` for those. A list of
-# what's wanted, not of what isn't: new tools are left out until someone wants them. The scout reads the web with
-# Claude Code's own WebSearch and WebFetch, as every other turn can.
+# for the built-in ones. It names no MCP tool: DECLARED drops those. A list of what's wanted, not of what isn't: new
+# tools are left out until someone wants them. The scout reads the web with Claude Code's own WebSearch and WebFetch,
+# as every other turn can.
 SCOUT_TOOLS = ("Bash", "Read", "WebSearch", "WebFetch")
 AGENT_TOOLS = ("Bash", "Read", "Edit", "Write", "NotebookEdit", "Task", "AskUserQuestion", "EnterPlanMode", "ExitPlanMode",
                "WebFetch", "WebSearch", "Skill", "ToolSearch", "Monitor", "TaskStop", "SendMessage", "ListAgents")
+# On every spawn: a turn starts from what housekeepd hands it and the user's own `~/.claude`, and from nothing else
+# (flags as code.claude.com's CLI reference had them on 2026-12-24).
+# - no MCP server: `--tools` doesn't touch their tools, and they come from the user's files, a plugin or the account that
+#   is signed in, none of them chosen for these turns (10 calls in about 10,000 when it was decided);
+# - no settings, CLAUDE.md, skill or hook of the working folder, which all turns share: what a cloned repository brings
+#   there is no instruction of the user's. Their own files stay. (The reference doesn't say whether an AGENTS.md there
+#   follows the flag.)
+# - the system prompt of this spawn: Claude Code records a conversation's first one and answers a `--resume` with that
+#   until it compacts, so a rule added since would not reach a conversation already open.
+DECLARED = ("--strict-mcp-config", "--setting-sources", "user", "--system-prompt-snapshot", "off")
 RULE_LISTS = ("allow", "ask", "deny")
 SYSTEM_FILE = Path(__file__).with_name("agent-system.md")
 SCOUT_FILE = Path(__file__).with_name("agent-scout.md")

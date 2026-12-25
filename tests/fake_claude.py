@@ -316,7 +316,8 @@ class Fake:
         self.partial = "--include-partial-messages" in argv
         self.prompts_to_host = flag(argv, "--permission-prompt-tool") == "stdio"
         listed = flag(argv, "--tools")
-        self.strict_mcp = "--strict-mcp-config" in argv    # the only thing that takes MCP tools away; `--tools` doesn't
+        # what takes the user's MCP tools away (`--tools` doesn't): then only a `--mcp-config` file's servers load
+        self.strict_mcp = "--strict-mcp-config" in argv and flag(argv, "--mcp-config") is None
         self.tools = TOOLS if listed is None else listed.split(",")
         self.spawn = None
         self.sid = None
@@ -862,7 +863,8 @@ class Fake:
 
     def listed(self, tool):
         """Whether the turn has the tool: `--tools` names it. `Agent` is listed as Task, and an MCP tool is the user's,
-        which `--tools` doesn't name and `--strict-mcp-config` takes away."""
+        which `--tools` doesn't name and `--strict-mcp-config` takes away, but for what `--mcp-config` names (any tool
+        here: the fake reads no such file)."""
         return ("Task" if tool == "Agent" else tool) in self.tools or tool.startswith("mcp__") and not self.strict_mcp
 
     def absent(self, tool, id, parent):

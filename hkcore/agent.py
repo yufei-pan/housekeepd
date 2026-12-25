@@ -1744,8 +1744,7 @@ class AgentRunner:
                 "--permission-mode", self.config.agent.turn_mode,    # every turn's, whatever started it
                 "--settings", settings, "--append-system-prompt", prompt,
                 "--tools", ",".join(agentrules.SCOUT_TOOLS if proc.scout else agentrules.AGENT_TOOLS),
-                *(("--strict-mcp-config",) if proc.scout else ()),    # `--tools` doesn't touch MCP tools: this drops them
-                *chosen]
+                *agentrules.DECLARED, *chosen]
 
     def _env(self, proc):
         path = [*self.config.agent.path, os.environ.get("PATH", "")]

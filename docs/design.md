@@ -1764,8 +1764,7 @@ too; one outside `SCOUT_ALLOW` that matches neither goes to the mode (`hk tell` 
 in `auto`, a prompt in `default`. Rules are not the scout's
 reach, since some tools never ask (`ListAgents` and `SendMessage` ran in `dontAsk` with no denial and no prompt): its
 spawn passes `--tools Bash,Read,WebSearch,WebFetch` (`SCOUT_TOOLS`), not a deny list of names, which new tools would
-outrun, and `--strict-mcp-config`, because `--tools` doesn't touch MCP tools (measured on the real CLI: with `--tools
-Bash,Read` alone `init.tools` still held 160 of them; with both it is `Bash` and `Read`, and no MCP server). It reads the
+outrun (its MCP tools go as every turn's do: *Running Claude Code*). It reads the
 web with Claude Code's own WebSearch and WebFetch, as every other turn can. `agent-scout.md` replaces `agent-system.md`,
 whose words are written for a turn on one case, and `[scout] notes` replaces `[agent] notes`; each host's `off_limits`
 follows as ever. `agent-scout.md` makes the weigh its first task (the hold design, the user's pick of 2026-11-26,
@@ -1857,7 +1856,17 @@ carry-on, the scout's own turn. What started it decides no mode. It decides whet
 into it, at its start or later, decides whether it pushes its result when it ends past TYPED_PUSH_S and whether its
 failure counts as a note outage (*The typed mark*, below). `typed_mode`,
 which set the mode of typed turns until 2026-12-13, is read as nothing. The mode, the settings, the system prompt and
-`--tools` go on every spawn. `--tools` is the built-in tools a turn has, whatever its rules (it names no MCP tool): `AGENT_TOOLS`, a list of what is wanted, or `SCOUT_TOOLS` for a scout's own turn, which also passes `--strict-mcp-config` (every other turn keeps the user's MCP tools, which no rule of ours allows: the mode decides them). A built-in tool the CLI adds stays out until someone puts it there, so a turn can't
+`--tools` go on every spawn. `--tools` is the built-in tools a turn has, whatever its rules (it names no MCP tool): `AGENT_TOOLS`, a list of what is wanted, or `SCOUT_TOOLS` for a scout's own turn.
+Every spawn also passes `DECLARED`, so a turn starts from what housekeepd hands it and the user's own `~/.claude` alone:
+`--strict-mcp-config`, because `--tools` doesn't touch MCP tools (measured on the real CLI: with `--tools Bash,Read` alone
+`init.tools` still held 160 of them; with both it is `Bash` and `Read`, and no MCP server), and the servers come from the
+user's files, a plugin or the signed-in account, none of them chosen for these turns (since 2026-12-24
+on every turn: general turns had made 10 MCP calls in about 10,000; no `--mcp-config` goes with it, and a site gives a
+server back in the script its `[agent] command` names); `--setting-sources user`, because all turns share one working
+folder, and a CLAUDE.md, settings, a skill or a hook that a cloned repository brings there is no instruction of the user's (their own CLAUDE.md, settings and hooks stay; whether an AGENTS.md there follows the flag, the CLI reference doesn't say);
+and `--system-prompt-snapshot off`, because Claude Code records a conversation's system prompt at its first request and
+answers a `--resume` with that until it compacts, so a rule added to the notes would not reach a conversation already open.
+A built-in tool the CLI adds stays out until someone puts it there, so a turn can't
 leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOLS` by the user's explicit allow (docs/limitations.md), and never on `SCOUT_TOOLS`. A new session's first line is `first_message`; a resume sends the words alone.
 - *The lock* is a leaf: under it only memory and the store. Upcalls to the CaseBook, pipe writes and `Popen` come after
   its release, since `status` and `detail` read through it. A spawn marks the case `running` and registers the process

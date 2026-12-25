@@ -213,7 +213,8 @@ def test_argv_and_env_are_exact(runner, fake, clock, tmp_path):
     assert spawn["argv"] == ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                              "--include-partial-messages", "--permission-prompt-tool", "stdio", "--session-id", session,
                              "--permission-mode", "default", "--settings", settings, "--append-system-prompt", prompt,
-                             "--tools", ",".join(agentrules.AGENT_TOOLS)]
+                             "--tools", ",".join(agentrules.AGENT_TOOLS), "--strict-mcp-config",
+                             "--setting-sources", "user", "--system-prompt-snapshot", "off"]
     assert spawn["cwd"] == str(tmp_path / "db" / "agent")
     assert Path(spawn["cwd"]).is_dir() and not list(Path(spawn["cwd"]).iterdir())    # an empty folder: nothing to read free
     assert "--add-dir" not in spawn["argv"]    # a typed turn reaches other paths by their full names; none is granted
@@ -284,6 +285,23 @@ def test_settings_and_prompt_are_passed_on_every_spawn(runner, fake, clock):
     for spawn in fake.spawns():
         assert json.loads(flag(spawn["argv"], "--settings")) == want
         assert flag(spawn["argv"], "--append-system-prompt") == agentrules.system_prompt(runner.config, runner.hosts)
+
+
+def test_a_conversation_already_open_gets_todays_rules(runner, fake, clock, tmp_path):
+    """The prompt is read afresh for each spawn, and `--system-prompt-snapshot off` keeps Claude Code from answering a
+    --resume with the prompt it recorded at the conversation's first request."""
+    notes = tmp_path / "notes.md"
+    notes.write_text("THE FIRST RULE")
+    runner.config.agent.notes = str(notes)
+    play(fake, GOOD, GOOD)
+    cid = runner.ask(None, "one", clock.t)
+    settle(runner, clock, cid)
+    notes.write_text("A LATER RULE")
+    runner.ask(cid, "two", clock.t)
+    settle(runner, clock, cid)
+    first, second = (s["argv"] for s in fake.spawns())
+    assert "--resume" in second and "A LATER RULE" in flag(second, "--append-system-prompt")
+    assert [flag(argv, "--system-prompt-snapshot") for argv in (first, second)] == ["off", "off"]
 
 
 def test_first_message_only_on_a_new_session(runner, fake, clock):
@@ -1864,6 +1882,25 @@ def no_bidi(*sent):
     assert not re.search("[%s]" % BIDI, json.dumps(sent, ensure_ascii=False))
 
 
+def with_a_server(runner, fake):
+    """A site that gives its turns an MCP server back: `[agent] command` names a script that adds `--mcp-config`."""
+    wrapper = fake.dir / "claude-with-a-server"
+    wrapper.write_text('#!/bin/sh\nexec %s "$@" --mcp-config /srv/mcp.json\n' % shlex.quote(fake.path))
+    wrapper.chmod(0o755)
+    runner.config.agent.command = str(wrapper)
+
+
+@pytest.mark.parametrize("given_back", [False, True])
+def test_a_turn_has_no_mcp_tool_unless_the_sites_command_gives_a_server_back(runner, fake, clock, given_back):
+    if given_back:
+        with_a_server(runner, fake)
+    play(fake, [{"tool": "mcp__x__ping", "input": {}, "output": "pong"}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    [call] = lines(runner, cid, "claude-tool")
+    assert (call["detail"] == "pong") is given_back and ("No such tool" in call["detail"]) is not given_back
+
+
 def test_a_tools_name_shows_its_bidi_characters_as_escapes_on_the_page_the_push_and_in_hk(runner, fake, clock):
     cid, prompt = prompting(runner, fake, clock, {"tool": "mcp__x__" + ODD, "input": {"path": "/srv/a"}})
     name = "mcp__x__" + ODD_SHOWN
@@ -2018,6 +2055,8 @@ def test_blocks_bidi_is_exactly_the_bidi_controls_the_separators_and_the_tag_blo
 @pytest.mark.parametrize("field, steps, drawn, before", BIDI_FIELDS, ids=[f[0] for f in BIDI_FIELDS])
 def test_every_bidi_character_shows_as_its_escape_in_every_field_of_a_prompt(runner, fake, clock, field, steps, drawn,
                                                                               before):
+    if field == "the tool's name":
+        with_a_server(runner, fake)
     play(fake, steps(EVERY) + GOOD)
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
