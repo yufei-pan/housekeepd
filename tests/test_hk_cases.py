@@ -703,9 +703,9 @@ def test_no_token_or_known_value_in_a_taught_title_shows_through_the_door_whatev
 
 
 def test_a_title_without_a_bidi_character_is_quoted_as_it_always_was():
-    """A title with no bidi character is quoted as one line, its colour spans replaced by their text in one pass (an inner
-    marker stays), no double quotes, and nothing else: it is neither escaped nor redacted there."""
-    assert quoted_title("{{warn:a {{fail:b}} c}}") == "a {{fail:b c}}"
+    """A title with no bidi character is quoted as one line, its colour spans replaced by their text in one pass (a marker
+    round another stays), no double quotes, and nothing else: it is neither escaped nor redacted there."""
+    assert quoted_title("{{warn:a {{fail:b}} c}}") == "{{warn:a b c}}"
     assert quoted_title("{{ok:a  b}}   c") == "a b c"
     assert quoted_title("{{ok:a\nb}} \"c\"") == "a b 'c'"
     assert quoted_title("{{bogus:a}} {{ok:b}}") == "{{bogus:a}} b"

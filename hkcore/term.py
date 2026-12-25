@@ -31,17 +31,21 @@ MIN_WIDTH = 20
 _ERROR = re.compile(r"(?i)error|fail|fatal|panic")
 _HEADING = re.compile(r"^ {0,3}#{1,6}(\s|$)")
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
-# **strong** and __strong__ as the web page reads them (web/md.js emphasis): the markers go, the text stays.
-_STRONG = (re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*"), re.compile(r"(^|[^A-Za-z0-9_])__(?=\S)(.+?)(?<=\S)__(?![A-Za-z0-9_])"))
+# **strong** and __strong__ as the web page reads them (web/md.js emphasis): the markers go, the text stays. An opening
+# marker with no closing one takes the rest of its line, as no later one on it can close either: a line is read once.
+# Group 1 is what stands before the marker, group 2 the text (None when nothing closes it).
+_STRONG = (re.compile(r"()\*\*(?=\S)(?:(.+?)(?<=\S)\*\*|.*)"),
+           re.compile(r"(^|[^A-Za-z0-9_])__(?=\S)(?:(.+?)(?<=\S)__(?![A-Za-z0-9_])|.*)"))
 _LINE_END = re.compile(r"\r\n|\r|\n")    # the line breaks blocks.segments() splits on
-_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
+_TABLE_SEP = re.compile(r"^\s*(?:\|\s*)?:?-+:?(?:\s*\|\s*:?-+:?)*\s*(?:\|\s*)?$")    # one way to read each blank
 # A colour span inside drawn text is two marks, U+FDD0+i before it and U+FDE0+i after it (i: its level's index in
 # SPAN_LEVELS). They are noncharacters, take no columns, and come only from _mark(): safe() replaces any in tool text.
 _MARK_OPEN, _MARK_CLOSE = 0xFDD0, 0xFDE0
 _MARKS = re.compile("[\ufdd0-\ufdef]")
 _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\ufdd0-\ufdef]")    # blocks.BIDI is written out before these
 _CONTROL_KEEP_LAYOUT = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\ufdd0-\ufdef]")    # all but \n and \t
-_CODE_SPAN = re.compile(r"(`+)(?!`)(.*?[^`])\1(?!`)|`+")    # web/md.js inline(): a run closes on a run as long
+_TICKS = re.compile(r"`+")
+FINDING_INDENT = "    "    # a wrapped finding's other lines: deeper than a button's "  → ", so its words can't pass for one
 
 
 def safe(text):
@@ -100,14 +104,27 @@ def _mark(text):
     if "{{" not in text:
         return text
     out, last = [], 0
-    for m in _CODE_SPAN.finditer(text):
-        if m.group(1) is None:    # a backtick run that does not close stays text
-            continue
-        out.append(spans(text[last:m.start()]))
-        out.append(m.group(0))
-        last = m.end()
+    for start, end in _code_spans(text):
+        out += [spans(text[last:start]), text[start:end]]
+        last = end
     out.append(spans(text[last:]))
     return "".join(out)
+
+
+def _code_spans(text):
+    """(start, end) of each code span in `text`, as web/md.js codeSpans() finds them: a run of backticks closes on the
+    next run as long as it, and one that has none stays text."""
+    runs = [m.span() for m in _TICKS.finditer(text)]
+    close, later = [None] * len(runs), {}    # each run's closing run; from the end, the next run of each length
+    for i in reversed(range(len(runs))):
+        n = runs[i][1] - runs[i][0]
+        close[i], later[n] = later.get(n), i
+    i = 0
+    while i < len(runs):
+        if close[i] is not None:
+            yield runs[i][0], runs[close[i]][1]
+            i = close[i]
+        i += 1
 
 
 def unmark(text):
@@ -235,20 +252,24 @@ def wrap(text, width, indent=""):
 
 def sparkline(values, width):
     """`values` as ▁▂▃▄▅▆▇█ in exactly `width` columns: averaged down when there are more points than columns,
-    stretched when there are fewer. Values that are not finite numbers are left out."""
-    v = [float(x) for x in values if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)]
-    if not v or width < 1:
+    stretched when there are fewer. Values that are not finite numbers are left out; "" when none is left, or when they
+    are too large for a float to scale."""
+    try:
+        v = [float(x) for x in values if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)]
+        if not v or width < 1:
+            return ""
+        n = len(v)
+        if n > width:
+            v = [sum(v[i * n // width:(i + 1) * n // width]) / len(v[i * n // width:(i + 1) * n // width])
+                 for i in range(width)]
+        else:
+            v = [v[i * n // width] for i in range(width)]
+        lo, hi = min(v), max(v)
+        if hi == lo:
+            return SPARKS[3] * width
+        return "".join(SPARKS[round((x - lo) / (hi - lo) * (len(SPARKS) - 1))] for x in v)
+    except (OverflowError, ValueError):
         return ""
-    n = len(v)
-    if n > width:
-        v = [sum(v[i * n // width:(i + 1) * n // width]) / len(v[i * n // width:(i + 1) * n // width])
-             for i in range(width)]
-    else:
-        v = [v[i * n // width] for i in range(width)]
-    lo, hi = min(v), max(v)
-    if hi == lo:
-        return SPARKS[3] * width
-    return "".join(SPARKS[round((x - lo) / (hi - lo) * (len(SPARKS) - 1))] for x in v)
 
 
 # -- the markdown stream ----------------------------------------------------------------------------
@@ -286,18 +307,20 @@ def _emit(out, text, style, wrap_to, mode="wrap", indent="", spans=False, ready=
 
 def plain(text):
     """Markdown prose without its **strong** / __strong__ markers."""
-    text = _STRONG[0].sub(r"\1", text)
-    return _STRONG[1].sub(r"\1\2", text)
+    for strong in _STRONG:
+        text = strong.sub(lambda m: m.group(0) if m.group(2) is None else m.group(1) + m.group(2), text)
+    return text
 
 
-def _cells(line):
-    """A table row's cells, split as web/md.js splits them: on unescaped |, with \\| read as |."""
+def _cells(line, most):
+    """A table row's cells, split as web/md.js splits them: on unescaped |, with \\| read as |. At most `most` (2 or
+    more) of them: the last one then holds the rest of the row as it is written."""
     s = line.strip()
     if s.startswith("|"):
         s = s[1:]
     if s.endswith("|") and not s.endswith("\\|"):
         s = s[:-1]
-    return [_mark(plain(safe(c.strip().replace("\\|", "|")))) for c in re.split(r"(?<!\\)\|", s)]
+    return [_mark(plain(safe(c.strip().replace("\\|", "|")))) for c in re.split(r"(?<!\\)\|", s, maxsplit=most - 1)]
 
 
 LAST_MIN = 12    # the last column wraps, as on the page, down to this many columns ("vault not mounted" in two)
@@ -309,8 +332,8 @@ def fit_columns(widths, room, gap=2):
     its State, Power its Detail before its Age). A first column alone wraps to the room. Every width given fits as
     it is."""
     cols = list(enumerate(widths))
+    rest = sum(w + gap for w in widths[:-1])    # what stands before the last column
     while True:
-        rest = sum(w for _, w in cols[:-1]) + gap * (len(cols) - 1)
         i, w = cols[-1]
         if rest + w <= room:
             return cols
@@ -320,32 +343,38 @@ def fit_columns(widths, room, gap=2):
             cols[-1] = (i, room - rest)
             return cols
         cols.pop()
+        rest -= cols[-1][1] + gap
 
 
-def _table(out, rows, wrap_to):
+def _table(out, rows, width, wrap_to):
     """Markdown table rows as aligned columns (the header bold, the |---| row dropped). Wider than wrap_to, the last
-    column wraps onto more lines, then goes and the one before it wraps (fit_columns)."""
+    column wraps onto more lines, then goes and the one before it wraps (fit_columns). Drawing costs what the rows hold:
+    a row's own cells are measured and drawn, no more of them than the terminal has columns, and a column that would
+    start past the terminal's `width` isn't lined up (its cells follow after two spaces)."""
+    room = wrap_to or width
     head = len(rows) > 1 and "-" in rows[1] and bool(_TABLE_SEP.match(rows[1]))
-    grid = [_cells(r) for i, r in enumerate(rows) if not (head and i == 1)]
-    n = max(len(r) for r in grid)
-    grid = [r + [""] * (n - len(r)) for r in grid]
-    widths = [max(vwidth(r[i]) for r in grid) for i in range(n)]
-    while widths and not any(r[len(widths) - 1] for r in grid):    # an empty last column takes no room
+    grid = [_cells(r, max(2, room)) for i, r in enumerate(rows) if not (head and i == 1)]
+    sizes = [[vwidth(c) for c in r] for r in grid]
+    widths = [0] * max(map(len, grid))
+    for row in sizes:
+        for j, w in enumerate(row):
+            widths[j] = max(widths[j], w)
+    while widths and not widths[-1]:    # an empty last column takes no room
         widths.pop()
+    if not widths:
+        return
     cols = fit_columns(widths, wrap_to) if wrap_to is not None else list(enumerate(widths))
-    for i, r in enumerate(grid):
-        style = "bold" if head and i == 0 else None
-        if not cols:
-            continue
-        lead = [clip(r[j], w) for j, w in cols[:-1]]
-        j_last, w_last = cols[-1]
-        last = r[j_last]
-        tail = wrap(last, w_last) if wrap_to is not None and vwidth(last) > w_last else [last]
-        pad = "  ".join(c + " " * (w - vwidth(c)) for c, (_, w) in zip(lead, cols[:-1]))
-        blank = " " * vwidth(pad)
-        for k, piece in enumerate(tail):
-            line = ((pad if k == 0 else blank) + ("  " if lead else "") + piece).rstrip()
-            _emit(out, line, style, wrap_to, "clip", ready=True)
+    pads, at = [], 0    # how wide each column before the last is drawn, and where the next one starts
+    for _, w in cols[:-1]:
+        at += w + 2
+        pads.append(w if at <= room else 0)
+    most = cols[-1][1]
+    for i, (row, size) in enumerate(zip(grid, sizes)):
+        lead = "".join(c + " " * (w - n) + "  " for c, n, w in zip(row, size, pads))
+        last, n = (row[len(pads)], size[len(pads)]) if len(row) > len(pads) else ("", 0)
+        for k, piece in enumerate(wrap(last, most) if n > most else [last]):
+            _emit(out, ((lead if k == 0 else " " * at) + piece).rstrip(), "bold" if head and i == 0 else None, wrap_to,
+                  "clip", ready=True)
 
 
 def _numbers(values):
@@ -376,16 +405,16 @@ def _chart(out, spec, width, history, wrap_to):
         label = title if len(series) == 1 and title else name
         room = (wrap_to or width) - vwidth(safe(label)) - 2
         cap = max(8, min(40, room))    # a few points are not stretched across the line
-        line = safe(label) + ": " + (sparkline(vals, min(cap, len(vals))) if vals else "(no data)")
-        _emit(out, line, None, wrap_to, "clip")
+        drawn = sparkline(vals, min(cap, len(vals))) if vals else ""
+        _emit(out, safe(label) + ": " + (drawn or "(no data)"), None, wrap_to, "clip")
 
 
-def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, findings="wrap"):
+def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, findings="wrap", inside=False):
     """The markdown stream as (plain text, style) lines. With `wrap_to`, lines are wrapped (prose) or clipped
     (tables, code, logs) to that many columns; without it they stay whole and the terminal wraps them. Findings are
     wrapped too, or with findings="clip" cut to one line each (the dashboard). Blank lines around markdown are
     dropped, or kept with `keep_blank`. A `detail` block's body is drawn in place (the server leaves it out of a card's
-    markdown)."""
+    markdown); a `detail` inside one (`inside`) is text, as code is."""
     out = []
     for seg in segments(text, keep_blank=keep_blank):
         kind = seg.kind
@@ -396,7 +425,7 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, f
                     rows.append(line)
                     continue
                 if rows:
-                    _table(out, rows, wrap_to)
+                    _table(out, rows, width, wrap_to)
                     rows = []
                 if line is None:
                     break
@@ -409,7 +438,7 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, f
         elif kind == "status":
             p = parse(_fenced("status", seg.body))
             for f in p.findings:
-                _emit(out, "● " + f.text, LEVEL_STYLE[f.level], wrap_to, findings, indent="  ")
+                _emit(out, "● " + f.text, LEVEL_STYLE[f.level], wrap_to, findings, indent=FINDING_INDENT)
             for line in p.bad_lines:
                 _emit(out, line, None, wrap_to)
         elif kind == "log":
@@ -428,9 +457,10 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, f
                 _emit(out, "[%s] %s" % (a.label, run_command(a.tool, a.host, a.args)), None, wrap_to, "clip")
             for line in p.bad_lines:
                 _emit(out, line, None, wrap_to)
-        elif kind == "detail":
-            out.extend(stream_lines(seg.body, width, history, wrap_to=wrap_to, keep_blank=keep_blank, findings=findings))
-        elif kind == "code":
+        elif kind == "detail" and not inside:
+            out.extend(stream_lines(seg.body, width, history, wrap_to=wrap_to, keep_blank=keep_blank, findings=findings,
+                                    inside=True))
+        elif kind in ("code", "detail"):
             for line in seg.body.split("\n"):
                 _emit(out, line, None, wrap_to, "clip")
         # metrics: history for charts and agents, nothing to read on a screen
@@ -445,13 +475,14 @@ def render_stream(text, width, color, history=None):
 
 def _table_tail(text):
     """Where the run of markdown table rows that ends `text` (whole lines) starts: a table is drawn once it is
-    whole, so its columns line up the same however the output arrived."""
+    whole, so its columns line up the same however the output arrived. Blank lines above a row go with it."""
     starts = [0] + [m.end() for m in _LINE_END.finditer(text)]
     if starts[-1] == len(text):
         starts.pop()
     cut = len(text)
     for start in reversed(starts):
-        if not text[start:].lstrip().startswith("|"):
+        line = text[start:cut].lstrip()
+        if not line.startswith("|") and (line or cut == len(text)):
             break
         cut = start
     return cut
@@ -466,16 +497,19 @@ class LiveStream:
     def __init__(self, width, color, history=None, render=None):
         self._render = render or (lambda text: render_stream(text, width, color, history))
         self._settler = Settler()
-        self._held = ""    # trailing table rows, drawn with the rest of their table
+        self._held = []    # trailing table rows, drawn with the rest of their table
 
     def feed(self, piece):
-        done = self._held + self._settler.feed(piece)
+        done = self._settler.feed(piece)
         cut = _table_tail(done)
-        done, self._held = done[:cut], done[cut:]
-        return self._render(done)
+        if not cut:    # nothing, or more rows of the table held
+            self._held.append(done)
+            return self._render("")
+        ready, self._held = "".join(self._held) + done[:cut], [done[cut:]]
+        return self._render(ready)
 
     def finish(self):
-        rest, self._held = self._held + self._settler.rest(), ""
+        rest, self._held = "".join(self._held) + self._settler.rest(), []
         return self._render(rest)
 
 
@@ -590,7 +624,7 @@ def _note_lines(notes, width):
     """The notes packed onto as few lines as they fit (whole notes, ` · ` between them), each line led by a blue dot
     and dim, as (text, style). Each is a row as the server sent it: a fold of repeats is the server's (its ` ×N` text and
     its `cases`), never one of hk's own. A note too long for a line is cut, as findings are (`_tagged`): its text, never
-    its case tag, so the case stays readable; a fold is wrapped instead, its other lines indented under its text, as a
+    its case tag, so the case stays readable; a fold is wrapped instead, its other lines indented (FINDING_INDENT), as a
     cut case list would lose case numbers. One without a case is cut at the line's end."""
     dot = chr(_MARK_OPEN + SPAN_LEVELS.index("note")) + "●" + chr(_MARK_CLOSE + SPAN_LEVELS.index("note")) + " "
     lines, cur = [], ""
@@ -602,7 +636,7 @@ def _note_lines(notes, width):
                 lines.append(dot + cur)
                 cur = ""
             if many:
-                lines.extend((dot if i == 0 else "  ") + piece for i, piece in enumerate(wrap(item, width - 2)))
+                lines.extend(wrap(dot + item, width, FINDING_INDENT))
             else:
                 lines.append(dot + clip(label, max(1, width - 2 - vwidth(tag))) + tag)
             continue
@@ -847,7 +881,7 @@ def _head(status, host, width, compact=False, room=None):
         if group:
             lines.append(("", None))
         for f in group:
-            _emit(lines, _tagged(f, width, False), LEVEL_STYLE[f["level"]], width, indent="  ", ready=True)
+            _emit(lines, _tagged(f, width, False), LEVEL_STYLE[f["level"]], width, indent=FINDING_INDENT, ready=True)
             # a command is one line, never wrapped, so a copy pastes whole (the terminal folds it on screen)
             for a in f.get("actions") or []:
                 _emit(lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}, a.get("label")),
@@ -858,7 +892,7 @@ def _head(status, host, width, compact=False, room=None):
     if listed:
         lines.append(("", None))
     for c in listed:
-        _emit(lines, _case_line(c), _case_style(c), width, indent="  ")
+        _emit(lines, _case_line(c), _case_style(c), width, indent=FINDING_INDENT)
     hints = [h for h, shown in ((FINDING_HINT, any(f.get("look") is True for f in need + notes)),
                                 (NOTE_HINT, any(f.get("dismiss") is True and not _bare_note(f) for f in notes)),
                                 (FINDING_NOTE_HINT, any(_bare_note(f) for f in notes))) if shown]

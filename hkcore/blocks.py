@@ -17,11 +17,12 @@ LEVEL_ORDER = {"ok": 0, "note": 1, "warn": 2, "fail": 3}
 _SYNONYMS = {"good": "ok", "info": "note", "warning": "warn", "error": "fail", "crit": "fail",
              "critical": "fail", "bad": "fail"}
 KINDS = ("status", "metrics", "chart", "log", "action", "detail")
-# An inline colour span in tool markdown: {{level:text}}, text one line without "}}". The level is read as a status
-# level (any case, the synonyms, spaces around it: span_level) or dim. The page (web/md.js) and the terminal (term.py)
-# colour it; plain-text uses (pushes, the digest) keep the text. A marker with any other level stays as written.
+# An inline colour span in tool markdown: {{level:text}}, text one line without "{{" or "}}" (hktool's color() breaks
+# both up), so a line is read in one pass. The level is read as a status level (any case, the synonyms, spaces around it:
+# span_level) or dim. The page (web/md.js) and the terminal (term.py) colour it; plain-text uses (pushes, the digest)
+# keep the text. A marker with any other level stays as written.
 SPAN_LEVELS = ("ok", "note", "warn", "fail", "dim")
-SPAN = re.compile(r"\{\{([ \tA-Za-z]+):([^\n\r]+?)\}\}")
+SPAN = re.compile(r"\{\{([ \tA-Za-z]+):((?:(?!\{\{)[^\n\r])+?)\}\}")
 
 
 def parse_level(word):
@@ -224,11 +225,22 @@ def settled(text):
     return len(Settler().feed(text))
 
 
+LINE_MAX = 4096    # characters of a line that passes the walker; a longer one is cut
+#   about twice the longest real line seen, 2,091 characters in a unit's journal over 40 days (2026-12-24; 1,000 in any
+#   stored output)
+LINE_CUT = " … (line cut: over %d characters)" % LINE_MAX    # no count of what went: a finding's words stay the same run to run
+
+
 class Walker:
     """Reads a run's output once as it streams, with segments()'s fence rules, and hands each fence of a known kind to
     that kind's block; it knows no kind itself. `blocks` maps a fence's first info word, in lower case, to its block.
     A fence of any other word passes as it came, and a block's fence inside it (or inside another block) is text of
     the outer fence, as in segments().
+
+    A line over LINE_MAX passes as `cut(line)` gives it, and is read so here too, so every reader after this one sees the
+    same line; without `cut` it passes whole. A block gets its lines whole (an image's base64, a button's JSON), and a
+    top-level `chart` keeps its own: its JSON is one line. A line that starts as a fence does passes whole too: the line
+    that closes a fence has at least as many of its marks as the one that opened it, so a cut would leave it open.
 
     A block has four methods: open(info, raw), when its fence opens (`info` is the info string after the word, leading
     spaces dropped; `raw` the opening line with its line ending); line(line, raw), for each line of its body;
@@ -240,10 +252,11 @@ class Walker:
     of a "\r\n", wait for more. end() returns the rest, once: the held line read as a line, then each block's end(), in
     the order given, on a line of its own. The caller serialises the calls (Engine._run holds its lock around each)."""
 
-    def __init__(self, blocks):
-        self._blocks = blocks
+    def __init__(self, blocks, cut=None):
+        self._blocks, self._cut = blocks, cut
         self._tail = ""    # an incomplete last line
         self._fence = None    # the open fence's marker
+        self._word = None    # its first info word, in lower case
         self._block = None    # the block that fence belongs to, or None for a fence of no known kind
 
     def feed(self, piece):
@@ -259,7 +272,7 @@ class Walker:
     def end(self):
         tail, self._tail = self._tail, ""
         out = self._line(tail.removesuffix("\r"), tail) if tail else ""    # a lone "\r" ended it after all
-        self._fence = self._block = None
+        self._fence = self._word = self._block = None
         for block in self._blocks.values():
             last = block.end()
             if last and out and not out.endswith(("\n", "\r")):    # only end()'s own text can lack a line end
@@ -269,19 +282,24 @@ class Walker:
 
     def _line(self, line, raw):
         """What one line (`raw` with its line ending) turns into."""
+        if (len(line) > LINE_MAX and self._cut is not None and self._block is None and self._word != "chart"
+                and not _OPEN.match(line)):
+            short = self._cut(line)
+            line, raw = short, short + raw[len(line):]
         if self._fence is None:
             o = _opens(line)
             if o is None:
                 return raw
             self._fence = o[0]
             words = o[1].split(None, 1)
-            self._block = self._blocks.get(words[0].lower()) if words else None
+            self._word = words[0].lower() if words else None
+            self._block = self._blocks.get(self._word)
             if self._block is None:
                 return raw
             self._block.open(words[1] if len(words) > 1 else "", raw)
             return ""
         if _closes(self._fence, line):
-            block, self._fence, self._block = self._block, None, None
+            block, self._fence, self._word, self._block = self._block, None, None, None
             return raw if block is None else block.close(raw)
         if self._block is None:
             return raw
@@ -350,14 +368,14 @@ FINDING_KINDS = ("security", "hog", "detector")
 _KIND_SYNONYMS = {"sec": "security"}
 _HIDE = ("hide", "none", "off")
 GROUP_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9:/._+@-]{0,120}")    # our rule for a group's key; never `hk:` or `event:`
-_GROUP_WORD = re.compile(r"\s+group(?=\s|$)", re.I)
+_GROUP_WORD = re.compile(r"\sgroup(?=\s|$)", re.I)
 
 
 def status_attrs(info, bad=None):
     """(kind, hold, known, again, grouped) from a status fence's info string. Bad words are appended to `bad` when
     given."""
     kind, hold, known, again, grouped = "", None, "hide", None, False
-    words = re.sub(r"\s*=\s*", "=", info).split()[1:]    # words[0] is "status"
+    words = "=".join(part.strip() for part in info.split("=")).split()[1:]    # words[0] is "status"
     for word in words:
         w = word.lower()
         name, sep, value = w.partition("=")

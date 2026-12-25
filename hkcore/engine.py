@@ -24,8 +24,8 @@ import urllib.parse
 
 from hkcore import scrub, sessions, subagents, toolspec
 from hkcore.agent import AgentOff, AgentRunner
-from hkcore.blocks import (LEVEL_ORDER, Walker, buttons_for, drop_detail, drop_status_lines, group_face, one_line,
-                           parse, verdict_text)
+from hkcore.blocks import (LEVEL_ORDER, LINE_CUT, LINE_MAX, Walker, buttons_for, drop_detail, drop_status_lines,
+                           group_face, one_line, parse, verdict_text)
 from hkcore.buttons import ButtonFilter
 from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S,
                           UNREACHABLE, CaseBook, _dismiss_refused, _reason, needs_you, note_refused, scout_turn_on,
@@ -57,7 +57,7 @@ NO_DEBOUNCE_EVERY_S = 3600    # a security finding from a tool this slow opens i
 EXPECTED_PARAM = "expected"    # a tool with this param gets the host's Expected item keys on every run
 # An old security listener item's text: `<who>[, <who>...] listens on ..., not on the expected list[ (<command line>)]`.
 _LISTEN_WHO = re.compile(r"(.+?)(?:, | listens on )")
-_LISTEN_CMD = re.compile(r"not on the expected list \((.*)\)$")
+_LISTEN_CMD = "not on the expected list ("    # what stands before the command line, which ends the text with its ")"
 WHO_ODD = re.compile(r"[^\w.@+-]")    # as the security tool cleans a key's program part (KEY_ODD)
 # The same rules as script_of in tools/_lib/hkinv.py (a tool library, not importable from here).
 _INTERPRETER = re.compile(r"(python[\d.]*|node|nodejs|perl[\d.]*|ruby[\d.]*|php[\d.]*|bash|sh|dash|zsh|java)$")
@@ -100,8 +100,8 @@ def _listen_who(text):
     m = _LISTEN_WHO.match(text or "")
     if m is None:
         return None
-    who, cmd = m.group(1), _LISTEN_CMD.search(text)
-    words = cmd.group(1).split() if cmd else []
+    who, cmd = m.group(1), text.partition(_LISTEN_CMD)[2]
+    words = cmd[:-1].split() if cmd.endswith(")") else []
     script = _script_of(who, words[1:]) if words else ""
     return _key_part(who) + ("+" + _key_part(script) if script else "")
 
@@ -301,6 +301,14 @@ def _could_not_tell_about(ident, unsure, parsed):
         if key in parsed.unknown:
             return one_line(parsed.unknown[key]) or "it could not look at %s" % one_line(ident)
     return ""
+
+
+def _by_finding(actions):
+    """A run's buttons by the finding key each is for, so a finding looks only at its own."""
+    out = {}
+    for a in actions:
+        out.setdefault(a.for_key, []).append(a)
+    return out
 
 
 def _fold(current):
@@ -711,12 +719,13 @@ class Engine:
 
     def _run(self, tool, host, args, detail, on_output, scheduled, case=None):
         """One run, with an output folder of its own (removed again when it stays empty). Its output is read once on
-        the way through (blocks.Walker), with a block for each kind that leaves the text: an image block is decoded
-        into that folder (images.ImageFilter), and an inventory block's rows go to the result's `rows`
-        (inventory.InventoryFilter): `on_output` and the returned output both carry the walked text, never the base64
-        or a row. A `unit-restart` button that is no fix leaves the same way (buttons.ButtonFilter, `_button_note`), so
-        no card, finding, case, push, offer or auto-run is made with one from this run on: that is what a card shows,
-        and no guard. The guard is run_now's door, which every run for a button, a code or a rule passes. Only a local tool learns the folder. A `run_on = "local"` tool
+        the way through (blocks.Walker), which cuts a line over blocks.LINE_MAX (`_cut_line`), with a block for each
+        kind that leaves the text: an image block is decoded into that folder (images.ImageFilter), and an inventory
+        block's rows go to the result's `rows` (inventory.InventoryFilter): `on_output` and the returned output both
+        carry the walked text, never the base64 or a row. A `unit-restart` button that is no fix leaves the same way
+        (buttons.ButtonFilter, `_button_note`), so no card, finding, case, push, offer or auto-run is made with one from
+        this run on: that is what a card shows, and no guard. The guard is run_now's door, which every run for a button, a
+        code or a rule passes. Only a local tool learns the folder. A `run_on = "local"` tool
         runs here for every host, as that host (HK_HOST); a tool with an `expected` param gets the host's Expected item
         keys in it. An agent tool that isn't as approved raises LookupError instead."""
         self._verify_agent_tool(tool)
@@ -733,7 +742,8 @@ class Engine:
         inv = InventoryFilter()
         walker = Walker({"action": ButtonFilter(lambda action: self._button_note(action, host.name)),
                          "image": ImageFilter(out_dir, run_id, self.config.secrets()),
-                         "inventory": inv})    # last: its bad-rows line follows what a block left open gives
+                         "inventory": inv},    # last: its bad-rows line follows what a block left open gives
+                        self._cut_line)
         fed, passed, lock = [], [], threading.Lock()
         listener, done = [on_output], []
 
@@ -779,6 +789,11 @@ class Engine:
                                            reason=STOPPED if self.stopping else r.reason,
                                            rows=inv.rows if inv.seen else None, rows_whole=inv.whole,
                                            detail=bool(detail))
+
+    def _cut_line(self, line):
+        """What passes of an output line over LINE_MAX, and words saying it was cut. The door redacts what is left, so the
+        cut never falls inside what the door hides (scrub.cut_back)."""
+        return line[:scrub.cut_back(line, LINE_MAX, self.config.secrets())] + LINE_CUT
 
     def _button_note(self, action, host_name):
         """Why a card's button goes (buttons.ButtonFilter's `refuse`), or None: a restart that is no fix
@@ -1061,11 +1076,12 @@ class Engine:
         if tool.name == CVE_TOOL and not unsure:
             self._drop_copied(host.name)
         groups = _fold(current)
+        fixes = {(tool.name, host.name): _by_finding(parsed.actions)}    # read once, however many findings it printed
         quick = tool.every is not None and tool.every >= NO_DEBOUNCE_EVERY_S
         for ident, f in current.items():
             self._observe(tool.name, host.name, ident, rows.get(ident), key=f.key, level=f.level, text=f.text,
                           now=now, kind=f.kind, hold=f.hold if f.kind == "hog" else None,
-                          debounce=not (quick and f.kind == "security"), members=groups.get(ident))
+                          debounce=not (quick and f.kind == "security"), members=groups.get(ident), fixes=fixes)
             if ident in groups:
                 self.store.set_group(tool.name, host.name, ident, [m.ident for m in groups[ident]], not unsure)
         for ident, row in rows.items():
@@ -1079,16 +1095,16 @@ class Engine:
                 self._close(row, now)
             else:
                 self.store.update_finding(row["id"], missing_streak=missing, seen_streak=0)
-        self._auto_fixes(tool, host, parsed, current, now)
+        self._auto_fixes(tool, host, fixes[tool.name, host.name], current, now)
 
-    def _auto_fixes(self, tool, host, parsed, current, now):
+    def _auto_fixes(self, tool, host, fixes, current, now):
         """The safe list looks at each warn or fail this run shows, with this run's buttons for it (its own, never
         older ones; none is still a look: a problem that came back pauses its entry only when the run shows the entry's
         own button, or none), and each auto-run it starts goes on a thread of its own: it never waits for triage."""
         for ident, f in current.items():
             if f.level not in ("warn", "fail"):
                 continue
-            buttons = buttons_for(parsed.actions, host.name, ident)
+            buttons = buttons_for(fixes.get(ident, ()), host.name, ident)
             try:
                 start = self.safe.consider(tool, host, self.store.open_finding(tool.name, host.name, ident), buttons,
                                            now)
@@ -1240,9 +1256,11 @@ class Engine:
                      if r["tool"] == tool and r["host"] == host and r["ident"] == ident), None)
 
     def _observe(self, tool, host, ident, prev, *, key, level, text, now, debounce=True, expires=None, kind="",
-                 hold=None, members=None):
+                 hold=None, members=None, fixes=None):
         """One sighting of a finding. The streak counts consecutive sightings at the same level, so a
-        finding that turns `fail` after a long `warn` still needs DEBOUNCE_RUNS sightings to push. By `kind`:
+        finding that turns `fail` after a long `warn` still needs DEBOUNCE_RUNS sightings to push. `fixes` is the
+        buttons of the run that shows it, as `_actions` caches them; without it they are read from the card's stored
+        output, when a case asks. By `kind`:
         - "" (a card finding): a `fail` opens a rule case;
         - security (new, _baseline): a security case, at any level. `members`, for a group's finding, are its lines: a
           member with no item is new to the watch, and one its open case hasn't told is one more push (group_changed);
@@ -1250,6 +1268,12 @@ class Engine:
         - hog: always a note, hidden until `hold` has passed; then a hog case, at most one a day (HOG_AGAIN_S)."""
         if kind == "hog":
             level = "note"    # triage decides whether a hog pushes: never a warn or fail of its own
+        fixes = {} if fixes is None else fixes
+
+        def buttons(row):    # the card's current fix buttons for it
+            card = {} if (tool, host) in fixes else {(tool, host): self.store.latest(tool, host) or {}}
+            return self._actions(row, card, fixes)
+
         seen = prev["seen_streak"] + 1 if prev and prev["level"] == level else 1
         fid = self.store.upsert_finding(tool, host, ident, key=key, level=level, text=text, now=now,
                                         seen_streak=seen, missing_streak=0, expires=expires, kind=kind, hold=hold)
@@ -1261,8 +1285,7 @@ class Engine:
         if prev and prev["case_id"] is not None:
             self.cases.finding_changed(fid, level, now)    # a rule case closes when its finding leaves fail
             # its open case takes the card's current buttons for it, from this run's output (refresh_actions)
-            latest = {(tool, host): self.store.latest(tool, host) or {}}
-            self.cases.refresh_actions(prev["case_id"], self._actions(self.store.finding(fid), latest, {}), now)
+            self.cases.refresh_actions(prev["case_id"], buttons(self.store.finding(fid)), now)
         passed = seen >= DEBOUNCE_RUNS or not debounce
         case_kind = None
         fresh = []
@@ -1280,9 +1303,7 @@ class Engine:
         if case_kind:
             # the case pushes (or not) within WAIT_S (cases.py); open_for_finding finds the open one
             row = self.store.finding(fid)
-            latest = {(tool, host): self.store.latest(tool, host) or {}}
-            self.cases.open_for_finding(row, case_kind, now, card=self._card_title(tool, host),
-                                        actions=self._actions(row, latest, {}))
+            self.cases.open_for_finding(row, case_kind, now, card=self._card_title(tool, host), actions=buttons(row))
             if case_kind == "security":
                 for k, t in fresh:
                     self.store.set_item(tool, host, k, "seen", t, now)    # it has been new once
@@ -2146,8 +2167,9 @@ class Engine:
         k = (row["tool"], row["host"])
         if k not in cache:
             output = (latest.get(k) or {}).get("output")
-            cache[k] = parse(output).actions if output else []
-        return [b for b in buttons_for(cache[k], row["host"], row["ident"]) if not self._off(b["tool"])
+            cache[k] = _by_finding(parse(output).actions) if output else {}
+        return [b for b in buttons_for(cache[k].get(row["ident"], ()), row["host"], row["ident"])
+                if not self._off(b["tool"])
                 and refused_restart(self.tools, b["tool"], b["host"], b["args"]) is None]
 
     def _off(self, tool_name):

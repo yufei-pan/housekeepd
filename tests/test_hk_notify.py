@@ -3,6 +3,7 @@ import datetime
 import json
 import socket
 import threading
+import time
 from email.header import decode_header, make_header
 from zoneinfo import ZoneInfo
 
@@ -598,6 +599,44 @@ def test_summary_drops_plain_lines_before_security_lines(ntfy):
     assert not any(line.startswith("vps: ") for line in lines)
     kept = sum(line.startswith("hub: ") for line in lines)
     assert lines[-2:] == ["… 30 more on the page", "… %d more security alerts on the page" % (40 - kept)]
+
+
+def _cpu(act):
+    start = time.process_time()
+    act()
+    return time.process_time() - start
+
+
+def _digest_of(n, store):
+    findings = [{"level": "fail", "host": "web1", "text": "unit %d failed" % i} for i in range(n)]
+    cleared = [{"id": i, "level": "fail", "host": "web1", "text": "t%d" % i, "first_seen": T, "closed": T + 60}
+               for i in range(n)]
+    return lambda: notify.digest_text({"findings": findings, "verdict": {"text": "x"}}, {}, 0, PAGE, cleared=cleared)
+
+
+def _summary_of(n, store):
+    pushes = [{"title": "web1: unit %d failed" % i, "security": i % 2} for i in range(n)]
+    return lambda: notify.summary_text(pushes)
+
+
+def _pump_of(n, store):
+    """n pushes held by the window, which the next pump merges into one summary."""
+    with store._lock, store._db:
+        store._db.execute("DELETE FROM pushes")
+        store._db.executemany("INSERT INTO pushes (created, kind, title, body, priority, status, next_try, error) "
+                              "VALUES (?, 'fail', ?, 'b', 4, 'queued', ?, ?)",
+                              [(T, "web1: unit %d failed" % i, T, notify.RATE_LIMITED) for i in range(n)])
+    note = Notifier(store, Config(ntfy_url="https://ntfy/hk", timezone="UTC"), send=lambda *a, **k: None)
+    return lambda: note.pump(T)
+
+
+@pytest.mark.parametrize("make_act", [_digest_of, _summary_of, _pump_of])
+def test_the_digest_the_summary_and_the_pump_cost_their_lines(make_act, store):
+    """Past what a body can hold, more lines add only their own reading: four times as many cost under eight times the
+    CPU time (work done over again for each line left out, or for each push merged, costs about sixteen)."""
+    small = _cpu(make_act(5000, store))    # over BODY_MAX lines
+    act = make_act(20000, store)
+    assert _cpu(act) <= 8 * max(small, 0.02)    # 0.02 s: under it a reading is the clock's blur (test_hk_one_pass.py)
 
 
 TOKEN = "ghp_" + "A" * 36    # a fake GitHub token shape

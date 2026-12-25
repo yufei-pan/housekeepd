@@ -70,9 +70,9 @@ def _no_constant(name):
 
 
 # Wrappers the model was seen putting around one request (the 2026-11-07 replay), each read as the object inside.
-# A wrapper alone, such as a bare `[run]`, is still no answer.
-_WRAPS = (re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S), re.compile(r"\[run\][ \t]*\n(.*)", re.S),
-          re.compile(r"\[tool:\s*(.*?)\s*\]", re.S))
+# A wrapper alone, such as a bare `[run]`, is still no answer. The object's own blanks go with the strip in _one_object.
+_WRAPS = (re.compile(r"<tool_call>(.*?)</tool_call>", re.S), re.compile(r"\[run\][ \t]*\n(.*)", re.S),
+          re.compile(r"\[tool:(.*?)\]", re.S))
 
 
 def _one_value(s):

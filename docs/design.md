@@ -117,7 +117,8 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 files. A tool file wins a name clash with a `_lib` file; neither can replace `off-limits.txt`. `tool.toml` itself is never in the tar. The tar goes on stdin to `runner.WRAPPER`, a small Python 3.9
 program passed with `python3 -c`, locally or through `ssh -o BatchMode=yes`. The wrapper unpacks it in a temp
 folder, runs `run` in its own session with the arguments as `key=value`, kills the whole process group at the
-timeout, and reports the run's rusage on stderr. Output is capped at 1 MiB.
+timeout, and reports the run's rusage on stderr. Output is capped at 1 MiB, and a line of it at 4,096 characters
+(`blocks.LINE_MAX`, "The markdown stream").
 
 Exit codes: 0 is a whole run; 3 means one of the tool's sources did not answer (findings it printed count, but
 none closes for being missing); 124 is a timeout; 255 from ssh is an unreachable host. Anything else fails the run.
@@ -1217,8 +1218,8 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   `Engine._card_text`; `md.js` drops it from a card too); a run, the stored detail, `hk read` and a timeline fold draw its
   body in place, as they draw the rest of the output. Findings, metrics and card buttons never come from it: to
   `parse()` it is one fence, as a `log` is. An `action` inside one draws as it does in a live detail view (a button on
-  the page, its `hk run` line in a terminal). Its fence is longer than any backtick run in it, so a `log` or a table
-  inside stays inside.
+  the page, its `hk run` line in a terminal). A `detail` inside one is text, as code is: no tool nests them. Its fence is
+  longer than any backtick run in it, so a `log` or a table inside stays inside.
 - `inventory`: what is on the host, one row a line, five tab-separated fields: `<kind>`, `<source>`, `<name>`,
   `<version>`, `<flags>` (`hktool`'s `Report.block`). `inventory.py` takes the rows out on the way through, on every
   run, so no row reaches `latest`, `parse`, a stream or `/api/status`. A row has a kind
@@ -1228,12 +1229,33 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   `Report.block` cuts each field at 400 characters, so a long version can't make a bad row.
 
 Fences follow CommonMark, so a block inside a `log` fence is text. Inline `{{level:text}}` spans colour card text
-on the page and in the terminal; pushes and the digest get the bare text.
+on the page and in the terminal; pushes and the digest get the bare text. A span's text holds no `{{` and no `}}`
+(`hktool.color` breaks both up), so of a marker inside another every reader takes the inner one and leaves the outer
+one's characters as written: `{{warn:a {{fail:b}} c}}` reads `{{warn:a b c}}`, its `b` red on the page and in the terminal,
+plain in a push, the digest and a title quoted into the notes.
+
+Text from outside is read in one pass, so that reading it costs its length: every pattern that a tool's output, a
+finding's words or the model's reply meets (`blocks.py`, `term.py`, `triage.py`, `engine.py`, `web/md.js`), and the one
+that escapes a turn's command for the eye (`agent.visible`), has one way to read each character. `tests/test_hk_one_pass.py` and `tests/web/md.test.mjs` hold them to it with every short piece of
+their own marks, repeated; a new pattern goes into their lists.
+
+What a run does once a finding (it asks for its case, its case's fix code and, a group's, its members) is asked by an
+index (`hkcore/store.py`, above the schema), so the findings of one host cost their number as they open, stay and close;
+`tests/test_hk_one_pass.py` counts the database's work at 1,000 and 4,000 of them. A database that lacks an index gets it
+when the daemon starts.
 
 A run's output is read once on the way through, by one reader (`blocks.Walker`, in `Engine._run`): it finds the fences
 and hands each `action`, `image` and `inventory` fence to that kind's block (`buttons.ButtonFilter`,
 `images.ImageFilter`, `inventory.InventoryFilter`), which says what stands in its place; any other text passes as it
-came. A block's fence inside another fence, a `log` or another block, is text, as `segments()` reads it. A stream that
+came. The same reader cuts a line over 4,096 characters (`blocks.LINE_MAX`, about twice the longest real one, 2,091 in
+a unit's journal) and ends it in `… (line cut: over 4096 characters)`, so the stream, the store and every reader after it
+see the same line. The cut is here and not in the runner, since only here is it known what the line
+is in: the lines of an `action`, an `image` or an `inventory` fence are the block's own, and the JSON of a `chart` is one
+line, so those pass whole (a chart inside a `detail` does not), and so does a line that starts as a fence does (three or
+more backticks or tildes), since a fence cut short would no longer close. What is left is redacted at each door later, so the cut
+moves back out of anything a door would hide (`Engine._cut_line`, `scrub.cut_back`): no half of a key is left that no rule
+knows. The words carry no count, since a finding without a key is known by its text. A block's fence inside another
+fence, a `log` or another block, is text, as `segments()` reads it. A stream that
 ends inside a fence (a killed or timed-out tool, or one cut off at the output cap) ends each block as it stands: an
 open inventory block keeps the rows read so far and is not whole, an open action fence passes less its refused
 buttons, an open image is dropped. The bad-rows line comes last, on a line of its own. The fence rule is written once
@@ -3743,7 +3765,11 @@ no answer is "not answering".
 Its exit codes are part of its interface: 0 ok, 1 something needs you or an error answer, 2 a wrong command line,
 3 housekeepd not answering, and for `hk run` the tool's own exit. Started as `hwstat`, it is `hk dashboard` with
 that name's options. `term.py` draws the dashboard; it replaces every control character in tool output before
-drawing, so planted escape sequences never reach the terminal.
+drawing, so planted escape sequences never reach the terminal. A table costs the cells its rows have: no more of them are
+read than the terminal has columns (the last one read holds the rest of its row), and a column that would start past the
+terminal's width isn't lined up, so one wide cell widens no other row. A wrapped finding, case or fold continues four
+spaces in, deeper than a button's `  → ` line, so words from outside never read as one. A chart whose numbers can't be
+scaled says `(no data)`.
 
 Three verbs exist so a permission rule can let them through with no tap: two only read, and the third only answers the
 agent's own note. `hk show` prints what `hk cases` and `hk case <id>` print, and more than one positional is exit 2: `hk
