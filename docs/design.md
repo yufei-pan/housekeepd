@@ -268,7 +268,8 @@ it doesn't know:
   postfix's pickup into its queue, rtkit into `/proc`, each in a hardened unit's): its root link, read from the host,
   names that folder, and the folder has the process's root's device and inode. A container's root link names `/`
   (another device and inode: the root of a mount in its own namespace), and a removed folder's `<folder> (deleted)`
-  names nothing, so neither is the host's by its folder; neither rule needs a container listing, and a throwaway
+  names nothing, so neither is the host's by its folder. A root link that names an off-limits path is never looked at,
+  and its process stays off the host's root. Neither rule needs a container listing, and a throwaway
   container's or a sandbox's process whose root its mount namespace was switched to (a container's, a bwrap or Flatpak
   root: `pivot_root`, or a mount moved onto `/`) never becomes the host's (a sandbox bound to the host's root,
   `bwrap --ro-bind / /`, has the host's root and is the host's by the first rule).
@@ -277,6 +278,10 @@ it doesn't know:
   Owners are asked in one call (`hkinv.owners`: `dpkg-query -S`, `pacman -Qo`, `rpm -qf`). pacman's `-q`
   isn't used, since bare names don't say which path each answers. `ok` False means no `binary` row at all, because nobody
   can then say a process has no owner.
+- A walk of the host itself (`hkinv._open_contained` with the off-limits list) never enters `/proc` or `/sys`
+  (`KERNEL_TREES`), by name or through a link: opening or reading one of the kernel's own files can act, and a home's
+  owner can put such a link where a tool reads. `/dev` is no such tree: the walk opens regular files only, never a
+  device, and a program can run from `/dev/shm`.
 - An owned process flags its package's row with `running` and `exposed:*`, in place, so `--changes` stays quiet. An
   unowned one is a `binary` row (`hkinv.row_name`): its `system.slice` unit, flagged `service`; an interpreter as
   `python+poller.py`; else its path with version-shaped parts as `*`, the version column keeping what was cut. A version
@@ -569,8 +574,9 @@ it doesn't know:
 - A process name is anyone's text: `parse_ss` reads a pid only from `",pid=N,fd=N)` followed by `,(` or `)`, joins a line
   to the one before when that one's `users:(` list is not finished (it doesn't end in `)`) or when it doesn't look like a
   socket, and a crafted name can add a pid, never take the real one away.
-  A path with a control character is never passed to a package manager, and nor is an off-limits one: it stays unowned
-  and gets a `binary` row, or none.
+  A path with a control character is never passed to a package manager, and nor is an off-limits one, or, for dpkg, one
+  with a character of a pattern (`*`, `?`, `[`, `\`), which `dpkg-query -S` would match against other paths: it stays
+  unowned and gets a `binary` row, or none.
 - `mapped_files` leaves out `/dev/`, `/memfd:`, `/SYSV` and `/anon`: they have inodes and `(deleted)` but are not files.
   A file counts as deleted only when a segment of it mapped executable is: replaced code, which a library upgraded in
   place leaves. A deleted data mapping (a database's file, a native AIO ring, `ld.so.cache` after an update) is not.

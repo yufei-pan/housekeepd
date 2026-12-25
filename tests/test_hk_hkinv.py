@@ -1104,6 +1104,23 @@ def test_go_info_never_follows_a_link_into_an_off_limits_path(tmp_path, monkeypa
     assert hkinv.go_info(str(tmp_path / "opt" / "tool")) is None
 
 
+@pytest.mark.parametrize("tree", ["proc", "sys"])
+def test_a_walk_of_the_host_never_enters_the_kernels_own_trees(tmp_path, tree):
+    """By name or through a link someone made; a container's root is another walk (`has_vpn` reads its /sys)."""
+    put(tmp_path, tree + "/kernel/x.json", "{}")
+    put(tmp_path, "home/kim/x.json", "{}")
+    link(tmp_path, "home/kim/linked", "/%s/kernel/x.json" % tree)
+    link(tmp_path, "home/kim/folder", "../../%s" % tree)
+    root = str(tmp_path)
+    assert hkinv._read(root, "/home/kim/x.json", 100, []) == b"{}"
+    for path in ("/%s/kernel/x.json" % tree, "/home/kim/linked", "/home/kim/folder/kernel/x.json"):
+        assert hkinv._read(root, path, 100, []) is None, path
+        assert hkinv.file_hash(path, root) == "" and hkinv.go_info(path, root=root) is None
+    assert hkinv.folder_names("/home/kim/folder", root) is None and hkinv.folder_names("/home/kim", root) == [
+        "folder", "linked", "x.json"]
+    assert hkinv._read(root, tree + "/kernel/x.json", 100) == b"{}"    # no off-limits list: not the host's own walk
+
+
 def test_a_missing_off_limits_list_fails_the_run(tmp_path, monkeypatch):
     """As everywhere: a tool stops rather than read without the list."""
     def gone(path=None):

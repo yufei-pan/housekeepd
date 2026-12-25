@@ -282,6 +282,17 @@ def test_a_container_shaped_root_or_one_whose_link_names_nothing_here_is_not_the
     assert hkinv.chrooted(procs, None, str(world.root / "proc"), str(world.root)) == []    # pid 1's root not read
 
 
+def test_a_root_link_at_an_off_limits_path_is_not_looked_at(world, monkeypatch):
+    world.chrooted(90, "/usr/sbin/avahi-daemon", "etc/avahi")
+    procs, _, key = hkinv.read_procs(str(world.root / "proc"), [])
+    folder = os.readlink(str(world.root / "proc/90/root"))
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: [os.path.dirname(folder) + "/av*"])
+    real, looked = os.stat, []
+    monkeypatch.setattr(os, "stat", lambda p, *a, **k: looked.append(str(p)) or real(p, *a, **k))
+    assert hkinv.chrooted(procs, key, str(world.root / "proc"), str(world.root)) == []
+    assert not [p for p in looked if "avahi" in p]
+
+
 @contextlib.contextmanager
 def real_child(code, unshare=("-r",)):
     """A real child running `code` under `unshare <unshare>`, once it printed `in`, and the words after it. It chroots
@@ -543,6 +554,20 @@ def test_owners_reads_dpkg_s_real_lines():
 
     assert hkinv.owners(["/usr/bin/ldd", "/usr/bin/a: b"], DEBIAN, run) == \
         ({"/usr/bin/ldd": "libc-bin", "/usr/bin/a: b": "coreutils"}, True)
+
+
+@pytest.mark.parametrize("path", ["/usr/share/doc/bas*", "/opt/a?", "/usr/bin/[", "/opt/a\\b"])
+def test_a_path_that_dpkg_would_read_as_a_pattern_is_not_asked(path):
+    asked = []
+
+    def run(argv, timeout=10, errors="replace"):
+        asked.append(argv[-1])
+        return 0, "coreutils: %s\n" % argv[-1], ""
+
+    assert hkinv.owners([path, "/usr/bin/ls"], DEBIAN, run) == ({"/usr/bin/ls": "coreutils"}, True)    # and the answer is whole
+    assert hkinv.owners([path], DEBIAN, run) == ({}, True) and not [a for a in asked if a == path]
+    assert hkinv.owners([path], ROLLING, lambda argv, *a, **k: (0, "%s is owned by coreutils 9.5-1\n" % path, "")) == (
+        {path: "coreutils"}, True)    # pacman takes a path as it is
 
 
 @pytest.mark.parametrize("reply", [(126, "", "cannot start"), (124, "", ""), (127, "", "not found"),

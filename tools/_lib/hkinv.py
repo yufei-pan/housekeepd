@@ -77,7 +77,12 @@ def _names(path):
     return [n for n in reversed(path.split("/")) if n not in ("", ".")]
 
 
-def _open_contained(root, rel, globs=(), one_fs=False, folder=False, ctimes=None):
+KERNEL_TREES = ("/proc", "/sys")    # the kernel's own files: opening or reading some of them acts (debugfs's), and no path
+#   here leads there but by a link someone made. Not /dev: the walk opens no device, and what else is there (/dev/shm) is
+#   memory any program keeps files in, as in /tmp
+
+
+def _open_contained(root, rel, globs=None, one_fs=False, folder=False, ctimes=None):
     """A descriptor to read the regular file `rel` under `root`, or with `folder` to list the folder `rel`, or None. Raises
     OSError or ValueError on the way.
     With `one_fs`, a folder on another device than the root is a step too far (a bind mount, or the /proc and /sys of
@@ -85,8 +90,10 @@ def _open_contained(root, rel, globs=(), one_fs=False, folder=False, ctimes=None
 
     Each step opens with O_PATH, which touches nothing: a FIFO can't block, and a device node in an image never sees an
     open from root on the host. Only a file seen to be regular is opened to read, through its own descriptor, so
-    swapping the name afterwards reaches nothing else. `globs` are off-limits globs, for a walk of the host itself.
+    swapping the name afterwards reaches nothing else. `globs` are off-limits globs, for a walk of the host itself, which
+    then never enters KERNEL_TREES either: a user can name the path, or put a link in it.
     `ctimes`, a list, gets the ctime of each symlink the walk passes (a link's own, as the O_PATH step sees it)."""
+    globs = () if globs is None else (*globs, *KERNEL_TREES)
     chain = [os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)]    # no O_NOFOLLOW: a magic link (F8)
     root_dev = os.fstat(chain[0]).st_dev
     walked = []    # the name of each descriptor in chain after the first
@@ -139,7 +146,7 @@ def _open_contained(root, rel, globs=(), one_fs=False, folder=False, ctimes=None
             os.close(fd)
 
 
-def _read(root, rel, limit, globs=(), one_fs=False):
+def _read(root, rel, limit, globs=None, one_fs=False):
     try:
         fd = _open_contained(root, rel, globs, one_fs)
         if fd is None:
@@ -364,20 +371,23 @@ def _rpm_owner_lines(out, paths):
 
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_DPKG_PATTERN = re.compile(r"[*?\[\\]")    # what makes `dpkg-query -S` read its argument as a pattern (its manual)
 RPM_OWNER_FORMAT = "[%{=NAME}\\t%{FILENAMES}\\n]"
 
 
 def owners(paths, os_info, run=run_cmd):
     """({path: package name}, ok) for host paths, asked in one call. A path no package owns gives no entry, and nor does
-    one that is off-limits (the package managers stat what they are asked) or holds a control character (their lines are
-    read by their text, which a name like that can forge): neither is passed on. `ok` is False
-    when the answer isn't whole: the program couldn't be asked, or it said nothing of some path; "nobody owns it" then
-    says nothing. pacman's -q is not used: its bare names don't say which path each answers."""
+    one that is off-limits (the package managers stat what they are asked), holds a control character (their lines are
+    read by their text, which a name like that can forge) or, for dpkg, holds a pattern character (it would answer for
+    other paths): none of these is passed on. `ok` is False when the answer isn't whole: the program couldn't be asked,
+    or it said nothing of some path; "nobody owns it" then says nothing. pacman's -q is not used: its bare names don't
+    say which path each answers."""
     globs = hktool.off_limits()
-    paths = sorted(p for p in set(paths) if not _CONTROL.search(p) and not hktool.is_off_limits(p, globs))
+    manager = package_manager(os_info)
+    odd = (_CONTROL, _DPKG_PATTERN) if manager == "dpkg" else (_CONTROL,)
+    paths = sorted(p for p in set(paths) if not any(o.search(p) for o in odd) and not hktool.is_off_limits(p, globs))
     if not paths:
         return {}, True
-    manager = package_manager(os_info)
     names = {p: (p,) for p in paths}
     if manager == "dpkg":    # a database may list /bin/x for a process that runs /usr/bin/x
         names = {p: tuple({p} | set(_spellings(usr_merged(p)))) for p in paths}
@@ -1543,8 +1553,10 @@ def chrooted(procs, host_key, proc="/proc", root="/"):
     moved onto `/`): its link reads `/`, which has the host's root's device and inode and not that root's, so it never
     is one (a sandbox bound to the host's root has the host's root, which `read_procs` already counts); nor is a folder
     deleted since (`(deleted)` names nothing). Judged by identity, so no container listing is needed; its exe
-    and maps read as the host's paths, since the kernel draws them from the reader's root."""
+    and maps read as the host's paths, since the kernel draws them from the reader's root. The link's path is the
+    process's to choose, so an off-limits one is never looked at: that process stays off the host's root."""
     found = []
+    globs = hktool.off_limits()
     host_ns = _mount_ns(proc, 1)
     for p in procs:
         if host_key is None or p.root_key == host_key:
@@ -1553,7 +1565,10 @@ def chrooted(procs, host_key, proc="/proc", root="/"):
             found.append(p)
             continue
         try:
-            st = os.stat(at(root, os.readlink("%s/%d/root" % (proc, p.pid))))
+            folder = os.readlink("%s/%d/root" % (proc, p.pid))
+            if hktool.is_off_limits(folder, globs):
+                continue
+            st = os.stat(at(root, folder))
         except OSError:
             continue
         if (st.st_dev, st.st_ino) == p.root_key:
