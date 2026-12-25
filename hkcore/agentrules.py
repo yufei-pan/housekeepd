@@ -281,7 +281,7 @@ def first_message(case, evidence, lines, *, now, zone, known):
                                                 triage._local(case.get("opened"), zone)),
         "",
         "Its title:",
-        triage.quote(one_line(clean(case.get("title"))), marker),
+        triage.quote(triage.cap_output(one_line(clean(case.get("title")))), marker),    # a finding's text is a host's
         "",
         "Its evidence:",
         triage.quote(triage.cap_output(clean(evidence)), marker),
@@ -325,14 +325,20 @@ def _change_line(change, zone):
 
 def scout_message(brief, *, now, zone, known):
     """A scout's first message, from `CaseBook.scout_brief`. The header is ours; the rest is quoted, under one marker,
-    since people, hosts and models wrote it. It goes to Anthropic, so each line is redacted first. Nothing is cut:
-    what the scout may not repeat is only any use whole."""
+    since people, hosts and models wrote it. It goes to Anthropic, so each line is redacted first. What the scout may
+    not repeat is only any use whole, so it is never cut. What changed is, host by host: each host's rows are capped as
+    evidence is (`triage.cap_output`, which writes how much it left out), so the message stays short enough for a look at
+    every host however much one of them changed. TOOL_OUTPUT_CAP's 16 KB held a day's rows whole on 146 of a real fleet's
+    156 host-days (to 2026-12-24)."""
     marker = triage.new_marker()
     line = lambda text: one_line(scrub.redact(text, known))
 
     def quoted(lines):
         return triage.quote("\n".join(lines) or "(none)", marker)
 
+    changed = {}
+    for change in brief["changes"]:
+        changed.setdefault(change["host"], []).append(line(_change_line(change, zone)))
     head = ["Now: %s." % triage._local(now, zone), "Hosts: %s." % ", ".join(brief["hosts"]), _may_file(brief)]
     if brief["first_run"]:
         head.append("This is your first run. The CVE watch took its baseline silently: what its first pass found was "
@@ -353,8 +359,9 @@ def scout_message(brief, *, now, zone, known):
         parts.append("... and %d older, left out." % brief["closed_older"])
     parts += ["", "What your last runs ended with, newest first:",
               triage.quote("\n\n".join(scrub.redact(text, known) for text in brief["summaries"]) or "(none)", marker), "",
-              "What changed since your last run: every row but the packages, which are counted per host:",
-              quoted([line(_change_line(change, zone)) for change in brief["changes"]]
+              "What changed since your last run, by host: every row but the packages, which are counted. Where it says bytes "
+              "were cut, `hk inventory <host> --changes 7d` lists that host's rows:",
+              quoted([triage.cap_output("\n".join(rows)) for rows in changed.values()]
                      + ["%s: %d package changes" % item for item in brief["package_changes"].items()])]
     for host, entries in listeners.items():
         parts += ["", "Entries of the expected listeners on %s:" % host, quoted([scrub.redact(entry, known) for entry in entries])]

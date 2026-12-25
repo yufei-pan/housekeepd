@@ -765,13 +765,37 @@ def test_scout_message_counts_package_changes_per_host():
     assert "package changes" not in _scout(_brief())
 
 
-def test_scout_message_is_not_cut():
+def _changes(host, n, name="odd-%d"):
+    return [{"host": host, "kind": "binary", "source": "path", "name": name % i, "change": "new", "version": "1", "was": None,
+             "flags": "", "at": NOW + i} for i in range(n)]
+
+
+def test_one_hosts_changes_never_make_the_scouts_message_too_long():
+    """However many rows one host has, its own are cut, saying how much and where the rest is, and every other host's stay
+    whole, so the look still happens."""
+    few = _changes("vps", 40, "/opt/quiet-%d")
+    mixed = sorted(_changes("hub", 5000, "/opt/loud-%d") + few, key=lambda c: c["at"])
+    message = _scout(_brief(changes=mixed, package_changes={"hub": 3}))
+    assert len(message) < 25000
+    assert all(c["name"] + " 1\n" in message for c in few)    # the quiet host's rows, each whole
+    assert "/opt/loud-0 " in message and "/opt/loud-4999 " in message and "/opt/loud-2500 " not in message
+    [cut] = re.findall(r"\[\.\.\. (\d+) bytes cut \.\.\.\]", message)
+    assert int(cut) > 100000 and "hub: 3 package changes" in message
+    assert "`hk inventory <host> --changes 7d` lists that host's rows" in _outside(message)[0]
+
+
+def test_a_findings_title_never_makes_the_first_message_too_long():
+    message = _message(case={**CASE, "title": "START " + "x" * 1000000 + " END"})
+    assert len(message) < 20000 and "bytes cut" in message and "START x" in message and "x END" in message
+
+
+def test_scout_message_never_cuts_what_was_said():
     ideas = [_idea("key-%d" % n, "A title %d " % n + "x" * 100, reason="because %d " % n + "y" * 400) for n in range(500)]
     entries = ["tcp %d proc  # seeded 2026-11-01, not reviewed" % n for n in range(124)]
     message = _scout(_brief(dismissed=ideas, listeners={"hub": entries}))
     assert all("key-%d:" % n in message and "because %d " % n in message for n in range(500))
     assert all(entry in message for entry in entries)
-    assert "cut" not in message.lower() and "…" not in message
+    assert "bytes cut" not in message and "…" not in message
 
 
 def test_scout_message_redacts_known():

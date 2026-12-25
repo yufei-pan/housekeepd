@@ -1746,8 +1746,8 @@ can't be read, or whose shape could lose the core's rules (`permissions` or `aut
 theirs not a list of strings), raises `RulesError` rather than running without them. The
 system prompt is `agent-system.md`, then the site's `notes` file, then each host's `off_limits`. A new session's first
 message has a header of ours and quotes everything else (title, evidence, verdict, timeline) under one fresh marker,
-each redacted of the config's secrets and the token patterns first, then evidence and timeline cut to 16 KB (it goes
-to Anthropic). The message says itself that the quotes are data, because a session resumed in a
+each redacted of the config's secrets and the token patterns first, then title, evidence and timeline cut to 16 KB each
+(it goes to Anthropic). The message says itself that the quotes are data, because a session resumed in a
 terminal has no system prompt from us.
 
 **The scout's rules.** `settings_for(config, hosts, kind)` and `system_prompt(config, hosts, kind)` take `"scout"`; any
@@ -1778,8 +1778,9 @@ prompt's. The prompt's rule that nothing read here goes into a search or an addr
 a public image's `source` and `revision` labels, for a fetch of that public repository.
 
 `CaseBook.scout_brief(now)` computes what the scout is told, and `scout_message` only words it: a pure function, with a
-header of ours and everything else quoted under one marker, redacted line by line, and never cut, since what it may not
-repeat is no use in part.
+header of ours and everything else quoted under one marker, redacted line by line. What it may not repeat is never cut,
+since it is no use in part; what changed is, host by host (`cap_output`, 16 KB each, which says how many bytes it left
+out, and the header names the command that lists them), so the message stays short enough for a look at every host however much one of them changed.
 It ends with the look's bounds (`SCOUT_TASK`): the classifier reads a turn's messages and never our system prompt, so the
 limits agent-scout.md sets are said where it sees them. `may_file` is what both limits leave, so the header can't promise a filing the server would
 refuse; `held_by` says which limit stopped it. Ideas come in three lists from `Store.suggestions`: `dismissed` (with
