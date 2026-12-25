@@ -215,7 +215,7 @@ def _params(table, host_names, today):
             auto = parse_bool(spec.get("auto", True))
         except ValueError as e:
             raise _SpecError("param %s: auto: %s" % (name, e))
-        p = Param(name.lower(), ptype, default, choices, str(spec.get("description", "")), auto)
+        p = Param(name, ptype, default, choices, str(spec.get("description", "")), auto)
         if p.default:
             try:
                 _coerce(p, p.default, today)
@@ -420,8 +420,9 @@ def _load_one(name, layers, host_names, today, local=None):
             except tomllib.TOMLDecodeError as e:
                 raise _SpecError("tool.toml: %s" % (e if len(layers) == 1 else "%s: %s" % (toml_path, e)))
             under, over = data.get("params"), layer.get("params")
-            if isinstance(under, dict) and isinstance(over, dict):    # anything else is _params' to refuse
-                layer["params"] = {**under, **over}
+            if isinstance(over, dict):    # anything else is _params' to refuse; a name in any case is one param
+                over = {n.lower(): spec for n, spec in over.items()}
+                layer["params"] = {**under, **over} if isinstance(under, dict) else over
             data.update(layer)
             found = True
         if not found:

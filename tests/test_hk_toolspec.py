@@ -188,6 +188,17 @@ def test_a_site_param_replaces_the_public_param_of_that_name_and_the_others_stay
     assert load_tools([pub, site], HOSTS)["sec"].error == "[params] must be a table"
 
 
+def test_a_params_name_in_any_case_is_one_param_through_every_folder(tmp_path):
+    folders = [tmp_path / d for d in ("pub", "site", "local")]
+    make_tool(folders[0], "sec", 'title = "S"\n[params]\nn = { type = "int", default = "three" }\n', RUN)
+    for folder, name, value in ((folders[1], "N", 1), (folders[2], "n", 2)):
+        (folder / "sec").mkdir(parents=True)
+        (folder / "sec" / "tool.toml").write_text('[params]\n%s = { type = "int", default = %d }\n' % (name, value))
+    t = load_tools(folders[:2], HOSTS)["sec"]    # the public param is replaced, so never read
+    assert t.error is None and t.params["n"].default == "1"
+    assert load_tools(folders, HOSTS)["sec"].params["n"].default == "2"    # the last folder wins
+
+
 def test_site_only_tool_loads(tmp_path):
     pub, site = two_layers(tmp_path)
     make_tool(site, "mine", 'title = "Mine"\n', RUN)
