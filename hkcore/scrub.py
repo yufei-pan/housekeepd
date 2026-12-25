@@ -41,7 +41,10 @@ _KEY_RUN = re.compile(r"[A-Za-z0-9]{12,}")
 # ---------------------------------------------------------------- copied from claude_scrub.py -------------------
 SCHEME = r'[a-z][a-z0-9+.\-]{0,31}://'
 VC = r'''[^\s"'\\`,;()\[\]{}<>|&\x00]'''                  # a value char: stops at quotes, escapes and code punctuation
-VAL = rf'''(?!{SCHEME})(?![$<*%./~=:]){VC}{{8,}}+(?!\()'''  # possessive, so a name before "(" (a call) is no value
+VAL = rf'''(?!{SCHEME})(?![$<*%./~=:]){VC}{{8,}}+'''
+# Right after VAL's group: a name before `(` is a call and no value, so a match that has this group is dropped (_spans).
+# Refused in the pattern itself, each `pw:` of a long `pw:pw:pw:...(` read on to the `(` and failed there.
+CALL = r'(\()?'
 SEP = r'''(?:\\*["'])?[ \t]*(?:=>|:=|[:=])[ \t]*(?:\\*["'])?'''
 KEYWORD = (r'''(?:(?:(?<![A-Za-z])|(?<=\\[nrt]))(?<!--- )(?i:pass|pwd|pw)|(?i:password|passwd|passphrase|secret|token|api[_\-]?key|'''
            r'''apikey|access[_\-]?key|secret[_\-]?key|private[_\-]?key|auth[_\-]?key|authkey|credential|cookie))s?''')
@@ -151,7 +154,7 @@ TOKEN_RULES = [  # (name, pattern); the whole match is the secret
     ('x-bearer-token', r'(?=A)(?:(?:(?<![A-Za-z0-9+/%_\-])|(?<=\\[nrt]))|(?<=%(?:2[0267Cc]|3[AaDdFf])))'
                        r'A{20,}+[A-Za-z0-9%]{60,}'),
 ]
-VALUE_RULES = [  # (name, pattern, check); group 1 is the secret
+VALUE_RULES = [  # (name, pattern, check); group 1 is the secret, a match with a group 2 (CALL) none
     ('url-password', SCHEME + r'''[^\s/:@"'<>\\]*:([^\s/@"'<>\\`…]{3,})@''', not_placeholder),
     ('authorization-token', r'''(?i:authorization)["']?[ \t]*[:=][ \t]*["']?(?i:token|bot)[ \t]+'''
                             r'''([A-Za-z0-9_\-.~+/]{16,}=*)''', mixed),
@@ -183,11 +186,11 @@ VALUE_RULES = [  # (name, pattern, check); group 1 is the secret
     ('curl-user', r'''curl[^\n]{0,300}?(?:[ \t]-u|--user)[ \t]+(?:\\*["'])?[^\s:"'\\/]+:([^\s"'\\@]{4,})''',
      not_placeholder),
     ('cli-flag', r'''(?i:--(?:[a-z0-9]+-)*(?:password|passwd|passphrase|pass|token|secret|api-?key|auth-?key|'''
-                 r'''authkey|access-?key))(?:=|[ \t]+)(?:\\*["'])?(''' + VAL + ')', mixed),
+                 r'''authkey|access-?key))(?:=|[ \t]+)(?:\\*["'])?(''' + VAL + ')' + CALL, mixed),
     ('key-value', QUOTED_KEY + r'''"((?![$<{*%\[])[^\s"\\]{8,200})"''', mixed),
     ('key-value', QUOTED_KEY + r"""'((?![$<{*%\[])[^\s'\\]{8,200})'""", mixed),
-    ('key-value', KEYWORD + SEP + '(' + VAL + ')', mixed),
-    ('password-word', r'''(?:(?<![A-Za-z])|(?<=\\[nrt]))(?i:password)[ \t]+(?:\\*["'])?(''' + VAL + ')', mixed),  # .netrc, SQL
+    ('key-value', KEYWORD + SEP + '(' + VAL + ')' + CALL, mixed),
+    ('password-word', r'''(?:(?<![A-Za-z])|(?<=\\[nrt]))(?i:password)[ \t]+(?:\\*["'])?(''' + VAL + ')' + CALL, mixed),  # .netrc, SQL
     ('nextcloud-app-password', r'(?:(?<![A-Za-z0-9\-])|(?<=\\[nrt]))([A-Za-z0-9]{5}(?:-[A-Za-z0-9]{5}){4})(?![A-Za-z0-9\-])',
      nc_app_password),
 ]
@@ -466,7 +469,7 @@ def _spans(text, known, left=0):
     hits, left = key_spans(plain, left)
     hits += [m.span() for rx in _TOKENS for m in rx.finditer(plain)] + _known_spans(plain, known)
     for rx, check in _VALUES:
-        hits += [m.span(1) for m in rx.finditer(plain) if check(m.group(1))]
+        hits += [m.span(1) for m in rx.finditer(plain) if m.lastindex == 1 and check(m.group(1))]
     spans = []
     for x, y in sorted(hits):
         x, y = place(x), place(y - 1) + 1

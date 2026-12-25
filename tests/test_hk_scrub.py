@@ -31,6 +31,17 @@ def test_value_rules_keep_their_context():
     assert redact("nothing here") == "nothing here"
 
 
+def test_a_call_is_no_value_and_a_long_run_of_names_before_one_costs_linear_time():
+    import time
+    call = "ab12" + "cd34ef"
+    for text in ("token = %s(x)" % call, "--token %s(x)" % call, "password %s(x)" % call):
+        assert redact(text) == text
+        assert redact(text.replace("(x)", " x")) == text.replace(call + "(x)", "[redacted] x")
+    start = time.process_time()
+    redact("pw:" * ((1 << 18) // 3) + "(")    # 0.3 s of CPU here; a read from each name to the end would take minutes
+    assert time.process_time() - start < 5
+
+
 def test_known_values_are_redacted_first():
     topic = "hk-topic-QWERTY12"
     assert redact("posted to https://ntfy.sh/%s now" % topic, known=(topic,)) == "posted to https://ntfy.sh/[redacted] now"
