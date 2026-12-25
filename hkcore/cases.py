@@ -94,6 +94,7 @@ UNREACHABLE = "hk:unreachable"    # the engine's host-down finding: no daily loo
 # day and far inside the model's 262,144-token context.
 LOOK_EVIDENCE_MAX = 65536
 LOOK_KINDS = ("look", "review")
+REPEATED_KINDS = ("suggestion", "look", "capture")    # a problem that comes back is counted on a case of these (_repeatable)
 CONVERSATION_KINDS = ("ask", "tool", "scout", "suggestion")    # no finding of their own: their colour is the conversation's
 NO_VERDICT_KINDS = CONVERSATION_KINDS + (FINDING_CASE,)    # triage never looks at these: nothing says a verdict is missing
 SEEDED = re.compile(r"#.*\bseeded\b.*\bnot reviewed\b", re.I)    # a repo list entry nobody has reviewed yet
@@ -503,7 +504,7 @@ class CaseBook:
     def came_back(self, case):
         """How often the open case's problem came back (its `again` lines), in the words every client shows: "came back 6
         times since 03-02, last 03-19 14:05". "" for a case that counts none, or has closed."""
-        if case["closed"] is not None:
+        if case["closed"] is not None or case["kind"] not in REPEATED_KINDS:
             return ""
         n, first, last = self.store.came_back(case["id"])
         if not n:
