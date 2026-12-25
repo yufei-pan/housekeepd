@@ -15,7 +15,6 @@ import urllib.request
 from hkcore import scrub
 from hkcore.scrub import clean_text
 from hkcore.blocks import bidi_escaped, one_line, strip_spans
-from hkcore.llm import _NoRedirect
 
 # Every number here has its reason beside it (RULES.md rule 11). Measured: the store of a real fleet,
 # 2026-11-02 to 2026-11-07.
@@ -46,6 +45,13 @@ RATE_LIMITED = "rate limited"    # a waiting push's `error` while it is held bac
 LOOK_WAIT_S = 900    # the digest waits at most this long past digest_at for the daily look (here, not in cases.py):
 # the look starts 30 min before the digest; every measured look closed within 5 min and review within 16
 LOOK_LINES_MAX = 8    # Daily look lines in the digest, then "… N more on the page"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 _OPENER = urllib.request.build_opener(_NoRedirect)    # a redirect is no sent push: the 3xx is an HTTPError, and neither
 # the title nor a button's one-time code goes to another address
 
