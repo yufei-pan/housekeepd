@@ -45,16 +45,18 @@ def _unescape(field):
 
 
 def read_mounts():
-    with open("/proc/self/mounts", encoding="utf-8", errors="surrogateescape") as f:
+    with open("/proc/self/mounts", encoding="utf-8", errors="surrogateescape", newline="\n") as f:    # a "\r" stays one
         return f.read()
 
 
 def separate_mounts(text):
     """The added filesystems: mount points at the top of / that are a LOCAL_FS mount without nosuid, by the last
-    mount on each point (an overmount hides the one below). Read from the mounts text alone, nothing is stat()ed."""
+    mount on each point (an overmount hides the one below). Read from the mounts text alone, nothing is stat()ed. A
+    line ends at a line feed and a field at one space: the kernel escapes those two, the tab and the backslash in a name,
+    and no other character that Python takes for a line end or a space."""
     last = {}
-    for line in text.splitlines():
-        parts = line.split()
+    for line in text.split("\n"):
+        parts = line.split(" ")
         if len(parts) < 4:
             continue
         point = _unescape(parts[1])

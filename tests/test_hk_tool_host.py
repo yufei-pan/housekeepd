@@ -397,6 +397,21 @@ FAT_NFS_NOSTALE_RO = (
 EXT4_STOPPED_OLD_KERNEL = "2471 3178 7:31 / /srv/ext4-old rw,relatime - ext4 /dev/loop31 ro,errors=remount-ro\n"
 
 
+def test_a_mount_line_ends_at_a_line_feed_and_a_field_at_one_space(tmp_path):
+    """The kernel escapes a space, a tab, a line feed, a backslash and a `#` in a name, and no other line end or space of
+    Python's, so a mount keeps its whole name, and nothing in one reads as a mount of its own."""
+    odd = "\r\x0b\x0c\x1c\x85\u00a0\u2028\u3000"
+    text = ("20 1 8:1 / /media/a%sb rw - ext4 /dev/sda1 rw\n"
+            "21 1 0:9 / /home/kim/x\r22\u00a01\u00a08:1\u00a0/\u00a0/\u00a0ro\u00a0-\u00a0ext4 rw - fuse kim rw\n"
+            "23 1 8:2 / /media/a\\040b\\011c\\012d\\134040e\\043 rw - xfs  rw\n" % odd)
+    root = tmp_path / "root"
+    write(root / "proc/self/mountinfo", text)
+    mounts = host.read_mounts(host.read_text(root / "proc/self/mountinfo"))
+    assert [m.dev for m in mounts] == ["8:1", "0:9", "8:2"]
+    assert mounts[0].target == "/media/a%sb" % odd
+    assert mounts[2].target == "/media/a b\tc\nd\\040e#" and mounts[2].source == "" and mounts[2].fstype == "xfs"
+
+
 def test_read_mounts_keeps_a_mounts_own_options_apart_from_its_filesystems():
     """A stopped filesystem says so only in the filesystem's own options; joined with the mount's, a stopped btrfs
     read as one mounted read-only on purpose, and left the card."""

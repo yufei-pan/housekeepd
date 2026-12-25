@@ -191,6 +191,19 @@ pool /media/pool fuse.mergerfs rw 0 0
 """
 
 
+def test_a_mount_line_ends_at_a_line_feed_and_a_field_at_one_space(tmp_path, monkeypatch):
+    """The kernel escapes a space, a tab, a line feed and a backslash in a name, and no other line end or space of Python's."""
+    odd = "\r\x0b\x0c\x1c\x85\u00a0\u2028\u3000"
+    text = ("/dev/sda1 /a%sb ext4 rw 0 0\n/dev/sda3 /var ext4 rw 0 0\n"
+            "x /srv/c\r/dev/sda2 /var tmpfs rw 0 0\n /empty-source xfs rw 0 0\n" % odd)
+    assert mod.separate_mounts(text) == ["/a%sb" % odd, "/empty-source", "/var"]    # what the third holds is a name's own text
+    seen = tmp_path / "mounts"
+    seen.write_bytes(text.encode())
+    real = open
+    monkeypatch.setattr("builtins.open", lambda path, *a, **k: real(seen if path == "/proc/self/mounts" else path, *a, **k))
+    assert mod.read_mounts() == text
+
+
 def test_separate_mounts_takes_local_disk_filesystems_at_the_top_of_root():
     assert mod.separate_mounts(MOUNTS) == ["/my dir", "/root", "/srv", "/var"]
     # nosuid /tmp, vfat /boot/efi, an overmounted /home, /media, /mnt and below, virtual and network mounts: left out
