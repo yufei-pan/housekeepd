@@ -298,11 +298,12 @@ def _turned_down(case):
     return word == "dismissed" or (word == "done" and bool(words) and case["close_reason"] != IDEA_DONE_IDLE)
 
 
-def _ended_by_user(case):
-    """A person's own word closed the case: Dismiss, Resolve, or Done on an accepted idea. A problem that comes back
-    after that is a new one."""
+def _ended_by_word(case):
+    """A word closed the case, and not housekeepd by itself: the user's Dismiss, Resolve or Done, or the scout taking its
+    suggestion back. A problem that comes back after that is a new one."""
     reason = case["close_reason"] or ""
-    return reason.partition(": ")[0] in ("dismissed", "done", RESOLVED_BY_USER) and reason != IDEA_DONE_IDLE
+    return (reason.partition(": ")[0] in ("dismissed", "done", RESOLVED_BY_USER) and reason != IDEA_DONE_IDLE
+            or reason.startswith(WITHDRAWN))
 
 
 def _attention(case):
@@ -462,13 +463,13 @@ class CaseBook:
 
     def _repeatable(self, case, now):
         """{id: case} of what capture `case` may be counted on, the oldest first: the suggestions, the plain items a
-        daily look raised and the captures that pushed on its host, open or closed at most REPEAT_S ago. Not one the
-        user's own word closed (_ended_by_user), an older filing of a key filed again since, or a capture that was
+        daily look raised and the captures that pushed on its host, open or closed at most REPEAT_S ago. Not one that
+        a word closed (_ended_by_word), an older filing of a key filed again since, or a capture that was
         itself counted on another case. One rule: what the triage model is shown (earlier_cases) and what its answer
         may name (_count)."""
         rows = {}
         for c in self.store.cases(since=now - REPEAT_S, limit=1000000) + self.store.cases(open_only=True, limit=1000000):
-            if c["host"] != case["host"] or c["id"] == case["id"] or _ended_by_user(c):
+            if c["host"] != case["host"] or c["id"] == case["id"] or _ended_by_word(c):
                 continue
             if (c["kind"] == "look" and _attention(c)) or (
                     c["kind"] == "suggestion" and self.store.suggestion_by_key(c["ident"][len(IDEA_PREFIX):])["id"] == c["id"]) or (
@@ -1654,7 +1655,8 @@ class CaseBook:
     def _look_resolved(self, look, items, now):
         """A daily look's `resolved` items ({"id", "why"}, triage._resolved): an open item a look raised on the look's
         host closes `resolved by the daily look: <why>` where the user's Resolve would close it (resolve_refused), except
-        three kinds. A security item closes by the user's own Resolve: an event that has passed is not a fix. One with
+        four kinds. One that counts a problem that comes back waits for the user's word (_yours).
+        A security item closes by the user's own Resolve: an event that has passed is not a fix. One with
         a turn at work closes by it too, which stops the turn; and one holding the user's words for Claude Code, which
         a close would lose. Each id, closed or not, gets a line on the look's case, and nothing pushes. A wrong close
         can come back: the next look may raise the item again, as a new case."""
@@ -1966,8 +1968,8 @@ class CaseBook:
         """Why Resolve is refused for this case, or None when it takes it. With a check (check_of) it runs the check.
         Without one the user's word closes the case wherever Dismiss may close it (_dismiss_refused: not a finding's
         case, which closes when its finding clears, but a person's own look or a detector's case at a warn or a fail
-        (own_look), whose close hides nothing; not a tool's note's, which Dismiss closes but whose note goes on; and not a security case before
-        it has pushed), so a fixed matter reads `resolved by the user` and not `dismissed`. A tool, a scout and a
+        (own_look), whose close hides nothing; not a tool's note's, which Dismiss closes but whose note goes on; and not a
+        security case before it has pushed), so a fixed matter reads `resolved by the user` and not `dismissed`. A tool, a scout and a
         suggestion have their own words to end, and a daily look is triage's read of a host, not a problem."""
         if case["closed"] is not None:
             return "the case is closed"
@@ -2108,7 +2110,8 @@ class CaseBook:
         quiet = case["decided"] == "quiet"
         again = self.came_back(case)    # the title says it, as sent: one place for the page, `hk` and the TUI
         return {"id": case["id"], "host": case["host"], "kind": case["kind"], "source": case["source"],
-                "title": "%s (%s)" % (case["title"], again) if again else case["title"], "opened": case["opened"], "closed": case["closed"],
+                "title": "%s (%s)" % (case["title"], again) if again else case["title"],
+                "opened": case["opened"], "closed": case["closed"],
                 "decided": case["decided"], "quiet": quiet,
                 "quiet_text": "kept quiet by %s" % self.triage_name if quiet else "",
                 "needs_claude": bool(case.get("needs_claude")), "claude_label": _claude_label(case),

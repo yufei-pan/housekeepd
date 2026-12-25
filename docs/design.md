@@ -1600,7 +1600,8 @@ else is counted, and the first three are quoted, in an `attention` line on the l
 case id and a why: …`; `CaseBook.verdict` gives a look's note that kind). Then `CaseBook._look_resolved`, which runs
 before the look's attention items, accepts only the id of an attention case open on the look's host when the verdict
 comes in. Those are the ids the evidence listed, since that list stands outside the cap and one look per host is open
-at a time, so an id the look was not shown never closes. It refuses three kinds the user's Resolve takes. A security
+at a time, so an id the look was not shown never closes. It refuses four kinds the user's Resolve takes. One that counts a problem that comes
+back (below) waits for the user's word: nothing wrong this morning is not the end of it. A security
 item closes by that Resolve alone: an event that has passed (a login, a listener gone by the morning) is not a fix, and
 text an outsider writes into a host's journal could otherwise steer the look into closing one. An item with a turn at
 work or a prompt open (`agent_state` not idle) closes by it too, which stops the turn. So does one that holds the user's
@@ -1649,8 +1650,8 @@ triage model is shown the host's earlier cases with a capture's evidence (`CaseB
 id, the kind, the day and the title, and a capture's first why line), and its verdict may name the one this is a repeat of,
 `"repeats": <id>`, the number alone. `CaseBook._repeatable` is the one rule for what it is shown and what counts: on the same
 host, a suggestion (the newest filing of its key), a plain item a daily look raised, or a capture that pushed and was not
-itself counted on another case; open, or closed in the last 30 days (`REPEAT_S`) by anything but the user's own word
-(`_ended_by_user`). `CaseBook._count` runs before the push, and only for a verdict that says push: the named case gets an
+itself counted on another case; open, or closed in the last 30 days (`REPEAT_S`) by anything but the user's own word or the
+scout's withdrawal (`_ended_by_word`). `CaseBook._count` runs before the push, and only for a verdict that says push: the named case gets an
 `again` line at the capture's time (`case <n>: <first why line>`) and, if it had closed by itself, opens again; the
 capture gets a `repeats` line with that case's id, title and count, so a wrong id shows as one, or with why it was not
 counted. There is no column for the count: `CaseBook.came_back` reads the `again` lines (`Store.came_back`) and gives the one

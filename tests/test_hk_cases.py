@@ -2442,8 +2442,15 @@ def _resolved(store, book):
     return cid
 
 
+def _withdrawn(store, book):
+    cid = _done_by_the_user(store, book)
+    store.update_case(cid, close_reason="withdrawn: replaced by another")
+    return cid
+
+
 @pytest.mark.parametrize("make", [_no_such, _another_hosts, _an_ask, _a_rule_case, _a_quiet_capture, _a_counted_capture,
-                                  _closed_long_ago, _an_older_filing, _done_by_the_user, _dismissed, _resolved])
+                                  _closed_long_ago, _an_older_filing, _done_by_the_user, _dismissed, _resolved,
+                                  _withdrawn])
 def test_the_models_word_alone_counts_nothing(store, book, notifier, make):
     """What a verdict may name is the server's rule, and the list the model is shown is that same rule's."""
     other = make(store, book)
