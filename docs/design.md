@@ -1774,8 +1774,9 @@ scout's withdrawal (`_ended_by_word`), and never a capture whose note the user d
 `again` line at the capture's time (`case <n>: <first why line>`) and, if it had closed by itself, opens again; the
 capture gets a `repeats` line with that case's id, title and count, so a wrong id shows as one, or with why it was not
 counted. There is no column for the count: `CaseBook.came_back` reads the `again` lines (`Store.came_back`) and gives the one
-wording every client shows, which `brief` puts after the title (as `Engine.status` does with a finding's suffixes) and `_push`
-leads the capture's body with; the push's click opens the case that counts. Such a case is `yours` (`CaseBook._yours`): under
+wording every client shows, which `brief` puts after the case's name (as `Engine.status` does with a finding's suffixes) and
+`_push` leads the capture's body with after that name (`CaseBook._name`: the title, but for a capture the first sentence of
+its why, since its title is only the log pattern that matched); the push's click opens the case that counts. Such a case is `yours` (`CaseBook._yours`): under
 Needs you at level `warn`, counted there alone (a suggestion that counts is in no list or count of waiting suggestions
 and tasks), and never closed by itself: not by
 idleness, nor with its event's note, nor by a daily look's `resolved` (a disk that is well this morning has still stalled).

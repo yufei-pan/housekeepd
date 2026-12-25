@@ -2422,6 +2422,19 @@ def test_a_capture_that_counts_a_repeat_is_not_closed_by_its_own_triage(store, b
     assert store.case(first)["closed"] is None and yours(book, store, first)
 
 
+def test_a_capture_that_counts_is_named_by_its_why(store, book, notifier):
+    """Its title is only the log pattern that matched, which says nothing of the problem."""
+    first = again_at(store, book, NOW, None, why="The disk sdb stalled for 30 s. Nothing was lost.")
+    assert book.brief(store.case(first))["title"] == "*I/O error*"    # as ever while it counts none
+    again = again_at(store, book, NOW + 3600, first, why="The same disk stalled again")
+    said = "The disk sdb stalled for 30 s"
+    assert book.brief(store.case(first))["title"] == said + " (came back once, 11-01 09:00)"
+    assert notifier.calls[-1][2].splitlines()[0] == said + ": came back once, 11-01 09:00"
+    [line] = [ln["text"] for ln in store.lines(again) if ln["kind"] == "repeats"]
+    assert line == "counted on case %d (%s): came back once, 11-01 09:00" % (first, said)
+    assert store.case(first)["title"] == "*I/O error*"
+
+
 def test_an_item_a_look_raised_counts_repeats_and_no_look_closes_it_then(store, book):
     look = look_of(store, book, "vps", NOW)
     book.verdict(look["id"], Verdict(["x"], attention=[{"title": "The disk in bay 2 is slow"}]), None, NOW + 60)

@@ -512,6 +512,13 @@ class CaseBook:
         first, last = (datetime.datetime.fromtimestamp(ts, self.zone).strftime("%m-%d %H:%M") for ts in (first, last))
         return "came back once, %s" % last if n == 1 else "came back %d times since %s, last %s" % (n, first[:5], last)
 
+    def _name(self, case):
+        """What a case that counts is called: a capture's title is only the log pattern that matched, so the first
+        sentence of its why, which titled its push; any other case's own title."""
+        why = (_verdict_of(case) or {}).get("why") if case["kind"] == "capture" else None
+        first = _first_sentence(scrub.push_why(why, self.config.secrets())) if why else ""
+        return first or case["title"] or ""
+
     def _count(self, case, v, now):
         """A capture's verdict `v` names the case it repeats (`repeats`, an id). When it says push too and that case is
         one _repeatable allows, the case gets an `again` line at the capture's time and opens again if it had closed by
@@ -531,7 +538,7 @@ class CaseBook:
         if other["closed"] is not None:
             self.store.update_case(named, closed=None, close_reason=None)
         self.store.add_line(case["id"], now, "repeats", "counted on case %d (%s): %s" % (
-            named, one_line(other["title"] or ""), self.came_back(self.store.case(named))))
+            named, one_line(self._name(other)), self.came_back(self.store.case(named))))
 
     # -- opening -------------------------------------------------------------------------------------
 
@@ -1251,7 +1258,7 @@ class CaseBook:
         v = _as_dict(verdict)
         same = self.store.case(v["repeats"]) if v and v.get("repeats") else None    # the case that counts it (_count)
         if same is not None and self.came_back(same):
-            lines.append("%s: %s" % (one_line(same["title"] or ""), self.came_back(same)))
+            lines.append("%s: %s" % (one_line(self._name(same)), self.came_back(same)))
         why_at = None
         if v and v.get("why"):
             lines.append(scrub.push_why(v["why"], self.config.secrets()))
@@ -2144,8 +2151,9 @@ class CaseBook:
         why = (_verdict_of(case) or {}).get("why") or []
         quiet = case["decided"] == "quiet"
         again = self.came_back(case)    # the title says it, as sent: one place for the page, `hk` and the TUI
+        title = "%s (%s)" % (self._name(case), again) if again else case["title"]
         return {"id": case["id"], "host": case["host"], "kind": case["kind"], "source": case["source"],
-                "title": "%s (%s)" % (case["title"], again) if again else case["title"],
+                "title": title,
                 "opened": case["opened"], "closed": case["closed"],
                 "decided": case["decided"], "quiet": quiet,
                 "quiet_text": "kept quiet by %s" % self.triage_name if quiet else "",
