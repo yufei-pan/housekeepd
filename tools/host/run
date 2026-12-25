@@ -282,8 +282,9 @@ def judge_hogs(by_cpu, by_mem, mem_total, cmdline, vm, times):
     cmdline(pid) gives argv or None; times(pid) gives run_times' pair.
     A CPU hog's note says how long ago its process started and how much CPU it has used since: the sample alone gives
     only this second's share, so a process spinning for days read like a short build (on a real fleet a test stuck at
-    one core for 13 days opened 12 daily cases, and the model kept every one quiet). Its text, not its key, changes
-    each run."""
+    one core for 13 days opened 13 daily cases, and the model kept every one quiet). They stand after the command: a
+    Noise or Should-have-pushed tap writes the title, cut short, into the notes the model trusts, and it must still name
+    the command. Its text, not its key, changes each run."""
     out, seen = [], set()
     for pct, pid, comm in by_cpu:
         if pct < HOG_CPU_PCT:
@@ -292,8 +293,8 @@ def judge_hogs(by_cpu, by_mem, mem_total, cmdline, vm, times):
         if name not in seen:
             seen.add(name)
             age, used = times(pid)
-            out.append(("note", "cpu:" + name, "%s at %d%% of a core, started %s ago, %s of CPU since (pid %d: %s)"
-                        % (name, round(pct), fmt_age(age), fmt_age(used), pid, command(cmdline(pid), comm, 80)),
+            out.append(("note", "cpu:" + name, "%s at %d%% of a core (pid %d: %s), started %s ago, %s of CPU since"
+                        % (name, round(pct), pid, command(cmdline(pid), comm, 80), fmt_age(age), fmt_age(used)),
                         HOG_CPU_HOLD))
     seen = set()
     for rss, pid, comm in by_mem if mem_total else ():

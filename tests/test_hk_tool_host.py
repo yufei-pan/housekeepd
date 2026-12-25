@@ -16,6 +16,7 @@ import pytest
 
 from hk_testlib import HK, HOSTS_TOML, load_run, py39
 from hkcore.blocks import parse, strip_spans
+from hkcore.cases import quoted_title
 from test_hk_engine import feed, kinds, make_engine, open_idents, wait
 
 host = load_run("host")
@@ -3264,11 +3265,11 @@ def test_cpu_and_memory_hogs_grouped_by_command(tmp_path, monkeypatch):
              5002: ("kthr", 99, 0, None)}
     text = busy_run(tmp_path, monkeypatch, procs, mem_kb=36 * 1024 * 1024, argv=())
     cpu = hog_block(text, 1800)
-    assert cpu == ["note [cpu:spin\\|{ {fail:x} }] spin\\|{ {fail:x} } at 250% of a core, started 2.0 h ago, "
-                   "12 s of CPU since (pid 4244: spin)",
-                   "note [cpu:kthr] kthr at 99% of a core, started 2.0 h ago, 10 s of CPU since (pid 5002: [kthr])",
-                   "note [cpu:stress] stress at 97% of a core, started 2.0 h ago, 10 s of CPU since "
-                   "(pid 4242: stress --cpu 1 --token=***)"]
+    assert cpu == ["note [cpu:spin\\|{ {fail:x} }] spin\\|{ {fail:x} } at 250% of a core (pid 4244: spin), "
+                   "started 2.0 h ago, 12 s of CPU since",
+                   "note [cpu:kthr] kthr at 99% of a core (pid 5002: [kthr]), started 2.0 h ago, 10 s of CPU since",
+                   "note [cpu:stress] stress at 97% of a core (pid 4242: stress --cpu 1 --token=***), "
+                   "started 2.0 h ago, 10 s of CPU since"]
     mem = hog_block(text, 600)
     assert mem == ["note [mem:java] java uses 34% of memory (12.1 GiB, pid 5000: java -Xmx16g -jar big.jar)"]
     assert "s3cret" not in text
@@ -3280,7 +3281,8 @@ def test_hog_command_line_is_cut_at_80():
     by_cpu = [(95.0, 7, "py")]
     (_, _, text, hold), = host.judge_hogs(by_cpu, [], 0, lambda pid: ["python3", "-c", "y" * 200], lambda pid: False,
                                           lambda pid: (60.0, 57.0))
-    assert hold == "30m" and text.endswith(")") and len(text.split("pid 7: ", 1)[1]) == 81
+    command_line = text.split("pid 7: ", 1)[1].split("), started ", 1)[0]
+    assert hold == "30m" and len(command_line) == 80 and command_line.endswith("\u2026")
 
 
 def test_run_times_from_the_snapshot_and_the_boot_clock(tmp_path, monkeypatch):
@@ -3310,9 +3312,18 @@ def test_cpu_hog_says_how_long_ago_it_started_and_its_cpu_since():
     found = host.judge_hogs([(106.0, 7, "spin"), (95.0, 8, "burst"), (93.0, 9, "cc1")], [], 0, lambda pid: ["x"],
                             lambda pid: False, times.__getitem__)
     assert [text for _, _, text, _ in found] == [
-        "spin at 106% of a core, started 2.1 d ago, 2.0 d of CPU since (pid 7: x)",          # a spin of days
-        "burst at 95% of a core, started 2.1 d ago, 10 min of CPU since (pid 8: x)",        # a daemon's short burst
-        "cc1 at 93% of a core, started 4 s ago, 3 s of CPU since (pid 9: x)"]              # a build's compiler
+        "spin at 106% of a core (pid 7: x), started 2.1 d ago, 2.0 d of CPU since",          # a spin of days
+        "burst at 95% of a core (pid 8: x), started 2.1 d ago, 10 min of CPU since",        # a daemon's short burst
+        "cc1 at 93% of a core (pid 9: x), started 4 s ago, 3 s of CPU since"]              # a build's compiler
+
+
+def test_a_hog_title_quoted_in_the_host_notes_still_names_its_command():
+    """A Noise or Should-have-pushed tap writes the title, cut, into the notes the model trusts: with the times before
+    the command, "python3 ... is noise" would read as any python3."""
+    (_, _, text, _), = host.judge_hogs([(103.0, 1512570, "python3")], [], 0,
+                                       lambda pid: ["python3", "/srv/backup/verify.py", "--all"], lambda pid: False,
+                                       lambda pid: (184000.0, 172800.0))
+    assert "(pid 1512570: python3 /srv/backup/verify.py --all)" in quoted_title(text)
 
 
 def test_no_hog_below_thresholds(tmp_path, monkeypatch):
@@ -3340,8 +3351,8 @@ def test_vm_is_no_memory_hog_but_still_a_cpu_hog(tmp_path, monkeypatch):
     assert hog_block(text, 600) == ["note [mem:kvm] kvm uses 32% of memory (13.0 GiB, pid 200: ./kvm)",
                                     "note [mem:qemu-system-x86] qemu-system-x86 uses 31% of memory "
                                     "(12.5 GiB, pid 201: ./qemu-system-x86_64)"]
-    assert hog_block(text, 1800) == ["note [cpu:kvm] kvm at 300% of a core, started 2.0 h ago, 13 s of CPU since "
-                                     "(pid 100: /usr/bin/kvm -id 100)"]
+    assert hog_block(text, 1800) == ["note [cpu:kvm] kvm at 300% of a core (pid 100: /usr/bin/kvm -id 100), "
+                                     "started 2.0 h ago, 13 s of CPU since"]
     assert not host.is_vm(999, tmp_path)    # gone: no exe link
 
 
