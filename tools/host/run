@@ -198,9 +198,11 @@ def cpu_pct(before, after):
 
 
 def proc_snapshot(root, self_pid=None):
-    """{pid: (cpu ticks, comm, rss pages)}, leaving out this tool: `self_pid`, or else the pid that <root>/proc/self
-    names (the kernel's link to the reader's own entry, as `waiting_asks` reads it). A table with no such link (a test's
-    fixture) has no entry of this process, so it is read whole: os.getpid() is a pid of another table there."""
+    """{pid: (cpu ticks, comm, rss pages, start ticks)}: the CPU is its utime and stime, all its threads', and the start
+    is in clock ticks of the boot clock (fields 14, 15 and 22 of its stat). It leaves out this tool: `self_pid`, or
+    else the pid that <root>/proc/self names (the kernel's link to the reader's own entry, as `waiting_asks` reads it).
+    A table with no such link (a test's fixture) has no entry of this process, so it is read whole: os.getpid() is a
+    pid of another table there."""
     if self_pid is None:
         try:
             self_pid = int(os.readlink(str(root / "proc" / "self")))
@@ -222,7 +224,7 @@ def proc_snapshot(root, self_pid=None):
             continue
         fields = line[rp + 2:].split()
         try:
-            ticks = int(fields[11]) + int(fields[12])    # utime, stime (state is fields[0])
+            ticks, start = int(fields[11]) + int(fields[12]), int(fields[19])    # utime + stime, start (state: [0])
         except (IndexError, ValueError):
             continue
         statm = (read_text(root / "proc" / entry / "statm") or "").split()
@@ -230,7 +232,7 @@ def proc_snapshot(root, self_pid=None):
             rss = int(statm[1])
         except (IndexError, ValueError):
             rss = 0
-        out[int(entry)] = (ticks, line[lp + 1:rp], rss)
+        out[int(entry)] = (ticks, line[lp + 1:rp], rss, start)
     return out
 
 
@@ -238,31 +240,22 @@ def top_procs(s1, s2, dt, clk_tck=CLK_TCK, page_size=PAGE_SIZE, n=3):
     """([(cpu % of one core, pid, name)], [(rss bytes, pid, name)]), the n busiest and the n biggest (all with n=None)."""
     cpu = []
     if dt > 0:
-        for pid, (ticks, comm, _) in s2.items():
+        for pid, (ticks, comm, _, _) in s2.items():
             before = s1.get(pid)
             if before is not None and ticks > before[0]:
                 cpu.append(((ticks - before[0]) / clk_tck / dt * 100.0, pid, comm))
-    mem = [(rss * page_size, pid, comm) for pid, (_, comm, rss) in s2.items() if rss > 0]
+    mem = [(rss * page_size, pid, comm) for pid, (_, comm, rss, _) in s2.items() if rss > 0]
     cpu.sort(reverse=True)
     mem.sort(reverse=True)
     return cpu[:n], mem[:n]
 
 
-def run_times(root, pid):
-    """(seconds since the process started, seconds of CPU it has used since, all its threads'), from
-    <root>/proc/<pid>/stat (utime and stime, fields 14 and 15; the start, field 22, in clock ticks since boot; counted
-    after the last `)`, as the name before it can hold one); None when it can't be read (the process has gone). The
-    start is counted on the kernel's boot clock, so the age is read from that clock (CLOCK_BOOTTIME), not from
-    proc/uptime: in an LXC container lxcfs serves proc/uptime as the container's own and leaves the stat's start alone."""
-    line = read_text(root / "proc" / str(pid) / "stat")
-    if not line:
-        return None
-    fields = line[line.rfind(")") + 2:].split()
-    try:
-        start, cpu = int(fields[19]), int(fields[11]) + int(fields[12])
-    except (IndexError, ValueError):
-        return None
-    return time.clock_gettime(time.CLOCK_BOOTTIME) - start / CLK_TCK, cpu / CLK_TCK
+def run_times(entry, boot):
+    """(seconds since the process started, seconds of CPU it has used since) from its proc_snapshot entry and `boot`,
+    the boot clock's reading (CLOCK_BOOTTIME), the clock its start is counted on. Not proc/uptime: in an LXC container
+    lxcfs serves that file as the container's own uptime and leaves the stat's start alone."""
+    ticks, _, _, start = entry
+    return boot - start / CLK_TCK, ticks / CLK_TCK
 
 
 def command(argv, comm, limit=120):
@@ -285,10 +278,11 @@ def judge_hogs(by_cpu, by_mem, mem_total, cmdline, vm, times):
     """Hog findings [(level, key, text, hold)] from every process of the sample, sorted busiest and biggest first: per
     command name (comm) its highest process, at or over HOG_CPU_PCT of a core or HOG_MEM_PCT of MemTotal, leaving a VM
     (vm(pid) true) out of memory. The key is the command name, never the pid, so a restarted hog is the same finding.
-    cmdline(pid) gives argv or None; times(pid) gives run_times' pair or None.
-    A CPU hog's note says when its process started and how much CPU it has used since: the sample alone gives only this
-    second's share, so a process spinning for days read like a short build (on a real fleet a test stuck at one core
-    for 13 days opened 12 daily cases, and the model kept every one quiet). Its text, not its key, changes each run."""
+    cmdline(pid) gives argv or None; times(pid) gives run_times' pair.
+    A CPU hog's note says how long ago its process started and how much CPU it has used since: the sample alone gives
+    only this second's share, so a process spinning for days read like a short build (on a real fleet a test stuck at
+    one core for 13 days opened 12 daily cases, and the model kept every one quiet). Its text, not its key, changes
+    each run."""
     out, seen = [], set()
     for pct, pid, comm in by_cpu:
         if pct < HOG_CPU_PCT:
@@ -296,10 +290,10 @@ def judge_hogs(by_cpu, by_mem, mem_total, cmdline, vm, times):
         name = cell(comm, 30)
         if name not in seen:
             seen.add(name)
-            t = times(pid)
-            since = ", started %s ago, %s of CPU since" % (fmt_age(t[0]), fmt_age(t[1])) if t else ""
-            out.append(("note", "cpu:" + name, "%s at %d%% of a core%s (pid %d: %s)"
-                        % (name, round(pct), since, pid, command(cmdline(pid), comm, 80)), HOG_CPU_HOLD))
+            age, used = times(pid)
+            out.append(("note", "cpu:" + name, "%s at %d%% of a core, started %s ago, %s of CPU since (pid %d: %s)"
+                        % (name, round(pct), fmt_age(age), fmt_age(used), pid, command(cmdline(pid), comm, 80)),
+                        HOG_CPU_HOLD))
     seen = set()
     for rss, pid, comm in by_mem if mem_total else ():
         pct = rss / mem_total * 100.0
@@ -1589,6 +1583,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     if interval > 0:
         time.sleep(interval)
     c2, p2, n2, r2 = cpu_times(root), proc_snapshot(root), net_snapshot(root), rapl_snapshot(root)
+    boot = time.clock_gettime(time.CLOCK_BOOTTIME)    # beside p2: a hog's age and CPU are both as of this snapshot
     e2 = core_energy_snapshot(root, cores, unit)
     dt = time.monotonic() - t1
 
@@ -1656,7 +1651,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         for key in u.keys:
             report.unknown(key, u.words.unknown)
     for level, key, text, hold in judge_hogs(by_cpu, by_mem, mem_total, lambda pid: hktool.read_cmdline(pid, root),
-                                             lambda pid: is_vm(pid, root), lambda pid: run_times(root, pid)):
+                                             lambda pid: is_vm(pid, root), lambda pid: run_times(p2[pid], boot)):
         report.status(level, text, key, kind="hog", hold=hold)
     report.metric("cpu_pct", round(d["cpu_pct"], 2))
     load1 = d["load"][0] if d["load"] else None

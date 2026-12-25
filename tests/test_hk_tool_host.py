@@ -2697,42 +2697,40 @@ def test_cpu_and_memory_hogs_grouped_by_command(tmp_path, monkeypatch):
 def test_hog_command_line_is_cut_at_80():
     by_cpu = [(95.0, 7, "py")]
     (_, _, text, hold), = host.judge_hogs(by_cpu, [], 0, lambda pid: ["python3", "-c", "y" * 200], lambda pid: False,
-                                          lambda pid: None)
+                                          lambda pid: (60.0, 57.0))
     assert hold == "30m" and text.endswith(")") and len(text.split("pid 7: ", 1)[1]) == 81
 
 
-def test_run_times_from_the_process_stat_and_the_boot_clock(tmp_path, monkeypatch):
+def test_run_times_from_the_snapshot_and_the_boot_clock(tmp_path, monkeypatch):
     monkeypatch.setattr(host, "CLK_TCK", 100)
-    monkeypatch.setattr(host, "time", FakeTime(lambda: None, boot=185000.25))
     # a spin: started 1,000 s after boot (100,000 ticks), 1.5 d user and 0.5 d system CPU; a name holding ") ("
     proc(tmp_path, 4242, "a) (b", 12960000, 10, start=100000)
     stat = tmp_path / "proc/4242/stat"
     stat.write_text(stat.read_text().replace(" 12960000 0 ", " 12960000 4320000 "))
-    assert host.run_times(tmp_path, 4242) == (184000.25, 172800.0)
-    assert host.run_times(tmp_path, 4243) is None    # gone
-    write(tmp_path / "proc/4244/stat", "4244 (cut) R 1 2 3\n")
-    assert host.run_times(tmp_path, 4244) is None    # a stat it can't read whole
+    entry = host.proc_snapshot(tmp_path, self_pid=0)[4242]
+    assert entry == (17280000, "a) (b", 10, 100000)
+    assert host.run_times(entry, 185000.25) == (184000.25, 172800.0)
 
 
 def test_run_times_on_this_host_agree_with_the_boot_time_in_proc_stat():
-    """The real kernel: this test's own process, its age against the wall clock less proc/stat's btime."""
-    age, cpu = host.run_times(host.Path("/"), os.getpid())
+    """The real kernel: this test's own process, its age from the boot clock against the wall clock less proc/stat's
+    btime."""
+    entry = host.proc_snapshot(host.Path("/"), self_pid=0)[os.getpid()]
+    age, cpu = host.run_times(entry, time.clock_gettime(time.CLOCK_BOOTTIME))
     with open("/proc/stat") as f:
         btime = int(next(line for line in f if line.startswith("btime ")).split()[1])
-    with open("/proc/%d/stat" % os.getpid()) as f:
-        start = int(f.read().rsplit(")", 1)[1].split()[19]) / os.sysconf("SC_CLK_TCK")
-    assert abs(age - (time.time() - btime - start)) < 2    # btime is whole seconds
+    assert abs(age - (time.time() - btime - entry[3] / os.sysconf("SC_CLK_TCK"))) < 2    # btime is whole seconds
     assert 0 <= cpu <= age * os.cpu_count() + 1
 
 
 def test_cpu_hog_says_how_long_ago_it_started_and_its_cpu_since():
-    times = {7: (184000.0, 172800.0), 8: (184000.0, 600.0)}    # a spin of days; a daemon of days in a short burst
-    found = host.judge_hogs([(106.0, 7, "spin"), (95.0, 8, "burst"), (93.0, 9, "gone")], [], 0, lambda pid: ["x"],
-                            lambda pid: False, times.get)
+    times = {7: (184000.0, 172800.0), 8: (184000.0, 600.0), 9: (4.0, 3.5)}
+    found = host.judge_hogs([(106.0, 7, "spin"), (95.0, 8, "burst"), (93.0, 9, "cc1")], [], 0, lambda pid: ["x"],
+                            lambda pid: False, times.__getitem__)
     assert [text for _, _, text, _ in found] == [
-        "spin at 106% of a core, started 2.1 d ago, 2.0 d of CPU since (pid 7: x)",
-        "burst at 95% of a core, started 2.1 d ago, 10 min of CPU since (pid 8: x)",
-        "gone at 93% of a core (pid 9: x)"]    # its times unread: the note as before
+        "spin at 106% of a core, started 2.1 d ago, 2.0 d of CPU since (pid 7: x)",          # a spin of days
+        "burst at 95% of a core, started 2.1 d ago, 10 min of CPU since (pid 8: x)",        # a daemon's short burst
+        "cc1 at 93% of a core, started 4 s ago, 3 s of CPU since (pid 9: x)"]              # a build's compiler
 
 
 def test_no_hog_below_thresholds(tmp_path, monkeypatch):
@@ -2741,7 +2739,7 @@ def test_no_hog_below_thresholds(tmp_path, monkeypatch):
     text = busy_run(tmp_path, monkeypatch, procs, mem_kb=36 * 1024 * 1024, argv=())    # 89 %, 29.7 %
     assert "status hog" not in text
     assert host.judge_hogs([(89.99, 1, "a")], [(10, 1, "a")], 0, lambda pid: None, lambda pid: False,
-                           lambda pid: None) == []    # no MemTotal: no mem hog
+                           lambda pid: (60.0, 54.0)) == []    # no MemTotal: no mem hog
 
 
 def test_vm_is_no_memory_hog_but_still_a_cpu_hog(tmp_path, monkeypatch):

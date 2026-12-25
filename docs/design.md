@@ -1139,12 +1139,11 @@ marks nothing.
 
 **Hogs.** The host tool reports a process at 90 % of a core for 30 minutes, or at 30 % of memory for 10 minutes,
 as a hog with a hold. It stays hidden until the hold passes, then opens at most one case per process name per day.
-The model decides whether it pushes. A CPU hog's note also says when the process started and how much CPU it has
-used since (`/proc/<pid>/stat`, its age on the kernel's boot clock, which lxcfs can't rewrite as it does
-`/proc/uptime`), so a process that has spun at a core for days reads apart from a short build; where the stat can't
-be read (the process has gone), the note goes without it. A VM's QEMU is no memory hog: its RAM is what the VM's
-config gives it. It is told by its binary (`/proc/<pid>/exe` a QEMU in `/usr/bin` or `/usr/libexec`), never by its
-name, and its CPU still counts.
+The model decides whether it pushes. A CPU hog's note also says how long ago the process started and how much CPU it
+has used since, so a process that has spun at a core for days reads apart from a short build. Both come from the
+sample's own read of `/proc/<pid>/stat`, and the age from the kernel's boot clock, which lxcfs can't rewrite as it
+does `/proc/uptime`. A VM's QEMU is no memory hog: its RAM is what the VM's config gives it. It is told by its binary
+(`/proc/<pid>/exe` a QEMU in `/usr/bin` or `/usr/libexec`), never by its name, and its CPU still counts.
 
 ## Cases
 
