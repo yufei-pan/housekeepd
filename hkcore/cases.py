@@ -1584,6 +1584,7 @@ class CaseBook:
         if case is not None and not case["needs_claude"]:
             self.store.update_case(case_id, needs_claude=1)
             self.store.add_line(case_id, now, "needs Claude Code",
+                                "it waits for you or Claude Code" if case["security"] else    # never the model's to settle
                                 MODEL + " could not settle it: it waits for Claude Code")
 
     # -- closing --------------------------------------------------------------------------------------

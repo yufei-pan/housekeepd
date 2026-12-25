@@ -948,6 +948,21 @@ def test_security_note_always_pushes(store, book, notifier):
     assert len(notifier.calls) == 2 and notifier.extras[1]["security"] is True
 
 
+def test_a_security_notes_line_does_not_say_the_model_could_not_settle_it(store, book, notifier):
+    def said(cid):
+        return [ln["text"] for ln in store.lines(cid) if ln["kind"] == "needs Claude Code"]
+    sec = book.open_note("a key was added by hand", host="vps", security=True, now=NOW)
+    book.verdict(sec, Verdict(["it is an old one"]), None, NOW + 10)
+    other = book.open_note("check the prune", host="vps", urgent=True, now=NOW)
+    book.verdict(other, Verdict(["no tool for that"], settled=False), None, NOW + 10)
+    assert said(sec) == ["it waits for you or Claude Code"]    # the model is never asked to settle it
+    assert said(other) == ["{model} could not settle it: it waits for Claude Code"]
+    off = book_for(store, notifier, key="")
+    third = off.open_note("odd sudoers entry", security=True, host="vps", now=NOW)
+    off.tick(NOW + WAIT_S)
+    assert said(third) == ["it waits for you or Claude Code"]
+
+
 def test_note_over_4kb_is_refused_with_its_size(store, book):
     with pytest.raises(TooLong, match=r"^a note is at most 4 KB \(this one is 4098 bytes\)$"):
         book.open_note("é" * 2049, now=NOW)    # bytes, not characters

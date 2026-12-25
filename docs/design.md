@@ -2723,7 +2723,10 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
 - `llm.py` uses `http.client`, which reads no proxy settings and follows no redirect, so the key goes only to
   `triage_url`. Errors never quote the key. What the server sends is bounded: an answer over 1 MiB (`ANSWER_MAX`, eight
   times what 32768 tokens come to) fails the triage as `answer over 1 MiB`, and a request's time is for all of it, its
-  headers and its body, however slowly they come: a timer then shuts the socket, and the triage fails as `timeout`.
+  headers and its body, however slowly they come: a timer then shuts the socket, and the triage fails as `timeout`. The
+  probe that asks whether a model is back counts an answer over 1 MiB as one (a long model list is a server that
+  answers), and a `triage_url` with no host connects nowhere (`unreachable`), where `http.client` alone would dial this
+  machine.
 - **The model never receives a secret.** `Triage._redacted` is the one door: every message is redacted of
   `Config.secrets()` and the token patterns as it is sent, whatever built it (title, evidence, a daily look's read,
   the host's notes, tool output), so a path added later is covered too. A tool's output is also redacted before it is
