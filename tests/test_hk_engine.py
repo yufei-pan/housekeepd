@@ -5039,6 +5039,18 @@ def pools_engine(tmp_path, runner, *tools):
                   notifier=FakeNotifier(), clock=runner.clock, pool_size=1, slow_pool_size=1)
 
 
+def test_a_run_knows_whether_a_person_asked_and_where_housekeepds_own_socket_is(engine):
+    """The tool can read that a person asked for the run itself: a typed run or the Tools list's, never a button's, a
+    scheduled one's, or a Claude turn's (it names its case)."""
+    def asked(**kw):
+        engine.run_now("unit-restart", "vps", {"unit": "smbd"}, False, None, confirm=True, **kw)
+        return engine.runner.kw["by_hand"]
+    assert [asked(by_hand=True), asked(by_hand=False), asked(by_hand=True, case=7)] == [True, False, False]
+    assert engine.runner.kw["runtime"] == Path(engine.config.socket).parent
+    engine._scheduled_run(engine.tools["host"], host_of("vps"))
+    assert engine.runner.kw["by_hand"] is False
+
+
 def test_the_slow_pool_defaults_to_the_core_count(engine):    # its runs wait on ssh, so none should queue after a restart
     assert engine._slow_pool._max_workers == (os.cpu_count() or 1)
 

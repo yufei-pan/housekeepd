@@ -703,7 +703,7 @@ class Engine:
             env["HK_AGENT_PATH"] = ":".join(self.config.agent.path)
         return env
 
-    def _run(self, tool, host, args, detail, on_output, scheduled, case=None):
+    def _run(self, tool, host, args, detail, on_output, scheduled, case=None, by_hand=False):
         """One run, with an output folder of its own (removed again when it stays empty). Its output is read once on
         the way through (blocks.Walker), with a block for each kind that leaves the text: an image block is decoded
         into that folder (images.ImageFilter), and an inventory block's rows go to the result's `rows`
@@ -712,7 +712,8 @@ class Engine:
         no card, finding, case, push, offer or auto-run is made with one from this run on: that is what a card shows,
         and no guard. The guard is run_now's door, which every run for a button, a code or a rule passes. Only a local tool learns the folder. A `run_on = "local"` tool
         runs here for every host, as that host (HK_HOST); a tool with an `expected` param gets the host's Expected item
-        keys in it. An agent tool that isn't as approved raises LookupError instead."""
+        keys in it. `by_hand` says a person asked for this run itself, and the tool can read it (hktool.by_hand). An agent
+        tool that isn't as approved raises LookupError instead."""
         self._verify_agent_tool(tool)
         if tool.run_on == "local" and not host.local:    # every run of it, scheduled, manual or triage's
             here = next((h for h in self.hosts if h.local), None)
@@ -749,7 +750,7 @@ class Engine:
 
         try:
             r = self.runner(tool, host, args, detail, lib_dirs=self.lib_dirs,
-                            env=self._tool_env(host), on_output=sink,
+                            env=self._tool_env(host), on_output=sink, by_hand=by_hand,
                             runtime=Path(self.config.socket).parent)
         except Exception as e:    # the run row is finished like any failed run
             self._log("running %s on %s" % (tool.name, host.name), e)
@@ -902,7 +903,7 @@ class Engine:
                 if twin:
                     self._running.add(key)
         try:
-            run_id, r = self._run(tool, host, args, detail, on_output, False, case)
+            run_id, r = self._run(tool, host, args, detail, on_output, False, case, by_hand=by_hand and case is None)
             self.apply(tool, host, run_id, r, self.clock(), scheduled=twin)
         finally:
             if twin:

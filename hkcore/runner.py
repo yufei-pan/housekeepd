@@ -44,8 +44,8 @@ CONTROL_FOLDER = re.compile(r"/[A-Za-z0-9/._+-]{0,44}")
 RUSAGE = b"HK-RUSAGE "
 INCOMPLETE = 3         # a tool's exit when one of its sources did not answer (see hktool.INCOMPLETE)
 
-# Python 3.9 (the oldest a watched host may have). argv: timeout host tool detail(1|0) data(bytes, 0 for no limit) k=v ...;
-# stdin: the tar.
+# Python 3.9 (the oldest a watched host may have). argv: timeout host tool detail(1|0) by_hand(1|0) data(bytes, 0 for no
+# limit) k=v ...; stdin: the tar.
 WRAPPER = r'''
 import io, json, os, resource, shutil, signal, subprocess, sys, tarfile, tempfile, time
 
@@ -73,7 +73,7 @@ def end_group(proc, grace):
 
 
 def main(argv):
-    timeout, host, tool, detail, most = float(argv[0]), argv[1], argv[2], argv[3] == "1", int(argv[4])
+    timeout, host, tool, detail, by_hand, most = float(argv[0]), argv[1], argv[2], argv[3] == "1", argv[4], int(argv[5])
     data = sys.stdin.buffer.read()
     work = tempfile.mkdtemp(prefix="hk-")
     try:
@@ -82,8 +82,9 @@ def main(argv):
                 tar.extractall(work, filter="data")
             else:
                 tar.extractall(work)
-        env = dict(os.environ, HK_HOST=host, HK_TOOL=tool, PYTHONPATH=work, PYTHONDONTWRITEBYTECODE="1")
-        cmd = [os.path.join(work, "run")] + (["--detail"] if detail else []) + argv[5:]
+        env = dict(os.environ, HK_HOST=host, HK_TOOL=tool, HK_BY_HAND=by_hand, PYTHONPATH=work,
+                   PYTHONDONTWRITEBYTECODE="1")
+        cmd = [os.path.join(work, "run")] + (["--detail"] if detail else []) + argv[6:]
         if most:    # on this process, before it starts run, so everything the run starts has it
             hard = resource.getrlimit(resource.RLIMIT_DATA)[1]
             resource.setrlimit(resource.RLIMIT_DATA, (most if hard == resource.RLIM_INFINITY else min(most, hard), hard))
@@ -200,9 +201,10 @@ def _tool_tar(tool: Tool, lib_dirs, host: Host) -> bytes:
     return bundle(tool_files(tool), overlay_files(lib_dirs), host.off_limits, host.name)
 
 
-def wrapper_argv(python: str, tool: Tool, host: str, detail: bool, args: dict[str, str]) -> list[str]:
+def wrapper_argv(python: str, tool: Tool, host: str, detail: bool, args: dict[str, str],
+                 by_hand: bool = False) -> list[str]:
     # -I: nothing beside it is imported, such as a stray json.py in the folder a login starts in
-    return [python, "-I", "-c", WRAPPER, str(tool.timeout), host, tool.name, "1" if detail else "0",
+    return [python, "-I", "-c", WRAPPER, str(tool.timeout), host, tool.name, "1" if detail else "0", "1" if by_hand else "0",
             str(0 if tool.changes else READ_DATA_MAX)] + ["%s=%s" % (k, v) for k, v in args.items()]
 
 
@@ -318,19 +320,19 @@ def _feed(stdin, data):
 
 
 def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_dirs,
-             env: dict[str, str], on_output: Callable[[str], None] | None = None, runtime=None,
-             ssh: str = "ssh", local_python: str = "/usr/bin/python3") -> RunResult:
+             env: dict[str, str], on_output: Callable[[str], None] | None = None, by_hand: bool = False,
+             runtime=None, ssh: str = "ssh", local_python: str = "/usr/bin/python3") -> RunResult:
     """Run `tool` on `host` and wait for it. Never raises for a failing tool or host: the result says what
     happened. on_output is called from a reader thread with each line of output as it arrives, newline
     included (so the pieces join to `output`); a single line longer than 64 KiB arrives in 64 KiB pieces.
-    Output past OUTPUT_CAP is neither kept nor passed on. `runtime` is the folder of
-    housekeepd's own socket (ssh_argv)."""
+    Output past OUTPUT_CAP is neither kept nor passed on. `by_hand` says a person asked for this run itself (the tool
+    reads it with hktool.by_hand()); `runtime` is the folder of housekeepd's own socket (ssh_argv)."""
     if host.local:
-        argv = wrapper_argv(local_python, tool, host.name, detail, args)
+        argv = wrapper_argv(local_python, tool, host.name, detail, args, by_hand)
         if tool.user and tool.user != "root":
             argv = ["runuser", "-u", tool.user, "--"] + argv
     else:
-        argv = ssh_argv(host, tool.user, wrapper_argv("python3", tool, host.name, detail, args), ssh, runtime)
+        argv = ssh_argv(host, tool.user, wrapper_argv("python3", tool, host.name, detail, args, by_hand), ssh, runtime)
     limit = tool.timeout + SSH_SETUP_S
     out, err = _Output(on_output), _Stderr()
     started = time.time()

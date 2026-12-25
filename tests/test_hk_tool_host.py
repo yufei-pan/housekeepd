@@ -2327,9 +2327,10 @@ def test_failed_core_unit_is_fail_other_is_warn_with_restart_action():
     assert text["unit:frps.service"] == "frps.service failed"
 
 
-def test_a_failed_scope_slice_or_device_gets_no_restart_button():
-    # vm1's renderer leaves failed transient scopes behind; systemctl cannot restart them (2026-11-01 live page)
-    failed = ["h3cap-t2v226-1793587750.scope", "user-1000.slice", "dev-sdz.device", "logrotate.service"]
+def test_a_failed_scope_slice_device_or_target_gets_no_restart_button():
+    # vm1's renderer leaves failed transient scopes behind; systemctl cannot restart them (2026-11-01 live page), and
+    # unit-restart takes no target
+    failed = ["h3cap-t2v226-1793587750.scope", "user-1000.slice", "dev-sdz.device", "app.target", "logrotate.service"]
     r = host.judge_units("vm1", failed=dict.fromkeys(failed, "loaded"), states={}, core=[])
     assert {k for _, k in keys(r)} == {"unit:" + u for u in failed}    # every failure is still reported
     assert [a.args["unit"] for a in r.actions] == ["logrotate.service"]

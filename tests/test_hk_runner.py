@@ -502,9 +502,9 @@ def test_wrapper_argv_shape(tmp_path):
     reads = tool_of(tmp_path / "a", ECHO, 'timeout = "30s"\n', name="disk")
     argv = wrapper_argv("python3", reads, "vps", True, {"day": "2026-11-01"})
     assert argv[:3] == ["python3", "-I", "-c"]
-    assert argv[4:] == ["30.0", "vps", "disk", "1", str(1 << 30), "day=2026-11-01"]
+    assert argv[4:] == ["30.0", "vps", "disk", "1", "0", str(1 << 30), "day=2026-11-01"]
     changes = tool_of(tmp_path / "b", ECHO, 'timeout = "5s"\nchanges = true\n')
-    assert wrapper_argv("p", changes, "h", False, {})[4:] == ["5.0", "h", "t", "0", "0"]
+    assert wrapper_argv("p", changes, "h", False, {}, by_hand=True)[4:] == ["5.0", "h", "t", "0", "1", "0"]
 
 
 def test_a_stray_module_where_the_run_starts_is_not_imported(tmp_path, host, monkeypatch):
@@ -517,6 +517,13 @@ def test_a_stray_module_where_the_run_starts_is_not_imported(tmp_path, host, mon
     r = run_on(host, tool_of(tmp_path, "#!/usr/bin/env python3\nimport json, hktool\nprint(json.dumps(hktool.host()))\n"),
                tmp_path)
     assert r.ok and r.output == '"%s"\n' % host.name, r
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_a_tool_can_read_whether_a_person_asked_for_the_run(tmp_path, host, asked):
+    t = tool_of(tmp_path, "#!/usr/bin/env python3\nimport hktool\nprint(hktool.by_hand())\n")
+    r = run_on(host, t, tmp_path, by_hand=asked, env={"HK_BY_HAND": "1"})    # what the caller's environment says is nothing
+    assert r.ok and r.output == "%s\n" % asked, r
 
 
 HOLDS = """#!/usr/bin/env python3
