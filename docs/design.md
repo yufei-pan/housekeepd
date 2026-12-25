@@ -540,8 +540,8 @@ it doesn't know:
   tool can't name the old targets, so it names them all by the form `tunnel:*/*`; its `/` leaves out the states' own
   keys (`tunnel:unknown:<program>`, `tunnel:no-list`), which have none and are known on every run, so each of those
   closes when its state ends, whatever another program's is. While the state lasts a Resolve on a target's finding
-  answers that the check could not tell, and an Expected tap closes it. The process list or the addresses not read is
-  exit 3 with `note [tunnels]`.
+  answers that the check could not tell and closes it on the person's word ("A check"), and an Expected tap closes it
+  too. The process list or the addresses not read is exit 3 with `note [tunnels]`.
   With no tunnel-programs list (missing or unreadable) the card raises one security warn, `tunnel:no-list` ("the
   tunnel-programs list (_lib/tunnel-programs.txt) is missing or unreadable, so what a tunnel publishes here isn't
   reviewed"; no `/`, so no target's key, and no `unknown:`, so no program's), beside the line all three cards give it (the CVE watch in its detail). It
@@ -1558,7 +1558,8 @@ so a fixed security matter reads `resolved by the user` and not `dismissed`, whi
 "not a problem". The daily look closes an attention item too, but never a security one (below). Kinds: `rule`,
 `detector`, `hog`, `finding` and `security` from a finding are checked while their finding is open and its tool can run.
 What the word never closes: a finding's case, which closes when its finding clears (so for `events`, such as logins, and
-a tool that can't run now, it has no Resolve), unless it is a person's own look; and a security case before it has
+a tool that can't run now, it has no Resolve), unless it is a person's own look or a check could not look at its finding
+("A check", below); and a security case before it has
 pushed (it pushes first, as for Dismiss). `tool` (Approve or Reject), `scout`, `suggestion` (Accept, task, Dismiss:
 their own words, which the scout reads) and the daily look itself (`look`, ident `daily`) have none. A case with no
 Resolve that might be expected to have one says why: `detail`'s `resolve_why` is the refusal's own words and the page
@@ -1640,7 +1641,11 @@ failed, timed out or didn't reach the host, or one that was incomplete (exit 3) 
 the finding, is `unknown` and changes nothing (while housekeepd stops, every check is `unknown`, "housekeepd is
 stopping": `apply` applied nothing), and so is one that says it could not look at the finding's key and doesn't print
 it (`unknown [<key>] <why>`: "<tool> on <host> could not tell: <why>"; a superseded check reads the line from the newer
-run's stored output); a finding
+run's stored output). Where only that line is in the way (the run could tell as a whole), no run will ever say the
+finding is gone, so the person's word ends it: the words end `; closed on your word`, and after the `check` line the
+case closes by word (`CaseBook.resolve`, `resolved by the user`, its turn stopped) and then its finding, with no
+Resolved push, since nothing saw it clear. A security case still to push stays open, as for any close by word. A later
+run that sees the thing raises it again, a security item as one seen before (`again`); a finding
 the run printed, for which an open finding exists for (tool, host, ident), is `still` with that row's level and text now,
 whatever became of its case or of the case's own row (a flap can close it and open another) (a `finding` case
 closes `a rule case follows` when the check is the fail's second sighting, a rule case `no longer fail` when it drops to
@@ -3677,11 +3682,11 @@ at work stays disabled when the case is opened again. A case with no Resolve
 says why in a dim line where it would be (`resolve_why`: a login case; it names Expected only when the case has
 that tap, `expectable_items`). Resolve reads `Resolve: check now` when `resolve_check` names a check, says `Checking…` and `Running
 <tool> on <host>…` while the request runs, then the server's `words` (amber when the check found it still there or could
-not tell, kept through the redraw by `view.sayTone`; on a person's own look the case has closed all the same, and
-`Closed: <how>.` follows). While a check runs `view.checking` is set, so a redraw (a poll,
-coming back to the page) draws the button at work (`Checking…`, disabled) and a second tap starts nothing; the answer
-redraws the case with its words. The fix button, Allow and Approve keep their amber edge: they run
-something on a host.
+not tell, kept through the redraw by `view.sayTone`; where the case closed on the person's word all the same, their
+own look or a finding the check could not look at, `Closed: <how>.` follows). While a check runs `view.checking` is
+set, so a redraw (a poll, coming back to the page) draws the button at work (`Checking…`, disabled) and a second tap
+starts nothing; the answer redraws the case with its words. The fix button, Allow and Approve keep their amber edge:
+they run something on a host.
 
 `lineEl` keeps a conversation's lines away from the data blocks: `you`, `asked` and `agent` are text, `claude` is
 `{textOnly: true}`, and a `claude-tool` (and a capture's excerpt) is a fold with a `<pre>` set as text, never
@@ -3775,7 +3780,8 @@ is 201 `{held, host, words}`, the tool's `ok [hold]` words. The CLI prints the w
 `/api/cases/<id>/resolve` with no timeout of their own, as `hk run` waits for its stream: the server ends a check at the
 tool's timeout. Every word after the id is the reason (`take_globals` and `split_options` stop there). Exit 0 when the case
 closed with no check or after a check that found it `fixed`, or had closed before; 1 when the check found it still there
-or could not tell, also when a person's own look closed all the same (the line ends `(closed: resolved by the user)`); 2
+or could not tell, also when the case closed on the person's word all the same (the line ends
+`(closed: resolved by the user)`); 2
 when the case takes no Resolve. No rule allows it, so from a turn it goes to the mode, and the classifier
 is given (`STANDING_CHANGES`) that closing a case other than the turn's own is the user's.
 `hk case <id> accept|task|dismiss [reason...]` post to `/api/cases/<id>/<verb>` `{reason?}`, under the run code from a page;

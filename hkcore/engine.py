@@ -28,7 +28,8 @@ from hkcore.blocks import (LEVEL_ORDER, Walker, buttons_for, drop_detail, drop_s
                            parse, verdict_text)
 from hkcore.buttons import ButtonFilter
 from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S,
-                          UNREACHABLE, CaseBook, _reason, needs_you, note_refused, scout_turn_on, weigh_due)
+                          UNREACHABLE, CaseBook, _dismiss_refused, _reason, needs_you, note_refused, scout_turn_on,
+                          weigh_due)
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.inventory import InventoryFilter
@@ -1877,7 +1878,12 @@ class Engine:
         finding it doesn't print closes on that one read unless it can't tell. Each check adds a `check` line with the
         run's whole output. The reason goes on that line and after the close reason. A person's own look
         (CaseBook.own_look) that the check left open, `still` or `unknown`, then closes by their word (CaseBook.resolve:
-        `resolved by the user`), its turn stops as with no check, and the words say the finding stays on its card."""
+        `resolved by the user`), its turn stops as with no check, and the words say the finding stays on its card.
+
+        One `unknown` is the person's to end, since no run will say the finding is gone: the run could tell as a whole,
+        didn't print the finding, and has an `unknown` line for its key. Then their word closes the case, whatever its
+        kind (CaseBook.resolve), and the finding with it, with no Resolved push; its turn stops and the words end
+        `; closed on your word`. A security case still to push stays open, as for any close by word."""
         with self._lock:
             case = self.cases._case(case_id)
             if case["closed"] is not None:
@@ -1916,10 +1922,16 @@ class Engine:
                 unsure, applied = self._unsure.get((tool.name, host.name), "its answer was not kept"), True
             else:
                 unsure, applied = _could_not_tell(r, self.config.secrets()), r.ok or r.incomplete    # what apply applies
+            run_told = not unsure    # the run could tell as a whole: only a line for this key can still be in the way
             unsure = _could_not_tell_about(ident, unsure, read)    # or the run says it could not look at this key
-            gone = False
+            gone = held = False
             if unsure and not (applied and ident in printed):    # a run that was applied and printed it: still there
                 state, words = "unknown", "%s could not tell: %s" % (where, unsure)
+                # `own`: the case's finding is no bar here; a closed case and a security case still to push are
+                held = (run_told and row["closed"] is None
+                        and _dismiss_refused(self.store.case(case_id), own=True) is None)
+                if held:
+                    words += "; closed on your word"
             elif live is not None and ident in printed:    # whatever became of the case (a rule case that closed as its
                 state, words = "still", "%s still shows it: %s %s" % (    # fail dropped to warn)
                     where, live["level"], one_line(live["text"]))
@@ -1933,10 +1945,14 @@ class Engine:
             if gone and not self._close(row, now):    # its Resolved push could not be queued: the next run tries again
                 words += "; the case closes at its next run (its Resolved push could not be queued)"
             case = self.store.case(case_id)
-            word = state != "fixed" and case["closed"] is None and self.cases.own_look(case) is not None
-            if word:    # a person's own look the check left open closes by their word; its finding stays on its card
+            own = not held and state != "fixed" and case["closed"] is None and self.cases.own_look(case) is not None
+            word = held or own    # closes by the person's word
+            if word:
                 self.cases.resolve(case_id, now)    # its reason is on the check line, and joins the close reason below
-                words += "; the finding stays on its card until %s stops reporting it" % tool.name
+                if held:    # after its case, which so reads `resolved by the user`: no run would ever end the finding
+                    self._close(row, now, resolve=False)
+                else:    # a person's own look the check left open: its finding stays on its card
+                    words += "; the finding stays on its card until %s stops reporting it" % tool.name
                 case = self.store.case(case_id)
             if why and case["closed"] is not None and case["closed"] >= now:    # it closed in this check: the reason too
                 self.store.update_case(case_id, close_reason="%s: %s" % (case["close_reason"], why))

@@ -221,9 +221,10 @@ more than it, or the program in a container), `security` raises one finding of i
 `tunnel:unknown:<program>`, naming why (the shape, such as "a name in two spellings", never a line of the file), and
 `cve` counts every listener as exposed through it until the config reads cleanly again; both runs stay whole. A
 `tunnel:<address>/<port>` finding still open stays open for that time, since frp may still publish it: a Resolve on it
-answers that the check could not tell, and an Expected tap closes it. A harmless config the reader doesn't take (a key
-from a newer frp, one name written in two cases) costs that one push until the reader learns it. What a
-target reaches follows frp 0.72.0, measured for tcp: a listener at the address it dials, or at any address of the same
+says the check could not tell and closes it on your word (an Expected tap would mark it fine for good). A harmless
+config the reader doesn't take (a key from a newer frp, one name written in two cases) costs that one push until the
+reader learns it. What a target reaches follows frp 0.72.0, measured for tcp: a listener at the address it dials, or at
+any address of the same
 IP version (`0.0.0.0` takes IPv4 only, `[::]` IPv6 only, `*` both). `0.0.0.0` dials 127.0.0.1; `localhost` and `::`
 count as 127.0.0.1 and ::1, so a service on 127.0.0.2 isn't counted for them. It was measured under five /etc/hosts
 files. Under four (`localhost` as 127.0.0.1 only, as both loopbacks, absent, and a file naming odd spellings) the rule
@@ -464,7 +465,12 @@ group it marks all of them, and a later new one still alerts.
 
 **Resolve.** When you or Claude fixed what a case is about, tap **Resolve** (or `hk resolve <id> [reason]`). On a case
 about a finding (a failing check, a security item, a hog) it runs that finding's check on its host now, and the case
-closes only if the finding is gone; otherwise it stays open and says what is still there. A case you opened yourself
+closes only if the finding is gone; otherwise it stays open and says what is still there. One kind of finding no run
+could ever call gone: where the check ran but says it could not look at that one thing (a mount that did not answer, an
+SSD that gives no health, a tunnel's target while the targets aren't known, a kept container the CVE watch can't ask
+about, a container that is down while the update runs), the case and its finding close on your word, and the answer says
+so. A later run that sees it raises it again (a security item comes back amber, with no push). A security case that has
+not pushed yet stays open until it has. A case you opened yourself
 with Look into it on a warn or a fail (not one of kind `detector`) closes as any when its check finds the finding gone;
 when the check finds it still there or can't tell, it closes all the same, as resolved by you, and the answer says the
 finding stays on its card until its tool stops reporting it; when nothing can check it, it closes at once, as resolved
@@ -1006,7 +1012,8 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   as a failure, since it was answered where it was typed. Any other exit greys the card and keeps its last good output.
 - `r.unknown(key, text)` says the run could not look at one key, `unknown [<key>] <text>` in the status block, where one
   read failed and the rest stand: that key's open finding stays as it is (no miss, no close; a Resolve on it answers
-  `unknown`, "<tool> on <host> could not tell: <text>"), nothing opens for it, and the rest of the run counts as whole.
+  `unknown`, "<tool> on <host> could not tell: <text>", and, when nothing else was in the way, closes it on the person's
+  word), nothing opens for it, and the rest of the run counts as whole.
   The key is a finding's own: a `group=` key holds the group's row, and its members with it, when the run prints none of
   them (a run that prints one makes the group a printed finding, which still drops a member the run did not print on a
   whole run); the key of one member of a group holds nothing. A tool that can't name the keys it could not look at
@@ -1596,9 +1603,7 @@ Each is explained in `docs/limitations.md`.
 - The "Not asked" section of the CVE card's detail names what no feed answers for (the summary counts it: the packages
   in `Asked N of M`, the rest in `N more not asked`, but the kinds of thing never asked, a Go binary's dependencies and
   language packages inside containers, which it only names), and a record with no rating is counted, never clear; no
-  automatic match can push for these. A finding still open on a kept container that joins it (its package list is gone or
-  can't be read, or the feed went silent on its release) stays open until the watch can ask about the container again: a
-  Resolve on it answers that the check could not tell, and an Expected tap closes it.
+  automatic match can push for these.
 - A CVE push can be off target, or stale after a vendor patch, and one CVE on three hosts, or on three things to fix on
   one host (packages, programs, containers), pushes three times; one Expected tap per thing and tier per host ends each.
 - Two things of one name on a host (a Docker and a Podman container, or two copies of a program no package owns) are

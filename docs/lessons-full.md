@@ -2656,3 +2656,18 @@ entries go last, in the same commit as the change:
   job needs, not a pattern language: every other key names itself, a mount's path with a `*` in it included, and a
   narrow form can be widened later where a wide one can't be taken back. And when a new part ends a limitation, look for
   the entries that were written before it: their revisit lines named this one.
+
+## 2026-12-25 What a check could not look at, the person's word can end
+- Changed: Resolve (the page's, `hk resolve`), on a case whose check ran whole and answered `unknown` only because the
+  run has an `unknown` line for the finding's key, closes the case by word and the finding with it, with no Resolved
+  push. The answer is `check: "unknown"` as before, its words now end `; closed on your word`, `closed` is set and `hk`
+  exits 1, as for a person's own look. Before, the case stayed open. A Resolve whose run printed the finding, or could
+  not tell at all, answers as before, and a security case that has not pushed yet stays open.
+- Why we had to change: an `unknown` line holds a finding for as long as its state lasts, and some states last for good
+  (a kept container moved to an image with no package list, which may be the fix; a tunnel program whose targets are
+  never readable). The one way out was Expected, which approves the thing for good, so the same target published again
+  would never push.
+- Original design was wrong because: the hold was made for a state that passes (a mount that hangs) and left "could not
+  tell" the last word.
+- Lesson: every state that holds a finding open needs a way to end it that approves nothing. Where no run can ever say
+  the thing is gone, the person's word does, and a later run that sees it raises it again.
