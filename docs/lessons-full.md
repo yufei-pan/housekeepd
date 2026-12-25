@@ -2751,7 +2751,7 @@ entries go last, in the same commit as the change:
   whole. A colour span's text holds no `{{` (`hktool.color` never wrote one), a `detail` inside a `detail` is text, and
   every pattern that outside text meets reads it in one pass (`tests/test_hk_one_pass.py`). What a run does once a finding
   is asked by an index. In a terminal, a table's column that would start past the terminal's width is no longer lined up,
-  and a wrapped finding continues four spaces in, not two.
+  a wrapped finding continues four spaces in, not two, and a history chart asks for at most 8 metrics, as the page does.
 - Why we had to change: outside text is stored, sent and drawn by many readers, and what each of them costs has to follow
   from the length of the text and the number of its records.
 - Original design was wrong because: one number, for a run's whole output and chosen for memory, stood for every unit a

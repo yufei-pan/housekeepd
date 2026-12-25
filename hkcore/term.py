@@ -22,6 +22,9 @@ LEVEL_STYLE = {"ok": "green", "note": "blue", "warn": "yellow", "fail": "red"}
 SPAN_STYLE = [{"dim": "dim"}.get(lv) or LEVEL_STYLE[lv] for lv in SPAN_LEVELS]
 CARD_STYLE = {"green": "green", "blue": "blue", "amber": "yellow", "red": "red", "grey": "grey"}
 LOG_TAIL = 20
+# metrics a history chart draws, each one request to the history: web/chart.js's number (the most a shipped chart asks for
+# is 3)
+MAX_METRICS = 8
 TWO_COLUMNS = 100    # columns from which the cards go side by side
 THREE_COLUMNS = 150    # and three across
 # and four only where a box (74, inner 70) holds every column of Power (36 + its Detail wrapped) and Backups (51 with
@@ -387,13 +390,14 @@ def _chart(out, spec, width, history, wrap_to):
           the numbers come from the history store through the `history` callback;
       {"title": T, "series": {"name": [number, ...], ...}}
           data the tool computed itself, drawn as it is. The web page draws the same two forms."""
-    title = str(spec.get("title") or "")
+    title, more = str(spec.get("title") or ""), 0
     if isinstance(spec.get("series"), dict):
         series = [(str(name), _numbers(vals)) for name, vals in spec["series"].items()]
     else:
         names = spec.get("metrics") if isinstance(spec.get("metrics"), list) else [spec.get("metric")]
-        series = []
-        for name in (str(n) for n in names if n):
+        names = [str(n) for n in names if n]
+        series, more = [], max(0, len(names) - MAX_METRICS)
+        for name in names[:MAX_METRICS]:
             try:
                 vals = history(name, spec) if history else None
             except Exception:    # a chart that cannot be drawn is "(no data)", never a failed run
@@ -407,6 +411,8 @@ def _chart(out, spec, width, history, wrap_to):
         cap = max(8, min(40, room))    # a few points are not stretched across the line
         drawn = sparkline(vals, min(cap, len(vals))) if vals else ""
         _emit(out, safe(label) + ": " + (drawn or "(no data)"), None, wrap_to, "clip")
+    if more:
+        _emit(out, "… %d more not shown" % more, "dim", wrap_to, "clip")
 
 
 def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, findings="wrap", host=None, inside=False):
