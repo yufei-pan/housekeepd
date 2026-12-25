@@ -214,15 +214,6 @@ def collect_cards(sys_root=Path("/sys"), lspci=lspci_line):
 
 # -- the model servers -------------------------------------------------------------------------------------------
 
-def cmdline_of(proc_root, pid):
-    try:
-        with open(str(Path(proc_root) / str(pid) / "cmdline"), "rb") as handle:
-            parts = handle.read().split(b"\0")
-        return [p.decode("utf-8", "replace") for p in parts if p]
-    except OSError:
-        return []
-
-
 def arg_value(argv, names):
     found = None
     i = 0
@@ -315,7 +306,7 @@ def find_servers(proc_root):
     found = {}
     for entry in sorted(pids, key=int):
         comm = read_text(Path(proc_root) / entry / "comm") or ""
-        argv = cmdline_of(proc_root, entry)
+        argv = hktool.read_cmdline(entry, Path(proc_root).parent) or []    # its first 64 KiB: a process chooses its size
         engine = server_engine(comm, argv)
         port = port_of(argv) if engine else None
         if port is not None:

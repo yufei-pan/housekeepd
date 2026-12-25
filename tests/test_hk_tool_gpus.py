@@ -349,6 +349,14 @@ def test_model_names_are_one_line_of_text(tmp_path):
     assert len([ln for ln in text.splitlines() if ln.startswith("LLM ")]) == 1
 
 
+def test_only_the_start_of_a_command_line_is_read(tmp_path):
+    """A process chooses how long its command line is; what every card reads of one is its first 64 KiB."""
+    argv = ("llama-server", "--port", "9100", "--alias", "x" * 70000, "--port", "9200")
+    net = Net(props={}, slots=[], metrics="")
+    run_main(tmp_path, make_sys(tmp_path), make_proc(tmp_path, (1, "llama-server", argv)), net)
+    assert {u.split(":")[2].split("/")[0] for u in net.calls} == {"9100"}
+
+
 def test_a_closed_or_unreadable_proc_is_an_empty_answer(tmp_path):
     assert gpus.find_servers(tmp_path / "missing") == [] and gpus.collect_models([]) == []
     assert gpus.collect_cards(tmp_path / "missing") == []
