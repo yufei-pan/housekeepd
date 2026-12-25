@@ -16,6 +16,7 @@ import pytest
 
 from hk_testlib import HK, HOSTS_TOML, load_run, py39
 from hkcore.blocks import parse, strip_spans
+from hkcore.cases import quoted_title
 from test_hk_engine import feed, kinds, make_engine, open_idents, wait
 
 host = load_run("host")
@@ -2613,8 +2614,8 @@ def test_bridge_with_ports_is_not_summed_twice(tmp_path):
     assert host.net_totals(rates, tmp_path) == (100.0, 0.0)
 
 
-def proc(tmp_path, pid, comm, ticks, rss_pages):
-    fields = ["S"] + ["0"] * 10 + [str(ticks), "0"] + ["0"] * 10
+def proc(tmp_path, pid, comm, ticks, rss_pages, start=0):
+    fields = ["S"] + ["0"] * 10 + [str(ticks), "0"] + ["0"] * 6 + [str(start)] + ["0"] * 3    # start: field 22
     write(tmp_path / "proc" / str(pid) / "stat", "%d (%s) %s\n" % (pid, comm, " ".join(fields)))
     write(tmp_path / "proc" / str(pid) / "statm", "100 %d 0 0 0 0 0\n" % rss_pages)
 
@@ -2866,13 +2867,19 @@ def test_a_refused_msr_read_drops_the_snapshot(tmp_path, monkeypatch):
 
 
 class FakeTime:
-    """host.time stand-in: sleeping runs `on_sleep` (the counters advance) and the clock moves by the interval."""
+    """host.time stand-in: sleeping runs `on_sleep` (the counters advance) and the clock moves by the interval; the
+    boot clock reads `boot` seconds (2 h by default), so a fake process started at boot is 2 h old."""
+    CLOCK_BOOTTIME = 7    # Linux's clock id
 
-    def __init__(self, on_sleep):
-        self.now, self.on_sleep = 100.0, on_sleep
+    def __init__(self, on_sleep, boot=7200.0):
+        self.now, self.on_sleep, self.boot = 100.0, on_sleep, boot
 
     def monotonic(self):
         return self.now
+
+    def clock_gettime(self, clock):
+        assert clock == self.CLOCK_BOOTTIME
+        return self.boot
 
     def sleep(self, seconds):
         self.on_sleep()
@@ -3198,7 +3205,8 @@ def cmdline(tmp_path, pid, argv):
 
 
 def busy_run(tmp_path, monkeypatch, procs, mem_kb=262144000, argv=("--detail",)):
-    """Run main over `procs` {pid: (comm, ticks over the 1 s sample at 100 Hz, rss pages, argv or None)}."""
+    """Run main over `procs` {pid: (comm, ticks over the 1 s sample at 100 Hz, rss pages, argv or None)}, each started
+    at boot, 2 h before (FakeTime), with 1,000 ticks of CPU before the sample."""
     root = build_root(tmp_path)
     write(root / "proc/meminfo", "MemTotal: %d kB\nMemAvailable: %d kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n" % (mem_kb, mem_kb // 2))
     for pid, (comm, _, rss, args) in procs.items():
@@ -3257,9 +3265,11 @@ def test_cpu_and_memory_hogs_grouped_by_command(tmp_path, monkeypatch):
              5002: ("kthr", 99, 0, None)}
     text = busy_run(tmp_path, monkeypatch, procs, mem_kb=36 * 1024 * 1024, argv=())
     cpu = hog_block(text, 1800)
-    assert cpu == ["note [cpu:spin\\|{ {fail:x} }] spin\\|{ {fail:x} } at 250% of a core (pid 4244: spin)",
-                   "note [cpu:kthr] kthr at 99% of a core (pid 5002: [kthr])",
-                   "note [cpu:stress] stress at 97% of a core (pid 4242: stress --cpu 1 --token=***)"]
+    assert cpu == ["note [cpu:spin\\|{ {fail:x} }] spin\\|{ {fail:x} } at 250% of a core (pid 4244: spin), "
+                   "started 2.0 h ago, 12 s of CPU since",
+                   "note [cpu:kthr] kthr at 99% of a core (pid 5002: [kthr]), started 2.0 h ago, 10 s of CPU since",
+                   "note [cpu:stress] stress at 97% of a core (pid 4242: stress --cpu 1 --token=***), "
+                   "started 2.0 h ago, 10 s of CPU since"]
     mem = hog_block(text, 600)
     assert mem == ["note [mem:java] java uses 34% of memory (12.1 GiB, pid 5000: java -Xmx16g -jar big.jar)"]
     assert "s3cret" not in text
@@ -3269,8 +3279,70 @@ def test_cpu_and_memory_hogs_grouped_by_command(tmp_path, monkeypatch):
 
 def test_hog_command_line_is_cut_at_80():
     by_cpu = [(95.0, 7, "py")]
-    (_, _, text, hold), = host.judge_hogs(by_cpu, [], 0, lambda pid: ["python3", "-c", "y" * 200], lambda pid: False)
-    assert hold == "30m" and text.endswith(")") and len(text.split("pid 7: ", 1)[1]) == 81
+    (_, _, text, hold), = host.judge_hogs(by_cpu, [], 0, lambda pid: ["python3", "-c", "y" * 200], lambda pid: False,
+                                          lambda pid: (60.0, 57.0))
+    command_line = text.split("pid 7: ", 1)[1].split("), started ", 1)[0]
+    assert hold == "30m" and len(command_line) == 80 and command_line.endswith("\u2026")
+
+
+def test_run_times_from_the_snapshot_and_the_boot_clock(tmp_path, monkeypatch):
+    monkeypatch.setattr(host, "CLK_TCK", 100)
+    # a spin: started 1,000 s after boot (100,000 ticks), 1.5 d user and 0.5 d system CPU; a name holding ") ("
+    proc(tmp_path, 4242, "a) (b", 12960000, 10, start=100000)
+    stat = tmp_path / "proc/4242/stat"
+    stat.write_text(stat.read_text().replace(" 12960000 0 ", " 12960000 4320000 "))
+    entry = host.proc_snapshot(tmp_path, self_pid=0)[4242]
+    assert entry == (17280000, "a) (b", 10, 100000)
+    assert host.run_times(entry, 185000.25) == (184000.25, 172800.0)
+
+
+def test_run_times_on_this_host_give_a_real_processs_age():
+    """The real kernel: a process started between two readings of the boot clock is as old as the time since them, to
+    the clock tick its start is counted in."""
+    before = time.clock_gettime(time.CLOCK_BOOTTIME)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        after = time.clock_gettime(time.CLOCK_BOOTTIME)
+        time.sleep(0.2)    # so that an age counted from anything but its start would fall outside
+        entry = host.proc_snapshot(host.Path("/"), self_pid=0)[child.pid]
+        now = time.clock_gettime(time.CLOCK_BOOTTIME)
+        age, cpu = host.run_times(entry, now)
+    finally:
+        child.kill()
+        child.wait()
+    tick = 1 / os.sysconf("SC_CLK_TCK")
+    assert now - after <= age <= now - before + tick
+    assert 0 <= cpu <= age + 2 * tick    # one thread: utime and stime are each counted in ticks
+
+
+def test_cpu_hog_says_how_long_ago_it_started_and_its_cpu_since():
+    times = {7: (184000.0, 172800.0), 8: (184000.0, 600.0), 9: (4.0, 3.5)}
+    found = host.judge_hogs([(106.0, 7, "spin"), (95.0, 8, "burst"), (93.0, 9, "cc1")], [], 0, lambda pid: ["x"],
+                            lambda pid: False, times.__getitem__)
+    assert [text for _, _, text, _ in found] == [
+        "spin at 106% of a core (pid 7: x), started 2.1 d ago, 2.0 d of CPU since",          # a spin of days
+        "burst at 95% of a core (pid 8: x), started 2.1 d ago, 10 min of CPU since",        # a daemon's short burst
+        "cc1 at 93% of a core (pid 9: x), started 4 s ago, 3 s of CPU since"]              # a build's compiler
+
+
+def test_a_hog_title_quoted_in_the_host_notes_still_names_its_command():
+    """A Noise or Should-have-pushed tap writes the title, cut, into the notes the model trusts: with the times before
+    the command, "python3 ... is noise" would read as any python3."""
+    (_, _, text, _), = host.judge_hogs([(103.0, 1512570, "python3")], [], 0,
+                                       lambda pid: ["python3", "/srv/backup/verify.py", "--all"], lambda pid: False,
+                                       lambda pid: (184000.0, 172800.0))
+    assert "(pid 1512570: python3 /srv/backup/verify.py --all)" in quoted_title(text)
+
+
+def test_of_one_names_hogs_the_one_with_the_most_cpu_since_its_start_is_described():
+    """A process spinning for days isn't hidden by a fresh one of its name that reads higher for half a second; one
+    under the limit is no hog, whatever CPU it has used."""
+    times = {6: (2600000.0, 2500000.0), 7: (1123200.0, 1100000.0), 8: (60.0, 57.0), 9: (30.0, 27.0)}
+    found = host.judge_hogs([(120.0, 8, "python3"), (99.0, 7, "python3"), (95.0, 9, "cc1"), (40.0, 6, "python3")], [],
+                            0, lambda pid: ["x"], lambda pid: False, times.__getitem__)
+    assert [(key, text) for _, key, text, _ in found] == [
+        ("cpu:python3", "python3 at 99% of a core (pid 7: x), started 13 d ago, 12 d of CPU since"),
+        ("cpu:cc1", "cc1 at 95% of a core (pid 9: x), started 30 s ago, 27 s of CPU since")]
 
 
 def test_no_hog_below_thresholds(tmp_path, monkeypatch):
@@ -3278,7 +3350,8 @@ def test_no_hog_below_thresholds(tmp_path, monkeypatch):
     procs = {1: ("busy", 89, int(10.7 * gib), ["busy"]), 2: ("idle", 1, 10, ["idle"])}
     text = busy_run(tmp_path, monkeypatch, procs, mem_kb=36 * 1024 * 1024, argv=())    # 89 %, 29.7 %
     assert "status hog" not in text
-    assert host.judge_hogs([(89.99, 1, "a")], [(10, 1, "a")], 0, lambda pid: None, lambda pid: False) == []    # no MemTotal: no mem hog
+    assert host.judge_hogs([(89.99, 1, "a")], [(10, 1, "a")], 0, lambda pid: None, lambda pid: False,
+                           lambda pid: (60.0, 54.0)) == []    # no MemTotal: no mem hog
 
 
 def test_vm_is_no_memory_hog_but_still_a_cpu_hog(tmp_path, monkeypatch):
@@ -3297,7 +3370,8 @@ def test_vm_is_no_memory_hog_but_still_a_cpu_hog(tmp_path, monkeypatch):
     assert hog_block(text, 600) == ["note [mem:kvm] kvm uses 32% of memory (13.0 GiB, pid 200: ./kvm)",
                                     "note [mem:qemu-system-x86] qemu-system-x86 uses 31% of memory "
                                     "(12.5 GiB, pid 201: ./qemu-system-x86_64)"]
-    assert hog_block(text, 1800) == ["note [cpu:kvm] kvm at 300% of a core (pid 100: /usr/bin/kvm -id 100)"]
+    assert hog_block(text, 1800) == ["note [cpu:kvm] kvm at 300% of a core (pid 100: /usr/bin/kvm -id 100), "
+                                     "started 2.0 h ago, 13 s of CPU since"]
     assert not host.is_vm(999, tmp_path)    # gone: no exe link
 
 

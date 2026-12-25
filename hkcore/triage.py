@@ -720,6 +720,14 @@ A fix may only be for host %(host)s, using one of the listed fix tools. %(fix_no
 
 
 TASKS = {
+    # With a CPU hog's age and CPU time in the note and no task, the model called a test stuck for 12 days stuck and
+    # still kept it quiet (every replay of the real case). The words are the ones replays of real cases bore out: with
+    # "a shorter one, or a service ... is not stuck" a service run hung for half an hour stayed quiet (3 of 3), and
+    # a wording not limited to CPU notes pushed two render jobs holding memory, quiet before, as stuck (3 of 6). "For
+    # days" is the model's judgement, not a number in code: a draft without it also pushed a script three hours at work.
+    "hog": "A CPU note says how long ago its process started and how much CPU it has used since. For a CPU note only: "
+           "a test, a script or a one-shot job that has kept a core busy for days since it started is stuck, since it "
+           "never ends by itself and nothing else tells the user, so push it, however idle the host is.",
     "look": "This is the daily look at %(host)s: check its processes, services and anything odd with the read-only "
             "tools, starting from its open findings, its open cases and its recent cases (the evidence). "
             "Write what the user should know into the digest; anything new that needs the user is an attention "
