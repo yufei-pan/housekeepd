@@ -474,17 +474,18 @@ class CaseBook:
 
     def _repeatable(self, case, now):
         """{id: case} of what capture `case` may be counted on, the oldest first: the suggestions that name its host,
-        and the plain items a daily look raised and the captures that pushed there, open or closed at most REPEAT_S ago. Not one that
-        a word closed (_ended_by_word), an older filing of a key filed again since, or a capture that was
-        itself counted on another case. One rule: what the triage model is shown (earlier_cases) and what its answer
-        may name (_count)."""
+        and the plain items a daily look raised and the captures that pushed there, open or closed at most REPEAT_S ago.
+        Not one that a word closed (_ended_by_word), an older filing of a key filed again since, a capture that was
+        itself counted on another case, or one the user dismissed after it had settled (its `dismissed` line: its close
+        reason stays). One rule: what the triage model is shown (earlier_cases) and what its answer may name (_count)."""
         rows = {}
         for c in self.store.cases(since=now - REPEAT_S, limit=1000000) + self.store.cases(open_only=True, limit=1000000):
             if case["host"] not in _case_hosts(c) or c["id"] == case["id"] or _ended_by_word(c):
                 continue
             if (c["kind"] == "look" and _attention(c)) or (
                     c["kind"] == "suggestion" and self.store.suggestion_by_key(c["ident"][len(IDEA_PREFIX):])["id"] == c["id"]) or (
-                    c["kind"] == "capture" and c["decided"] == "push" and not (_verdict_of(c) or {}).get("repeats")):
+                    c["kind"] == "capture" and c["decided"] == "push" and not (_verdict_of(c) or {}).get("repeats")
+                    and not any(ln["kind"] == "dismissed" for ln in self.store.lines(c["id"]))):
                 rows[c["id"]] = c
         return dict(sorted(rows.items()))
 

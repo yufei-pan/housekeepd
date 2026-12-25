@@ -1767,7 +1767,8 @@ id, the kind, the day and the title, and a capture's first why line), and its ve
 host, a suggestion that names it (the newest filing of its key; one about several hosts counts on each), a plain item a
 daily look raised, or a capture that pushed and was not
 itself counted on another case; open, or closed in the last 30 days (`REPEAT_S`) by anything but the user's own word or the
-scout's withdrawal (`_ended_by_word`). `CaseBook._count` runs before the push, and only for a verdict that says push: the named case gets an
+scout's withdrawal (`_ended_by_word`), and never a capture whose note the user dismissed after it had settled (its
+`dismissed` line; its close reason stays `settled`). `CaseBook._count` runs before the push, and only for a verdict that says push: the named case gets an
 `again` line at the capture's time (`case <n>: <first why line>`) and, if it had closed by itself, opens again; the
 capture gets a `repeats` line with that case's id, title and count, so a wrong id shows as one, or with why it was not
 counted. There is no column for the count: `CaseBook.came_back` reads the `again` lines (`Store.came_back`) and gives the one

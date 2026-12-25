@@ -2458,6 +2458,13 @@ def _a_counted_capture(store, book):
     return again_at(store, book, NOW - DAY, watched(store, book))
 
 
+def _a_capture_dismissed_after_it_settled(store, book):
+    cid = again_at(store, book, NOW - DAY, None)    # pushed, and settled in that step
+    assert store.case(cid)["close_reason"] == "settled"
+    assert book.dismiss(cid, NOW - 60, "a test run") is True    # its note's Dismiss: how the case closed stands
+    return cid
+
+
 def _closed_long_ago(store, book):
     return watched(store, book, at=NOW - 60 * DAY)
 
@@ -2494,8 +2501,8 @@ def _withdrawn(store, book):
 
 
 @pytest.mark.parametrize("make", [_no_such, _another_hosts, _an_ask, _a_rule_case, _a_quiet_capture, _a_counted_capture,
-                                  _closed_long_ago, _an_older_filing, _done_by_the_user, _dismissed, _resolved,
-                                  _withdrawn])
+                                  _a_capture_dismissed_after_it_settled, _closed_long_ago, _an_older_filing,
+                                  _done_by_the_user, _dismissed, _resolved, _withdrawn])
 def test_the_models_word_alone_counts_nothing(store, book, notifier, make):
     """What a verdict may name is the server's rule, and the list the model is shown is that same rule's."""
     other = make(store, book)
