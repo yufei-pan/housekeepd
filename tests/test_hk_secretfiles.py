@@ -212,7 +212,9 @@ def test_key_shaped_is_one_rule_with_names_and_keys_on_each_side():
         assert scrub.key_shaped(key), key
     for name in ("claude-sonnet-4-5-20250929", "Qwen3-Coder-30B-A3B-Instruct-GGUF", "us-east-1", "my-gcp-project-123456",
                  "/var/lib/postgresql/16/main", "/srv/backups1", "gemini-2.5-flash", "https://router.example.com/api/v1",
-                 "hunterhunter", "Summer2024", "P@ssw0rd-2024", "gpt-4.1-mini-2025-04-14", "projects/my-proj-42/locations/us-central1"):
+                 "hunterhunter", "Summer2024", "P@ssw0rd-2024", "gpt-4.1-mini-2025-04-14", "projects/my-proj-42/locations/us-central1",
+                 "mydb.c9akciq32abc.us-east-1.rds.example.com", "git.example.com/myorg/service-2024abcdef12",
+                 "backup-2024-11-08T0300abc.tar.gz", "shop2024abcdef12.xn--" "p1ai", "mystorageacct2024.blob.core.example.net."):
         assert not scrub.key_shaped(name), name
     assert scrub.key_shaped("postgresql16-server")    # the one measured name that has such a run
 

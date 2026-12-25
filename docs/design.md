@@ -3238,8 +3238,9 @@ a transcript), as claude-scrub does.
      as written and as libpq reads it (each `\x` as `x`: `\:` is `:`, `\\` is `\`).
   **Key-shaped** is one function, `scrub.key_shaped`: a value one of scrub's token rules matches whole (a short `AIza`,
   `glpat-` or `dckr_pat_` key may have a `_` or `-` every few characters, and so no long run), or 16 or more characters
-  of `A-Za-z0-9+/_-`, padding counted, with a run of 12 or more letters and digits that has both a letter and a digit.
-  The reasons for the numbers are beside them in `scrub.py`. A key with dots (a JWT, a Discord bot token) is known whole
+  of `A-Za-z0-9+/_.~-`, padding counted, with a run of 12 or more letters and digits that has both a letter and a digit,
+  and no name's end (a dot and 1 to 18 letters or a punycode label, then the end, a dot or a `/`: a host name, a file
+  name, a host and a path). The reasons for the numbers are beside them in `scrub.py`. A key with dots (a JWT, a Discord bot token) is known whole
   and by each of its parts that is key-shaped.
   *Measured* on a made-up corpus of 31 files, 39 secrets and 38 log lines (`tests/hk_secret_corpus.py`), against the
   parser it replaced (`hkcore/secretfiles.py` at 58b2bb6):
@@ -3260,16 +3261,20 @@ a transcript), as claude-scrub does.
   the floor NIST SP 800-63B-4 (2025, Password Verifiers section) sets for a password used only with a second factor (15 for one alone);
   what is shorter in a key file is a label (`default`, `true`, a user name) that redacting would wipe from every log. The triage key and tokens keep scrub's own `KNOWN_MIN` of 6.
 - **Cut pieces.** A cut (`cut_bytes`, a `[:n]`, `head -c`) can leave part of a value that no longer matches it whole. So
-  a whole run of a key's characters (`A-Za-z0-9+/_-`) in the text, 16 or longer, that starts or ends a key-shaped known
-  value is hidden too (`scrub._PIECE`: a JSON escape's letter before it, the `n` of `\n`, is no part of the run). 16 is
-  the shortest key-shaped value, and longer than what every key of a vendor starts with (`sk-ant-api03-`), so a doc or a
-  rule's own line that names that start stays readable. A `NAME=value` line is a value too, but is not key-shaped, so
-  the variable's name is no piece; nor is a phrase, a path or a host.
+  each form of a key-shaped known value (below) is looked for by its first 16 characters and, the text read backwards, by
+  its last 16, and what agrees from there on goes with them (`scrub._cut_spans`). It is hidden when the side that was cut
+  ends there: no key's character (`A-Za-z0-9+/_-`) right after a start, or right before an end (the letter of a JSON
+  escape, the `n` of `\n`, is none). The other side is not asked, so a start behind a URL's path and an end before `/x`
+  are hidden, and so is a cut of a form (percent-encoded, PHP's `\/`). 16 is the shortest key-shaped value, and longer
+  than what every key of a vendor starts with (`sk-ant-api03-`), so a doc or a rule's own line that names that start
+  stays readable. A password hash's parameters are public: its start counts from 16 characters past them. A `NAME=value`
+  line is a value too, but is not key-shaped, so the variable's name is no piece; nor is a phrase or a host name.
 - **Known values as writers write them.** A known value is looked for in each form one writer gives it (`scrub._forms`):
   as it is; in JSON, its non-ASCII letters escaped or not, `/` as PHP escapes it, `&<>` as Go does, and JSON inside JSON;
-  in a URL, a path, a form or `encodeURIComponent`, the hex in either case; in HTML; and with a quote as a shell's single
-  quotes need it. Each is a plain string search, so the cost follows the text's length whatever it holds. A value of
-  letters and digits has one form.
+  in a URL, a path, a form or `encodeURIComponent`, the hex in either case; in HTML; in Python's repr; as a shell writes
+  it (a quote inside single quotes, typed or as `shlex` does; in double quotes, as `declare -p` and `export -p` print;
+  `printf %q`); and with a quote doubled, as SQL and YAML write it. Each is a plain string search, so the cost follows the
+  text's length whatever it holds. A value of letters and digits has one form.
 - **Cuts where text is stored.** A cut half of a token no longer matches its rule, and a value whose label was cut away has
   none. So text that is cut before the door (a capture's excerpt, a fix's or an auto-fix's output and its reason, a group's
   evidence, a look's or a review's evidence, a note's title, a teach line's quoted title, a rule's words, a fix label's

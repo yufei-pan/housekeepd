@@ -1045,8 +1045,9 @@ change takes it. Reviewers read this first and don't raise these again.
     binary or as its numbers (`openssl pkey -text`, a JWK's `d`), `cat -v` of one;
   - written in two encodings at once (HTML inside a URL), or split by a terminal code that is spelled out (`\e[31m`,
     `^[[31m`);
-  - a part of a stored value: under 16 characters, from its middle, with more output glued on, or of a value that doesn't
-    look like a key (a password with a symbol, a random token with no run of 12 letters and digits that holds both);
+  - a part of a stored value: under 16 characters, from its middle, with more output glued onto its cut end, or of a value
+    that doesn't look like a key (a password with a symbol, a random token with no run of 12 letters and digits that holds
+    both, one that ends as a host or a file name does);
   - a private key that shows neither its BEGIN line, its first line nor its END line (a `diff` of two keys, a pasted middle),
     the rest of one whose next line stands more than 4,096 characters away (other services' records or very large ones between
     its lines), what is left of a key's line under 12 characters, and a PuTTY or SSH2 private key;

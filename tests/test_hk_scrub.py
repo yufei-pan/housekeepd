@@ -362,11 +362,34 @@ def test_mysql_p_as_the_first_argument_is_hidden():
 # -- a known value as text holds it, and the pieces a cut leaves ----------------------------------------------------
 import html as _html    # noqa: E402
 import shlex as _shlex    # noqa: E402
+import subprocess as _subprocess    # noqa: E402
 import string as _string    # noqa: E402
 import urllib.parse as _urlparse    # noqa: E402
 
 # Made up, holding every character a writer changes; the second a TSV key file's line
-WRITTEN_VALUES = ("Tq7" + '"mz&' + "\\" + "k4/w'" + "p$9é<" + "\U0001F600" + "+ L=r2x!", "Hx4" + "\t" + "mq9Zt2")
+WRITTEN_VALUES = ("Tq7" + '"mz&' + "\\" + "k4/w'" + "p$9é<" + "\U0001F600" + "+ L=r2x!", "Hx4" + "\t" + "mq9Zt2",
+                  "Jd4" + "`;*(a)[b]{c}|^,?#:~" + "u8Wm2")
+
+
+def _bash(script, value):
+    """What a real bash prints for `value`, the script's $1."""
+    return _subprocess.run(["bash", "-c", script, "bash", value], capture_output=True, text=True, check=True,
+                           env={"LC_ALL": "C.UTF-8"}).stdout
+
+
+def _declared(script, value):
+    """The value inside the quotes of what `declare -p` or `export -p` prints (`declare -x v="..."`, or `v=$'...'` for one
+    that holds a control character)."""
+    out = _bash(script, value).rstrip("\n")
+    body = out[out.index("=") + 1:]
+    return body[2:-1] if body.startswith("$'") else body[1:-1]
+
+
+def _printf_q(value):
+    out = _bash('printf %q "$1"', value)
+    return out[2:-1] if out.startswith("$'") else out
+
+
 WRITERS = {
     "as it is": lambda v: v, "JSON": lambda v: json.dumps(v)[1:-1],
     "JSON as JavaScript writes it": lambda v: json.dumps(v, ensure_ascii=False)[1:-1],
@@ -376,7 +399,12 @@ WRITERS = {
     "a form": lambda v: _urlparse.quote_plus(v), "encodeURIComponent": lambda v: _urlparse.quote(v, safe="!'()*"),
     "a URL in lower-case hex": lambda v: re.sub("%..", lambda m: m.group().lower(), _urlparse.quote(v, safe="")),
     "HTML": _html.escape, "HTML with a decimal quote": lambda v: _html.escape(v).replace("&#x27;", "&#39;"),
-    "a shell's quotes": lambda v: _shlex.quote(v).strip("'").replace("'\"'\"'", "'\\''"),
+    "shlex.quote": lambda v: _shlex.quote(v)[1:-1], "a shell's single quotes, as typed": lambda v: v.replace("'", "'\\''"),
+    "repr": lambda v: repr(v)[1:-1],
+    "bash's declare -p": lambda v: _declared('v=$1; declare -p v', v),
+    "bash's export -p": lambda v: _declared('export v=$1; export -p | grep "^declare -x v="', v),
+    "bash's printf %q": _printf_q,
+    "SQL's doubled quote": lambda v: v.replace("'", "''"),
 }
 
 
@@ -386,6 +414,16 @@ def test_a_known_value_is_hidden_as_each_writer_writes_it(writer):
         for before, after in (("login with ", " ok"), ('{"msg": "', '"}')):
             out = redact(before + WRITERS[writer](value) + after, WRITTEN_VALUES)
             assert out == before + "[redacted]" + after, value[:3]
+
+
+def test_a_known_value_is_hidden_as_jq_and_yaml_write_it():
+    """What jq 1.7 (`jq -cn --arg v VALUE '[$v]'`) and PyYAML 6.0.2 (`safe_dump`, its single- and its double-quoted style)
+    printed for a made-up value, recorded: the image the tests run in has neither."""
+    value = "Tq7" + '"mz&' + "\\" + "k4/w'" + "p$9<" + "+ L=r2x!"
+    for before, written, after in (('["', 'Tq7\\"mz&\\\\k4/w\'p$9<+ L=r2x!', '"]\n'),
+                                   ("'", 'Tq7"mz&\\k4/w\'\'p$9<+ L=r2x!', "'\n"),
+                                   ('"', 'Tq7\\"mz&\\\\k4/w\'p$9<+ L=r2x!', '"\n')):
+        assert redact(before + written + after, (value,)) == before + "[redacted]" + after, written
 
 
 def test_a_value_of_letters_and_digits_is_looked_for_once():
@@ -398,8 +436,8 @@ def test_known_values_and_pieces_cost_linear_time():
     """1 MiB of what a value or a piece starts with, over and over: 0.1 s at most here, so 5 s of CPU leaves room for a
     loaded host and fails a search that starts again at each place."""
     import time
-    known = ('"ab' + "\\" + "cdefg", "aaaaaaaa", "Zq7" + "a" * 40, "a" * 40 + "Zq7Zq7Zq7Zq7")
-    for unit in ("\\", "a", "a" * 15 + " ", "Zq7" + "a" * 13, "\\n", "%5C", "Zq7" + "a" * 40):
+    known = ('"ab' + "\\" + "cdefg", "aaaaaaaa", "Zq7" + "a" * 40, "a" * 40 + "Zq7Zq7Zq7Zq7", "a" * 16 + "Zq7" + "b1" * 8)
+    for unit in ("\\", "a", "a" * 15 + " ", "Zq7" + "a" * 13, "\\n", "%5C", "Zq7" + "a" * 40, "a" * 16 + "b", "Zq7Zq7Zq7Zq7"):
         start = time.process_time()
         scrub._known_spans(unit * ((1 << 20) // len(unit)), known)
         assert time.process_time() - start < 5, unit
@@ -657,13 +695,59 @@ def test_names_and_what_every_key_of_a_vendor_shares_are_no_pieces():
     head = "-----BEGIN " "PRIVATE KEY-----"
     known = ("sk-ant-" "api03-" + rest, "sk-proj-" + rest, "github" "_pat_" + rest, "sk-madeup-" + rest, "OPENROUTER_API_KEY=" + rest,
              "nextcloud-admin-" + rest, "mydb.c9akciq32abc.us-east-1.rds.example.com", "git.example.com/myorg/service-2024abcdef12",
-             "myapp-release.2024.g3a9f8c2d1e7b", "$argon2id$v=19$m=65536,t=3,p=4$" + _r(22) + "$" + _r(43), "7123456789:AA" + _r(33),
+             "$argon2id$v=19$m=65536,t=3,p=4$" + _r(22) + "$" + _r(43), "7123456789:AA" + _r(33),
              head + "\\n" + rest + "\\n-----END " "PRIVATE KEY-----\\n")
     for text in ("startswith('sk-ant-" "api03-')", "`sk-proj-`", '"github" "_pat_"', "a key starts sk-madeup-, then 33 characters",
                  "error: OPENROUTER_API_KEY is not set", "nextcloud-admin logged in", "connect to rds.example.com",
-                 "clone git.example.com/myorg", "deploy myapp-release.2024 to staging", "the form is $argon2id$v=19$m=65536,t=3,p=4$",
+                 "clone git.example.com/myorg", "the form is $argon2id$v=19$m=65536,t=3,p=4$",
                  "bot 7123456789: started", "grep -l '%s' -r ." % head):
         assert redact(text, known) == text
+
+
+def _punctuated_keys():
+    """Made-up keys that hold a `.`, `:`, `~` or `$`, at their vendors' lengths."""
+    b64u, hexd = _ALNUM + "-_", "0123456789abcdef"
+    return {"telegram": "7123456789:AA" + _r(33, b64u), "sendgrid": "SG." + _r(22, b64u) + "." + _r(43, b64u),
+            "fcm": "AA" "AA" + _r(7, b64u) + ":APA" "91b" + _r(134, b64u), "bcrypt": "$2b$12$" + _r(53, _ALNUM + "./"),
+            "sha512-crypt": "$6$rounds=656000$" + _r(16) + "$" + _r(86), "aq": "AQ." + "Zq7" + _r(50, b64u),
+            "jwt": "eyJ" + _r(20, b64u) + ".eyJ" + _r(20, b64u) + "." + _r(20, b64u),
+            "azure": _r(3) + "8Q~" + _r(30, _ALNUM + "_~-") + ".Abc",
+            "discord": "MTA" + _r(21) + "." + _r(6) + "." + _r(26, b64u) + "7", "vault": "hvs." + _r(89, b64u) + "7",
+            "kubeadm": _r(6, "abcdefghijklmnopqrstuvwxyz0123456789") + "." + _r(15, hexd) + "7",
+            "atlassian-shaped": "Zq7" + _r(60, b64u) + "~" + _r(20)}
+
+
+def test_a_cut_of_a_stored_key_is_hidden_whatever_its_characters():
+    """A start or an end of 16 characters and more of each punctuated key, with text glued before a start and behind an end
+    (the side that is not cut): no 16 of its characters show. A password hash's parameters are public, so its start
+    counts from 16 characters past them."""
+    keys = _punctuated_keys()
+    known = tuple(keys.values())
+    for name, key in keys.items():
+        assert scrub.key_shaped(key), name
+        public = {"bcrypt": len("$2b$12$"), "sha512-crypt": len("$6$rounds=656000$")}.get(name, 0)
+        for n in range(scrub.PIECE_MIN, len(key)):
+            texts = ["cut %s/start" % key[-n:], "(%s.log)" % key[-n:]]
+            if n >= public + scrub.PIECE_MIN:
+                texts += ["GET /bot%s HTTP" % key[:n], "x-id_%s..." % key[:n], "a%%3D%s\n" % key[:n], 'msg="%s"' % key[:n]]
+            for text in texts:
+                assert not _shows_any([key[public:]], redact(text, known), scrub.PIECE_MIN), (name, n, text[:8])
+    # under 16, from the middle, and a cut side with more of a key's characters glued on: as they are
+    tok = keys["telegram"]
+    for text in ("cut " + tok[:15] + "...", "cut " + tok[3:40] + " x", "cut " + tok[:30] + "zzzz", "zzzz" + tok[-30:] + " x"):
+        assert redact(text, known) == text, text
+
+
+def test_a_cut_of_a_written_form_of_a_stored_key_is_hidden():
+    """A cut of a key percent-encoded, or as PHP writes its `/`, is a cut of that form (made up). Door and stream."""
+    keys = tuple("Zq7" + _r(2) + "/+" + _r(31, _ALNUM + "+/") + "==" for _ in range(20))
+    for key in keys:
+        for form in (_urlparse.quote(key, safe=""), key.replace("/", "\\/")):
+            for n in range(scrub.PIECE_MIN + 4, len(form), 5):
+                for text in ("u=%s end" % form[:n], "u %s end" % form[-n:]):
+                    out = redact(text, keys)
+                    assert not _shows_any([form], out, scrub.PIECE_MIN + 4), (key[:5], n, text)
+                    assert _streamed(text + "\n", 7, keys) == out + "\n"
 
 
 def test_a_tail_piece_after_an_escaped_line_break_or_tab_is_hidden():

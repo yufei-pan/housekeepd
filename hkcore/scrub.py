@@ -24,17 +24,24 @@ from hkcore.blocks import one_line, strip_spans
 
 REDACTED = "[redacted]"
 KNOWN_MIN = 6        # a `known` value shorter than this is skipped: it would wipe ordinary words
-# A cut that isn't scrub.cut (cut_bytes, a [:n], `head -c`) can leave the start or the end of a known value: as a whole
-# run of a key's characters, this long or longer, it is hidden too. 16: the shortest value that looks like a key (below),
-# and longer than the start every key of a vendor shares (`sk-ant-api03-` is 13; only PyPI's, 20, is longer). The letter
-# of a JSON escape before the run (`\n`) is no part of it.
+# A cut that isn't scrub.cut (cut_bytes, a [:n], `head -c`) can leave the start or the end of a known value. In each form of
+# a key-shaped one, this many characters or more of its start with no key's character right after, or of its end with none
+# right before, are hidden too (_cut_spans). 16: the shortest value that looks like a key (below), and longer than the start
+# every key of a vendor shares (`sk-ant-api03-` is 13; only PyPI's, 20, is longer).
 PIECE_MIN = 16
-_PIECE = re.compile(r"(?:\\[nrt]|(?<![A-Za-z0-9+/_-]))((?=[A-Za-z0-9+/_=-]{%d})[A-Za-z0-9+/_-]++=*)" % PIECE_MIN)
+# The cut side of a piece: what follows a start, and, the text read backwards, what stands before an end, where the letter
+# of a JSON escape (`\n`) is no key's character.
+_HEAD_END = re.compile(r"(?![A-Za-z0-9+/_-])")
+_TAIL_END = re.compile(r"[nrt]\\|(?![A-Za-z0-9+/_-])")
 # What a key looks like (key_shaped): 16 or more of a key's characters, its padding counted (a docker `auth` of 14 and
 # `==`), with a run of 12 or more letters and digits that holds both. 16: under the shortest key format the rules know (an
 # AWS key id is 20). 12 keeps a uuid4's last group and most random tokens, and of the model ids, regions, project ids and
-# paths measured only `postgresql16` has such a run.
-_KEY_SHAPE = re.compile(r"(?=.{16})[A-Za-z0-9+/_-]+=*")
+# paths measured only `postgresql16` has such a run. A dot and a tilde are a key's too (Discord, Vault, Azure), unless the
+# value holds a name's end: a hostname, a file name, a host and a path.
+_KEY_SHAPE = re.compile(r"(?=.{16})[A-Za-z0-9+/_.~-]+=*")
+# A dot and letters, then the end, a trailing dot or a `/`. 18: the longest letters-only top-level domain in the IANA root
+# zone; `xn--` and up to 59 more is a punycode label.
+_NAME_END = re.compile(r"\.(?:[A-Za-z]{1,18}|xn--[A-Za-z0-9-]{1,59})(?:/|\.?\Z)")
 _KEY_RUN = re.compile(r"[A-Za-z0-9]{12,}")
 
 # ---------------------------------------------------------------- copied from claude_scrub.py -------------------
@@ -259,9 +266,9 @@ def key_spans(text, left=0):
 
 def key_shaped(v):
     """Whether a value looks like a key: a token rule matches it whole (a vendor's key may have a `-` or `_` every few
-    characters), or it has a key's shape (_KEY_SHAPE, _KEY_RUN)."""
-    return any(rx.fullmatch(v) for rx in _TOKENS) or (
-        _KEY_SHAPE.fullmatch(v) is not None and any(mixed(run) for run in _KEY_RUN.findall(v)))
+    characters), or it has a key's shape (_KEY_SHAPE, _KEY_RUN) and no name's end (_NAME_END)."""
+    return any(rx.fullmatch(v) for rx in _TOKENS) or (_KEY_SHAPE.fullmatch(v) is not None and not _NAME_END.search(v)
+                                                      and any(mixed(run) for run in _KEY_RUN.findall(v)))
 
 
 _TOKENS = [re.compile(p) for _, p in TOKEN_RULES]
@@ -276,43 +283,68 @@ SHORTEST = KNOWN_MIN
 def _forms(v):
     """A known value as text holds it: as it is, and as one writer writes it: JSON (its non-ASCII letters escaped or not,
     `/` as PHP escapes it, `&<>` as Go does, JSON inside JSON), a URL (what each program leaves as it is differs: a `/`,
-    a space as `+`, JavaScript's `!'()*`; either case of the hex), HTML, and a quote inside a shell's single quotes. A
-    value of letters and digits has one form."""
+    a space as `+`, JavaScript's `!'()*`; either case of the hex), HTML, Python's repr, a shell (a quote inside its single
+    quotes, as typed or as shlex writes it; its double quotes, as `declare -p` and `export -p` print; `printf %q`), and a
+    quote doubled, as SQL and YAML do. A value of letters and digits has one form."""
     js, raw = json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1]
     urls = [quote_plus(v, errors="replace"), *(quote(v, safe, errors="replace") for safe in ("", "/", "!'()*"))]
     page = html.escape(v)
     return {v, js, raw, json.dumps(js)[1:-1], js.replace("/", "\\/"), page, page.replace("&#x27;", "&#39;"),
-            re.sub("[&<>]", lambda m: "\\u%04x" % ord(m.group()), raw), v.replace("'", "'\\''"),
+            re.sub("[&<>]", lambda m: "\\u%04x" % ord(m.group()), raw), repr(v)[1:-1],
+            v.replace("'", "'\\''"), v.replace("'", "'\"'\"'"), v.replace("'", "''"), re.sub(r'([$`"\\])', r"\\\1", v),
+            re.sub(r"""[ !"$&'()*,;<>?\[\\\]^`{|}]|^[#~]|(?<=[:=])~""", r"\\\g<0>", v),
             *urls, *(re.sub("%..", lambda m: m.group().lower(), u) for u in urls)}
+
+
+_HASH = re.compile(dict(TOKEN_RULES)["password-hash"])
 
 
 # Two sets: the daemon asks only for the live one (Config.secrets(), one equal tuple until a secret file changes) and
 # for none (a redact with no known values).
 @functools.lru_cache(maxsize=2)
 def _known(known):
-    """`known` (a tuple) as (every form of every value, the key-shaped values by their first and by their last PIECE_MIN
-    characters). Only a value that looks like a key has pieces: the start of a `NAME=value` line is the name."""
-    values = {str(k) for k in known if k and len(str(k)) >= KNOWN_MIN}
-    ends = {}
-    for v in filter(key_shaped, values):
-        for end in {v[:PIECE_MIN], v[-PIECE_MIN:]}:
-            ends.setdefault(end, []).append(v)
-    return tuple(set().union(*map(_forms, values))), ends
+    """`known` (a tuple) as (the forms looked for whole; every form of the values that look like a key, each as (the form,
+    the form backwards, how much of its start a cut must leave)). Only such a value has pieces: the start of a
+    `NAME=value` line is the name."""
+    whole, cuts = set(), {}
+    for v in {str(k) for k in known if k and len(str(k)) >= KNOWN_MIN}:
+        if not key_shaped(v):
+            whole |= _forms(v)
+            continue
+        m = _HASH.fullmatch(v)
+        public = _forms(v[:m.end(m.lastgroup)]) if m else {""}    # a password hash's parameters are no piece of it
+        for form in _forms(v):
+            cuts[form] = PIECE_MIN + max((len(p) for p in public if form.startswith(p)), default=0)
+    return tuple(whole - cuts.keys()), tuple((form, form[::-1], least) for form, least in cuts.items())
+
+
+def _cut_spans(text, form, least, end):
+    """Where `text` holds `form`, or its first `least` characters or more with `end` right after them (a cut). One pass:
+    after a hit the next is looked for where its start would reach past that hit."""
+    start = form[:least]
+    at = text.find(start)
+    while at >= 0:
+        n = len(start)
+        while n < len(form) and text[at + n:at + n + 1] == form[n]:
+            n += 1
+        if n == len(form) or end.match(text, at + n):
+            yield at, at + n
+        at = text.find(start, at + n - len(start) + 1)
 
 
 def _known_spans(text, known):
     """Where `text` holds a known value in one of its forms, or a piece of one that a cut left."""
-    forms, ends = _known(tuple(known))
+    whole, keys = _known(tuple(known))
     spans = []
-    for form in forms:
+    for form in whole:
         at = text.find(form)
         while at >= 0:
             spans.append((at, at + len(form)))
             at = text.find(form, at + len(form))
-    for m in _PIECE.finditer(text) if ends else ():
-        run = m.group(1)
-        if any(v.startswith(run) or v.endswith(run) for end in (run[:PIECE_MIN], run[-PIECE_MIN:]) for v in ends.get(end, ())):
-            spans.append(m.span(1))
+    back = text[::-1] if keys else ""
+    for form, mirror, least in keys:
+        spans += _cut_spans(text, form, least, _HEAD_END)
+        spans += [(len(text) - y, len(text) - x) for x, y in _cut_spans(back, mirror, PIECE_MIN, _TAIL_END)]
     return spans
 
 
