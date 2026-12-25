@@ -2151,6 +2151,40 @@ def test_a_tunnel_program_in_a_root_of_its_own_says_so(tool, world, monkeypatch)
     assert r.rc == 0 and "Exposure not known: tunnelc" in r.text
 
 
+def test_a_tunnel_program_whose_network_is_loopback_alone_is_no_tunnel(tool, world, monkeypatch):
+    """A test's frpc in a container started with `--network none` reaches no server and nothing on the host. With any
+    other interface, or a list that can't be read, it may publish: every listener is exposed until its targets are
+    known, as before."""
+    root = world.container_root("tun")
+    world.proc(332, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"], root=root)
+    world.proc(301, "/opt/web/server")
+    world.ss = listener("127.0.0.1", 41020, "server", 301)
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    world.interfaces(332, root, {"lo": "ether"})
+    r = world.go(tool)
+    assert r.rc == 0 and "Exposure not known" not in r.text
+    assert r.flags("binary", "proc", "/opt/web/server") == ["running"]
+    for listed in (["lo", "eth0"], ["lo", "lo\x1e"], []):    # a name Python would strip to `lo`; a list with nothing in it
+        world.interfaces(332, root, {}, listed=listed)
+        r = world.go(tool)
+        assert_exposure_not_known(r)
+        assert r.flags("binary", "proc", "/opt/web/server") == STAND_IN, listed
+
+
+@pytest.mark.parametrize("uid", [0, 1000])
+def test_a_host_programs_network_of_loopback_alone_is_no_tunnel_either(tool, world, monkeypatch, uid):
+    """The same rule for a unit with `PrivateNetwork=yes`, whoever runs it."""
+    world.put("run/tunnel.toml", CONFIG)
+    world.proc(300, "/opt/tun/tunnelc", argv=["/opt/tun/tunnelc", "-c", "/run/tunnel.toml"], uid=uid)
+    world.interfaces(300, world.root, {"lo": "ether"})
+    world.proc(301, "/opt/web/server")
+    world.ss = listener("127.0.0.1", 41013, "server", 301)    # a target the config names
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    r = world.go(tool)
+    assert r.rc == 0 and "Exposure not known" not in r.text
+    assert r.flags("binary", "proc", "/opt/web/server") == ["running"]
+
+
 def test_a_tunnel_program_in_pid_1s_mount_namespace_off_its_root_is_still_in_a_root_of_its_own(tool, world,
                                                                                                 monkeypatch):
     """The tunnels are read before `chrooted` makes such a process the host's (`tools/inventory/run`): it names its

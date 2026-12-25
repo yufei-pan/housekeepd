@@ -1030,6 +1030,19 @@ def test_an_expected_tap_covers_its_target_alone(tunnel_host):
         assert target_keys(parsed) == [TARGET]
 
 
+def test_a_tunnel_program_in_a_container_is_the_state_but_for_one_with_no_network(tunnel_host):
+    """A real tunnel that somebody starts in a container is seen; a test's, started with `--network none`, is none."""
+    shutil.rmtree(tunnel_host.root / "proc/60")
+    root = tunnel_host.container_root("run")
+    tunnel_host.proc(61, "/usr/bin/tunneld", argv=["tunneld", "-c", "/etc/t.toml"], root=root)
+    tunnel_host.interfaces(61, root, {"lo": "ether", "eth0": "ether"})
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"] and "in a root of its own" in text
+    tunnel_host.interfaces(61, root, {}, listed=["lo"])
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert rc == 0 and not parsed.findings and "Tunnel" not in text
+
+
 def test_no_target_is_no_tunnel_line(tunnel_host):
     shutil.rmtree(tunnel_host.root / "proc/60")    # the tunnel program no longer runs
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))

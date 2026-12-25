@@ -1627,6 +1627,14 @@ def listens(pid, proc="/proc"):
     return False
 
 
+def interfaces(pid, proc="/proc"):
+    """The names of the interfaces in the network namespace of `pid`, by the kernel's own list (/proc/<pid>/net/dev);
+    none when it can't be read. Split as the kernel prints it (`%6s: `): a name may hold a control character that Python
+    takes for a line break or a blank, and `lo` with one after it is not `lo`."""
+    lines = _text(_proc_text("%s/%s/net/dev" % (proc, pid))).split("\n")[2:]
+    return [line.partition(":")[0].lstrip(" ") for line in lines if ":" in line]
+
+
 IFF_TUN = 0x0001    # tun_flags' bit for a tun, not a tap (include/uapi/linux/if_tun.h)
 VPN_DEVTYPES = {"DEVTYPE=wireguard", "DEVTYPE=ovpn"}
 #   a WireGuard device's `uevent` line and that of OpenVPN's in-tree data-channel device: the driver core prints a
@@ -1639,8 +1647,8 @@ _TUN_FLAGS = re.compile(r"0x[0-9a-f]{1,8}")    # the kernel prints tun_flags as 
 
 def has_vpn(pid, proc="/proc"):
     """Whether the network namespace of `pid` (a container's) has a VPN interface: a tun, a WireGuard device, or
-    OpenVPN's in-tree data-channel device (`ovpn`). Its interfaces are the kernel's list of that namespace,
-    /proc/<pid>/net/dev, read as `listens` reads its sockets, and each one's kind is told by what the kernel says of it
+    OpenVPN's in-tree data-channel device (`ovpn`). Its interfaces are the kernel's list of that namespace
+    (`interfaces`), read as `listens` reads its sockets, and each one's kind is told by what the kernel says of it
     in the sysfs the engine mounts at the container's /sys in that namespace: only the tun driver's devices have
     `tun_flags`, which alone decide for them (IFF_TUN set for a tun; a tap has IFF_TAP and is no VPN), and the others'
     `uevent` names their type (VPN_DEVTYPES). That sysfs is a mount of its own, which read_contained doesn't enter, so
@@ -1651,8 +1659,7 @@ def has_vpn(pid, proc="/proc"):
     read of the container fails then too. The tailnet's interface is left out by its name (TAILNET_IFACES, as `beyond`
     leaves it out on the host): it leads from the tailnet alone."""
     root = "%s/%s/root" % (proc, pid)
-    for line in _text(_proc_text("%s/%s/net/dev" % (proc, pid))).splitlines()[2:]:
-        name = line.partition(":")[0].strip()
+    for name in interfaces(pid, proc):
         if name in TAILNET_IFACES:
             continue
         flags = _read(root, "sys/class/net/%s/tun_flags" % name, SYSFS_LIMIT)
@@ -2167,13 +2174,23 @@ def read_tunnels(host_procs, other_procs, run, root, silent, programs):
     one finding a program; read_exposure adds EVERY_LISTENER for the inventory, which names the program in a line and
     stays whole. With no tunnel-programs list nothing is looked for (`listed` false), and each card says so
     (TUNNEL_NO_LIST): a state that lasts until the list is put back, so no run is incomplete for it; read_exposure
-    counts every listener as exposed meanwhile, as for targets that aren't known."""
+    counts every listener as exposed meanwhile, as for targets that aren't known.
+
+    A tunnel program whose network has no interface but loopback is no tunnel (a test's, in a container started with
+    `--network none`): it reaches no server outside, nor anything here. The kernel says so, not a name or a label, and
+    whoever starts a tunnel to use it has to give it a network, and then it counts. An interface list that can't be read
+    counts too."""
     if programs is None:
         return Tunnels(set(), set(), [], False)
-    unknown = []
+
+    def tunnels(procs):
+        return [p for p in procs if os.path.basename(p.exe) in programs
+                and set(interfaces(p.pid, at(root, "/proc"))) != LOOPBACK_IFACES]
+
+    host_procs, unknown = tunnels(host_procs), []
     targets = tunnel_targets([p for p in host_procs if p.by_root], programs, root=root, unknown=unknown)
-    for procs, why in (([p for p in host_procs if not p.by_root], TUNNEL_NOT_ROOT), (other_procs, TUNNEL_OWN_ROOT)):
-        unknown += [(os.path.basename(p.exe), why) for p in procs if os.path.basename(p.exe) in programs]
+    unknown += [(os.path.basename(p.exe), TUNNEL_NOT_ROOT) for p in host_procs if not p.by_root]
+    unknown += [(os.path.basename(p.exe), TUNNEL_OWN_ROOT) for p in tunnels(other_procs)]
     ips = set()
     if targets:
         ips, ok = own_ips(run)

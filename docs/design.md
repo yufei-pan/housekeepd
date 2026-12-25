@@ -580,10 +580,15 @@ it doesn't know:
   program's targets aren't known, and why: started with no config named or with more than the one config flag, or in a
   root of its own (its config and address space aren't the host's), or not run by root (`Proc.by_root`: all four user
   ids of `/proc/<pid>/status` are 0; anyone may give their own program a tunnel program's name, so the files it names
-  are never opened), or a config not read (missing, refused or past the limit), or an include not read, or a file the reader doesn't fully read, whose why is the shape it found, a fixed
-  phrase and never a word of the file (`TUNNEL_SHAPES`). Nothing stands in for the targets on
-  this card. By the
-  user's pick (2026-11-11, "One finding, whole runs (Recommended)"), what such a program publishes isn't reviewed, so the
+  are never opened), or a config not read (missing, refused or past the limit), or an include not read, or a file the
+  reader doesn't fully read, whose why is the shape it found, a fixed phrase and never a word of the file
+  (`TUNNEL_SHAPES`). It also decides that a program is no tunnel: one whose network has no interface but loopback
+  (`hkinv.interfaces`, the kernel's list), a test's in a container started with `--network none`. That one reaches no
+  server outside and nothing here, and nobody gets it wrong by accident: a tunnel meant to work has to be given a
+  network, and is then `tunnel:unknown:<program>` in whatever container it runs. (On 2026-12-25 load tests with a real
+  frpc in such containers had made one host's every listener read as exposed, and a container's hold was refused for
+  it.) An interface list that can't be read, or one with another interface in it, counts as a tunnel's.
+  Nothing stands in for the targets on this card. By the user's pick (2026-11-11, "One finding, whole runs (Recommended)"), what such a program publishes isn't reviewed, so the
   card raises one security warn of its own per program, `tunnel:unknown:<program>`, naming the program and why, with no
   listener list: the tool can't say which listener is published, so one finding says what one per listener would, and its
   words don't change from run to run. One finding, one push. An Expected tap on it covers that program's state for any
