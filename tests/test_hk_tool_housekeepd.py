@@ -102,6 +102,11 @@ def test_push_health_findings():
     assert keys(hd.judge_self(self_with(pushes={"failed_24h": 1}))) == [("warn", "push-failed")]
     f = hd.judge_self(self_with(pushes={"refused_24h": 2, "failed_24h": 1}))
     assert keys(f) == [("warn", "push-failed")] and "1 failed, 2 refused" in f[0].text
+    since = "pushes failing since Sun 12:25 (ntfy unreachable: timed out)"    # the daemon's words, as /api/health has them
+    assert [x[:] for x in hd.judge_self(self_with(pushes={"failing": since}))] == [("warn", "push-failed", since)]
+    [both] = hd.judge_self(self_with(pushes={"failing": since, "refused_24h": 2}))    # one matter, one line
+    assert both.text == since + "; pushes in the last 24 h: 2 refused"
+    assert keys(hd.judge_self(self_with(pushes={"failing": ""}))) == []
     assert keys(hd.judge_self(self_with(pushes={"held_24h": 4, "queued": 3}))) == []    # held and queued are normal
     assert keys(hd.judge_self(self_with(pushes={"sent_today": 79}))) == [] and keys(hd.judge_self(self_with(pushes={"sent_today": 80}))) == [("warn", "push-cap")]
     assert keys(hd.judge_self(self_with(pushes={"ntfy_url_set": False}))) == [("note", "ntfy-off")]

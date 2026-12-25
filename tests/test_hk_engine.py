@@ -13,7 +13,8 @@ import pytest
 from hk_testlib import HOSTS_TOML, make_tool, wait_until
 from hkcore.cases import HOG_AGAIN_S, WAIT_S
 from hkcore.config import AgentConfig, Config, find_host, load_hosts
-from hkcore.engine import DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, UNREACHABLE, UNREACHABLE_AFTER_S, Engine, fold_notes
+from hkcore.engine import (DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, HEALTH_STALE_S, UNREACHABLE, UNREACHABLE_AFTER_S,
+                           Engine, fold_notes)
 from hkcore.notify import digest_text
 from hkcore.runner import RunResult
 from hkcore.store import Store
@@ -1665,12 +1666,70 @@ def test_self_stats_shape(engine):
     assert s["secret_paths"] == []
     assert s["pid"] == os.getpid() and s["rss_kb"] > 1000 and s["threads"] >= 1 and s["uptime_s"] >= 0
     assert s["cpu_s"] > 0 and s["db_bytes"] > 0 and s["out_bytes"] == 100
-    assert s["pushes"] == {"sent_24h": 1, "failed_24h": 0, "refused_24h": 0, "held_24h": 0, "queued": 1,
+    assert s["pushes"] == {"sent_24h": 1, "failed_24h": 0, "refused_24h": 0, "held_24h": 0, "queued": 1, "failing": "",
                            "sent_today": 1, "daily_cap": 100, "ntfy_url_set": True}
     assert s["tools"] == [{"tool": "host", "host": "router", "runs_1h": 3, "failures_1h": 1, "timeouts_1h": 0,
                            "unreachable_1h": 1, "mean_wall_s": 1.0, "max_wall_s": 1.0, "timeout_s": 30.0,
                            "cpu_s_1h": pytest.approx(0.3), "max_rss_kb": 1000, "last_reason": NO_ROUTE, "scheduled": True}]
     assert s["broken_tools"] == [{"name": "bad", "error": "run is not executable"}]
+
+
+def at(t):
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%a %H:%M")
+
+
+def test_health_is_empty_while_housekeepd_does_its_work(engine):
+    assert engine.health(NOW) == ""    # the start counts as a sign of life
+    for _ in range(12):    # one host answers, whatever the others do
+        feed(engine, "host", "hub", [])
+        feed(engine, "host", "router", [], exit=255, unreachable=True, reason=NO_ROUTE, step=0)
+        engine.last_tick = engine.clock.t
+        assert engine.health(engine.clock.t) == ""
+
+
+def test_health_says_that_the_scheduler_stopped(engine):
+    assert engine.health(NOW + HEALTH_STALE_S) == ""
+    assert engine.health(NOW + HEALTH_STALE_S + 1) == "no check started since " + at(NOW)
+    assert engine.health(NOW + 5000) == "no check started since " + at(NOW)    # and nothing that only follows from it
+
+
+def test_health_says_that_no_run_reaches_a_host(engine):
+    """Every run ends "cannot start" (no file left to open, say): the clock ticks on, and nothing is watched."""
+    feed(engine, "host", "hub", [])
+    last = engine.clock.t
+    for _ in range(10):
+        feed(engine, "host", "hub", [], exit=None, reason="cannot start: Too many open files")
+        feed(engine, "host", "router", [], exit=255, unreachable=True, reason=NO_ROUTE, step=0)
+    engine.last_tick = engine.clock.t
+    assert engine.clock.t - last == GREY_WARN_S and engine.health(engine.clock.t) == ""
+    engine.last_tick = engine.clock.t + 1
+    assert engine.health(engine.clock.t + 1) == "no host reached since " + at(last)
+    feed(engine, "host", "hub", [], exit=1, reason="exit 1")    # it answered, whatever its tool did
+    engine.last_tick = engine.clock.t
+    assert engine.health(engine.clock.t) == ""
+
+
+def test_health_asks_no_more_of_a_slow_schedule_than_it_runs(engine):
+    for name, tool in engine.tools.items():
+        if tool.every is not None and tool.every <= GREY_WARN_S / 2:
+            engine.tools[name].off = "too often"
+    engine.last_tick = NOW + 5000
+    assert engine.health(NOW + 5000) == ""
+
+
+def test_health_and_the_card_say_that_pushes_fail(engine):
+    pid = engine.store.queue_push("fail", "t", "b", 4, NOW)
+    engine.store.update_push(pid, attempts=3, next_try=NOW + 420 + 240, error="ntfy unreachable: <urlopen error x>")
+    engine.last_tick = NOW + 500
+    assert engine.health(NOW + 500) == "pushes failing since " + at(NOW)    # no word of the error: anyone may read this
+    assert engine.self_stats(NOW + 500)["pushes"]["failing"] == (
+        "pushes failing since %s (ntfy unreachable: <urlopen error x>)" % at(NOW))
+    engine.last_tick = NOW + 700
+    assert engine.health(NOW + 700) == "no host reached since %s; pushes failing since %s" % (at(NOW), at(NOW))
+    engine.store.update_push(pid, status="sent", sent=NOW + 710)
+    feed(engine, "host", "hub", [], step=720)
+    engine.last_tick = engine.clock.t
+    assert engine.health(engine.clock.t) == ""
 
 
 def test_own_cpu_over_the_last_hour(engine, monkeypatch):

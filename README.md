@@ -1346,18 +1346,21 @@ now that worked is offered as "Do this automatically next time": a rule for it w
 
 ## The watchdog
 
-housekeepd can't tell you it is down. `watchdog/hk-watchdog` runs on another host, once a minute from
-`hk-watchdog.timer`. It pushes when housekeepd stops answering, and again when it is back. It also tells "the host
-is down" from "its network is offline" from "housekeepd is stuck".
+housekeepd can't tell you it is down, or that it can't push. `watchdog/hk-watchdog` runs on another host, once a minute
+from `hk-watchdog.timer`, with its own way to ntfy. It pushes once when housekeepd stops answering, or answers that it
+can't do its work (its checks stopped, no host reached since 12:25, pushes failing since 12:25), and once when it works
+again. When there is no answer it tells "the host is down" from "its network is offline".
 
 It reads two files, the later one winning key by key:
 
 - `/etc/hk-watchdog.site.conf`: what to watch;
 - `/etc/hk-watchdog.conf`: your own, holding at least the topic. A file with only `ntfy_url = …` needs no section
-  line.
+  line. Make it root's and mode 0600 (`chmod 600 /etc/hk-watchdog.conf`): whoever reads the topic reads every push and
+  can send their own.
 
 The required keys are `health_url`, `host`, `internet`, `name` and `ntfy_url`. Without one the unit fails (exit 2)
-and names the key. With `console_url` (the watched host's console, a KVM over IP) every push but "back" also carries
+and names the key. When it can't save its state (`/var/lib/hk-watchdog`, a full disk) the unit fails too (exit 1), so
+watch that host's failed units. With `console_url` (the watched host's console, a KVM over IP) every push but "works again" also carries
 an **Open console** button, for when the host doesn't come back. `watchdog/hk-watchdog.conf.example` shows every key. To install it on the other host, copy
 `hk-watchdog` to `/usr/local/sbin/`, the two units to `/etc/systemd/system/`, and run
 `systemctl enable --now hk-watchdog.timer`. It needs Python 3.9 and nothing else.

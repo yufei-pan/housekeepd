@@ -1409,6 +1409,13 @@ daemon gives that thread 2 s and exits without closing the store if it is still 
 `KillMode=control-group` ends any tool it left. A run's
 markdown goes through `blocks.parse()`, and its findings are matched against the open ones by (tool, host, key).
 
+**Is it doing its work?** `Engine.health(now)` is the one answer, "" while it is: no check started for `HEALTH_STALE_S`
+(120 s; then it says only that), no scheduled run reached any host for `GREY_WARN_S` (10 minutes: a run that ended
+"cannot start", or on an unreachable host, reached none; judged only while some tool that asks a host is due at least
+twice in that time), or pushes fail (`notify.failing`, under Pushes). Each reads `<what> since <day> <time>` and names no
+host and no error, since anyone who reaches `/api/health` may read it. The housekeepd card, in `/api/self`'s
+`pushes.failing`, adds the last error to the same words.
+
 - **The debounce.** A `fail` counts after two runs in a row. A security finding from a tool that runs an hour
   apart or slower counts at once.
 - **Opening.** A counted `fail`, a new security item, a hog past its hold and a detector finding each open a case.
@@ -4011,12 +4018,15 @@ the tool list behind `/api/tools`, an older use of the word.
 
 `watchdog/hk-watchdog` runs on another host from a one-minute timer. It reads `/etc/hk-watchdog.site.conf`, then
 `/etc/hk-watchdog.conf`, with configparser; a later file wins key by key. Each run it checks `health_url`. When that
-fails `fail_after` times in a row it probes `internet` and `host` to tell the cases apart, and pushes one of:
-housekeepd is stuck (it answers, but its checks stopped), the host's network is offline, the host is down, or
-housekeepd is not answering. When the watchdog's own host has no network, the check is not counted. It pushes
-again when housekeepd is back. A missing required key, or a file it cannot parse, exits 2 so the unit fails where
-it can be seen; errors never quote the file, which holds the topic. Its state is one JSON file. An optional
-`console_url` puts an ntfy view action, "Open console", on every push but the back one (`BACK_PRIORITY`), beside its
+fails `fail_after` times in a row it pushes once: housekeepd can't do its work, with the `why` of its answer (made one
+printable line, at most 200 characters); or, when it doesn't answer, what probing `internet` and `host` tells: the host's
+network is offline, the host is down, or housekeepd is not answering. So a hub that can't push still reaches the phone,
+through this host. When the watchdog's own host has no network, the check is not counted. It pushes once more when
+housekeepd works again. A missing required key, or a file it cannot parse, exits 2 so the unit fails where
+it can be seen; errors never quote the file, which holds the topic. Its state is one JSON file, and a run that can't save
+it exits 1, for the same reason: without it no failed check is remembered, or one push goes out every minute. A redirect
+is no sent push. An optional
+`console_url` puts an ntfy view action, "Open console", on every push but that last one (`BACK_PRIORITY`), beside its
 Click; a value an ntfy button can't carry (not http(s), whitespace or a control character in it (`_http_url`), or a `,`
 `;` or quote, the simple Actions format's separators) is dropped with a log line that never quotes it, and the push goes
 without the button. A push that ntfy still refuses with a 4xx while it carries the button (a value it won't take after

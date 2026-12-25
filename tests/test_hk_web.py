@@ -128,10 +128,12 @@ def test_health_needs_nothing_and_reveals_nothing(srv):
     assert tcp_request(srv, "GET", "/api/health") == (200, ANY, b'{"ok": true}')
 
 
-def test_health_is_503_when_the_scheduler_stopped_ticking(srv):
-    srv.engine.last_tick = time.time() - 121
-    assert unix_request(srv.sock, "GET", "/api/health") == (503, ANY, b'{"ok": false}')
-    srv.engine.last_tick = time.time() - 100
+def test_health_is_503_and_says_why_when_housekeepd_cant_do_its_work(srv):
+    srv.engine.health_result = "pushes failing since Sun 12:25"
+    for ask in (lambda: unix_request(srv.sock, "GET", "/api/health"), lambda: tcp_request(srv, "GET", "/api/health")):
+        code, _, body = ask()
+        assert code == 503 and json.loads(body) == {"ok": False, "why": "pushes failing since Sun 12:25"}
+    srv.engine.health_result = ""
     assert status_of(srv, "GET", "/api/health") == 200
 
 
@@ -968,7 +970,7 @@ def test_only_a_refused_or_failed_request_is_logged(srv, capfd):
     assert unix_request(srv.sock, "GET", "/api/tools", headers=user(srv))[0] == 200    # `hk`'s dashboard, each frame
     assert unix_request(srv.sock, "POST", "/api/events", body=EV, headers=VPS)[0] == 202
     assert unix_request(srv.sock, "GET", "/api/inventory?kind=nothing", headers=user(srv))[0] == 400
-    srv.engine.last_tick = time.time() - 500
+    srv.engine.health_result = "no check started since Sun 12:25"
     assert unix_request(srv.sock, "GET", "/api/health")[0] == 503
     lines = capfd.readouterr().err.splitlines()
     assert [line.split('"')[1] for line in lines] == [

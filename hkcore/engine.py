@@ -32,7 +32,7 @@ from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, F
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.inventory import InventoryFilter
-from hkcore.notify import DAILY_CAP, PRIORITY, clean_text
+from hkcore.notify import DAILY_CAP, PRIORITY, clean_text, failing
 from hkcore.proposals import Proposals
 from hkcore.runner import RunResult, run_tool
 from hkcore.safelist import SafeList
@@ -41,6 +41,7 @@ from hkcore.triage import button_note, refused_restart
 
 GREY_WARN_S = 600
 #   ten 60 s runs: nothing stayed grey that long in the measured week, so it never misfired
+HEALTH_STALE_S = 120    # the tick is "stale" past this: its longest ordinary gap in a week was 70.4 s
 DEBOUNCE_RUNS = 2
 #   one missed run of a 60 s tool is a blip: unreachable streaks of one run were seen in the week
 UNREACHABLE_AFTER_S = 180
@@ -2169,6 +2170,27 @@ class Engine:
         """The hosts that have history for `metric` (the API's host is optional when there is one)."""
         return self.store.metric_hosts(metric)
 
+    def health(self, now):
+        """"" while housekeepd does its work, else what stops it, for /api/health: its scheduler stopped (which says it
+        all), no run has reached any host, or its pushes don't go out. Anyone who reaches the route may read the words,
+        so they are only these and a time: no host, no error's text. Takes no lock of the engine's."""
+        if now - self.last_tick > HEALTH_STALE_S:
+            return "no check started since %s" % self._at(self.last_tick)
+        out = []
+        reached = max([self.started, *list(self._last_ok.values())])
+        # judged only while some tool asks a host at least twice in that time: with every such card turned off, a gap
+        # this long is the schedule's own
+        if now - reached > GREY_WARN_S and any(t.run_on != "local" and t.every <= GREY_WARN_S / 2
+                                               for t, _ in self.instances()):
+            out.append("no host reached since %s" % self._at(reached))
+        stuck = failing(self.store)
+        if stuck:
+            out.append("pushes failing since %s" % self._at(stuck[0]))
+        return "; ".join(out)
+
+    def _at(self, ts):
+        return datetime.datetime.fromtimestamp(ts, self.zone).strftime("%a %H:%M")
+
     def _own_cpu_1h(self, cpu_s):
         """The daemon's own CPU seconds over the last hour, scaled to an hour when the samples cover less than that
         but at least 10 minutes; None before that. Samples are kept at most one a minute, back to an hour ago."""
@@ -2193,6 +2215,7 @@ class Engine:
         boot = float(Path("/proc/uptime").read_text().split()[0])
         rss_pages = int(Path("/proc/self/statm").read_text().split()[1])
         counts = self.store.push_counts(now - 86400)
+        stuck = failing(self.store)
         day = datetime.datetime.fromtimestamp(now, self.zone).date()
         midnight = datetime.datetime.combine(day, datetime.time(0), tzinfo=self.zone).timestamp()
         tools = []
@@ -2211,6 +2234,8 @@ class Engine:
                 "threads": threads, "db_bytes": self.store.size_bytes(), "out_bytes": tree_bytes(self.config.out_dir),
                 "pushes": {"sent_24h": counts.get("sent", 0), "failed_24h": counts.get("failed", 0),
                            "refused_24h": counts.get("refused", 0), "held_24h": counts.get("held", 0),
+                           # health's words and, for the user's own card, the reason
+                           "failing": "pushes failing since %s (%s)" % (self._at(stuck[0]), stuck[1]) if stuck else "",
                            "queued": self.store.push_counts(0).get("queued", 0),
                            "sent_today": self.store.sent_since(midnight), "daily_cap": DAILY_CAP,
                            "ntfy_url_set": bool(self.config.ntfy_url)},

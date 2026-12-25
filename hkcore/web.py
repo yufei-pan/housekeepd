@@ -59,7 +59,6 @@ PROPOSE_BODY_MAX = 512 * 1024    # POST /api/tools/propose: a whole tool's text,
 RUN_CODE_REFUSED = "this run needs the page's run code: reload the page"
 DISCARD_MAX = 1 << 20    # an oversized body up to this size is read and dropped, so the client sees the 413 and not
 # a reset. 16 times the route's limit: no real client has sent an oversized body, so the figure is a call
-HEALTH_STALE_S = 120    # the engine's tick is "stale" past this: its longest ordinary gap in a week was 70.4 s
 LISTEN_BACKLOG = 128    # socketserver's 5 overflows on a burst of hk or page calls: a client with a timeout gets EAGAIN
 POLLED = ("/api/status", "/api/self")    # answers a client polls: their door keeps the last answer's strings (scrub.Door)
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -591,8 +590,8 @@ class _Handler(BaseHTTPRequestHandler):
         srv = self.server
         if path == "/api/health":
             self._method(method, "GET")
-            ok = srv.clock() - srv.engine.last_tick <= HEALTH_STALE_S
-            return self._json(200 if ok else 503, {"ok": ok})
+            why = srv.engine.health(srv.clock())
+            return self._json(503 if why else 200, {"ok": False, "why": why} if why else {"ok": True})
         if path == "/api/events":
             self._method(method, "POST")
             self._post_guard()

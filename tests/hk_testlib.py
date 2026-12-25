@@ -342,6 +342,8 @@ class FakeEngine:
                                         "prompts": [], "limit": None, "limit_text": ""},
                               "scout": {"enabled": False, "why": "no [agent] command in the config", "at": "", "running": None,
                                         "last_at": None, "last_line": ""}}
+        self.health_result = ""    # what stops it from its work, in words: /api/health answers 503 with them
+        self.events_error = ""    # set by make_servers when the loopback listener can't be had
         self.agent = FakeAgent()
         self.inventory_result = []
         self.installed_rows_result = {"rows": [], "total": 0, "capped": False, "counts": {}}
@@ -367,6 +369,9 @@ class FakeEngine:
     def _call(self, *call):
         with self._lock:
             self.calls.append(call)
+
+    def health(self, now):
+        return self.health_result
 
     def status(self, now):
         self._call("status", now)

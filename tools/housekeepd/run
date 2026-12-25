@@ -97,10 +97,13 @@ def judge_self(data):
                                "secret_paths: %s: %s, so nothing in it is redacted until it is back" % (path, reason)))
     p = data.get("pushes") or {}
     failed, refused = num(p.get("failed_24h")), num(p.get("refused_24h"))
-    if failed or refused:
+    said = [cell(p["failing"], 200)] if p.get("failing") else []    # "pushes failing since Mon 12:25 (<the last error>)"
+    if failed or refused:    # given up: ntfy answered, and wouldn't take them
         parts = ["%d failed" % failed] if failed else []
         parts += ["%d refused" % refused] if refused else []
-        out.append(Finding("warn", "push-failed", "pushes in the last 24 h: " + ", ".join(parts)))
+        said.append("pushes in the last 24 h: " + ", ".join(parts))
+    if said:
+        out.append(Finding("warn", "push-failed", "; ".join(said)))
     if num(p.get("sent_today")) >= PUSH_CAP_WARN:
         out.append(Finding("warn", "push-cap", "%d pushes sent today, near the daily cap of %d"
                            % (p["sent_today"], num(p.get("daily_cap"), 100))))
