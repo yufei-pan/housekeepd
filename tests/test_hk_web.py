@@ -1116,8 +1116,8 @@ STRANGERS = [("/api/run", {"Tailscale-User-Login": OWNER, "X-Forwarded-For": "10
 
 @pytest.mark.parametrize("path, headers, status", STRANGERS)
 def test_a_refused_caller_is_answered_without_its_body(srv, path, headers, status):
-    """The head alone has come, and says a body follows: the answer comes now, and the connection's slot is free soon
-    after, though the caller never closes."""
+    """A refusal is judged on the head: the answer is all the caller gets, and the connection gives its slot back by
+    itself."""
     head = b"POST %s HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 50000\r\n" % path.encode()
     head += b"".join(b"%s: %s\r\n" % (k.encode(), v.encode()) for k, v in headers.items()) + b"\r\n"
     for part in (b"", b"x" * 1000):

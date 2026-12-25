@@ -2658,19 +2658,17 @@ entries go last, in the same commit as the change:
   says when it is broken. An alert waits out an outage however long, and ends only when it is delivered or no longer true.
 
 ## 2026-12-24 A caller who isn't let in costs one answer
-- Changed: a refused caller is answered before its body is read, and the connection ends within a second; only a caller we
-  know may have us wait for its body. Each listener holds at most 128 connections and answers one more with a 503, and the unit
-  sets `LimitNOFILE`. After a chunked body the connection closes. The CLI token counts only on the socket itself: a
-  request that carries `Tailscale-User-Login` or `X-Forwarded-For` is never `cli`, and the token is a value the redaction
-  knows. The journal holds at most 200 characters of a refused
-  request's line, and http.server's own errors answer the status's phrase only. A client's events are bounded at 500 in 24
-  hours (429). When the loopback listener's port is taken, the daemon runs without it and says so.
-- Why we had to change: a review of the whole asked what a request costs before we know who sent it. The page, the pushes
-  and the tool runs share one process, its threads and its files, with everyone who can reach its doors.
-- Original design was wrong because: it asked who may act, and gave that a careful answer, but not what a caller may cost
-  before it has been asked. The cap on connections had been taken out on 2026-11-07, under "no limit until there is a
-  problem", from the count of the one client the listener is for, not of everyone who can reach it.
-- Lesson: decide who is asking before spending anything on the request, and give a refusal nothing but its answer: no
-  wait for the rest, no copy of what was sent. Bound what everyone who can reach a door may hold at once, by what the
-  known callers need, apart from the files and threads the main work runs on. An optional part that can't start is
-  reported and tried again, never a reason for the whole not to start.
+- Changed: a caller is judged by the head of its request; a refusal is its answer, and the connection ends within a
+  second. A body is waited for only from a caller we know. A listener that holds 128 connections answers one more with a
+  503, and the unit sets `LimitNOFILE`. After a chunked body the connection closes. The CLI token counts only on the
+  socket itself: a request that carries `Tailscale-User-Login` or `X-Forwarded-For` is never `cli`, and the token is a
+  value the redaction knows. The journal holds at most 200 characters of a refused request's line, and http.server's own
+  errors answer the status's phrase only. A client's events are bounded at 5000 in 24 hours (429), and the housekeepd card
+  names a client past it. When the loopback listener's port is taken, the daemon runs without it and says so.
+- Why we had to change: the page, the pushes and the tool runs share one process, its threads and its files, with everyone
+  who can reach its doors.
+- Original design was wrong because: it was about who may act. What a caller may cost is a question of its own, answered
+  from what the known callers need.
+- Lesson: know who is asking before spending anything on the request, and give a refusal its answer only. Size what a door
+  holds at once by what its known callers need, apart from the files and threads the main work runs on. An optional part
+  that can't start is reported and tried again, never a reason for the whole not to start.
