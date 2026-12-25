@@ -298,9 +298,10 @@ export function inline(s, ctx = {}) {
 
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/s;    // s: "." takes every character, as in OPEN
 const HEADING_END = /(?<![ \t])[ \t]+(?:#+[ \t]*)?$/;    // the closing #s, and blanks
-// A list item's marker. A number is one a browser draws as it is written, up to 9 digits (CommonMark's limit, for
-// browsers that overflow past it) and no leading zero; any other stays text.
-const BULLET = /^\s*([-*+]|(?:0|[1-9]\d{0,8})[.)])\s+(.*)$/s;
+// A list item's marker. A number is one a browser draws whole and as it is written: at most two digits, the most that
+// surely fit beside a list (style.css, `.md ol`; a fourth was cut off, on a phone and on a desktop), and no leading
+// zero. Any other stays text.
+const BULLET = /^\s*([-*+]|(?:0|[1-9]\d?)[.)])\s+(.*)$/s;
 const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const TABLE_SEP = /^\s*(?:\|\s*)?:?-+:?(?:\s*\|\s*:?-+:?)*\s*(?:\|\s*)?$/;    // hkcore/term.py _TABLE_SEP
 

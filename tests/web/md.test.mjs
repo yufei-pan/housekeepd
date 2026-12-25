@@ -417,15 +417,17 @@ test("text-only keeps links and drops images", () => {
 });
 
 test("a numbered item keeps the number it was written with, in every drawing", () => {
-  // "8123. Stop it" at a line's start is a list item to any markdown: its number must not turn into a 1.
   for (const ctx of [{}, { textOnly: true }]) {
-    assert.equal(renderMarkdown("The daemon listens on port\n8123. Stop it before the upgrade.", ctx),
-      `<p>The daemon listens on port</p>\n<ol><li value="8123">Stop it before the upgrade.</li></ol>`);
     assert.equal(renderMarkdown("3. a\n   more\n7) b\n- c", ctx),
       `<ol><li value="3">a more</li><li value="7">b</li></ol>\n<ul><li>c</li></ul>`);
-    assert.equal(renderMarkdown("0. a\n999999999. b", ctx), `<ol><li value="0">a</li><li value="999999999">b</li></ol>`);
-    // A number a browser would draw another way starts no list: a long one overflows it, and a leading zero is dropped.
-    for (const text of ["1735100000123. Nothing since.", "0042. Retry"]) assert.equal(renderMarkdown(text, ctx), `<p>${text}</p>`);
+    assert.equal(renderMarkdown("0. a\n99. b", ctx), `<ol><li value="0">a</li><li value="99">b</li></ol>`);
+    // A number a browser would draw another way starts no list: a long one loses its first digits at the box's edge
+    // ("8123." reads "123."), and a leading zero is dropped.
+    assert.equal(renderMarkdown("The daemon listens on port\n8123. Stop it before the upgrade.", ctx),
+      "<p>The daemon listens on port<br>8123. Stop it before the upgrade.</p>");
+    for (const text of ["100. a", "1735100000123. Nothing since.", "0042. Retry"]) {
+      assert.equal(renderMarkdown(text, ctx), `<p>${text}</p>`);
+    }
   }
 });
 
