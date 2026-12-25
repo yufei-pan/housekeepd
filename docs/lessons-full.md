@@ -2859,7 +2859,7 @@ entries go last, in the same commit as the change:
 ## 2026-12-24 A program that reads its surroundings is told each input, and who said each message
 - Changed: every spawn of the CLI passes `agentrules.DECLARED` (`--strict-mcp-config`, `--setting-sources user`,
   `--system-prompt-snapshot off`), which only the scout's had in part. A turn that could use the user's MCP servers has
-  none now; a site gives one back in the script its `[agent] command` names. Claude Code 2.1.257 is the oldest that
+  none now; a site gives one back in the script its `[agent] command` names. Claude Code 2.1.267 is the oldest that
   knows the flags. And every user line says what it is: `client_composed`, then `origin` human for what a person typed
   or tapped, or `isSynthetic` for housekeepd's own text and what it quotes; a spawn with both sends two lines. A
   person's `/name` or `@file` reaches Claude as text.

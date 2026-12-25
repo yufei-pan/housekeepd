@@ -613,7 +613,7 @@ one back, name a small script in `[agent] command` that ends in `exec claude "$@
 decides each call of its tools (a tap in `default`). A turn loads your own Claude Code files (`~/.claude`), never settings,
 a `CLAUDE.md`, a skill or a hook that something left in the working folder (`--setting-sources user`), keeps no auto memory
 of its own (`autoMemoryEnabled` is false unless your `[agent] settings` file sets it), and gets today's notes and rules in
-a conversation already open too (`--system-prompt-snapshot off`). This needs Claude Code 2.1.257 or
+a conversation already open too (`--system-prompt-snapshot off`). This needs Claude Code 2.1.267 or
 later.
 
 **What a turn may do.** A turn's settings ask you for nothing of the core's (a site may add asks of its own), refuse what
