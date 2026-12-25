@@ -428,19 +428,20 @@ auto-fix is running for this problem"). The home page marks a covered finding "(
 line to that host's notes, which the model reads in every triage. You can also edit the notes on the page or with
 `hk notes`.
 
-**Dismissing a note.** An event (a firewatcher capture) shows as a note for a day, beside its capture case, which
-closes by itself once the model has judged it. **Dismiss** on the note (or `hk case <id> dismiss`, with the case
-`hk status` names beside the note) takes it off the page and out of the count at once, with no push, whether its case
-is still open or has closed. Notes that read the same (one source, one host, the same text) are one row, ending in
-`×N since 14:05` (how many, and when the first came: `yesterday 14:05` when that was the day before, and its date,
-`2026-03-07 23:30`, for any day further back; its age is the newest one's), and one Dismiss takes them all: `hk status`
-prints the row's own command under it (`hk case 12-13,15-21 dismiss`; the tag after a row, `[case 41]` or
-`[cases 12-13, 15-21]`, pastes back as it is, quoted or not). A list you type must be one such fold, or nothing is
-dismissed and hk names the case that doesn't belong: a range typed across a fold's gaps would otherwise take another
-note, and the push it was waiting for. Dismiss on its case takes it away too, and so does
-Resolve, while its case is open. A Claude turn you started on a capture that has closed goes on, and so does an Ask still
-waiting there: only a Dismiss that closes an open case stops its turn. Dismiss can't be taken back, but the event, its
-case and its evidence stay under Closed. Noise and Should have pushed only teach the model, so the note stays.
+**Dismissing a note.** An event (a firewatcher capture) shows as a note for a day, beside its capture case, which closes
+by itself once the model has judged it. **Dismiss** on the note (or `hk case <id> dismiss`, with the case `hk status`
+names beside the note) takes it off the page and out of the count at once, with no push, whether its case is still open
+or has closed. Notes that read the same (one source, one host, the same text) are one row, ending in `×N since 14:05`
+(how many, and when the first came: `yesterday 14:05` when that was the day before, and its date, `2026-03-07 23:30`,
+for any day further back; its age is the newest one's), and one note in the count (the first line of the page and of
+`hk`, the digest's title). One Dismiss takes them all: `hk status` prints the row's own command under it
+(`hk case 12-13,15-21 dismiss`; the tag after a row, `[case 41]` or `[cases 12-13, 15-21]`, pastes back as it is, quoted
+or not). A list you type must be one such fold, or nothing is dismissed and hk names the case that doesn't belong: a
+range typed across a fold's gaps would otherwise take another note, and the push it was waiting for. Dismiss on its case
+takes it away too, and so does Resolve, while its case is open. A Claude turn you started on a capture that has closed
+goes on, and so does an Ask still waiting there: only a Dismiss that closes an open case stops its turn. Dismiss can't
+be taken back, but the event, its case and its evidence stay under Closed. Noise and Should have pushed only teach the
+model, so the note stays.
 
 A tool's note (a reboot pending, a stopped guest, an update run's note) has **Dismiss** too, on its row, on its case
 when that case takes it (a Look into it opened one), and with `hk dismiss --finding N` (hk status prints `[finding N]`

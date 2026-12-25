@@ -2674,3 +2674,16 @@ entries go last, in the same commit as the change:
 - Lesson: ask of each read which findings it decides. One that decides findings whose keys are known says `unknown` for
   those keys, and the rest of the run counts as whole; exit 3 is for a read whose keys can't be named (a run's notes, keyed
   by their own text), and one line in place of the card only for a read that everything on it needs.
+
+## 2026-12-24 A count over a list counts the list's rows
+- Changed: the verdict's notes (`verdict.notes` and the words of `verdict.text` in `GET /api/status`, so the page's first
+  line, `hk`'s and the digest's title) are counted after the fold of event notes that read the same: a fold is one note.
+  Before, each note under it counted. `hk`'s own counts of the rows it was sent (a view of one host, and `N notes: hk
+  status` in a short window) changed with it. `needs you` counts as before: nothing there is folded.
+- Why we had to change: a digest was titled `150 notes` when 136 of them were quiet repeats of one capture, which the page
+  shows as one row.
+- Original design was wrong because: when repeats were folded into one row (2026-11-11, "Repeats are folded at the source,
+  and one tap takes the fold"), the count above the list was left as it was, so the first number read stood for something
+  the reader could not see. The row's own `×136` already says how many there were.
+- Lesson: a count shown over a list is taken from the rows the list shows, after every fold and filter, at the one place
+  that builds both. How many things one row stands for is said on that row.
