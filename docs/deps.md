@@ -91,6 +91,14 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
   beside. A USN spans releases, so some of those 22 may not apply to this one **[not checked]**. `cves_of(record)`
   reads the ID, `aliases` and `upstream`; a record that names none is `[]`, to be counted, never dropped. `GHSA-…`,
   `GO-…`, `PYSEC-…` and `RUSTSEC-…` need `aliases`.
+- **`related` holds CVEs near a record's own flaw,** where a shared flaw has a CVE of its own: Go's record of HTTP/2's rapid
+  reset (`GO-2023-2102`) names Go's CVE-2023-39325, and the one the known-exploited list has, CVE-2023-44487, is in
+  `related` alone. Measured 2026-12-25 on OSV's whole bulk exports of Go, PyPI, npm and crates.io (10,292, 27,463, 234,863
+  and 3,366 records) against the list (1,867 entries): 89 records reach the list by the CVEs they name, and 11 more by
+  `related` alone. Nine of those are the listed flaw itself, in Go's `stdlib`, `nghttp2`, gRPC and six PyPI packages that
+  bundle libwebp; two are another flaw (Langflow's CVE-2025-3248 beside its CVE-2026-33017, a malicious Telnyx release
+  beside CVE-2026-33634). So a language package's record counts for a listed CVE there too, and an Expected tap ends a
+  wrong one. A distribution's record (`DSA-…`, `USN-…`) isn't read so: not measured.
 - **One record by ID.** `GET /v1/vulns/<id>` is how `Feeds.osv_record` reads a hit's own record. Asked on 2026-11-06, two
   calls: a made-up ID is a 404 with `{"code":5,"message":"Vulnerability not found"}`; a real `CVE-` ID is a 200 and its
   own record (the `GO-…` record it is an alias of is among its `aliases`), not that record. We take a 404 as "no such

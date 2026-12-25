@@ -16,7 +16,7 @@ release, `el9_7`): open when below the lowest fix Red Hat lists for that stream,
 Red Hat's word says the flaw stands, or when a newer stream's fix is above it. dnf's notices list only what the
 distribution has fixed and the host hasn't installed, so a flaw with no fix yet, or a fix installed and not yet booted,
 shows only so. A package from a repository no feed covers is not asked: the card's `Asked N of M` leaves it out and
---detail names it. The running kernel of an rpm host these don't judge is Not asked.
+--detail names it. A running kernel that none of these judges is named there too (`the running kernel`).
 
 The card is one summary line, the findings, and two lines where they apply: `Not answered: ...` and `Known exploited,
 Debian rates it unimportant: ...`. Every other line goes first in --detail ("About this run", or a section that holds
@@ -40,9 +40,11 @@ A hit Debian rates `unimportant` (in OSV's record) still pushes, and the card sa
 
 The host's own packages, programs and tools are asked in one question, and then each kept container's packages in one of
 its own, so what a container holds can cost no one else an answer. A kept container whose packages can't be asked about
-(its package list isn't there or can't be read, no feed covers its OS, or its question failed) is Not asked, and prints `unknown` for its key: its CVEs are not known, not gone, so an open finding on it holds.
+(its package list isn't there or can't be read, no feed covers its OS, or its question failed) is Not asked, and prints
+`unknown` for its key: its CVEs are not known, not gone, so an open finding on it holds.
 
-Exit 3, with the note `cve:not-asked`, when anything didn't answer: an absence counts only when it was asked and answered, so nothing closes and no baseline is taken. Only names and versions leave the host for OSV (a Go program's
+Exit 3, with the note `cve:not-asked`, when anything else didn't answer: an absence counts only when it was asked and
+answered, so nothing closes and no baseline is taken. Only names and versions leave the host for OSV (a Go program's
 module path and a local Rust crate's name go too: docs/limitations.md), the IDs of the list's kernel entries (a public
 list) on a pacman host for OSV and on a RHEL-family host for access.redhat.com."""
 from collections import Counter, namedtuple
@@ -187,6 +189,8 @@ class Facts:
     #   counts those) and the kinds of thing never asked
     not_answered: list = dataclasses.field(default_factory=list)
     uncovered: str = ""    # the host's system by name, when no feed covers its packages
+    by_updates: bool = False    # the host's packages were judged by the updates its dnf has waiting: a flaw with no fix from
+    #   the distribution yet is not among them
     advisories: set = dataclasses.field(default_factory=set)    # IDs of records that name no CVE
     replaced: list = dataclasses.field(default_factory=list)    # programs running a deleted file
     kernel: Optional[Kernel] = None    # set on a pacman or RHEL-family host whose kernel's records were all read
@@ -308,6 +312,9 @@ def dpkg_subjects(r, pkgs, kernel):
             if p.origin == "":
                 s.orphans.add(p.name)
             r.facts.asked += 1
+    if kernel and kernel not in {base_name(name) for s in r.subjects.values() for name in s.packages}:
+        r.named["the running kernel"] = 1    # its package was not asked (a hypervisor vendor's, say) and no rule judges it,
+        #   so it must not read as checked
 
 
 def dnf_subjects(r, pkgs):
@@ -365,7 +372,7 @@ def dnf_subjects(r, pkgs):
             r.count(bare[0])
         else:
             asked.append(p)
-    r.facts.asked = len(asked)
+    r.facts.asked, r.facts.by_updates = len(asked), True
     r.facts.no_repository = sum(p.name in orphans for p in asked)
     installed = {}    # name: its versions as dnf spells them, an epoch of 0 left out
     sources = {p.name: p.source for p in pkgs}    # dnf lists a notice once per binary (kernel, kernel-core): one source
@@ -681,11 +688,15 @@ def container_subjects(r, ctrs, procs, host_key):
 
 # -- OSV -------------------------------------------------------------------------------------------------------------
 
-def read_records(r, s, records):
+def read_records(r, s, records, kev):
     """A subject's whole records: the CVEs each names, its fix and Debian's urgency. An advisory naming several CVEs says
-    nothing of how bad each one is, so only a record of one CVE gives it that."""
+    nothing of how bad each one is, so only a record of one CVE gives it that. A language package's record names a flaw of
+    a protocol or a bundled library under its own CVE and the shared one in `related` alone, so one of those on the list
+    counts too (docs/deps.md)."""
     for record in records:
         keys = cvefeeds.cves_of(record)
+        if s.ecosystem in LANGUAGE_ECOSYSTEMS:
+            keys += [cve for cve in cvefeeds.related_to(record) if cve in kev and cve not in keys]
         fix, version = cvefeeds.fix_of(record, s.ecosystem, s.name)
         if not keys:
             r.facts.advisories.add(record["id"])
@@ -716,13 +727,13 @@ def read_hits(r, feeds, s, kev):
     answer is too big to read."""
     if s.ecosystem in LANGUAGE_ECOSYSTEMS:
         try:
-            return read_records(r, s, feeds.osv_detail(s.query(), s.ids))
+            return read_records(r, s, feeds.osv_detail(s.query(), s.ids), kev)
         except cvefeeds.TooBig:
             pass
     for osv_id in s.ids:
         cve = cvefeeds.cve_of_id(osv_id)
         if cve is None or cve in kev:
-            read_records(r, s, [named_record(r, feeds, osv_id)])
+            read_records(r, s, [named_record(r, feeds, osv_id)], kev)
 
 
 def ask_ids(feeds, subjects):
@@ -766,20 +777,20 @@ def ask_osv(r, kev, kernel):
 
 def ask_containers(r, kev):
     """Each kept container's packages, in a question of its own with its own bytes (BODY_MAX, as much as one answer may be:
-    a hit is an ID and a date, some 80 bytes, and all 2,736 CVEs of the largest host measured, about 30 containers
+    a hit is an ID and a date, some 80 bytes, and all 2,736 CVEs of the largest host measured, its 20 kept containers'
     included, are 0.2 MB) and in CONTAINERS_S for them all; those with the fewest packages first, so that one with an
     endless list comes last. A package that the host or another container holds at the same version is asked once. Whatever
     fails there, by the container's own list or OSV's silence, costs that container alone: it was not asked about
     (`Run.unanswered`), said as for one with no package list, and its `unknown` line holds its open finding. So the run
-    stays whole. With OSV silent for the host's own question nothing is asked: that run is incomplete."""
+    stays whole. When OSV didn't answer the host's own question nothing is asked: that run is incomplete already."""
+    if r.facts.missed("OSV"):
+        return
     held = {}
     for s in r.subjects.values():
         for name in s.containers:
             held.setdefault(name, []).append(s)
     ends = time.monotonic() + CONTAINERS_S
     for name, subjects in sorted(held.items(), key=lambda item: (len(item[1]), item[0])):
-        if r.facts.missed("OSV"):
-            return
         feeds = r.feeds.part(cvefeeds.BODY_MAX, ends)
         try:
             silent = ask_ids(feeds, [s for s in subjects if s.ids is None])
@@ -1192,7 +1203,7 @@ def head_line(facts, kev, listed, live, tapped):
     elif listed:
         words.append("%d known exploited, no service runs any" % len(listed))
     elif facts.asked:
-        words.append("none known exploited")
+        words.append("no pending security update names a known-exploited CVE" if facts.by_updates else "none known exploited")
     elif not facts.uncovered:    # which has said it
         words.append("no package asked")
     known = {k for s in facts.subjects for k in s.vulns}

@@ -866,6 +866,19 @@ def test_ghsa_and_go_ids_are_one_cve(tool, host, fake, tmp_path):
     assert list(r.findings) == [kev_key("program/server")] and r.metrics["known"] == 1
 
 
+def test_a_go_record_counts_for_the_list_by_the_cve_it_is_related_to(tool, host, fake, tmp_path):
+    """OSV's GO-2023-2102 names Go's own CVE for a flaw of the protocol; the list has the protocol's, which the record
+    holds in `related` alone. One not on the list is no hit of its own, and a distribution's record is not read so."""
+    rec = dict(record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A], fixed="1.2.4"), related=[B, C])
+    go_program(host, fake, tmp_path, rec)
+    webd_runs(host, fake, dict(record("DSA-5460-1", name="webd", upstream=[D]), related=[B]))
+    fake.add_kev(B, "IETF", "HTTP/2")
+    r = go(tool, host, fake, ["--detail", "rows=all"])
+    assert set(r.findings) == {kev_key("program/server", B)}
+    assert r.findings[kev_key("program/server", B)].text.endswith(": example.com/tool 1.2.3 in server; fixed in 1.2.4")
+    assert "example.com/tool 1.2.3 (Go): %s, %s" % (A, B) in r and "webd 1.0-1 (Debian:13): " + D in r
+
+
 def test_id_with_no_cve_alias_keys_by_itself(tool, host, fake):
     webd_runs(host, fake, record("GHSA-aaaa-bbbb-cccc", name="webd"))
     r = go(tool, host, fake, ["--detail", "rows=all"])
@@ -1102,7 +1115,8 @@ def test_kernel_rule_foreign_kernel_is_not_asked(tool, host, fake):
     host.package("linux-libc-dev", "6.12.1-1", source="linux")
     r = go(tool, host, fake, ["--detail"])
     assert not {q for q in asked(fake) if q[1].startswith(("linux", "vendor"))}
-    assert "1 VendorA" in r and "1 other kernel package" in r
+    assert r.not_asked() == ["1 VendorA", "1 other kernel package", "the running kernel"]    # named: no rule judges it
+    assert "; 1 more not asked; " in r.card[0]
 
 
 def test_a_kernel_no_package_owns_is_named_not_asked(tool, host, fake):
@@ -1160,6 +1174,15 @@ def test_rocky_uses_dnf_not_osv(tool, host, fake):
         "kernel-core %s; fixed in 5.14.0-687.59.1.el9_8" % ROCKY_KERNEL)
     assert r.rc == 0, r.text
     assert "Asked 7 of 8" in r
+
+
+def test_a_dnf_host_with_nothing_listed_says_what_its_pending_updates_can_tell(tool, host, fake):
+    """dnf lists only what the distribution has fixed and the host hasn't installed: a listed flaw with no fix yet is not
+    among them, so the summary never says that nothing is known exploited."""
+    rocky(host, fake)
+    r = go(tool, host, fake)
+    assert r.rc == 0 and not r.findings and "none known exploited" not in r
+    assert r.card[0].startswith("Asked 7 of 8; no pending security update names a known-exploited CVE; ")
 
 
 def test_a_dnf_update_with_no_machine_names_no_fix_version_and_kernels_side_by_side_the_running_one(tool, host, fake):
@@ -1619,7 +1642,7 @@ def test_a_rocky_9_kernel_at_or_past_red_hats_fix_has_no_finding(tool, host, fak
     quiet_dnf(host)
     redhat_list(fake)
     r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and not r.findings and "none known exploited" in r
+    assert r.rc == 0 and not r.findings and "no pending security update names a known-exploited CVE" in r
     assert "Running kernel %s: none of the 26 known-exploited kernel CVEs Red Hat judges for this release is open" % kernel in r
 
 
@@ -2564,7 +2587,7 @@ def test_a_known_exploited_hit_in_a_container_outranks_no_package_asked(tool, ho
     libc_on_kev(fake)
     r = go(tool, host, fake)    # the host's own packages go unasked, the container was asked and answered
     head = r.text.splitlines()[0]
-    assert head.startswith("Asked 0 of") and "so its packages are not asked; 1 known exploited, " in head
+    assert head.startswith("Asked 0 of") and "so its packages are not asked; 1 more not asked; 1 known exploited, " in head
     assert kev_key("container/webapp") in r.findings
 
 

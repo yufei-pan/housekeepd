@@ -573,7 +573,7 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   is RHEL-family with a minor release (`rhel` in os-release's `ID` or `ID_LIKE`, a `VERSION_ID` of `<major>.<minor>`), its
   running kernel also through Red Hat's record of each of the known-exploited list's kernel entries (below); a pacman
   host's running kernel through the same entries, by OSV's records (below); a kept running container's OS packages through OSV, read by
-  `hkinv.container_packages`, once per image digest; running Go binaries with no package, their main module and
+  `hkinv.container_packages` from each one's own database (one patched in place differs from its image); running Go binaries with no package, their main module and
   `stdlib`; uv, npm and cargo tools. Each OSV question is asked once however many places hold it: the host's
   own first, in one `osv_batch`, then each container's in its own (below).
 - **No feed covers a pacman host's packages**, so none is asked: they count under Not asked by the system's name, as
@@ -620,7 +620,9 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
 - On dpkg and rpm the kernel is the running one: the package owning its file (`hkinv.kernel_package`). On dpkg it alone
   is asked, at its binary version under its unsigned source name, since a signed image's source and version are only a
   wrapper's. Every other kernel package is `other kernel packages`. On dpkg and rpm the distribution's own record covers
-  its kernel, which carries fixes without moving its upstream version; on a RHEL-family host with a minor release Red
+  its kernel, which carries fixes without moving its upstream version, where the running kernel is the distribution's: one
+  from a repository no feed covers (a hypervisor vendor's) is judged by nothing, so Not asked names `the running kernel`
+  beside its package's repository, as it does wherever no rule judges it. On a RHEL-family host with a minor release Red
   Hat's records of the list's kernel entries judge it too (below). `linux` inside an image isn't asked: a container
   runs on the host's kernel.
 - **On pacman the running kernel is judged by the known-exploited list** (`kernel_subject`; the user's picks of
@@ -713,7 +715,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   run whatever package named it, and a hit on the list is read the same way from its own ID, for its fix. One `Feeds`
   serves a run, with KEV and a host's kernel records (OSV's on pacman, Red Hat's on a RHEL-family host) asked first, so a spent budget can't take the small answers. `cves_of` keys
   the records, `upstream` counted, so `GHSA-` and `GO-` of one CVE are one item. An ID naming no CVE keys by itself and is
-  counted on the card. `fix_of` says whether a fix exists, and its version only when the record has one span for the package
+  counted on the card. A Go, PyPI, npm or crates.io record also counts for a CVE it holds in `related` alone when that one
+  is on the list (`cvefeeds.related_to`; deps.md has what that brings). `fix_of` says whether a fix exists, and its version only when the record has one span for the package
   (deps.md); dnf's update line names its own.
 - `cve:kev/<carrier>:<CVE>`, `warn`, `security`, `known=hide again=warn` (the carrier: **Groups**, below): on the list
   and something of it runs (`runs`: a file of
@@ -818,7 +821,10 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
 - The card says `K known CVEs, M read, N with a fix`: OSV gives a fix only in a whole record, and most aren't read, so the
   fix count is of what was read and the card names the total beside it. `no package asked` stands in for `none known
   exploited` whenever `Asked` is 0 and nothing is on the list (OSV failing, or every package Not asked with a container
-  or a Go binary left), unless the summary has said that no feed covers the system: never "none" about nothing. A hit on the list outranks it, since a container may have been asked.
+  or a Go binary left), unless the summary has said that no feed covers the system: never "none" about nothing. On a host
+  with dnf it reads `no pending security update names a known-exploited CVE` (`Facts.by_updates`): dnf's notices list only
+  what the distribution has fixed and the host hasn't installed, so a listed flaw with no fix yet isn't among them
+  (docs/limitations.md). A hit on the list outranks it, since a container may have been asked.
   When the split of packages by repository failed, every package went to the question and `--detail`'s Not asked says
   `package origins not read`. A running kernel with no IDs (dpkg or rpm), the running kernel of an rpm host Red
   Hat's records don't judge (no minor release in its `VERSION_ID`, not RHEL-family such as Fedora, a major release with no

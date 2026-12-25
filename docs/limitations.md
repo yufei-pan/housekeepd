@@ -276,8 +276,9 @@ change takes it. Reviewers read this first and don't raise these again.
   card's summary counts it (the packages in `Asked N of M`, the rest in `N more not asked`, but language packages inside
   containers and a Go binary's dependencies, which it only names): every package of a pacman host such as Arch Linux
   (its summary also says so in words: "no feed covers Arch Linux, so its packages are not asked"; its running kernel is
-  judged, and so are its Go programs), packages from repositories the feeds don't cover (a hypervisor vendor's kernel and packages, Docker Engine, a VPN's own repository, a browser
-  vendor's, snaps, third-party multimedia repositories), your own apps, a hand-installed Node, vendor toolkits under
+  judged, and so are its Go programs), packages from repositories the feeds don't cover (a hypervisor vendor's kernel and
+  packages, Docker Engine, a VPN's own repository, a browser vendor's; a running kernel from one is named, "the running
+  kernel"), snaps, third-party multimedia repositories), your own apps, a hand-installed Node, vendor toolkits under
   `/opt`, source builds not running at a 6-hourly sample, an application's own code in a container, language packages
   inside containers, a Go binary's dependencies (only its main module and standard library are asked), and the main
   module of a Go build with no version, whose own CVEs go unasked ("Go builds with no release"). No automatic match can
@@ -316,6 +317,32 @@ change takes it. Reviewers read this first and don't raise these again.
   with the nightly update or in the scout's nightly read. What you lose: a new remote flaw, not yet known to be exploited,
   no longer pushes within 6 hours." The question named what it drops, "Ask Ubuntu's status (Recommended)" (2026-11-11)
   among them.
+
+### On a host with dnf the card tells only what the pending updates name
+- Kind: known limitation.
+- What the operator sees: on a host that installs with dnf, the CVE card's "no pending security update names a
+  known-exploited CVE" says just that. A listed flaw in one of its packages that the distribution hasn't fixed yet is not
+  said and doesn't push; one it has fixed shows from the fix until the host installs it. The running kernel of a
+  RHEL-family host is judged by Red Hat's own record of each listed kernel flaw, fixed or not, and containers, Go programs
+  and tools by OSV, as everywhere.
+- Why: dnf's notices list only updates the host hasn't installed. Judging its packages by Red Hat's record of each listed
+  flaw, as the kernel is, would be a build of its own, for hosts that install every fix the night it comes.
+- Revisit when: a listed flaw on such a host is found some other way.
+- Approved: 2026-12-25, decided on the user's behalf (not their words; they may reverse it): keep it, with honest words on
+  the card and an entry.
+
+### A known-exploited case closes when the fix is installed, not when the old code stops running
+- Kind: known limitation.
+- What the operator sees: a case about a listed flaw closes, as "the finding cleared", two runs (about 12 hours) after the
+  fixed package is installed. Programs that were not restarted keep running the old code until they are, or until the next
+  reboot; the CVE card's detail lists the programs that run replaced files. The same goes for a Go program rebuilt on disk
+  and not restarted: the new file is what is read. The running kernel's case stays open until the reboot, and a kept
+  container that still maps a replaced library counts as running all it holds ("A replaced library in a container makes
+  its known-exploited hits push").
+- Why: the watch judges the installed version and keeps no state, so it can't know that the version a program still runs
+  had the flaw. Holding the case until those programs restart would be new state, for a window that the next restart ends.
+- Revisit when: such a program is the one that is broken into.
+- Approved: 2026-12-25, decided on the user's behalf (not their words; they may reverse it): write it down.
 
 ### Two things of one name on a host share a CVE case
 - Kind: known limitation.

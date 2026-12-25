@@ -1559,11 +1559,17 @@ Each is explained in `docs/limitations.md`.
 - The "Not asked" section of the CVE card's detail names what no feed answers for (the summary counts it: the packages
   in `Asked N of M`, the rest in `N more not asked`, but the kinds of thing never asked, a Go binary's dependencies and
   language packages inside containers, which it only names; on a pacman host such as Arch Linux that is every package,
-  which the summary says in words); no automatic match can push for these. A finding still open on a kept container that joins it (its package list is gone or
+  which the summary says in words; a running kernel from such a repository is named, `the running kernel`); no automatic
+  match can push for these. A finding still open on a kept container that joins it (its package list is gone or
   can't be read, the feed went silent on its release, or its own question to the feed failed) stays open until the watch can ask about the container again: a
   Resolve on it answers that the check could not tell, and an Expected tap closes it.
 - A CVE push can be off target, or stale after a vendor patch, and one CVE on three hosts, or on three things to fix on
   one host (packages, programs, containers), pushes three times; one Expected tap per thing per host ends each.
+- On a host with dnf the CVE card says "no pending security update names a known-exploited CVE" and no more than that: a
+  listed flaw the distribution hasn't fixed yet is not said (the running kernel of a RHEL-family host is judged by Red
+  Hat's own record).
+- A case about a known-exploited CVE closes once the fixed package is installed, while programs that weren't restarted run
+  the old code until they are; the card's detail lists the programs on replaced files. The kernel's stays until the reboot.
 - Two things of one name on a host (a Docker and a Podman container, or two copies of a program no package owns) are
   one thing to the CVE watch: one case, and the second one's copy of a CVE doesn't push.
 - The CVE watch sends package names and versions to OSV, and a Go program's module path and a local Rust crate's name

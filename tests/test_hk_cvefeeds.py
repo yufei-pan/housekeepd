@@ -680,6 +680,7 @@ def test_detail_ids_that_are_not_ids_are_refused(fake, feeds, ids):
     "x", {}, {"id": "a b"},
     {"id": "CVE-2023-0001", "aliases": "CVE-2023-0002"}, {"id": "CVE-2023-0001", "aliases": [7]},
     {"id": "CVE-2023-0001", "upstream": "CVE-2023-0002"}, {"id": "CVE-2023-0001", "upstream": [None]},
+    {"id": "CVE-2023-0001", "related": "CVE-2023-0002"}, {"id": "CVE-2023-0001", "related": [7]},
     {"id": "CVE-2023-0001", "affected": {}}, {"id": "CVE-2023-0001", "affected": [{"package": "curl"}]},
     {"id": "CVE-2023-0001", "affected": [{"ranges": [{"events": "x"}]}]},
     # a fixed that isn't a version would wipe an earlier fix (null) or come back as the version (a number)
@@ -858,6 +859,12 @@ def test_cve_of_id_from_an_id_alone(osv_id, want):
 ])
 def test_cves_of_a_record(record, want):
     assert cvefeeds.cves_of(record) == want
+
+
+def test_related_is_read_apart_from_what_a_record_names():
+    record = {"id": "GO-2023-2102", "aliases": ["CVE-2023-39325"], "related": ["CVE-2023-44487", "GHSA-qppj-fm5r-hxr3", "CVE-2023-44487"]}
+    assert cvefeeds.cves_of(record) == ["CVE-2023-39325"] and cvefeeds.related_to(record) == ["CVE-2023-44487"]
+    assert cvefeeds.related_to({"id": "GO-2023-1"}) == []
 
 
 def test_cves_of_each_captured_record():

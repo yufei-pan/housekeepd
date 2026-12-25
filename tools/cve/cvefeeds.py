@@ -242,7 +242,7 @@ def _good_record(record):
     if not (isinstance(record, dict) and _good_id(record.get("id"))):
         return False
     affected = record.get("affected", [])
-    return (_texts(record.get("aliases", [])) and _texts(record.get("upstream", []))
+    return (all(_texts(record.get(names, [])) for names in ("aliases", "upstream", "related"))
             and _dicts(affected) and all(_good_affected(a) for a in affected))
 
 
@@ -512,16 +512,21 @@ def cve_of_id(osv_id):
     return match.group(1) if match else None
 
 
+def _cves(names):
+    """The CVEs that OSV IDs spell, in order, once each."""
+    return list(dict.fromkeys(filter(None, map(cve_of_id, names))))
+
+
 def cves_of(record):
     """Every CVE a record names, in order, once each: its own ID's, then `aliases`, then `upstream` (where a `USN-…` or
     `DSA-…` keeps them), in `CVE-` and `UBUNTU-CVE-` form. A record that names none gives [], to be counted by whoever
     asked, never dropped."""
-    found = []
-    for name in [record.get("id")] + list(record.get("aliases", [])) + list(record.get("upstream", [])):
-        cve = cve_of_id(name)
-        if cve and cve not in found:
-            found.append(cve)
-    return found
+    return _cves([record.get("id")] + record.get("aliases", []) + record.get("upstream", []))
+
+
+def related_to(record):
+    """The CVEs in a record's `related`: near its own flaw, not always the same one (docs/deps.md)."""
+    return _cves(record.get("related", []))
 
 
 def fix_of(record, ecosystem, name):
