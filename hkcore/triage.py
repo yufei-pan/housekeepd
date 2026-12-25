@@ -568,8 +568,6 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
     note = None
     if decides_push(case):
         verdict.push = _bool(v.get("push"))
-    if kind == "capture":
-        verdict.repeats = _case_id(v.get("repeats"))
     if kind == "note":
         verdict.settled = _bool(v.get("settled"))
     if deferred_note:    # a look names security per attention item (_KIND_FIELDS)
@@ -607,6 +605,8 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
         verdict.resolved, note = _resolved(v.get("resolved"), known)
     if kind == "review":
         verdict.suggestions, note = _suggestions(_list(v, "suggestions"), keys, known)
+    if kind == "capture":
+        verdict.repeats = _case_id(v.get("repeats"))
     if v.get("fix") is not None and kind not in NO_FIX_KINDS:
         verdict.fix, note = _check_fix(v.get("fix"), case, tools, hosts, today, seen, known)
     return verdict, note
