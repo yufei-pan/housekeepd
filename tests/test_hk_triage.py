@@ -745,15 +745,15 @@ def run_req(tool, **kw):
     return _json.dumps({"run": dict({"tool": tool}, **kw)})
 
 
-def test_a_tool_argument_the_model_chose_is_redacted_before_it_leaves(world):
-    """The model's arguments go on an ssh command line to the host a tool reads (journal's `grep`): they get the door
-    the model's messages get, so a value from secret_paths can't leave even if the model wrote one out."""
+def test_a_read_the_model_chose_names_its_case_so_the_run_door_redacts_it(world):
+    """The model's arguments go on an ssh command line to the host a tool reads (journal's `grep`). `Engine.run_now` redacts
+    the arguments of a run that names a case (tests/test_hk_engine.py), a Claude turn's and this one's alike."""
     store, book, engine, llm, t, notifier = world
-    book.config.tokens["madeup"] = "Lk9Jh7Gf5Ds3Az1Xc8Vb"
-    rule_case(store, book)
-    llm.replies = [run_req("journal", args={"grep": "Lk9Jh7Gf5Ds3Az1Xc8Vb", "since": "2h"}), '{"why": ["fine"]}']
+    cid = rule_case(store, book)
+    llm.replies = [run_req("journal", args={"grep": "smbd", "since": "2h"}), '{"why": ["fine"]}']
     t.run_one(book.next_triage())
-    assert ("run_now", "journal", "hub", {"grep": "[redacted]", "since": "2h"}, True, False) in engine.calls
+    assert ("run_now", "journal", "hub", {"grep": "smbd", "since": "2h"}, True, False) in engine.calls
+    assert engine.run_cases == [cid] and engine.by_hand == [False]
 
 
 def test_triage_runs_tools_then_verdict_and_records_the_timeline(world):

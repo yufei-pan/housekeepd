@@ -4,7 +4,9 @@ import datetime
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
+import string
 import threading
 import zoneinfo
 
@@ -4987,6 +4989,25 @@ def test_needs_confirm_is_refused_without_confirm_and_marks_nothing_due(tmp_path
         assert engine.run_now("asker", "hub", {}, False, None, by_hand=False, confirm=True).ok
         assert [c[0] for c in engine.runner.calls] == ["asker"]
         assert engine.next_due[("power", "hub")] == NOW + 999    # a question sent out refreshes no card
+    finally:
+        engine.close()
+        engine.store.close()
+
+
+def test_a_run_for_a_case_sends_the_host_it_reads_no_secret(tmp_path):
+    """A run that names a case is a model's (a Claude turn's, or a read of triage's), and its arguments go to the host the
+    tool reads, so they are redacted at the door; a person's own run goes as they typed it."""
+    make_tool(tmp_path / "tools", "logs", 'title = "Logs"\nhost = "any"\n[params]\ngrep = { type = "text", default = "" }\n'
+              'since = { type = "text", default = "1h" }\n', RUN)
+    engine = make_engine(tmp_path, tools=load_tools(tmp_path / "tools", [h.name for h in HOSTS]))
+    try:
+        known, shaped = "Lk9Jh7Gf5Ds3Az1Xc8Vb", "gh" + "p_" + "".join(secrets.choice(string.ascii_letters) for _ in range(36))
+        engine.config.tokens["madeup"] = known
+        for value in (known, shaped):
+            engine.run_now("logs", "vps", {"grep": value, "since": "2h"}, True, None, by_hand=False, case=7)
+            assert engine.runner.calls[-1] == ("logs", "vps", {"grep": "[redacted]", "since": "2h"}, True)
+        engine.run_now("logs", "vps", {"grep": known, "since": "2h"}, True, None, by_hand=True)    # `hk read`, typed
+        assert engine.runner.calls[-1][2] == {"grep": known, "since": "2h"}
     finally:
         engine.close()
         engine.store.close()

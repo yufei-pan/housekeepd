@@ -2984,8 +2984,9 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   host, never to the internet. `gpus` asks only the model server on the host's own loopback, with no argument. `cve`,
   the one core tool that goes online (OSV), is off the belt (`triage = false`) and takes no model argument; `inventory`
   is off it too. A fix the model proposes runs only on a person's tap, on the case's own host. The model's run arguments
-  still go through `scrub.redact_tree` before the run (`Triage._run_tool`), so even a value the model wrote out can't
-  leave; a test pins it. A site tool added to the belt is the site's to audit the same way.
+  still go through `scrub.redact_tree` before the run (`Engine.run_now`, for every run that names a case: triage's reads
+  and a Claude turn's `hk read` and `hk run` alike), so even a value a model wrote out can't leave; a test pins it. A
+  person's own run, which names no case, goes as typed. A site tool added to the belt is the site's to audit the same way.
 
 - **Reading.** `secretfiles.SecretFiles` reads every regular file under each path, as root. A symlink to a file or a
   folder is followed (the operator put it there, and a followed link can only add values to redact); a folder met

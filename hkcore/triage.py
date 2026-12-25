@@ -837,11 +837,9 @@ class Triage:
             text = "error: %s is not a tool you may run; use one from the list" % _cut(_line(request["tool"]), 60,
                                                                                         self._known())
             return text, text, None
-        # the model's arguments leave this host (a journal's `grep` goes on an ssh command line to the host it reads):
-        # redacted like everything the model is sent, though it only ever read redacted text
-        args = scrub.redact_tree(request["args"], self._known())
-        try:
-            r = self.engine.run_now(tool.name, host, args, True, None, by_hand=False, confirm=False)
+        try:    # naming the case: run_now redacts the model's arguments, which go to the host the tool reads
+            r = self.engine.run_now(tool.name, host, request["args"], True, None, by_hand=False, confirm=False,
+                                    case=case["id"])
         except (LookupError, ArgError, PermissionError) as e:
             text = "error: %s" % _line(e)
             return text, text, None

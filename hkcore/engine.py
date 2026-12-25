@@ -845,8 +845,9 @@ class Engine:
         """The one door every run passes but a card's own (its scheduled run and the Resolve check's, with no
         arguments, which restart nothing): a button's tap, a fix code, a safe-list rule, triage's reads, `hk run` and
         the Tools list. A restart that triage.refused_restart names (asked here, now) runs only `by_hand` and naming no
-        `case` (a run that names one is a Claude turn's: `hk` sends HK_CASE): otherwise ValueError(NOT_RUN), whatever
-        stored button, code, offer or rule asked for it and whenever that was made. `by_hand` has no default, so a new
+        `case` (a run that names one is a model's: a Claude turn's, whose `hk` sends HK_CASE, or a read of triage's):
+        otherwise ValueError(NOT_RUN), whatever stored button, code, offer or rule asked for it and whenever that was
+        made. `by_hand` has no default, so a new
         caller has to say it: True only for a run that is the user's own word or a Claude turn's `hk run`, which only
         `hk run` and the Tools list send (`/api/run`'s `by_hand`), never a button, a code or a rule.
         A `person_only` tool (a reboot) runs only `by_hand`, or for a tap on its button, which the door checks itself
@@ -874,8 +875,12 @@ class Engine:
         follow it (the page's Run now, `hk read --fresh`). The twin takes the instance's run slot as the scheduled run
         does, so no scheduled run starts beside it, and frees it the same way (`_slot_free`). One that finds the slot
         taken (its scheduled run, or another twin, is running) is a plain manual run: shown, applied to nothing. `case`
-        puts the case on the run's row."""
+        puts the case on the run's row, and says that a model wrote the arguments (a Claude turn's, or the triage
+        model's). They leave this host for the one the tool reads (journal's `grep`), so they are redacted first, as
+        every text a model is sent is: a search for a secret looks for `[redacted]` and finds nothing."""
         tool, host = self._instance(tool_name, host_name)
+        if case is not None:
+            raw_args = scrub.redact_tree(raw_args, self.config.secrets())
         if tool.page_only and not page:
             raise ValueError(NOT_RUN % (toolspec.PAGE_ONLY % tool.name))
         args = toolspec.resolve_args(tool, raw_args, self._today())
