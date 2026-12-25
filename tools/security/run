@@ -90,7 +90,7 @@ def parse_socket_units(text):
 
 
 def socket_unit(sock, units):
-    """The socket unit that owns this socket (a systemd-held one shows only `systemd` as its process), or ""."""
+    """The socket unit that owns this socket, which systemd holds, or ""."""
     for listen, unit in units:
         host_part, _, port = listen.rpartition(":")
         if port == str(sock.port) and (host_part == sock.addr or (host_part in WILDCARDS and sock.addr in WILDCARDS)):
@@ -166,11 +166,11 @@ def entry_matches(entry, sock, unit="", prog=""):
 
 
 def program(sock, unit, cmdline=lambda pid: None):
-    """What holds the socket, as a key part: its socket unit when systemd holds it (cockpit.socket), else its first
-    process's name (docker-proxy, kernel), and for an interpreter `+` its script or module (python3+http.server;
-    plain python3 when its command line can't be read). Each part is cleaned, and anything but letters, digits and
-    ._@+- becomes _, so the key has no spaces, colons or brackets (a finding key turns ] into ), which Expected
-    would then miss)."""
+    """What holds the socket, as a key part: its socket unit when systemd holds it (cockpit.socket), alone or beside the
+    unit's service; else its first process's name (docker-proxy, kernel), and for an interpreter `+` its script or
+    module (python3+http.server; plain python3 when its command line can't be read). Each part is cleaned, and anything
+    but letters, digits and ._@+- becomes _, so the key has no spaces, colons or brackets (a finding key turns ] into ),
+    which Expected would then miss)."""
     if unit:
         return KEY_ODD.sub("_", clean_name(unit))
     comm = sock.names[0]
@@ -207,7 +207,7 @@ def classify(socks, expected, sockets_text="", cmdline=lambda pid: None, span=No
             merged[key] = s
     matches = []
     for s in merged.values():
-        unit = socket_unit(s, units) if s.names == ["systemd"] else ""
+        unit = socket_unit(s, units) if 1 in s.pids else ""    # whoever holds it beside systemd (pid 1)
         who = (unit, s.names[0], s.pids[0] if s.pids else None)
         if who not in progs:
             progs[who] = program(s, unit, cmdline)
@@ -255,7 +255,7 @@ def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid:
                     names.append(n)
         units = sorted(set(m.unit for m in ms if m.unit))
         cmd = ""    # last, so the port survives a cut (a summary push's 160 characters)
-        if names == ["systemd"] and units:
+        if units:
             who = ", ".join(units)
         else:
             who = ", ".join(clean_name(n) for n in names)

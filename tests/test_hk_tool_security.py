@@ -53,8 +53,8 @@ def udp(local, users=""):
     return "udp   UNCONN 0      0      %-30s 0.0.0.0:*  %s" % (local, users)
 
 
-def u(*names):
-    return "users:(%s)" % ",".join('("%s",pid=%d,fd=3)' % (n, 100 + i) for i, n in enumerate(names))
+def u(*names):    # systemd is pid 1, as on a host
+    return "users:(%s)" % ",".join('("%s",pid=%d,fd=3)' % (n, 1 if n == "systemd" else 100 + i) for i, n in enumerate(names))
 
 
 def warn_keys(findings):
@@ -97,6 +97,25 @@ def test_socket_relay_is_expected_by_its_process_or_its_socket_unit():
     assert judge(line, expect("tcp 10091 systemd")) == []
     assert judge(line, expect("tcp 10091 backup-relay.socket")) == []
     assert warn_keys(judge(line, expect("tcp 2223 systemd"))) == {"listen:tcp/10091:backup-relay.socket"}
+
+
+@pytest.mark.parametrize("held", [("systemd",), ("cockpit-tls", "systemd"), ("(sd-gens", "systemd"),
+                                  ("systemd", "cockpit-tls")])
+def test_a_socket_units_listener_is_the_units_whoever_holds_it_beside_systemd(held):
+    """The unit's service holds the socket too while it runs, and so for a moment does a child systemd has just forked:
+    the listener is the unit's all the same, in its key, on the list and in the words."""
+    line = tcp("*:10676", u(*held))
+    assert judge(line, expect("tcp 10676 cockpit.socket")) == []
+    assert judge(line, expect("tcp 10676 " + held[0])) == []    # a line that names a holder still covers it
+    [f] = judge(line, expect("tcp 22 sshd"))
+    assert (f.key, f.text) == ("listen:tcp/10676:cockpit.socket",
+                               "cockpit.socket listens on * port 10676/tcp, not on the expected list")
+
+
+def test_a_program_on_a_socket_units_port_without_systemd_is_its_own():
+    """The port is the unit's only while systemd holds it: another program there is a new listener."""
+    f = judge(tcp("*:10676", u("nc")), expect("tcp 10676 cockpit.socket"))
+    assert warn_keys(f) == {"listen:tcp/10676:nc"}
 
 
 # -- what counts as beyond ------------------------------------------------------------------------------------
