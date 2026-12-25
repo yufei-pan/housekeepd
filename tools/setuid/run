@@ -2,14 +2,19 @@
 """Setuid and setgid files on the host's system filesystems (housekeepd detector `setuid`; Python 3.9; read-only).
 
 One `find -xdev` over the root filesystem and the host's other system filesystems lists every file with the setuid or
-setgid bit. Each file is a security finding keyed by its path; housekeepd's baseline makes the files of the first
-complete scan known (hidden: known=hide) and pushes a file that appears later.
+setgid bit. Each file outside a container store is a security finding keyed by its path; housekeepd's baseline makes the
+files of the first complete scan known (hidden: known=hide) and pushes a file that appears later.
 
 What is scanned: the root filesystem, plus each separate mount at the top of / (/var, /root, /home, /boot, ...) that
 is a local disk filesystem (LOCAL_FS) not mounted nosuid, read from /proc/self/mounts (never stat()ed). Never /mnt or
-/media (the data pools) and never proc, sys, dev or run. Docker's and podman's storage (PRUNE) is skipped wherever it
-sits: their image layers hold every image's own setuid files. The first complete scan takes the baseline over all
-of them together; a filesystem mounted at the top of / later is scanned from then on, and its files push as new.
+/media (the data pools) and never proc, sys, dev or run. /var/lib/docker and /var/lib/containers (PRUNE) are skipped:
+Docker's and Podman's image layers hold every image's own setuid files. The first complete scan takes the baseline over
+all of them together; a filesystem mounted at the top of / later is scanned from then on, and its files push as new.
+
+A container store in any other folder (`podman --root`, dockerd's `--data-root`, /var/lib/containerd) is known by its
+layers' paths (LAYER) and is one finding: the store's folder and how many such files its layers hold. It is never
+skipped in silence, since a folder can be made to look like a store. A file added to a store already found changes the
+count and is no new finding.
 
 Never touched: the paths in off-limits.txt (globs; housekeepd writes the host's list next to the run). `find / -xdev`
 with a -prune still lstat()s a pruned mount point, so the scan does not start at /: it starts at each entry of / that
@@ -25,7 +30,7 @@ import os
 import re
 import stat
 import sys
-from collections import namedtuple
+from collections import Counter, namedtuple
 
 import hktool
 from hktool import Report, cell, fmt_bytes, run_cmd
@@ -34,6 +39,14 @@ TIMEOUT_S = 280    # inside the tool's 300 s
 LOCAL_FS = ("ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs")
 NEVER = ("mnt", "media", "proc", "sys", "dev", "run")    # top-level names never added as a filesystem
 PRUNE = ("/var/lib/docker", "/var/lib/containers")
+# A file in an image layer, by its path in real stores (2026-12-25: Podman, and Docker 29 with each of its stores): the
+# overlay driver (Podman's overlay, Docker's overlay2), the vfs driver, containerd's snapshots (Docker's default since
+# 29) and those of BuildKit's own store (a buildx builder's). A layer of the first two is named by 64 hex digits, with
+# -init for the copy Docker makes beside a container's own, or by 25 characters when BuildKit made it. What comes before
+# the match is the store. A store of another shape keeps a finding per file.
+_ID = "(?:[0-9a-f]{64}(?:-init)?|[0-9a-z]{25})"
+LAYER = re.compile(r"/(?:overlay2?/" + _ID + "/diff|vfs/dir/" + _ID
+                   + r"|(?:io\.containerd\.snapshotter\.v1\.[^/]+|runc-[^/]+/snapshots)/snapshots/[0-9]+)/")
 MATCH = ["-type", "f", "-perm", "/6000", "-printf", "%m\\t%u\\t%g\\t%s\\t%T@\\t%p\\0"]
 
 File = namedtuple("File", "mode user group size mtime path")
@@ -141,6 +154,12 @@ def parse(text):
     return files
 
 
+def store_of(path):
+    """The container store whose image layer holds the file, the outermost one (a layer can hold a store), or None."""
+    m = LAYER.search(path)
+    return (path[:m.start()] or "/") if m else None
+
+
 def key_text(path):
     """The path as one key word: bytes that are not UTF-8, control and other unprintable characters, backslash, "]"
     and a space a status line would fold (a run, or at either end) written \\xNN (\\uNNNN above 0xff), so two paths
@@ -202,11 +221,19 @@ def main(argv=None, run=run_cmd, out=None, starts=None, added=()):
             rows.append("| %s | %s:%s | %s | %s | %s |" % (shown(f.mode, 8), shown(f.user, 32), shown(f.group, 32),
                                                           fmt_bytes(f.size), changed(f.mtime), shown(f.path)))
         report.md("\n".join(rows))
+    stores = Counter()
     for f in sorted(files, key=lambda f: f.path):
+        store = store_of(f.path)
+        if store:
+            stores[store] += 1
+            continue
         report.status("warn", "new setuid file %s (owner %s:%s, mode %s, %s, changed %s)"
                       % (shown(f.path), shown(f.user, 32), shown(f.group, 32), shown(f.mode, 8), fmt_bytes(f.size),
                          changed(f.mtime)),
                       "setuid:" + key_text(f.path), kind="security", known="hide")
+    for store, n in sorted(stores.items()):
+        report.status("warn", "new container store %s (setuid or setgid files in its image layers: %d)"
+                      % (shown(store), n), "setuid-store:" + key_text(store), kind="security", known="hide")
     report.metric("files", len(files))
     report.emit(out)
     return hktool.INCOMPLETE if timed_out else 0

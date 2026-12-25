@@ -2726,3 +2726,20 @@ entries go last, in the same commit as the change:
   the reader could not see. The row's own `×136` already says how many there were.
 - Lesson: a count shown over a list is taken from the rows the list shows, after every fold and filter, at the one place
   that builds both. How many things one row stands for is said on that row.
+
+## 2026-12-25 A container store is known by its layers' paths, and is one finding
+- Changed: the `setuid` tool prints a setuid or setgid file that sits in a container store's image layer no longer as
+  a finding of its own (`setuid:<path>`) but as part of one finding for the store, `setuid-store:<folder>`, whose
+  words hold the count. A layer is told by its path (`LAYER`: the overlay and vfs drivers of Podman and Docker,
+  containerd's snapshots, BuildKit's own), wherever the store sits. `/var/lib/docker` and `/var/lib/containers` stay
+  skipped. The count in the head line, the `files` metric and the detail table still hold every file.
+- Why we had to change: a session ran Podman with a storage folder of its own (`--root`) for its tests, and the next
+  daily run opened 139 security cases, one per `passwd`, `mount` or `su` in an image layer. They filled "needs you" and
+  the triage model's queue, where a real alert would have waited behind them.
+- Original design was wrong because: it knew a container store only by the two default paths, though the folder is an
+  option of both programs, and it had no answer for a store elsewhere but one finding per file.
+- Lesson: know another program's data by the shape that program gives it, not by the folder it uses by default. Where
+  outsiders can imitate the shape, fold what matches into one finding that says so, never skip it: a wrong match then
+  costs one alert, not a blind spot. Pin the shapes from the real program, in every layout it has and
+  after each thing it does: a store that only pulled an image showed neither the names BuildKit gives its layers, nor
+  the `-init` copy a container adds, nor the snapshotter that keeps its files one folder higher.
