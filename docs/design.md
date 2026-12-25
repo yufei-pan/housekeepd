@@ -1420,11 +1420,15 @@ markdown goes through `blocks.parse()`, and its findings are matched against the
   The engine never pushes these itself.
 - **Closing.** A finding missing from two whole runs in a row closes. An incomplete run (exit 3) closes nothing, and
   neither does a run cut off at the output cap: what was past the cut is not known to be gone. Either one counts what it
-  printed and moves no miss streak. A tool has at most 1000 findings open on one host (`FINDINGS_MAX`; the most a real run
-  printed is 39): a run that brings more opens the first new ones up to that, in the order it printed them, counts as
-  cut off, and its card says so on its first line (`findings: 1400 in this run, 1000 kept: at most 1000 are open at
-  once`). The findings already open count toward the 1000: a cut-off run closes none, so a limit on each run alone
-  would add up. `_could_not_tell` is the one answer every place that acts on an absence asks:
+  printed and moves no miss streak. A tool has at most 1000 findings open on one host (`FINDINGS_MAX`), and as many
+  security findings; the most a real run of one tool on one host printed is 172 (2026-12-25), so the bound is nearly six
+  times that. It is on what a run would open, after the baseline and the fold: what is open already, a group's members
+  and a line the baseline rules no finding take no room, and plain findings never take a security finding's. Those with
+  no room open in the order printed once there is some; until then they are on the card alone, with no case and no push,
+  and the card's first line counts them (`findings: 400 of this run not opened: at most 1000 plain and 1000 security
+  findings are open at once`). The run is whole all the same, so what it does not print closes as ever. The findings
+  already open count toward the bound: a cut-off run closes none, so a bound on each run alone would add up.
+  `_could_not_tell` is the one answer every place that acts on an absence asks:
   `_apply_ok` asks it once for the four places of a scheduled run (the close of a missing finding, the `seen` members a
   group drops, the CVE watch's old-form items, and the inventory's rows), and a Resolve check asks it for its own run
   (see "A check" below). Two of the five act on one finding's absence, `_apply_ok`'s close of a missing finding and the

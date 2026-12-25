@@ -48,8 +48,8 @@ UNREACHABLE_AFTER_S = 180
 EVENT_KEEP_S = 86400
 METRICS_MAX = 500    # metrics one run stores. The most a real run stored is 101 (the host card's, 2026-12-24): five times that
 #   leaves room for a bigger host
-FINDINGS_MAX = 1000    # findings a tool has open on one host. The most a real run printed is 39, and the most ever open at once
-#   for one tool and host was 145 (2026-12-24)
+FINDINGS_MAX = 1000    # findings a tool has open on one host, and security findings as many again: a run opens none past
+#   it. The most a real run of one tool on one host printed is 172 (2026-12-25), so this is nearly six times that
 EVENT_HOST = re.compile(r"[A-Za-z0-9._-]{1,64}")    # a host name an event may bring that nobody configured
 
 GREY = "hk:grey"
@@ -1042,9 +1042,10 @@ class Engine:
         group a printed finding, and the group's drop of the members it did not print (`set_group`) follows the
         run-wide answer alone); the key of one member of a group holds nothing. No shipped tool prints `unknown` for a
         member.
-        A run stores its first METRICS_MAX metrics, and opens findings only up to FINDINGS_MAX open ones for its tool and
-        host: one that brings more counts as cut off. The card says either on its first line: at the end, a block the run
-        left open would take the line in."""
+        A run stores its first METRICS_MAX metrics, and opens no finding past FINDINGS_MAX open ones for its tool and
+        host, security findings counted apart. A finding with no room is on the card alone until there is some; the run
+        is whole all the same, so what it does not print closes as ever and makes that room. The card says either on its
+        first line: at the end, a block the run left open would take the line in."""
         unsure = _could_not_tell(r)    # an ok or incomplete run: incomplete, cut off, or ""
         parsed = parse(r.output)
         said, metrics = "", dict(list(parsed.metrics.items())[:METRICS_MAX])
@@ -1055,23 +1056,31 @@ class Engine:
         current = _printed(parsed)
         rows = {row["ident"]: row for row in self.store.open_findings()
                 if row["tool"] == tool.name and row["host"] == host.name}
-        extra = [ident for ident in current if ident not in rows][max(0, FINDINGS_MAX - len(rows)):]
-        if extra:
-            unsure = unsure or CUT_OFF
-            said += "{{dim:findings: %d in this run, %d kept: at most %d are open at once}}\n\n" % (
-                len(current), len(current) - len(extra), FINDINGS_MAX)
-            for ident in extra:
-                del current[ident]
+        expected = self._baseline(tool, host, current, rows, r.incomplete, now)
+        groups = _fold(current)
+        # The bound, on what would open now, so after the baseline and the fold: what is open already, a group's members
+        # and what the baseline rules no finding take no room. Security findings have a room of their own, so plain ones
+        # never take the place of one that would push
+        room = {security: FINDINGS_MAX - sum((row["kind"] == "security") == security for row in rows.values())
+                for security in (False, True)}
+        left = 0
+        for ident, f in list(current.items()):
+            if ident not in rows:
+                room[f.kind == "security"] -= 1
+                if room[f.kind == "security"] < 0:
+                    del current[ident]
+                    left += 1
+        if left:
+            said += ("{{dim:findings: %d of this run not opened: at most %d plain and %d security findings are open at "
+                     "once}}\n\n" % (left, FINDINGS_MAX, FINDINGS_MAX))
         self.store.set_latest(tool.name, host.name, run_id, said + r.output, now, None, None, detail=r.detail, exit=r.exit)
         self._unsure[(tool.name, host.name)] = unsure    # always the answer of the run latest.run_id names
         if r.rows is not None and tool.name == INVENTORY_TOOL:    # another tool's block can't close the host's rows
             self.store.inventory_apply(host.name, r.rows, r.rows_whole and not unsure, now)
         if GREY in rows:
             self._close(rows[GREY], now)
-        expected = self._baseline(tool, host, current, rows, r.incomplete, now)
         if tool.name == CVE_TOOL and not unsure:
             self._drop_copied(host.name)
-        groups = _fold(current)
         quick = tool.every is not None and tool.every >= NO_DEBOUNCE_EVERY_S
         for ident, f in current.items():
             self._observe(tool.name, host.name, ident, rows.get(ident), key=f.key, level=f.level, text=f.text,
