@@ -1128,7 +1128,8 @@ def test_a_capture_is_judged_beside_the_cases_it_may_repeat(world):
     system, user = (m["content"] for m in llm.bodies()[0]["messages"])
     assert '"repeats" (optional)' in system
     assert "- id %d, suggestion of 2026-10-31: frps.service dies every night" % old in user
-    assert user.index("- id %d," % old) < user.index("<<END ")    # quoted, as all evidence
+    evidence = user.split("Evidence:\n")[1]
+    assert evidence.index("- id %d," % old) < evidence.index("<<END ")    # quoted, as all evidence
     assert _json.loads(store.case(cid)["verdict"])["repeats"] == old
     assert [ln["text"] for ln in store.lines(old) if ln["kind"] == "again"] == ["case %d: the same service again" % cid]
     assert [ln["text"] for ln in store.lines(cid) if ln["kind"] == "fix dropped"] == [

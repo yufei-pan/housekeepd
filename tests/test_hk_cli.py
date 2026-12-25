@@ -3510,7 +3510,7 @@ def test_hk_suggest_withdraw_takes_one_back_with_its_reason(srv, book):
 @pytest.mark.parametrize("argv, word", [(["--withdraw", "5"], "reason"), (["--withdraw", "x", "why"], "case id"),
                                         (["--withdraw", "5", "--key", "a", "why"], "not with --key"),
                                         (["--security", "--withdraw", "5", "why"], "not with --security")])
-def test_hk_suggest_withdraw_says_what_is_wrong(srv, argv, word):
+def test_hk_suggest_withdraw_says_what_is_wrong(srv, book, argv, word):
     code, out, err = _suggest(srv, argv)
     assert code == 2 and out == "" and word in err and "Usage: hk suggest" in err
 
