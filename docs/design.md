@@ -327,10 +327,13 @@ it doesn't know:
   unowned one is a `binary` row (`hkinv.row_name`): its `system.slice` unit, flagged `service`; an interpreter as
   `python+poller.py`; else its path with version-shaped parts as `*`, the version column keeping what was cut. A version
   is what was cut, a hand-installed Node's header, a Go binary's build info with a real module version, or `sha256:<12>`.
-  A unit's row belongs to the oldest unowned program in it, by `/proc/<pid>/stat` start time (field 22, read after the
-  last `)`, since comm can hold one; the pid breaks a tie; pids wrap, so the lowest isn't the oldest); any other program in the unit is named by its
-  own path, so a row is one program and a passing child can't change its version. A key met with several versions is
-  printed once for each, and the store keeps the highest.
+  A unit's row has the flags of every unowned program in it, so a service that a launcher starts (`uv run`, a wrapper
+  that stays) says itself what it exposes. Its version is that of the program that started first, by `/proc/<pid>/stat`
+  start time (field 22, read after the last `)`, since comm can hold one; the pid breaks a tie; pids wrap, so the lowest
+  isn't the oldest), and it has none when a package owns that one: the package's row says it, and a passing child can't
+  change it. Every other unowned program in the unit has a row of its own as well, by its path or script, with its own
+  version and flags: a new program inside a known service is a new row. A key met with several versions is printed once
+  for each, and the store keeps the highest.
 - Named places are one level of `/usr/local/{bin,sbin,lib}`, `/opt` and root's `bin`, each by its own name (a
   version-shaped name is not cut). A folder is `folder`, with its version file; in a bin folder everything else, a symlink
   too, is `binary` with source `fs`; in the others a symlink is a `folder`. A symlink or an off-limits entry is its name

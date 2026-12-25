@@ -1971,6 +1971,39 @@ def test_a_later_passing_child_cannot_change_the_units_version(tool, world):
     assert world.go(tool).row("binary", "proc", "shell.service")[3] == before
 
 
+def test_a_service_a_launcher_starts_says_what_its_program_exposes(tool, tunnel):
+    """`uv run gunicorn`: the launcher stays, and what listens is its child. The unit's row says it is exposed, and the
+    child has its own row with its own version, so a new program inside a known service still shows as one."""
+    unit = "0::/system.slice/board.service\n"
+    tunnel.put("opt/uv/uv", "elf launcher")
+    tunnel.put("opt/py/bin/python3.13", "elf python")
+    tunnel.proc(400, "/opt/uv/uv", cgroup=unit, start=100)
+    tunnel.proc(401, "/opt/py/bin/python3.13", argv=["python3.13", "/srv/board/.venv/bin/gunicorn", "app:app"], cgroup=unit,
+                start=200)
+    tunnel.ss = listener("127.0.0.1", 41013, "gunicorn", 401)    # a target of the tunnel's config
+    r = tunnel.go(tool)
+    assert r.flags("binary", "proc", "board.service") == ["running", "service", "exposed:tunnel/41013"]
+    assert r.flags("binary", "proc", "python+gunicorn") == ["running", "exposed:tunnel/41013"]
+    own, launcher = r.row("binary", "proc", "python+gunicorn")[3], r.row("binary", "proc", "board.service")[3]
+    assert own.startswith("sha256:") and launcher.startswith("sha256:") and own != launcher
+
+
+def test_a_unit_whose_first_program_a_package_owns_has_no_version_and_its_children_have_their_own_rows(tool, world):
+    """A daemon on the distro's Python that runs a tool now and then: the row was the passing child's, with a new version
+    at every run that met another one."""
+    unit = "0::/system.slice/watcher.service\n"
+    world.owned["/usr/bin/python3"] = "openssh-server"    # any package of the world's
+    world.proc(200, "/usr/bin/python3", argv=["python3", "/srv/watcher/run"], cgroup=unit, start=100)
+    assert ("binary", "proc", "watcher.service") not in world.go(tool).rows    # all of it is the package's
+    for pid, child in ((900, "/opt/a/helper"), (901, "/opt/b/other")):
+        world.put(child.lstrip("/"), "elf " + child)
+        world.proc(pid, child, cgroup=unit, start=pid)
+        r = world.go(tool)
+        assert r.row("binary", "proc", "watcher.service")[3:] == ("", "running service")
+        assert r.row("binary", "proc", child)[3].startswith("sha256:") and r.flags("binary", "proc", child) == ["running"]
+        shutil.rmtree(world.root / ("proc/%d" % pid))
+
+
 # -- listeners no row took ---------------------------------------------------------------------------------------------
 
 def test_a_listener_in_a_root_of_its_own_and_a_kernel_socket_say_exposure_is_not_known(tool, world):

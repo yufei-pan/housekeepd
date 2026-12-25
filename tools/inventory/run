@@ -122,11 +122,14 @@ def process_rows(rows, procs, owned, whole, pkgs_ok, by_pid, source, root):
     """Each process's flags on its package's row, or on a `binary` row of its own; the pids whose flags landed on a row.
     With `whole` false, nobody can say a process has no owner, so it makes no row (the card says why, so its pids count
     as taken); the same when the packages weren't listed, and an owned process has no row to take its flags. A unit's row
-    belongs to the oldest unowned program in it, by start time (pids wrap, so the lowest isn't the oldest; the pid breaks
-    a tie): any other program in the same unit is named as if it had none, so a row is one program and a passing child
-    can't change its version."""
-    versions, unit_exe, taken = {}, {}, set()
+    has the flags of every unowned program in it, so a service that a launcher starts says what it exposes, and the
+    version of the program that started first (by start time: pids wrap, so the lowest isn't the oldest; the pid breaks a
+    tie), or none when a package owns that one, whose row says it: a passing child can't change it. Every other unowned
+    program in the unit has a row of its own too, named as if it had no unit."""
+    versions, first, taken = {}, {}, set()
     for p in sorted(procs, key=lambda p: (p.start or math.inf, p.pid)):    # a start that can't be read (0) is the youngest
+        if p.unit:
+            first.setdefault(p.unit, p.exe)
         flags = ["running"] + by_pid.get(p.pid, [])
         owner = owned.get(p.exe)
         if owner is not None:
@@ -140,7 +143,9 @@ def process_rows(rows, procs, owned, whole, pkgs_ok, by_pid, source, root):
         if not whole:
             taken.add(p.pid)
             continue
-        if p.unit and unit_exe.setdefault(p.unit, p.exe) != p.exe:
+        if p.unit and first[p.unit] != p.exe:
+            name, _, extra = hkinv.row_name(p)
+            rows.add("binary", "proc", name, flags=flags + extra)
             p = p._replace(unit="")
         name, cut, extra = hkinv.row_name(p)
         if (p.exe, cut) not in versions:
