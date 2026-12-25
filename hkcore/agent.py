@@ -734,12 +734,12 @@ class AgentRunner:
             self.cases.add_agent_line(cid, now, "agent", "can't carry on after the restart: %s" % why)
             self._gone_idle(cid)
             if case["agent_state"] != "queued":    # a queued case never ran: only a cut-off turn is news
-                self._push(cid, "Claude was cut off by the restart and can't carry on", why)
+                self._push(cid, "Claude was cut off by the restart and can't carry on: %s" % case["title"], why)
         elif case["agent_continued"]:
             self.cases.add_agent_line(cid, now, "agent", "housekeepd restarted again before this turn finished: it "
                                                          "stays stopped until you reply")
             self._gone_idle(cid)
-            self._push(cid, "Claude was cut off by a second restart", "open the case to carry on")
+            self._push(cid, "Claude was cut off by a second restart: %s" % case["title"], "open the case to carry on")
         else:
             self.store.update_case(cid, agent_continued=1)    # first: a death from here on doesn't get a second go
             self.cases.add_agent_line(cid, now, "agent", "restarted: housekeepd restarted")
@@ -1223,9 +1223,10 @@ class AgentRunner:
             self._log("queueing a push of case %d" % case_id, e)
 
     def _push_result(self, case, last):
-        """A turn's end, for a case `_wants_result`. A failed turn quotes nobody: `agent_why` may be an older turn's."""
+        """A turn's end, for a case `_wants_result`, named by its title. A failed turn quotes nobody: `agent_why` may be
+        an older turn's."""
         failed = last == "failed"
-        self._push(case["id"], "Claude failed" if failed else "Claude finished",
+        self._push(case["id"], "Claude %s: %s" % ("failed" if failed else "finished", case["title"]),
                    "open the case" if failed else case["agent_why"] or "open the case",
                    security=bool(case["kind"] == "note" and case["security"]))
 
@@ -2124,12 +2125,12 @@ class AgentRunner:
                                                    "started": self.clock()}
 
     def _why_of(self, text):
-        """The first line with words in it, plain. The cut comes after the redaction, so it can't leave half a secret
-        that no pattern matches."""
+        """The first line with words in it, plain, cut at a word. The cut comes after the redaction, so it can't leave
+        half a secret that no pattern matches."""
         for line in scrub.redact(clean_text(text), self.config.secrets()).splitlines():
             plain = one_line(strip_spans(line))
             if plain:
-                return plain[:WHY_MAX]
+                return cut_words(plain, WHY_MAX)
         return ""
 
     def _tool_label(self, name, tool_input):

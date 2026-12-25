@@ -2357,6 +2357,11 @@ keeps the deadline and puts a running triage back in the queue.
 - with triage off, urgent notes push after the wait, captures push only with `always_notify`, hogs go to the digest;
 - a late "push" verdict on a capture or hog that went to the digest still pushes once, within 30 minutes.
 
+A capture's push is titled `<host>: <the first sentence of its why>` (`cases._first_sentence`: to the line's end, or to a
+full stop, `?` or `!` before a capital), and its body holds the rest of the why, then `Matched: <the log pattern>` and the
+event's text. A sentence too long for a title stays whole in the body too. With no why the title is the pattern. The
+case's own title stays the pattern, which groups captures on the page.
+
 **One-tap fixes.** A case's fix is its finding's own `action`, or one the model proposed. A model fix must name an
 installed `changes = true` tool, the case's own host, and arguments the tool's params accept; anything else is
 dropped, a restart of a unit that stops or isolates the host too.
@@ -2835,8 +2840,8 @@ it; the scout reviews it, through `listeners:<host>`.
   included, and on a fix's result push that isn't `worked`, when the agent is on and the page has a URL. Its `kind="ask"`
   code is minted per push and is no fix code: `case_fix_code` and `expire_fix_codes` don't see it, so it never reaches
   `detail` and outlives its case, for `ASK_CODE_TTL_S`.
-- **A turn's result** pushes (kind `agent`, body `agent_why` or "open the case", title `Claude finished` or `Claude
-  failed`, `security` for a security note) at the turn's end when the case's `agent_push_result` says to. A failed
+- **A turn's result** pushes (kind `agent`, body `agent_why` or "open the case", title `Claude finished: <the case's
+  title>` or `Claude failed: <...>`, `security` for a security note) at the turn's end when the case's `agent_push_result` says to. A failed
   turn's body is always "open the case", since `agent_why` may still hold an older turn's. The column is 1 when someone
   asked (`look(push_result=True)`, also on a turn already running or waiting; the tick sets it for a process whose
   typed words are `TYPED_PUSH_S` old) and 2 for a pick-up of an urgent or security note, which pushes only while the

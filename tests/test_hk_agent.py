@@ -439,8 +439,7 @@ def test_why_is_cut_after_redaction(runner, fake, clock):
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
     why = row(runner, cid)["agent_why"]
-    assert len(why) == 200
-    assert SECRET[:8] not in why
+    assert why == "x" * 190 + "…"    # cut at a word, and it says so
 
 
 def test_subagent_events_are_not_stored(runner, fake, clock):
@@ -727,7 +726,7 @@ def test_a_word_queued_at_a_result_runs_after_the_close_and_its_result_reaches_t
     case = row(runner, cid)
     assert (case["agent_state"], case["agent_last"], case["agent_held"]) == ("idle", "ok", None)
     assert [(title.split(": ", 1)[1], body) for _, title, body, _ in pushes(runner)] == [
-        ("Claude finished", "ran: also check X")]
+        ("Claude finished: go", "ran: also check X")]
 
 
 def test_a_restart_in_a_turn_that_crossed_the_close_carries_it_on(tmp_path, fake, clock, daemon):
@@ -5129,7 +5128,7 @@ def test_a_restart_in_a_good_turns_grace_is_not_told_it_was_cut_off(tmp_path, fa
     assert (case["agent_state"], case["agent_last"], case["agent_continued"]) == ("idle", "ok", 0)
     runner.tick(clock.t)
     assert len(fake.spawns()) == 1 and "restarted: housekeepd restarted" not in texts(runner, cid, "agent")
-    assert [title.split(": ", 1)[1] for _, title, _, _ in pushes(runner)] == ["Claude finished"]
+    assert [title.split(": ", 1)[1] for _, title, _, _ in pushes(runner)] == ["Claude finished: go"]
 
 
 def test_a_restart_after_a_failed_result_carries_on(tmp_path, fake, clock, daemon, gate):
@@ -5905,7 +5904,7 @@ def last_push(runner):
 def failed_push(runner):
     """The turn's own failure push: a failed no-words turn pushes it, then an outage's "Claude Code is failing"."""
     found = [{"kind": a[0], "title": a[1], "body": a[2], "priority": a[3], **kw} for a, kw in runner.notifier.pushes
-             if a[1].endswith(": Claude failed")]
+             if ": Claude failed: " in a[1]]
     assert len(found) == 1
     return found[0]
 
@@ -6219,7 +6218,7 @@ def test_look_from_a_push_pushes_its_result(runner, fake, clock):
     assert row(runner, cid)["agent_push_result"] == 1
     settle(runner, clock, cid)
     push = last_push(runner)
-    assert push["kind"] == "agent" and push["title"].endswith(": Claude finished")
+    assert push["kind"] == "agent" and push["title"].endswith(": Claude finished: something")    # its case's title
     assert push["body"] == row(runner, cid)["agent_why"] == "found it"
     assert push["click"] == PAGE + "#case/%d" % cid and push["security"] is False and push["priority"] == 3
     assert len(runner.notifier.pushes) == 1 and row(runner, cid)["agent_push_result"] == 0
@@ -7498,7 +7497,7 @@ def test_a_tapped_looks_good_turn_caught_in_closing_by_a_restart_still_pushes_on
     runner.config.page_url = PAGE
     case = row(runner, cid)
     assert case["agent_state"] == "idle" and case["agent_last"] == "ok" and case["agent_push_result"] == 0
-    assert len(pushes(runner)) == 1 and last_push(runner)["title"].endswith(": Claude finished")
+    assert len(pushes(runner)) == 1 and last_push(runner)["title"].endswith(": Claude finished: something")
     runner.look(cid, clock.t)    # a later look from the page is quiet
     settle(runner, clock, cid)
     assert len(pushes(runner)) == 1
@@ -7732,7 +7731,7 @@ def test_urgent_or_security_note_ended_open_pushes_its_result(runner, fake, cloc
     runner.tick(clock.t)
     assert row(runner, cid)["agent_push_result"] == 2
     settle(runner, clock, cid)
-    assert result_pushes(runner) == [("agent", "hub: Claude finished", "it needs you", notify.PRIORITY["agent"])]
+    assert result_pushes(runner) == [("agent", "hub: Claude finished: a note", "it needs you", notify.PRIORITY["agent"])]
     assert runner.notifier.pushes[-1][1]["security"] is (how == "security")
     assert row(runner, cid)["agent_push_result"] == 0 and under_needs_you(runner, cid)
     more_ticks(runner, clock)
@@ -7750,7 +7749,7 @@ def test_a_restart_during_an_urgent_pick_up_keeps_its_push(tmp_path, fake, clock
     wait_until(lambda: said(fake, 1))
     settle(runner, clock, cid)
     assert len(fake.spawns()) == 2
-    assert result_pushes(runner) == [("agent", "hub: Claude finished", "carried on", notify.PRIORITY["agent"])]
+    assert result_pushes(runner) == [("agent", "hub: Claude finished: a note", "carried on", notify.PRIORITY["agent"])]
 
 
 def test_urgent_note_settled_doesnt_push(runner, fake, clock, gate):
@@ -7787,7 +7786,8 @@ def test_a_failed_urgent_pick_up_pushes_that_it_failed_and_that_claude_code_is_f
     cid = stuck_note(runner, clock, urgent=True)
     runner.tick(clock.t)
     assert row(runner, cid)["agent_last"] == "failed"
-    assert [p[1] for p in result_pushes(runner)] == ["hub: Claude failed", "hub: Claude Code is failing"]    # once an outage
+    assert [p[1] for p in result_pushes(runner)] == [
+        "hub: Claude failed: a note", "hub: Claude Code is failing"]    # once an outage
     runner.store.update_case(cid, agent_state="idle")
     more_ticks(runner, clock)
     assert len(result_pushes(runner)) == 2

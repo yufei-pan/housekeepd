@@ -271,7 +271,8 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 - A **security alert** always pushes, once per new item: a new listener (its port and its program), setuid file or
   login address. What is there at the first run is the baseline and never pushes.
 - An **event** and a **hog** push when the model says so. An event sent with `always_notify` always pushes. With no
-  verdict in time they go to the digest, and a late "push" verdict still pushes them once.
+  verdict in time they go to the digest, and a late "push" verdict still pushes them once. A pushed event's title is the
+  first sentence of the model's why.
 - An **urgent note** (`hk tell --urgent`) pushes unless the model says no. A `--security` note always pushes.
 - With **triage off**: rule fails, security alerts and urgent notes push after the wait, without a why. An event
   pushes only with `always_notify`. A hog goes to the digest.
