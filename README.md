@@ -785,13 +785,13 @@ swap sets off, the diff against the version you approved last and every file in 
 **Suggestions.** A suggestion is a quiet case the daily scout files: an idea for you to take or leave, never a problem.
 `hk show --suggestions` lists them. On the page they are the Suggestions section under the notes, each with its
 hosts and age, the tasks folded under it, then the scout's last line and **Look now** (`hk scout`, which needs the agent and the scout's notes file, not an `at`).
-It never pushes, and it doesn't count in "needs you" or in `hk status`'s exit. The verdict only adds the count, as in
+It never pushes, and it doesn't count in "needs you" or in `hk status`'s exit, but for work you accepted that was cut off. The verdict only adds the count, as in
 `All good · 3 suggestions`, and `hk`'s dashboard has one dim line pointing at them. Its taps are **Accept**, **Make it a
 task** (it leaves the list and stays, with no expiry, until you Accept or Dismiss it) and **Dismiss**, with an optional
 reason, which the scout reads. A suggestion's page shows its body as plain words and code: nothing in it can draw a button, a colour or an image. **Accept** starts Claude at once, whatever the limit on background turns. Its turns
 run in `turn_mode`, as every turn does (in `default`, a tap for each change); Accept during a turn tells that turn.
 If Accept's turn fails, Accept is offered again. Its title and body reach Claude quoted as data, so what a suggestion says to run comes to you as
-the exact command, with Deny beside it. With the agent off Accept is refused and the idea stays as it was. An accepted one closes `done` by **Done** on its page (`hk case <id> dismiss` is the same verb; your reason is kept: `done: <reason>`), or after 7 days idle (`expired`, if its last turn failed and nobody tried again: the read is of the last turn only, so Accept's own turn may have gone well before a later one failed). One left waiting
+the exact command, with Deny beside it. With the agent off Accept is refused and the idea stays as it was. An accepted one closes `done` by **Done** on its page (`hk case <id> dismiss` is the same verb; your reason is kept: `done: <reason>`), or after 7 days idle; one whose last turn failed or was cut off stays under Needs you, with Accept, until you tap one of the two. One left waiting
 closes `expired` 30 days after it was filed or last talked about, and it may come back. housekeepd remembers every key, on all hosts, with no end: an
 open key can't be filed twice, and a closed one comes back only saying what changed. Nothing caps what it files by
 default; a config may set `[scout] max_new` (what it files in a local day, however those ended) and `[scout] max_waiting`

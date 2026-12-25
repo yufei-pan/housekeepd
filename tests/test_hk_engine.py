@@ -1491,7 +1491,7 @@ def test_status_shape_verdict_and_order(engine):
                                                                            (1, "rule", "frps.service failed")]
     assert set(s["open_cases"][0]) == {"id", "host", "kind", "source", "title", "opened", "closed", "decided",
                                        "quiet", "quiet_text", "needs_claude", "claude_label", "agent_state", "why", "triage",
-                                           "needs_you", "level", "idea", "hosts"}
+                                           "needs_you", "level", "idea", "yours", "hosts"}
     assert s["verdict"] == {"text": "2 things need you · 1 note", "need_you": 2, "notes": 1, "suggestions": 0}
     assert [f["level"] for f in s["findings"]] == ["fail", "warn", "note"]
     f = s["findings"][0]

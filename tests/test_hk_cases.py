@@ -798,7 +798,7 @@ def test_briefs_and_detail(store, book):
     assert b == {"id": cid, "host": "vps", "kind": "rule", "source": "finding", "title": "frps.service failed",
                  "opened": NOW, "closed": None, "decided": "push", "quiet": False, "quiet_text": "", "needs_claude": False,
                  "claude_label": "", "agent_state": "", "why": "stale lock", "triage": "done", "level": "fail",
-                 "idea": "", "hosts": ["vps"]}
+                 "idea": "", "yours": False, "hosts": ["vps"]}
     d = book.detail(cid, NOW + 6)
     assert d["verdict"]["why"] == ["stale lock", "second line"] and d["evidence"].startswith("fail vps")
     assert [ln["kind"] for ln in d["lines"]] == ["opened", "verdict", "pushed"] and d["fix"] is None

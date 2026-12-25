@@ -40,7 +40,7 @@ def _case(cid, host, kind, title, **kw):
     return {"id": cid, "host": host, "kind": kind, "source": kw.pop("source", "finding"), "title": title,
             "opened": NOW - 3600, "closed": None, "decided": "", "quiet": False, "quiet_text": "", "needs_claude": False,
             "claude_label": "", "agent_state": "", "why": "", "triage": "done", "level": "warn", "idea": "",
-            "hosts": [host], "needs_you": False, **kw}
+            "yours": False, "hosts": [host], "needs_you": False, **kw}
 
 
 PROMPT = {"id": 31, "case": 24, "host": "gpu1", "title": "why is gpu1 slow", "kind": "tool", "tool": "Bash",

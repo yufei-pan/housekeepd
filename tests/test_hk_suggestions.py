@@ -595,13 +595,29 @@ def test_accepted_closes_done_after_7_days_idle(store, book, scout):
     assert store.case(cid)["close_reason"] == "done: idle for 7 days"
 
 
-def test_an_accepted_idea_whose_turn_failed_closes_expired_since_nothing_was_done(store, book, scout):
+def test_an_accepted_idea_whose_turn_was_cut_off_waits_under_needs_you_and_never_closes_by_itself(store, book, scout):
+    """What the user approved and nobody did: before, it closed `expired` after 7 days without a word."""
     cid = filed(book, scout)
     book.accept(cid, NOW)
+    assert not needs_you(book.brief(store.case(cid)), ())    # its turn is on the way
     store.update_case(cid, agent_state="idle", agent_last="failed")
-    book.tick(NOW + ASK_IDLE_CLOSE_S)
-    assert store.case(cid)["closed"] is None    # the same 7 days: Accept is on offer till then
-    book.tick(NOW + ASK_IDLE_CLOSE_S + 1)
+    brief = book.brief(store.case(cid))
+    assert needs_you(brief, ()) and brief["level"] == "warn"
+    assert book.taps(store.case(cid)) == ["accept", "dismiss"]
+    book.tick(NOW + 300 * DAY)
+    assert store.case(cid)["closed"] is None
+    assert book.accept(cid, NOW + 300 * DAY) is True    # the tap again: work is on the way, so it waits on nobody
+    assert not needs_you(book.brief(store.case(cid)), ())
+    store.update_case(cid, agent_state="idle", agent_last="failed")
+    book.dismiss(cid, NOW + 301 * DAY)
+    assert store.case(cid)["close_reason"] == "done" and not needs_you(book.brief(store.case(cid)), ())
+
+
+def test_only_accepted_work_is_held_open_by_a_failed_turn(store, book, scout):
+    cid = filed(book, scout)    # still waiting for its tap: a look at it that failed is no promise
+    store.update_case(cid, agent_state="idle", agent_last="failed")
+    assert not needs_you(book.brief(store.case(cid)), ())
+    book.tick(NOW + IDEA_EXPIRE_S + 1)
     assert store.case(cid)["close_reason"] == "expired"
 
 
@@ -810,6 +826,7 @@ def test_a_failed_accept_turn_offers_accept_again(live):
     case = live.store.case(cid)
     assert (case["idea"], case["agent_last"]) == ("accepted", "failed")
     assert live.cases.taps(case) == ["accept", "dismiss"]
+    assert live.status(time.time())["verdict"]["need_you"] == 1    # until the tap: nobody is doing what was approved
     assert live.accept_case(cid, time.time()) is True    # the same tap, and it starts the turn again
     assert live.accept_case(cid, time.time()) is False    # but only once
     turn_ended(live, cid)

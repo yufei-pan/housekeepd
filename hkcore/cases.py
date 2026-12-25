@@ -111,7 +111,7 @@ NO_RESOLVE = {    # kinds that never take Resolve, and why: each has its own wor
     "scout": "a scout's look is not a problem to resolve: Stop or Dismiss it",
     "suggestion": "a suggestion is accepted, kept as a task or dismissed (Done, once accepted)"}
 IDEA_TAPS = {"new": ("accept", "task", "dismiss"), "task": ("accept", "dismiss"), "accepted": ("dismiss",)}
-RETRY_TAPS = ("accept", "dismiss")    # an accepted idea whose turn failed: Accept starts it again
+RETRY_TAPS = ("accept", "dismiss")    # an accepted idea whose turn failed (_cut_off): Accept starts it again
 ACCEPT_WORDS = "The user accepted this suggestion. Work out the steps and carry them out."
 IDEA_DONE_IDLE = "done: idle for 7 days"    # an accepted idea nobody closed: no person's reason
 IDEA_RECENT_S = 90 * 86400    # how far back the scout is told of closed ideas one by one
@@ -126,9 +126,15 @@ REPLACED = "replaced by the next day's look"    # how a scout still on at the ne
 
 
 def _turn_failed(case):
-    """No turn is at work on the case and the last one failed: what an accepted idea reads to offer Accept again, and
-    to close `expired` and not done."""
+    """No turn is at work on the case and the last one failed: what an accepted idea reads to offer Accept again."""
     return case["agent_state"] in IDLE_STATES and case["agent_last"] == "failed"
+
+
+def _cut_off(case):
+    """An open suggestion the user accepted whose last turn failed: nobody is doing what they approved. It waits under
+    Needs you with Accept again, and never closes by itself."""
+    return (case["kind"] == "suggestion" and case["closed"] is None and case["idea"] == "accepted"
+            and _turn_failed(case))
 
 
 def _full(cap, n):
@@ -299,7 +305,8 @@ NEEDS_YOU_KINDS = ("review", "look", "security", "tool")
 
 def needs_you(brief, linked, counted=()):
     """True for an open case that waits on the user: one with a prompt waiting, unless the verdict already counts its
-    finding (`counted`: the case ids of the warn and fail findings), whatever its triage state; or one with no shown
+    finding (`counted`: the case ids of the warn and fail findings), whatever its triage state; one only their word ends
+    (`yours`: CaseBook._yours); or one with no shown
     finding of its own (`linked`: the case ids of the findings in status): a note for Claude Code, a Security review,
     what a daily look raised, a tool Claude wrote, and a security case with no finding. A case still in triage is
     not the user's yet. Counted in the verdict (Engine.status), listed by the page and `hk` (term.own_cases), so the
@@ -307,6 +314,8 @@ def needs_you(brief, linked, counted=()):
     if brief.get("closed") is not None:
         return False
     if brief.get("agent_state") == "waiting" and brief.get("id") not in counted:
+        return True
+    if brief.get("yours"):
         return True
     return (brief.get("id") not in linked and brief.get("triage") not in PENDING_TRIAGE
             and (bool(brief.get("needs_claude")) or brief.get("kind") in NEEDS_YOU_KINDS))
@@ -781,14 +790,20 @@ class CaseBook:
                 self.store.add_line(case_id, now, "task", "kept as a task by the user")
 
     def _age_suggestion(self, case, now):
-        """A waiting suggestion expires, a task never does, and an accepted one is done once idle, or expires if its
-        last turn failed (the read is of the last turn, not of Accept's own). A turn at work holds both off: someone is on it."""
-        if case["agent_state"] not in IDLE_STATES:
+        """A waiting suggestion expires, a task never does, and an accepted one is done once idle, unless it waits for the
+        user (_yours). A turn at work holds both off: someone is on it."""
+        if case["agent_state"] not in IDLE_STATES or self._yours(case):
             return
         if case["idea"] == "new" and now - (self.store.last_line_ts(case["id"]) or case["opened"]) >= IDEA_EXPIRE_S:
             self._close(case, "expired", now)
         elif case["idea"] == "accepted":
-            self._close_if_idle(case, now, "expired" if _turn_failed(case) else IDEA_DONE_IDLE)
+            self._close_if_idle(case, now, IDEA_DONE_IDLE)
+
+    @staticmethod
+    def _yours(case):
+        """An open case that only the user's word ends, so it waits under Needs you (needs_you) and never closes by
+        itself: accepted work that was cut off (_cut_off)."""
+        return _cut_off(case)
 
     def add_agent_line(self, case_id, now, kind, text, detail=None):
         """One line of a conversation; returns its id. A lone surrogate (a stream-json escape can carry one) becomes
@@ -1955,7 +1970,9 @@ class CaseBook:
         """The case's colour as a finding level, the one source for the page and hk: the level of its open finding
         when it has one (a security listener is amber, like its card); without one a security case is `fail` and
         any other `warn`; a case kept quiet is `note`, a closed one `ok`. A conversation or a written tool is `note`
-        unless a prompt waits (`warn`)."""
+        unless a prompt waits (`warn`). One only the user's word ends (_yours) is `warn`."""
+        if self._yours(case):
+            return "warn"
         if case["kind"] in CONVERSATION_KINDS:
             if case["closed"] is not None:
                 return "ok"
@@ -1985,6 +2002,7 @@ class CaseBook:
                 "agent_state": case.get("agent_state") or "",
                 "why": case.get("agent_why") or (str(why[0]) if isinstance(why, list) and why else ""),
                 "triage": case["triage"], "level": self.level_of(case), "idea": case.get("idea") or "",
+                "yours": self._yours(case),
                 "hosts": case["card"].split(", ") if case["source"] == "scout" and case.get("card") else [case["host"]]}
 
     def briefs(self, open_only=False, since=None):
@@ -2085,8 +2103,7 @@ class CaseBook:
         if case["kind"] == "suggestion":
             if case["closed"] is not None:
                 return []
-            retry = case["idea"] == "accepted" and _turn_failed(case)
-            return list(RETRY_TAPS if retry else IDEA_TAPS.get(case["idea"], ()))
+            return list(RETRY_TAPS if _cut_off(case) else IDEA_TAPS.get(case["idea"], ()))
         out = ["resolve"] if self.resolve_refused(case) is None else []
         out += ["noise", "should-push"] if decides_push(case) else []
         if self.expectable_items(case):
