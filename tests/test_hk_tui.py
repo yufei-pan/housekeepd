@@ -40,7 +40,7 @@ def _case(cid, host, kind, title, **kw):
     return {"id": cid, "host": host, "kind": kind, "source": kw.pop("source", "finding"), "title": title,
             "opened": NOW - 3600, "closed": None, "decided": "", "quiet": False, "quiet_text": "", "needs_claude": False,
             "claude_label": "", "agent_state": "", "why": "", "triage": "done", "level": "warn", "idea": "",
-            "hosts": [host], "needs_you": False, **kw}
+            "yours": False, "hosts": [host], "needs_you": False, **kw}
 
 
 PROMPT = {"id": 31, "case": 24, "host": "gpu1", "title": "why is gpu1 slow", "kind": "tool", "tool": "Bash",
@@ -1763,6 +1763,24 @@ def test_a_finding_cards_heading_is_wrapped_with_the_rest_and_keeps_the_host_and
     assert all(term.vwidth(t) <= 30 for t, _ in lines)
     text = "".join(t for t, _ in lines)
     assert "Disk usage and free space by filesystem · hub · 2m ago" in text    # the section's age: NOW - 120 s
+
+
+RESTART_BUTTON = '```action\n{"label": "Restart x", "tool": "unit-restart", "args": {"unit": "x"}}\n```\n'
+
+
+def test_a_buttons_line_in_a_card_names_the_host_of_its_section():
+    st = status()
+    next(c for c in st["cards"] if c["id"] == "host@hub")["sections"][0]["markdown"] = RESTART_BUTTON
+    text = "\n".join(t for t, _ in tui.card_lines(st["findings"][0], st, 80))
+    assert "[Restart x] hk run unit-restart --host hub unit=x" in text
+
+
+def test_a_buttons_line_in_a_runs_output_names_the_host_of_the_run():
+    app = _RunApp()
+    view = tui.RunView(app, "pack on vps", {"tool": "pack", "host": "vps"})
+    view.feed(app, ("out", RESTART_BUTTON))
+    view.feed(app, ("done", {"exit": 0}))
+    assert "[Restart x] hk run unit-restart --host vps unit=x" in "\n".join(t for t, _ in view.lines)
 
 
 @pytest.mark.parametrize("kw,says", [(dict(differs=True, allow_why="what would run differs from what you read"),

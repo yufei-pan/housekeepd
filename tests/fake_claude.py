@@ -82,6 +82,8 @@ folded into the turn gets its `completed` just before the result, so there the e
 25: a SIGTERM or a SIGKILL, after the turn's result or in the turn); the one resume looked at after the second kind (p07
 termd_8) had neither, nor had a second resume of a session whose first had played it (R73's p08, two runs).
 What it plays that no log showed:
+- a user line with `shouldQuery` false: the SDK reference says it is appended with no turn and merged into the next one
+  that queries (read 2026-12-24). Here it is logged and nothing else: no frame, no `init`, no result of its own;
 - an `ignore_interrupt` step: an interrupt is answered and ends nothing, a stand-in for a CLI whose turn is stuck, which
   the daemon's SIGTERM backstop is for (no probe showed one);
 - a `linger` step: the exit at stdin's end waits for a file, or for a signal (60 s at most), where a test needs a process
@@ -316,7 +318,8 @@ class Fake:
         self.partial = "--include-partial-messages" in argv
         self.prompts_to_host = flag(argv, "--permission-prompt-tool") == "stdio"
         listed = flag(argv, "--tools")
-        self.strict_mcp = "--strict-mcp-config" in argv    # the only thing that takes MCP tools away; `--tools` doesn't
+        # what takes the user's MCP tools away (`--tools` doesn't): then only a `--mcp-config` file's servers load
+        self.strict_mcp = "--strict-mcp-config" in argv and flag(argv, "--mcp-config") is None
         self.tools = TOOLS if listed is None else listed.split(",")
         self.spawn = None
         self.sid = None
@@ -528,6 +531,9 @@ class Fake:
         response = line.get("response") if isinstance(line.get("response"), dict) else {}
         is_interrupt = kind == "control_request" and request.get("subtype") == "interrupt"
         answer_now = False
+        if kind == "user" and line.get("shouldQuery") is False:    # it starts no turn, and has no frame or init here
+            self.log(stdin=line)
+            return
         if kind == "user" and isinstance(line.get("uuid"), str):    # before it can be taken, and so started
             self.lifecycle(line["uuid"], "queued")
         with self.cond:
@@ -862,7 +868,8 @@ class Fake:
 
     def listed(self, tool):
         """Whether the turn has the tool: `--tools` names it. `Agent` is listed as Task, and an MCP tool is the user's,
-        which `--tools` doesn't name and `--strict-mcp-config` takes away."""
+        which `--tools` doesn't name and `--strict-mcp-config` takes away, but for what `--mcp-config` names (any tool
+        here: the fake reads no such file)."""
         return ("Task" if tool == "Agent" else tool) in self.tools or tool.startswith("mcp__") and not self.strict_mcp
 
     def absent(self, tool, id, parent):

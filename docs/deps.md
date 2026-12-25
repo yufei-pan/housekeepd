@@ -76,11 +76,10 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
   request would be an outage; judged by the control alone, a change in Go's data would make every host exit 3; judged by "every
   canary silent", a release silent with Go would let a kept container's hit close; and raising for the whole request
   when the control and another canary are silent would lose the host's own vouched answers.)
-  **Trade-off:** a kept image's release silent with the control answering reads as "not asked" for that container, so a
-  finding on it can close after two whole runs: the tool holds no state, so it can't tell a dead release from one that
-  stopped. If it comes back it shows amber, with no new push (`again=warn`, see docs/design.md). With Go silent too
-  nothing closes (exit 3): a host keeping an image on a release with no feed exits 3 for as long as Go's data stays
-  changed, and its own answers still count and still push. Alpine's canary is `curl 7.0.0` (20 to 91 hits on every release from v3.2 to v3.24, measured
+  A kept image's release silent with the control answering is "not asked" for that container alone: the run is whole,
+  and its `unknown` lines hold an open finding on the container. With Go silent too the run is exit 3: a host keeping an
+  image on a release with no feed exits 3 for as long as Go's data stays changed, and its own answers still count and
+  still push. Alpine's canary is `curl 7.0.0` (20 to 91 hits on every release from v3.2 to v3.24, measured
   2026-11-06; `openssl 0.9.8` has none on v3.9 to v3.14). Ubuntu has no package with hits on every release: 23.10 and
   25.04 give 0 for `openssl 0.9.8`, 24.10 gives **1** (`USN-7264-1`, and 0 for `curl`, `glibc`, `bash`, `zlib` and
   `sudo`), 24.04 LTS gives 59. One hit would read as an answer and every package there as clear, so Ubuntu's canary needs

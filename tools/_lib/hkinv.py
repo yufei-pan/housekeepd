@@ -40,7 +40,8 @@ Pkg = namedtuple("Pkg", "name version source source_version origin")
 Ctr = namedtuple("Ctr", "engine name image digest built restart auto_remove ports network pid throwaway addresses shares",
                  defaults=((), ""))
 GoInfo = namedtuple("GoInfo", "module version go")
-Proc = namedtuple("Proc", "pid exe comm argv unit deleted root_key start tty", defaults=(0, 0))    # deleted: of the exe alone; start: since boot, 0 unknown; tty: its number, 0 none
+# deleted: of the exe alone; start: since boot, 0 unknown; tty: its number, 0 none; by_root: root runs it (_by_root)
+Proc = namedtuple("Proc", "pid exe comm argv unit deleted root_key start tty by_root", defaults=(0, 0, False))
 
 READ_LIMIT = 32 << 20
 #   13 times the largest package database measured (2.5 MB dpkg status)
@@ -77,7 +78,12 @@ def _names(path):
     return [n for n in reversed(path.split("/")) if n not in ("", ".")]
 
 
-def _open_contained(root, rel, globs=(), one_fs=False, folder=False, ctimes=None):
+KERNEL_TREES = ("/proc", "/sys")    # the kernel's own files: opening or reading some of them acts (debugfs's), and no path
+#   here leads there but by a link someone made. Not /dev: the walk opens no device, and what else is there (/dev/shm) is
+#   memory any program keeps files in, as in /tmp
+
+
+def _open_contained(root, rel, globs=None, one_fs=False, folder=False, ctimes=None):
     """A descriptor to read the regular file `rel` under `root`, or with `folder` to list the folder `rel`, or None. Raises
     OSError or ValueError on the way.
     With `one_fs`, a folder on another device than the root is a step too far (a bind mount, or the /proc and /sys of
@@ -85,8 +91,10 @@ def _open_contained(root, rel, globs=(), one_fs=False, folder=False, ctimes=None
 
     Each step opens with O_PATH, which touches nothing: a FIFO can't block, and a device node in an image never sees an
     open from root on the host. Only a file seen to be regular is opened to read, through its own descriptor, so
-    swapping the name afterwards reaches nothing else. `globs` are off-limits globs, for a walk of the host itself.
+    swapping the name afterwards reaches nothing else. `globs` are off-limits globs, for a walk of the host itself, which
+    then never enters KERNEL_TREES either: a user can name the path, or put a link in it.
     `ctimes`, a list, gets the ctime of each symlink the walk passes (a link's own, as the O_PATH step sees it)."""
+    globs = () if globs is None else (*globs, *KERNEL_TREES)
     chain = [os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)]    # no O_NOFOLLOW: a magic link (F8)
     root_dev = os.fstat(chain[0]).st_dev
     walked = []    # the name of each descriptor in chain after the first
@@ -139,7 +147,7 @@ def _open_contained(root, rel, globs=(), one_fs=False, folder=False, ctimes=None
             os.close(fd)
 
 
-def _read(root, rel, limit, globs=(), one_fs=False):
+def _read(root, rel, limit, globs=None, one_fs=False):
     try:
         fd = _open_contained(root, rel, globs, one_fs)
         if fd is None:
@@ -364,20 +372,23 @@ def _rpm_owner_lines(out, paths):
 
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_DPKG_PATTERN = re.compile(r"[*?\[\\]")    # what makes `dpkg-query -S` read its argument as a pattern (its manual)
 RPM_OWNER_FORMAT = "[%{=NAME}\\t%{FILENAMES}\\n]"
 
 
 def owners(paths, os_info, run=run_cmd):
     """({path: package name}, ok) for host paths, asked in one call. A path no package owns gives no entry, and nor does
-    one that is off-limits (the package managers stat what they are asked) or holds a control character (their lines are
-    read by their text, which a name like that can forge): neither is passed on. `ok` is False
-    when the answer isn't whole: the program couldn't be asked, or it said nothing of some path; "nobody owns it" then
-    says nothing. pacman's -q is not used: its bare names don't say which path each answers."""
+    one that is off-limits (the package managers stat what they are asked), holds a control character (their lines are
+    read by their text, which a name like that can forge) or, for dpkg, holds a pattern character (it would answer for
+    other paths): none of these is passed on. `ok` is False when the answer isn't whole: the program couldn't be asked,
+    or it said nothing of some path; "nobody owns it" then says nothing. pacman's -q is not used: its bare names don't
+    say which path each answers."""
     globs = hktool.off_limits()
-    paths = sorted(p for p in set(paths) if not _CONTROL.search(p) and not hktool.is_off_limits(p, globs))
+    manager = package_manager(os_info)
+    odd = (_CONTROL, _DPKG_PATTERN) if manager == "dpkg" else (_CONTROL,)
+    paths = sorted(p for p in set(paths) if not any(o.search(p) for o in odd) and not hktool.is_off_limits(p, globs))
     if not paths:
         return {}, True
-    manager = package_manager(os_info)
     names = {p: (p,) for p in paths}
     if manager == "dpkg":    # a database may list /bin/x for a process that runs /usr/bin/x
         names = {p: tuple({p} | set(_spellings(usr_merged(p)))) for p in paths}
@@ -1262,38 +1273,49 @@ def clean_name(text, limit=40):
     return s if len(s) <= limit else s[:limit - 1] + "…"
 
 
-def parse_ss(text):
-    """Sockets from `ss -Hltnup`: Netid State Recv-Q Send-Q Local:Port Peer:Port [users:((\"name\",pid=..,fd=..),..)].
-    A socket without users has the process `kernel` (nfsd, lockd). Lines that are not a socket are skipped."""
-    lines = []
-    for line in text.splitlines():
-        fields = line.split()
+SS = ("ss", "-HltnupS")    # -S: SCTP too. Asking loads no module: the kernel loads SCTP's diag module only once
+#   SCTP is in use (since 4.17; tried on a host that had not loaded SCTP). `ss` has no option for UDP-Lite
+PROTOS = ("tcp", "udp", "sctp")    # the protocols it is asked for, as it names them
+
+
+def _ss_lines(text):
+    """The lines of `ss`, each whole: a process name can hold line breaks, and what follows one is the rest of its line.
+    One pass, each line put together once from its pieces, however many a name's breaks make of it."""
+    pieces, users, closed = [], False, False    # the line so far, whether it has a users list, whether it ends with ")"
+    for piece in text.splitlines():
+        fields = piece.split()
         # sound because `ss` ends a comm at its first ")" and a comm is 15 bytes: it can't both hold a newline and fake a
-        # finished users list, so a line cut inside one is always "unfinished", even when the rest looks like a socket
-        unfinished = bool(lines) and "users:(" in lines[-1] and not lines[-1].rstrip().endswith(")")
-        if lines and (len(fields) < 6 or fields[0].lower() not in ("tcp", "udp") or unfinished):
-            lines[-1] += " " + line    # a process name holding a newline: the rest of its line
-        else:
-            lines.append(line)
+        # finished users list, so a line cut inside one is always unfinished, even when the rest looks like a socket
+        unfinished = users and not closed
+        if pieces and len(fields) >= 6 and fields[0].lower() in PROTOS and not unfinished:
+            yield " ".join(pieces)
+            pieces, users, closed = [], False, False
+        pieces.append(piece)
+        users = users or "users:(" in piece
+        closed = piece.rstrip().endswith(")") if fields else closed
+    yield " ".join(pieces)
+
+
+def parse_ss(text):
+    """Sockets from `ss -HltnupS`: Netid State Recv-Q Send-Q Local:Port Peer:Port [users:((\"name\",pid=..,fd=..),..)].
+    A socket without users has the process `kernel` (nfsd, lockd). Lines that are not a socket are skipped. An SCTP
+    socket can hold several addresses and `ss` prints one of them (iproute2 6.15, tried: a socket open to all can read
+    as the address of its latest client), so its address is `*`: any, as far as the line tells."""
     socks = []
-    for line in lines:
+    for line in _ss_lines(text):
         f = line.split(None, 6)
-        if len(f) < 6 or f[0].lower() not in ("tcp", "udp"):
+        if len(f) < 6 or f[0].lower() not in PROTOS:
             continue
         host_part, _, port_text = f[4].rpartition(":")
         m = re.match(r"^(\[[^\]]*\]|[^%]*)(?:%(\S+))?$", host_part)
         port = _port(port_text)
         if not m or port is None:
             continue
-        names, pids = [], []
         users = f[6] if len(f) > 6 else ""
-        for n, _ in USER.findall(users):
-            if n not in names:
-                names.append(n)
-        for pid in PID.findall(users):    # a crafted name can add a pid here, never take the real one away
-            if int(pid) not in pids:
-                pids.append(int(pid))
-        socks.append(Sock(f[0].lower(), m.group(1), m.group(2) or "", port, names or ["kernel"], pids))
+        names = list(dict.fromkeys(n for n, _ in USER.findall(users)))    # each once, in order
+        pids = list(dict.fromkeys(map(int, PID.findall(users))))    # a crafted name can add a pid, never take the real one away
+        proto = f[0].lower()
+        socks.append(Sock(proto, "*" if proto == "sctp" else m.group(1), m.group(2) or "", port, names or ["kernel"], pids))
     return socks
 
 
@@ -1314,7 +1336,7 @@ def settled(first, again):
 
 
 def read_sockets(run):
-    """(rc, sockets, stderr) from `ss -Hltnup`, the one reading the Security card, the inventory and the CVE watch
+    """(rc, sockets, stderr) from `ss -HltnupS`, the one reading the Security card, the inventory and the CVE watch
     share, so that all three say the same of a socket. `ss -p` reads every process's open files before it lists the
     sockets (iproute2 6.15, seen with strace), so a socket opened in between has no process and reads as the kernel's.
     That made 38 one-run findings `listen:udp/<port>:kernel` on four hosts and 2 `listen:tcp/<port>:kernel` on one,
@@ -1323,12 +1345,12 @@ def read_sockets(run):
     is still there. Nothing is stored between runs. When either read fails (any exit but 0), rc is its exit and no
     sockets come back: what it printed before it failed isn't the whole listing, and a cut last line reads as the
     kernel's."""
-    rc, text, err = run(["ss", "-Hltnup"], SS_TIMEOUT_S)
+    rc, text, err = run(list(SS), SS_TIMEOUT_S)
     if rc != 0:
         return rc, [], err
     socks = parse_ss(text)
     if any(not s.pids for s in socks):    # one may have opened mid-read
-        rc, text, err = run(["ss", "-Hltnup"], SS_TIMEOUT_S)
+        rc, text, err = run(list(SS), SS_TIMEOUT_S)
         if rc != 0:
             return rc, [], err
         socks = settled(socks, parse_ss(text))
@@ -1470,6 +1492,16 @@ def _tty(stat_text):
     return int(fields[4]) if len(fields) > 4 and fields[4].isdecimal() else 0
 
 
+_ALL_ROOT = re.compile(r"^Uid:\t0\t0\t0\t0$", re.M)
+
+
+def _by_root(status_text):
+    """Whether a /proc/<pid>/status says that root runs the process: its real, effective, saved and filesystem user are
+    all the host's root (a setuid program keeps the user who started it as its real one). The kernel writes a line break
+    in the process's name, on a line above, as an escape. False when it can't be read."""
+    return _ALL_ROOT.search(status_text) is not None
+
+
 def processes(proc="/proc"):
     """[Proc] for every process with an exe, by pid; a kernel thread has none, and one that ends meanwhile isn't listed.
     root_key tells a container's process from the host's: a hardened unit has a mount namespace of its own and the same
@@ -1488,7 +1520,7 @@ def processes(proc="/proc"):
         stat = _text(_proc_text(base + "/stat"))
         found.append(Proc(int(name), exe[:-len(_DELETED)] if deleted else exe, _text(_proc_text(base + "/comm")).strip(),
                           argv, _cgroup_unit(_text(_proc_text(base + "/cgroup"))), deleted, root_key,
-                          _start_time(stat), _tty(stat)))
+                          _start_time(stat), _tty(stat), _by_root(_text(_proc_text(base + "/status")))))
     return found
 
 
@@ -1533,8 +1565,10 @@ def chrooted(procs, host_key, proc="/proc", root="/"):
     moved onto `/`): its link reads `/`, which has the host's root's device and inode and not that root's, so it never
     is one (a sandbox bound to the host's root has the host's root, which `read_procs` already counts); nor is a folder
     deleted since (`(deleted)` names nothing). Judged by identity, so no container listing is needed; its exe
-    and maps read as the host's paths, since the kernel draws them from the reader's root."""
+    and maps read as the host's paths, since the kernel draws them from the reader's root. The link's path is the
+    process's to choose, so an off-limits one is never looked at: that process stays off the host's root."""
     found = []
+    globs = hktool.off_limits()
     host_ns = _mount_ns(proc, 1)
     for p in procs:
         if host_key is None or p.root_key == host_key:
@@ -1543,7 +1577,10 @@ def chrooted(procs, host_key, proc="/proc", root="/"):
             found.append(p)
             continue
         try:
-            st = os.stat(at(root, os.readlink("%s/%d/root" % (proc, p.pid))))
+            folder = os.readlink("%s/%d/root" % (proc, p.pid))
+            if hktool.is_off_limits(folder, globs):
+                continue
+            st = os.stat(at(root, folder))
         except OSError:
             continue
         if (st.st_dev, st.st_ino) == p.root_key:
@@ -1709,8 +1746,8 @@ def row_name(p):
 # -- what is exposed -------------------------------------------------------------------------------------------------
 
 TUNNEL_PROGRAMS_FILE = "tunnel-programs.txt"    # the site's, beside this file
-TUNNEL_CONFIG_LIMIT = 1 << 20
-#   a tunnel config is a few KB; a megabyte is not one
+TUNNEL_CONFIG_LIMIT = 1 << 20    # for every file of every tunnel of a run together, each counted as often as it is read
+#   a tunnel config is a few KB; all of a host's together are no megabyte
 TUNNEL_DEFAULT_IP = "127.0.0.1"
 _IP_ADDR = re.compile(r"\binet6?\s+([0-9a-fA-F:.]+)")
 
@@ -2045,7 +2082,8 @@ def _include_files(entry, names):
 TUNNEL_NO_CONFIG = "no config named"    # why a tunnel program's targets aren't known: how it was started
 TUNNEL_ARGS = "started with options the reader doesn't read"    # anything but the one config flag (_config_file)
 TUNNEL_OWN_ROOT = "in a root of its own"
-TUNNEL_UNREAD = "config not read"    # ... or a file that failed: missing, refused or over the limit alike, so a path the
+TUNNEL_NOT_ROOT = "not run by root"
+TUNNEL_UNREAD = "config not read"    # ... or a file that failed: missing, refused or past the limit alike, so a path the
 #   walker refused is never looked at again
 TUNNEL_INCLUDE = "an include not read"
 
@@ -2075,9 +2113,9 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
     included file (`pkg/config/load.go`, v0.72.0), so an included file's own `includes` is not followed. A file is read
     once as each role it has (a main config, an include): its result is kept, never its bytes, and one that is both
     (a main config its own `includes` match, or another program's include) is read twice. A config and an include go
-    through the one reader (`_config_targets`). `read(path)` gives a file's bytes or None; by default at most
-    TUNNEL_CONFIG_LIMIT of them, through the walker, never an off-limits path. `names(folder)` gives a folder's sorted
-    names, its sub-folders left out, or None; by default through the walker,
+    through the one reader (`_config_targets`). `read(path)` gives a file's bytes or None; by default through the
+    walker, never an off-limits path, and TUNNEL_CONFIG_LIMIT bytes in all: a file that no longer fits isn't read.
+    `names(folder)` gives a folder's sorted names, its sub-folders left out, or None; by default through the walker,
     which refuses an off-limits folder at the step that names it, before opening it. A relative path is against the
     process's /proc/<pid>/cwd. `unknown`, if given, gets (program, why) for each reason a program's targets aren't
     known: TUNNEL_NO_CONFIG or TUNNEL_ARGS (how it was started: with no argument, or with more than the one config flag,
@@ -2104,8 +2142,12 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
         tick = os.sysconf("SC_CLK_TCK")
         stamps = {}
     if read is None:
+        left = [TUNNEL_CONFIG_LIMIT]
+
         def read(path):
-            return _read(root, path, TUNNEL_CONFIG_LIMIT, globs)
+            data = _read(root, path, left[0], globs)
+            left[0] -= len(data or b"")
+            return data
     if names is None:
         def names(folder):    # a folder a pattern matches is passed over, not read as a file
             modes = folder_modes(folder, root)
@@ -2194,9 +2236,11 @@ def tunneled(sock, targets, ips):
     listener, or `targets` holds EVERY_LISTENER. One rule, measured with frp 0.72.0 (tests/fixtures/tunnel-reach.json): a
     connection to an address is taken by the listener at that address or at any address of its IP version (`listening`),
     and a target is the addresses frp tries for it (`dialled`). A name we can't place may be any of them, so it reaches
-    every listener on its port here."""
+    every listener on its port here. No named target reaches an SCTP listener: frp carries no SCTP."""
     if EVERY_LISTENER in targets:
         return True
+    if sock.proto == "sctp":
+        return False
     at, versions = listening(sock)
     for ip, port in targets:
         if port != sock.port or not here(ip, ips):
@@ -2245,19 +2289,21 @@ def read_tunnels(host_procs, other_procs, run, root, silent, programs):
     """Tunnels, for the `programs` that carry a tunnel (tunnel_programs(), read once by the caller so one answer decides
     everything it does; None is no list): the one reading of the tunnels the CVE watch, the Security card and the
     inventory share, and the one place that decides a tunnel's targets are unknown: it was started with no config named
-    or with more than the one config flag, or in a root of its own, or a config or include failed or isn't a file the
-    reader fully reads (`_config_file` and `_config_targets` read by one allow rule, so what they don't understand is
-    unknown, never harmless; a file read whole that names no service publishes nothing, and that is known). The Security
-    card takes it from here and raises one finding a program, and says which program's config changed since it started;
-    read_exposure adds EVERY_LISTENER for the CVE watch and the inventory, which say why in a line (`unknown_text`) and
-    stay whole. With no tunnel-programs list nothing is looked for (`listed` false), and each card says so
-    (TUNNEL_NO_LIST): a state that lasts until the list is put back, so no run is incomplete for it; read_exposure
-    counts every listener as exposed meanwhile, as for targets that aren't known."""
+    or with more than the one config flag, or in a root of its own, or root doesn't run it (whoever does chooses its
+    files, so none is opened), or a config or include failed or isn't a file the reader fully reads (`_config_file` and
+    `_config_targets` read by one allow rule, so what they don't understand is unknown, never harmless; a file read
+    whole that names no service publishes nothing, and that is known). The Security card takes it from here and raises
+    one finding a program, and says which program's config changed since it started; read_exposure adds EVERY_LISTENER
+    for the CVE watch and the inventory, which say why in a line (`unknown_text`) and stay whole. With no
+    tunnel-programs list nothing is looked for (`listed` false), and each card says so (TUNNEL_NO_LIST): a state that
+    lasts until the list is put back, so no run is incomplete for it; read_exposure counts every listener as exposed
+    meanwhile, as for targets that aren't known."""
     if programs is None:
         return Tunnels(set(), set(), [], [], False)
     unknown, changed = [], []
-    targets = tunnel_targets(host_procs, programs, root=root, unknown=unknown, changed=changed)
-    unknown += [(os.path.basename(p.exe), TUNNEL_OWN_ROOT) for p in other_procs if os.path.basename(p.exe) in programs]
+    targets = tunnel_targets([p for p in host_procs if p.by_root], programs, root=root, unknown=unknown, changed=changed)
+    for procs, why in (([p for p in host_procs if not p.by_root], TUNNEL_NOT_ROOT), (other_procs, TUNNEL_OWN_ROOT)):
+        unknown += [(os.path.basename(p.exe), why) for p in procs if os.path.basename(p.exe) in programs]
     ips = set()
     if targets:
         ips, ok = own_ips(run)

@@ -13,7 +13,7 @@ from hkcore.agent import TAKEN_OVER
 from hkcore.cases import REPLACED, CaseBook
 from hkcore.config import AgentConfig, Config, ScoutConfig, load_hosts
 from hkcore.store import Store
-from test_hk_agent import Clock, Notes, flag, out_of_limit, play, row, said, settle, state, texts
+from test_hk_agent import Clock, Notes, flag, marked, out_of_limit, play, row, said, settle, state, texts
 
 NOW = 1793520000.0    # 2026-11-01 08:00 UTC
 AT = NOW - 2.5 * 3600    # 05:30
@@ -338,6 +338,7 @@ def test_runs_dont_ask_with_its_own_rules_and_prompt(runner, fake, clock):
     assert agentrules.SCOUT_FILE.read_text().strip() in prompt and NOTES in prompt and GENERAL_NOTES not in prompt
     assert (flag(argv, "--model"), flag(argv, "--effort")) == ("scout-model", "high")
     assert flag(argv, "--tools") == "Bash,Read,WebSearch,WebFetch" and "--strict-mcp-config" in argv    # `--tools` leaves MCP tools alone
+    assert flag(argv, "--setting-sources") == "user" and flag(argv, "--system-prompt-snapshot") == "off"
 
 
 def test_the_scouts_settings_hold_no_ask_for_a_tool_only_a_person_starts(runner, fake, clock):
@@ -377,11 +378,13 @@ def test_a_general_turn_gets_the_general_rules_prompt_and_tools_not_the_scouts(r
     prompt = flag(argv, "--append-system-prompt")
     assert agentrules.SYSTEM_FILE.read_text().strip() in prompt and GENERAL_NOTES in prompt and NOTES not in prompt
     assert "--model" not in argv and "--effort" not in argv
-    assert flag(argv, "--tools") == ",".join(agentrules.AGENT_TOOLS) and "--strict-mcp-config" not in argv
+    assert flag(argv, "--tools") == ",".join(agentrules.AGENT_TOOLS)
     assert row(runner, note)["closed"] is None
 
 
-def test_a_typed_turn_and_an_untyped_turn_get_the_general_tools(runner, fake, clock):
+def test_a_typed_turn_and_an_untyped_turn_get_the_general_tools_and_no_mcp_server(runner, fake, clock):
+    """A turn starts from declared inputs: no MCP server of the user's or their account's, and no settings, CLAUDE.md,
+    skill or hook left in the working folder all turns share, only the user's own."""
     play(fake, GOOD, GOOD)
     typed = runner.ask(None, "hello", clock.t)
     settle(runner, clock, typed)
@@ -389,7 +392,8 @@ def test_a_typed_turn_and_an_untyped_turn_get_the_general_tools(runner, fake, cl
     runner.tell(note, "look", clock.t)
     settle(runner, clock, note)
     assert [flag(s["argv"], "--tools") for s in fake.spawns()] == [",".join(agentrules.AGENT_TOOLS)] * 2
-    assert all("--strict-mcp-config" not in s["argv"] for s in fake.spawns())    # their MCP tools take a tap
+    assert all("--strict-mcp-config" in s["argv"] and "--mcp-config" not in s["argv"] for s in fake.spawns())
+    assert [flag(s["argv"], "--setting-sources") for s in fake.spawns()] == ["user"] * 2
 
 
 def test_a_typed_reply_uses_the_general_rules(runner, fake, clock):
@@ -401,7 +405,7 @@ def test_a_typed_reply_uses_the_general_rules(runner, fake, clock):
     assert json.loads(flag(argv, "--settings"))["permissions"]["allow"] == list(agentrules.ALLOW)
     prompt = flag(argv, "--append-system-prompt")
     assert GENERAL_NOTES in prompt and NOTES not in prompt
-    assert flag(argv, "--tools") == ",".join(agentrules.AGENT_TOOLS) and "--strict-mcp-config" not in argv
+    assert flag(argv, "--tools") == ",".join(agentrules.AGENT_TOOLS)
     assert "--model" not in argv
 
 
@@ -419,13 +423,14 @@ def test_first_message_is_scout_message_and_resume_is_words(runner, fake, clock)
     cid = failed_scout(runner, fake, clock, GOOD)
     first = said(fake, 0)[0]
     assert first.startswith("Now: 2026-11-01") and "You may file 3 suggestions today" in first
-    assert first.endswith("Do today's look.") and "Its evidence:" not in first
+    assert first.endswith("\n\n" + agentrules.SCOUT_TASK) and "Its evidence:" not in first
+    assert marked(fake, 0) == [("ours", first, True)]    # nobody typed it, and nothing follows: it starts the turn
     runner.tell(cid, "carry on", clock.t)
     settle(runner, clock, cid)
     assert said(fake, 1) == ["carry on"]
     assert flag(fake.spawns()[1]["argv"], "--resume") and fake.mode(1) == "auto"
     assert flag(fake.spawns()[1]["argv"], "--tools") == "Bash,Read,WebSearch,WebFetch"
-    assert "--strict-mcp-config" in fake.spawns()[1]["argv"]    # the scout's flags are the same on a --resume
+    assert flag(fake.spawns()[1]["argv"], "--model") == "scout-model"    # the scout's flags are the same on a --resume
 
 
 def test_session_gone_starts_over_with_a_fresh_message(runner, fake, clock):
@@ -459,7 +464,6 @@ def test_restart_mid_scout_stays_dont_ask(runner, fake, clock, tmp_path):
         argv = fake.spawns()[1]["argv"]
         assert flag(argv, "--resume") == session and flag(argv, "--permission-mode") == "auto"
         assert flag(argv, "--tools") == "Bash,Read,WebSearch,WebFetch" and flag(argv, "--model") == "scout-model"
-        assert "--strict-mcp-config" in argv
         assert fake.spawns()[1]["env"][TIMEOUT] == "600000"
         wait_until(lambda: said(fake, 1))
         assert said(fake, 1) == [agentrules.restart_message(None)]
@@ -481,7 +485,6 @@ def test_limit_retry_stays_dont_ask(runner, fake, clock):
     wait_until(lambda: len(fake.spawns()) == 2)
     argv = fake.spawns()[1]["argv"]
     assert flag(argv, "--permission-mode") == "auto" and flag(argv, "--tools") == "Bash,Read,WebSearch,WebFetch"
-    assert "--strict-mcp-config" in argv
     wait_until(lambda: said(fake, 1))
     assert said(fake, 1) == [agentrules.limit_message()]
     settle(runner, clock, cid)
@@ -751,7 +754,8 @@ def test_a_word_typed_while_a_scout_waits_for_a_slot_joins_its_look(build, fake,
     wait_until(lambda: said(fake, 1))
     first = said(fake, 1)[0]
     assert first.startswith("Now: 2026-11-01") and "You may file 3 suggestions today" in first    # the look's message
-    assert first.endswith("Do today's look.\n\nand the backups too") and "Its evidence:" not in first    # words last
+    assert first.endswith(agentrules.SCOUT_TASK + "\n\nand the backups too") and "Its evidence:" not in first    # words last
+    assert [(whose, starts) for whose, _, starts in marked(fake, 1)] == [("ours", False), ("person", True)]
     settle(runner, clock, cid)
     assert row(runner, cid)["close_reason"] == "looked"
     gate.write_text("")
@@ -899,7 +903,7 @@ def gated(tmp_path, fake, *held):
 def is_the_scouts(spawn):
     argv = spawn["argv"]
     return (flag(argv, "--permission-mode") == "auto" and flag(argv, "--tools") == "Bash,Read,WebSearch,WebFetch"
-            and "--strict-mcp-config" in argv and flag(argv, "--model") == "scout-model" and spawn["env"].get(TIMEOUT) == "600000")
+            and flag(argv, "--model") == "scout-model" and spawn["env"].get(TIMEOUT) == "600000")
 
 
 def test_a_word_that_joined_a_queued_look_keeps_the_look_the_scouts_across_a_restart_before_init(build, fake, clock, tmp_path):
@@ -955,7 +959,6 @@ def test_a_reply_queued_on_a_scout_is_a_general_turn_not_the_look(runner, fake, 
     wait_until(lambda: len(fake.spawns()) == 1)
     argv = fake.spawns()[0]["argv"]
     assert flag(argv, "--permission-mode") == "auto" and flag(argv, "--tools") == ",".join(agentrules.AGENT_TOOLS)
-    assert "--strict-mcp-config" not in argv
     settle(runner, clock, cid)
     assert row(runner, cid)["close_reason"] == ("looked" if closed else None)    # a reply's summary never stands for a look
 
@@ -986,8 +989,8 @@ REPLY_DONE = [{"text": REPLY_SAID}, {"result": "success", "text": REPLY_SAID}]
 
 def is_general(spawn):
     argv = spawn["argv"]
-    return ("--strict-mcp-config" not in argv and flag(argv, "--tools") == ",".join(agentrules.AGENT_TOOLS)
-            and "--strict-mcp-config" not in argv and "--model" not in argv and TIMEOUT not in spawn["env"])
+    return (flag(argv, "--tools") == ",".join(agentrules.AGENT_TOOLS) and "--model" not in argv
+            and TIMEOUT not in spawn["env"])
 
 
 def a_look(runner, fake, clock, ended, *later):

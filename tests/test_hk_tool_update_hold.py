@@ -4,6 +4,7 @@ HOLD_NIGHTS_MAX nights in a row, and refuses with a code what it must not hold (
 import contextlib
 import fcntl
 import io
+import json
 import os
 import stat
 import time
@@ -40,6 +41,7 @@ class Fake:
         self.project_only = dict(PROJECT_ONLY if project_only is None else project_only)
         self.bare = dict(BARE if bare is None else bare)
         self.started, self.fail, self.calls = list(started), set(fail), []
+        self.folders = {}    # a container's working_dir label, where a test gives its own
 
     def labels(self):
         """{name: (image, set of label keys)} of every running container."""
@@ -59,9 +61,10 @@ class Fake:
             assert mod.COMPOSE_DIR_LABEL in argv[3]    # the format reads the working_dir label's value
             every = self.labels()
             by_id = {"id-" + n: n for n in every}
-            return 0, "".join("/%s\t%s\t%s\n" % (by_id[i], every[by_id[i]][0],
-                                                   "/srv/" + by_id[i] if mod.COMPOSE_DIR_LABEL in every[by_id[i]][1]
-                                                   else "") for i in argv[4:]), ""
+            assert argv[3].count("{{json ") == 3    # each field as docker's json writes it
+            return 0, "".join(json.dumps(["/" + by_id[i], every[by_id[i]][0], self.folders.get(
+                by_id[i], "/srv/" + by_id[i] if mod.COMPOSE_DIR_LABEL in every[by_id[i]][1] else "")]) + "\n"
+                for i in argv[4:]), ""
         if argv[0] == "journalctl":
             since = float(argv[argv.index("--since") + 1].lstrip("@"))
             return 0, "".join("Starting update.service - Daily Update Service...\n" for t in self.started
@@ -135,6 +138,21 @@ def test_a_container_dockcheck_does_not_update_is_refused_as_no_compose_containe
     assert rc == 0 and lines(tmp_path) == []
     assert ("fail [hold:not_compose] no running compose container here is named %s; those that are: bot-core, bot-db, "
             "web\n" % name) in out
+
+
+def test_an_images_label_is_one_field_whatever_it_holds(tmp_path):
+    """A label is its image's own text: a line in it that looks like another container's is no container."""
+    fake = Fake()
+    fake.folders["web"] = "/srv/web\n/fake\texample/bot:latest\t/srv/x\n[\"/fake\",\"example/bot:latest\",\"/srv/x\"]"
+    rc, out = hold(tmp_path, fake)
+    assert rc == 0 and "ok [hold]" in out and len(lines(tmp_path)) == 1, out
+
+
+@pytest.mark.parametrize("answer", ["not json\n", "{}\n", "[1,2]\n", "[1,2,3]\n", "7\n"])
+def test_an_inspect_in_another_shape_is_no_answer(tmp_path, answer):
+    fake = Fake()
+    rc, out = hold(tmp_path, lambda argv, t=10: (0, answer, "") if argv[:2] == ["docker", "inspect"] else fake(argv, t))
+    assert rc == 0 and "fail [hold:no_answer] docker did not answer" in out and lines(tmp_path) == []
 
 
 def test_the_compose_rule_is_a_working_dir_label_that_is_not_empty(tmp_path):
@@ -286,6 +304,16 @@ def test_the_line_it_writes_is_live_for_the_script_at_once_and_never_ends_over_a
     assert hktool.live_hold(only, now) and only.end <= now + DAY
 
 
+@pytest.mark.parametrize("given", [[], ["weigh_start="], ["weigh_start=now"], ["weigh_start= Now "]])
+def test_a_hold_with_no_start_given_begins_now(tmp_path, given):
+    """A person who holds by hand types no epoch time: the hold is for now's night and ends 24 hours from now."""
+    out = io.StringIO()
+    rc = mod.main(["container=bot-core", "reason=r"] + given, run=Fake(), out=out, now=NOW + 0.5,
+                  hold_file=str(tmp_path / "hold"), lock_file=str(tmp_path / "hold.lock"))
+    assert rc == 0 and "ok [hold] bot-core is held" in out.getvalue(), out.getvalue()
+    assert lines(tmp_path) == [line("bot-core", hktool.night_of(NOW), end=int(NOW) + DAY)]
+
+
 @pytest.mark.parametrize("fail, words", [("docker ps", "docker did not answer"),
                                          ("docker inspect", "docker did not answer"),
                                          ("journalctl", "journalctl did not answer")])
@@ -301,7 +329,6 @@ def test_no_answer_holds_nothing(tmp_path, fail, words):
     ["container=bot-core", "reason= \t ", "weigh_start=%d" % START],
     ["container=bot-core", "reason=r", "weigh_start=tonight"],
     ["container=bot-core", "reason=r", "weigh_start=nan"],
-    ["container=bot-core", "reason=r"],
 ])
 def test_bad_arguments_exit_2_and_write_nothing(tmp_path, argv):
     fake = Fake()
@@ -360,7 +387,8 @@ def test_the_tool_toml_marks_the_container_for_the_door_and_is_never_auto():
     tool = load_tools(HK / "tools", ["hub"], "hub")["update-hold"]
     assert tool.error is None and tool.changes and not tool.auto
     assert tool.holds_container == "container" and sorted(tool.params) == ["container", "reason", "skip", "weigh_start"]
-    assert all(tool.params[p].default is None for p in ("container", "reason", "weigh_start"))    # each required
+    assert all(tool.params[p].default is None for p in ("container", "reason"))    # each required
+    assert tool.params["weigh_start"].default == "now"    # `hk hold` gives its own (Engine.hold)
     assert tool.params["skip"].default == ""    # the core leaves none out: a site sets its own run's names
 
 

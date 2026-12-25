@@ -27,6 +27,7 @@ digest_at = "08:00"
 timezone = ""
 
 # Where event clients on this machine (such as firewatcher) post events ("host:port"; "" or false turns the listener off).
+# When another program holds the port, housekeepd runs without it, says so on its card and tries again every minute.
 events_listen = "127.0.0.1:8446"
 
 # The triage model's OpenAI-compatible API (e.g. "http://127.0.0.1:8080/v1"). It triages every case: the why in
@@ -59,7 +60,8 @@ look_at = "07:30"
 secret_paths = []
 
 # One token per client allowed to post events: the key is the client's name (here firewatcher on a VPS, through
-# tailscale serve, and firewatcher on this machine, on events_listen).
+# tailscale serve, and firewatcher on this machine, on events_listen). Its events are the host's that the name starts
+# with, before the last `-`: a name or an alias in hosts.toml. A client named for no host speaks under its own name.
 # Make each with: python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
 [tokens]
 # vps-firewatcher = "<python3 -c 'import secrets; print(secrets.token_urlsafe(32))'>"
@@ -67,7 +69,8 @@ secret_paths = []
 
 # Claude Code, run by the daemon so you can talk to it from the page, a push and `hk`. Off until `command` is set.
 [agent]
-# command = ""           # absolute path of the `claude` program; empty means off: no ask box, and status says why
+# command = ""           # absolute path of the `claude` program (2.1.267 or later), or of a script that runs it with the
+#     arguments it gets; empty means off: no ask box, and status says why
 # cwd = ""               # where it runs; empty means the folder `agent` beside paths.db, made at the first run. Leave it
 #     empty: Claude Code reads its working folder with no tap in any turn, so a folder with files in it is open to
 #     whatever steers the turn. Other paths are reached by their full names
@@ -84,7 +87,7 @@ secret_paths = []
 # settings = ""          # a JSON file merged into the settings it gets: how you add rules, a model or an effort.
 #     permissions.allow (a general turn's only: the scout gets none of it), ask and deny are added after the core's rules,
 #     and each autoMode list (environment, allow, soft_deny, hard_deny) after the core's, with "$defaults" once at its
-#     front; any other key is taken from this file
+#     front; any other key is taken from this file. Claude Code's auto memory is off unless it sets autoMemoryEnabled true
 
 # The scout: one Claude Code turn a day that reads across the fleet and files suggestions. Off until `at` is set.
 [scout]
@@ -108,9 +111,8 @@ secret_paths = []
 # out = "/var/lib/housekeepd/out"               # each run's output folder
 # tools = "/usr/local/lib/housekeepd/tools"     # the installed tools (never the working tree)
 # tools = ["/usr/local/lib/housekeepd/tools", "/srv/site/tools"]
-#     one folder or a list: later folders win file by file (a later tool.toml merges key by key, top-level keys
-#     only, so a later [params] replaces the whole table), and every folder listed must exist, or housekeepd
-#     refuses to start and names it
+#     one folder or a list: later folders win file by file (a later tool.toml merges key by key, and its [params]
+#     param by param), and every folder listed must exist, or housekeepd refuses to start and names it
 # hosts = "/etc/housekeepd/hosts.toml"
 # web = "/usr/local/lib/housekeepd/web"
 # agent_tools = "/var/lib/housekeepd/agent-tools"  # tools Claude Code wrote and you approved; by default beside db

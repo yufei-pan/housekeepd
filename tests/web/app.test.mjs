@@ -537,6 +537,13 @@ test("a joined line names its kind", async () => {
   assert.ok(panelBody().textContent.includes("joined: 2 more"));
 });
 
+test("the lines of a counted repeat and of a withdrawal name their kind", async () => {
+  await showCase({ ...CASE, id: 39, fix: null, lines: [{ ts: T - 10, kind: "again", text: "case 9: a short stall", detail: null, run_id: null },
+    { ts: T - 5, kind: "withdrew", text: "case 3 (an old job): done", detail: null, run_id: null }] });
+  assert.ok(panelBody().textContent.includes("again: case 9: a short stall"));
+  assert.ok(panelBody().textContent.includes("withdrew: case 3 (an old job): done"));
+});
+
 test("fix button confirms once and posts the code", async () => {
   await showCase({ ...CASE, id: 40 });
   confirms.length = 0;
@@ -1774,6 +1781,10 @@ test("a case opens at the bottom when a turn is going, and at the top when nothi
 const CSS = readFileSync(new URL("../../web/style.css", import.meta.url), "utf8");
 const BASH = { id: 500, case: 300, host: "hub", kind: "tool", tool: "Bash", say: "Claude wants to run", shown: "df -h",
   cut: false, differs: false, allow_why: "", description: "", subagent: "", questions: [], opened: T - 5 };
+
+test("a long line of a run in the Tools list scrolls in its own box, and the page keeps its width", () => {
+  assert.match(CSS, /#tools \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);    // an `auto` column is as wide as its longest line
+});
 
 test("a case opens at the real bottom on its first open, under the prompt and the live line drawn after the rest",
   async () => {
@@ -3128,7 +3139,8 @@ const openDismiss = () => {
 
 async function pollIdeas(open, scout = {}, agent = {}, verdict = "All good") {
   statuses.length = 0;
-  statuses.push({ ...status(T, []), verdict: { text: verdict }, open_cases: open, scout: { ...SCOUT, ...scout },
+  const waiting = open.filter((c) => c.kind === "suggestion" && c.idea === "new" && !c.yours).length;    // as the server counts
+  statuses.push({ ...status(T, []), verdict: { text: verdict, suggestions: waiting }, open_cases: open, scout: { ...SCOUT, ...scout },
     run_code: "code-9", agent: { ...VIEW, running: [], ...agent } });
   await poll();
   await settle();
@@ -3149,6 +3161,31 @@ test("suggestions are listed once, under the notes", async () => {
   assert.ok(first.textContent.includes("hub, web1") && first.textContent.includes("two hosts"));
   assert.ok(first.descendants().some((e) => e.tagName === "A" && e.getAttribute("href") === "#case/40"));
   assert.equal(byClass(first, "since").length, 1);
+});
+
+test("a settled capture's fix is drawn while the server sends one, and not after", async () => {
+  const settled = { ...CASE, id: 41, kind: "capture", source: "event", closed: T - 60, close_reason: "settled", taps: ["dismiss"] };
+  await showCase(settled);
+  assert.equal(byClass(panelBody(), "fix-run").length, 1);
+  await showCase({ ...settled, id: 42, fix: null });
+  assert.equal(byClass(panelBody(), "fix-run").length, 0);
+});
+
+test("a suggestion that needs you is a row there, and in no list as well", async () => {
+  const back = { needs_you: true, yours: true, level: "warn", title: "a disk froze (came back 4 times since 03-02, last 03-19 14:05)" };
+  await pollIdeas([row(40), row(41, back), row(42, { ...back, idea: "task" }), row(43, { ...back, idea: "accepted" })]);
+  assert.deepEqual(idsIn("need"), [41, 42, 43]);
+  assert.deepEqual(idsIn("suggestion-list"), [40]);
+  assert.deepEqual(idsIn("task-list"), []);
+  assert.deepEqual(idsIn("cases-open"), []);
+  assert.ok(document.getElementById("need").textContent.includes("came back 4 times since 03-02, last 03-19 14:05"));
+});
+
+test("None waiting is shown when the only idea is a row under Needs you", async () => {
+  await pollIdeas([row(41, { needs_you: true, yours: true })]);
+  assert.deepEqual(idsIn("need"), [41]);
+  assert.deepEqual(idsIn("suggestion-list"), []);
+  assert.ok(document.getElementById("suggestion-list").className.split(" ").includes("none"));
 });
 
 test("tasks are folded apart", async () => {
@@ -3185,7 +3222,7 @@ test("a planted fence in a suggestion's body draws nothing", async () => {
 test("a link in a body goes through safeHref", async () => {
   await showCase(ideaPage(52, { evidence: "[bad](javascript:alert(1)) and [good](https://example.com/notes)" }));
   const html = htmlOf(panelBody());
-  assert.ok(!html.includes("javascript:") && html.includes("bad"));
+  assert.ok(html.includes("[bad](javascript:alert(1))") && !/href="?javascript/.test(html));    // as written: Accept covers it
   assert.ok(html.includes('href="https://example.com/notes"'));
 });
 

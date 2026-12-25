@@ -430,6 +430,10 @@ class Store:
         rows = self._dicts("SELECT * FROM events WHERE id=?", (event_id,))
         return rows[0] if rows else None
 
+    def events_of(self, client: str, since: float) -> int:
+        """How many events the client has sent since then."""
+        return self._query("SELECT count(*) FROM events WHERE client=? AND ts >= ?", (client, since))[0][0]
+
     def events(self, since: float) -> list:
         return self._dicts("SELECT * FROM events WHERE ts >= ? ORDER BY ts, id", (since,))
 
@@ -455,12 +459,27 @@ class Store:
         rows = self._query("SELECT status FROM pushes WHERE id=?", (push_id,))
         return rows[0][0] if rows else None
 
+    def overtaken(self, push_id: int, title: str) -> bool:
+        """Whether a fail's push queued after push `push_id` has gone out (alone or in a summary) with the title that
+        `title`, a "Resolved: <title>", ends."""
+        return bool(self._query("SELECT 1 FROM pushes WHERE kind='fail' AND status IN ('sent', 'merged') AND id > ? "
+                                "AND 'Resolved: ' || title = ? LIMIT 1", (push_id, title)))
+
     def update_push(self, push_id: int, **fields) -> None:
         _check_fields("update_push", fields, PUSH_FIELDS)
         if not fields:
             return
         sets = ", ".join("%s=?" % name for name in fields)
         self._write("UPDATE pushes SET %s WHERE id=?" % sets, (*fields.values(), push_id))
+
+    def last_sent(self):
+        """When a push last went out, or None."""
+        return self._query("SELECT max(sent) FROM pushes WHERE status='sent'")[0][0]
+
+    def unsent_pushes(self) -> list:
+        """The pushes ntfy didn't take, oldest first: queued ones tried at least once, and those given up."""
+        return self._dicts("SELECT * FROM pushes WHERE (status='queued' AND attempts > 0) "
+                           "OR status IN ('refused', 'failed') ORDER BY id")
 
     def last_created(self, kind: str):
         """When the newest push of this kind was made (whatever became of it), or None."""
@@ -571,6 +590,11 @@ class Store:
     def last_line_ts(self, case_id: int):
         """The time of the case's latest line, or None when it has none."""
         return self._query("SELECT max(ts) FROM timeline WHERE case_id=?", (case_id,))[0][0]
+
+    def came_back(self, case_id: int):
+        """(how often, first time, last time) of the case's `again` lines; (0, None, None) with none."""
+        return tuple(self._query("SELECT count(*), min(ts), max(ts) FROM timeline WHERE case_id=? AND kind='again'",
+                                 (case_id,))[0])
 
     def agent_cases(self, states: tuple) -> list:
         """The cases whose agent_state is in `states`, open or closed, oldest first."""

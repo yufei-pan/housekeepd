@@ -1,20 +1,22 @@
 """A small client for the triage model, any OpenAI-compatible chat API (docs/design.md, Triage).
 
-The opener ignores proxy settings and refuses redirects, so the key goes to `url` and nowhere else. The key never
-appears in an error: every failure is an LLMError whose text is only its reason."""
+http.client reads no proxy settings and follows no redirect (a 3xx is "http 302"), so the key goes to `url` and nowhere
+else. The key never appears in an error: every failure is an LLMError whose text is only its reason. What the server sends
+is bounded in size (ANSWER_MAX) and in time (`timeout`, for the whole request)."""
+import contextlib
 import http.client
 import json
 import socket
+import threading
 import time
-import urllib.error
-import urllib.request
+from urllib.parse import urlsplit
 
-# No size cap on an answer: `max_tokens` bounds it at the server (the longest real verdict is 6,188 bytes), and the
-# request's deadline bounds a server that sends on and on.
+ANSWER_MAX = 1 << 20    # bytes of one answer. The 32,768 tokens it may hold are about 130 KB, thinking included, so eight
+#   times that is no answer to what was asked (the longest real verdict is 6,188 bytes)
 
 
 class LLMError(Exception):
-    """`reason` is "unreachable", "timeout", "http <code>", "bad answer" or
+    """`reason` is "unreachable", "timeout", "http <code>", "bad answer", "answer over 1 MiB" or
     "reply cut at the token limit (<max_tokens> tokens)"."""
 
     def __init__(self, reason):
@@ -22,9 +24,10 @@ class LLMError(Exception):
         self.reason = reason
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None    # the 3xx then surfaces as an HTTPError: "http 302"
+def _shut(sock):
+    """Ends whatever waits on `sock`, from a timer's thread."""
+    with contextlib.suppress(OSError):    # closed already
+        sock.shutdown(socket.SHUT_RDWR)
 
 
 class LLM:
@@ -34,47 +37,47 @@ class LLM:
         self.model = model or ""
         self.timeout = float(timeout)
         self._model_id = None
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
     def __repr__(self):
         return "LLM(%r, model=%r)" % (self.url, self.model)    # never the key
 
     def _request(self, method, path, body=None):
-        """The decoded JSON answer. `timeout` bounds each socket wait; the body is also given up when `timeout` has
-        passed in all, which is checked only between 64 KiB reads. There is no strict total deadline: a server that
-        trickles bytes can stretch one request (TRIAGE_MAX_S bounds the whole triage)."""
+        """The decoded JSON answer. `timeout` is for the whole request, not for each wait as a socket's own is: a timer
+        shuts the socket when the time is up, wherever the answer is by then (its headers, its body)."""
         deadline = time.monotonic() + self.timeout
-        headers = {"Authorization": "Bearer %s" % self._key, "Accept": "application/json"}
+        headers = {"Authorization": "Bearer %s" % self._key, "Accept": "application/json", "Connection": "close"}
         data = None
         if body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
         try:
-            request = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
-            with self._opener.open(request, timeout=self.timeout) as r:
-                chunks = []
-                while True:
-                    left = deadline - time.monotonic()
-                    if left <= 0:    # checked between reads only
-                        raise TimeoutError
-                    chunk = r.read(65536)
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-        except LLMError:
-            raise
-        except urllib.error.HTTPError as e:
-            e.close()
-            raise LLMError("http %d" % e.code) from None
-        except urllib.error.URLError as e:
-            reason = "timeout" if isinstance(e.reason, (TimeoutError, socket.timeout)) else "unreachable"
-            raise LLMError(reason) from None
-        except (TimeoutError, socket.timeout):
+            url = urlsplit(self.url + path)
+            if url.scheme not in ("http", "https") or not url.hostname:    # http.client reads no host as this machine
+                raise ValueError("no http(s) url")
+            kind = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
+            with contextlib.closing(kind(url.netloc, timeout=self.timeout)) as connection:
+                connection.connect()
+                timer = threading.Timer(deadline - time.monotonic(), _shut, (connection.sock,))
+                timer.daemon = True    # a stop of the daemon doesn't wait for it
+                timer.start()
+                try:
+                    connection.request(method, url.path, data, headers)
+                    with connection.getresponse() as r:
+                        if not 200 <= r.status < 300:
+                            raise LLMError("http %d" % r.status)
+                        answer = r.read(ANSWER_MAX + 1)
+                finally:
+                    timer.cancel()
+        except TimeoutError:
             raise LLMError("timeout") from None
         except (http.client.HTTPException, OSError, ValueError):
-            raise LLMError("unreachable") from None
+            raise LLMError("timeout" if time.monotonic() >= deadline else "unreachable") from None
+        if len(answer) > ANSWER_MAX:
+            raise LLMError("answer over 1 MiB")
+        if time.monotonic() >= deadline:    # shut in the middle of the body, which reads as its end
+            raise LLMError("timeout")
         try:
-            return json.loads(b"".join(chunks))
+            return json.loads(answer)
         except (ValueError, RecursionError):
             raise LLMError("bad answer") from None
 
@@ -94,11 +97,12 @@ class LLM:
         return self._model_id
 
     def alive(self):
-        """True when `GET /models` answers 200 with JSON. Never raises."""
+        """True when `GET /models` answers 200 with JSON, or with more than ANSWER_MAX: a long model list is a server that
+        answers. Never raises."""
         try:
             self._request("GET", "/models")
-        except LLMError:
-            return False
+        except LLMError as e:
+            return e.reason == "answer over 1 MiB"
         return True
 
     def chat(self, messages, *, effort, max_tokens=32768):

@@ -359,6 +359,7 @@ class Config:
     proposals: object = None    # paths.proposals; read proposals_dir, which has the default
     path: object = field(default=None, compare=False)    # the file load_config read it from, when it was given one
     secret_paths: tuple = ()    # files and folders whose contents are secrets: their values join secrets()
+    cli_secret: str = field(default="", compare=False, repr=False)    # the token this start wrote to `cli_token`
     _secret_files: object = field(default=None, compare=False, repr=False)    # secret_paths' reader, made at first use
 
     # These three derive from `db`, so a non-standard install stays out of the real state folder.
@@ -390,11 +391,11 @@ class Config:
         return resolve_zone(self.timezone)
 
     def secrets(self):
-        """The values that must never leave in a push or reach the triage model: the triage key, every event token
-        and every value in the files under `secret_paths` (secretfiles.py, re-read when a file there changes), the
-        non-empty ones. Every redaction point takes these as scrub.redact's `known`. The ntfy topic is not one:
-        whoever reads the push has it already."""
-        found = (self.triage_key, *self.tokens.values())
+        """The values that must never leave in a push or reach the triage model: the triage key, every event token, the
+        CLI token of this start and every value in the files under `secret_paths` (secretfiles.py, re-read when a file
+        there changes), the non-empty ones. Every redaction point takes these as scrub.redact's `known`. The ntfy topic
+        is not one: whoever reads the push has it already."""
+        found = (self.triage_key, *self.tokens.values(), self.cli_secret)
         if self.secret_paths:
             found += self._reader().values()
         return tuple(dict.fromkeys(v for v in found if v))

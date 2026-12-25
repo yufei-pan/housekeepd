@@ -65,6 +65,15 @@ def test_setuid_path_with_newline_is_one_key():
     assert any("/tmp/�bad" in t for t in texts)
 
 
+def test_setuid_a_date_no_calendar_holds_is_said_and_costs_nothing():
+    """The owner of a file sets its time, and a filesystem with no limit of its own keeps any 64-bit number."""
+    fake = Find("".join(rec("/usr/bin/f%d" % n, mtime=t) for n, t in enumerate((2**63 - 1, -2**63, 253402300800 + 86400, T))))
+    rc, text, p = go(fake, ["--detail"])
+    assert rc == 0 and len(p.findings) == 4
+    assert [f.text.endswith("changed on an impossible date)") for f in p.findings] == [True, True, True, False]
+    assert text.count("| on an impossible date |") == 3
+
+
 def test_setuid_find_timeout_is_incomplete():
     fake = Find(rec("/usr/bin/su") + "4755\troot\troot\t10\t1.0\t/usr/bin/cu", rc=124)    # the last record was cut
     rc, text, p = go(fake)
@@ -182,6 +191,19 @@ pool /media/pool fuse.mergerfs rw 0 0
 """
 
 
+def test_a_mount_line_ends_at_a_line_feed_and_a_field_at_one_space(tmp_path, monkeypatch):
+    """The kernel escapes a space, a tab, a line feed and a backslash in a name, and no other line end or space of Python's."""
+    odd = "\r\x0b\x0c\x1c\x85\u00a0\u2028\u3000"
+    text = ("/dev/sda1 /a%sb ext4 rw 0 0\n/dev/sda3 /var ext4 rw 0 0\n"
+            "x /srv/c\r/dev/sda2 /var tmpfs rw 0 0\n /empty-source xfs rw 0 0\n" % odd)
+    assert mod.separate_mounts(text) == ["/a%sb" % odd, "/empty-source", "/var"]    # what the third holds is a name's own text
+    seen = tmp_path / "mounts"
+    seen.write_bytes(text.encode())
+    real = open
+    monkeypatch.setattr("builtins.open", lambda path, *a, **k: real(seen if path == "/proc/self/mounts" else path, *a, **k))
+    assert mod.read_mounts() == text
+
+
 def test_separate_mounts_takes_local_disk_filesystems_at_the_top_of_root():
     assert mod.separate_mounts(MOUNTS) == ["/my dir", "/root", "/srv", "/var"]
     # nosuid /tmp, vfat /boot/efi, an overmounted /home, /media, /mnt and below, virtual and network mounts: left out
@@ -228,6 +250,56 @@ def test_docker_storage_is_pruned_below_any_start_point():
     assert argv[argv.index("-xdev") + 1:i] == ["(", "-path", "/var/lib/docker", "-o", "-path", "/var/lib/containers",
                                                 ")"]
     assert argv[i + 1:i + 3] == ["-o", "-type"]
+
+
+# Where real container stores in a folder of their own keep an image's setuid files, by layout (2026-12-25: Podman's
+# overlay and vfs; Docker 29's overlay2, a pulled and a BuildKit layer; its vfs, those two and a container's -init copy;
+# its containerd store, with the overlayfs and the native snapshotter; BuildKit's own, with the same two)
+PULLED = "d094a419c4a73d631929b2d1ada00f9eff26a5d2ff8ec458ab8dacfe45f8e179"
+STORES = {"/odd/some place/overlay-store": ["overlay/%s/diff" % PULLED],
+          "/odd/some place/vfs-store": ["vfs/dir/%s" % PULLED],
+          "/odd/dk-overlay2": ["overlay2/%s/diff" % PULLED, "overlay2/ia20qdq84d7713r5waqkgmvpo/diff"],
+          "/odd/dk-vfs": ["vfs/dir/%s" % PULLED, "vfs/dir/%s-init" % PULLED, "vfs/dir/wovt60jcvqq150a9uzhxwa1ff"],
+          "/odd/dk-new/containerd/daemon": ["io.containerd.snapshotter.v1.overlayfs/snapshots/1/fs"],
+          "/odd/dk-native/containerd/daemon": ["io.containerd.snapshotter.v1.native/snapshots/1"],
+          "/odd/k": ["io.containerd.snapshotter.v1.fuse-overlayfs/snapshots/12/fs"],
+          "/odd/dk/volumes/buildx_buildkit_b0_state/_data": ["runc-overlayfs/snapshots/snapshots/3/fs"],
+          "/odd/bk": ["runc-native/snapshots/snapshots/3"]}
+
+
+def test_a_container_store_anywhere_is_one_finding_with_its_count():
+    out = rec("/usr/bin/su")
+    for store, layers in STORES.items():
+        for layer in layers:
+            out += rec("%s/%s/usr/bin/su" % (store, layer)) + rec("%s/%s/usr/bin/wall" % (store, layer), mode="2755")
+    rc, text, p = go(Find(out), ["--detail"])
+    assert rc == 0
+    by_key = {f.key: f for f in p.findings}
+    assert set(by_key) == {"setuid:/usr/bin/su"} | {"setuid-store:" + s for s in STORES}
+    f = by_key["setuid-store:/odd/some place/overlay-store"]
+    assert (f.level, f.kind, f.known, f.again) == ("warn", "security", "hide", "hide")
+    assert f.text == "new container store /odd/some place/overlay-store (setuid or setgid files in its image layers: 2)"
+    assert by_key["setuid-store:/odd/dk-overlay2"].text.endswith("image layers: 4)")
+    # the count and the detail table still hold every file, a store's too
+    assert text.startswith("25 setuid or setgid files on /\n") and p.metrics == {"files": 25.0}
+    assert text.count("| 4755 |") == 13 and text.count("| 2755 |") == 12
+
+
+def test_a_store_inside_a_stores_layer_counts_with_the_outer_one():
+    inner = "/data/pods/overlay/%s/diff/var/lib/containers/storage/overlay/%s/diff/usr/bin/su" % (PULLED, PULLED)
+    _, _, p = go(Find(rec(inner)))
+    assert [f.key for f in p.findings] == ["setuid-store:/data/pods"]
+    _, _, p = go(Find(rec("/overlay/%s/diff/usr/bin/su" % PULLED)))    # a store right at the root
+    assert [f.key for f in p.findings] == ["setuid-store:/"]
+
+
+def test_a_file_outside_a_stores_layers_keeps_its_own_finding():
+    """Beside the layers in a store (a volume, a loose file), or in a folder that only shares a store's names."""
+    paths = ["/data/pods/volumes/db/_data/x", "/data/pods/overlay/x", "/data/pods/overlay/%s/x" % PULLED,
+             "/data/pods/overlay/%s/diff" % PULLED, "/data/pods/vfs/dir/x", "/srv/overlay/theme/diff/x",
+             "/srv/vfs/dir/files/x", "/srv/myoverlay/%s/diff/x" % PULLED, "/srv/snapshots/1/fs/x"]
+    _, _, p = go(Find("".join(rec(x) for x in paths)))
+    assert {f.key for f in p.findings} == {"setuid:" + x for x in paths}
 
 
 def test_added_filesystems_are_named_in_the_text():

@@ -211,6 +211,22 @@ class FakeClaude:
         """The JSON lines written to stdin, as sent. A line that isn't a JSON object reads {"unparsed": text}."""
         return self._field("stdin", n)
 
+    def user_lines(self, n=None):
+        """The user lines written to stdin, as the CLI takes them: one with `shouldQuery` false starts no turn and is merged
+        into its spawn's next one, whose content then holds both, a blank line between them. A line still waiting for
+        that one is left out: nothing has been asked yet."""
+        out, held = [], {}
+        for entry in self._log():
+            line = entry.get("stdin")
+            if n not in (None, entry["spawn"]) or not isinstance(line, dict) or line.get("type") != "user":
+                continue
+            told = [*held.pop(entry["spawn"], ()), line["message"]["content"]]
+            if line.get("shouldQuery") is False:
+                held[entry["spawn"]] = told
+            else:
+                out.append({**line, "message": {**line["message"], "content": "\n\n".join(told)}})
+        return out
+
     def signals(self, n=None):
         """The signal numbers received; a SIGKILL can't be seen."""
         return self._field("signal", n)
@@ -342,6 +358,8 @@ class FakeEngine:
                                         "prompts": [], "limit": None, "limit_text": ""},
                               "scout": {"enabled": False, "why": "no [agent] command in the config", "at": "", "running": None,
                                         "last_at": None, "last_line": ""}}
+        self.health_result = ""    # what stops it from its work, in words: /api/health answers 503 with them
+        self.events_error = ""    # set by make_servers when the loopback listener can't be had
         self.agent = FakeAgent()
         self.inventory_result = []
         self.installed_rows_result = {"rows": [], "total": 0, "capped": False, "counts": {}}
@@ -367,6 +385,9 @@ class FakeEngine:
     def _call(self, *call):
         with self._lock:
             self.calls.append(call)
+
+    def health(self, now):
+        return self.health_result
 
     def status(self, now):
         self._call("status", now)
@@ -533,6 +554,9 @@ class FakeEngine:
         run = self.runs.get(name)
         return bool(run is not None and (run.changes or run.needs_confirm))
 
+    def run_in_turn(self, case_id, *asked, **how):
+        return self.run_now(*asked, case=case_id, **how)
+
     def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, by_hand, confirm=False, case=None,
                 page=False):
         from hkcore.runner import RunResult
@@ -567,8 +591,9 @@ class FakeEngine:
 class FakeLLM(ThreadingHTTPServer):
     """A local stand-in for the triage model's OpenAI-compatible API at `url` (http://127.0.0.1:<port>/v1).
     POST /v1/chat/completions answers the next of `replies`: a string (the message content), ("status", code),
-    ("hang", seconds) (holds the request, then 200 with "{}" content) or ("redirect", url) (a 302). With no reply
-    left it answers 500. GET /v1/models answers `models` (a list of ids) or one of those tuples.
+    ("hang", seconds) (holds the request, then 200 with "{}" content), ("redirect", url) (a 302) or ("raw", pieces)
+    (bytes written as they are, the status line and headers included, until the client goes). With no reply left it
+    answers 500. GET /v1/models answers `models` (a list of ids) or one of those tuples.
     `requests`: (method, path, headers dict, body text) per request."""
 
     def __init__(self, port=0):
@@ -608,6 +633,13 @@ class _LLMHandler(BaseHTTPRequestHandler):
             self.send_header("Location", reply[1])
             self.send_header("Content-Length", "0")
             self.end_headers()
+        elif isinstance(reply, tuple) and reply[0] == "raw":
+            self.close_connection = True
+            try:
+                for piece in reply[1]:
+                    self.wfile.write(piece)
+            except OSError:
+                pass    # the client went first
         else:
             if isinstance(reply, tuple) and reply[0] == "hang":
                 server._released.wait(reply[1])
@@ -935,12 +967,14 @@ def padded_tracker(size=1000):
 
 class FakeNtfy(ThreadingHTTPServer):
     """A local stand-in for ntfy.sh. posts: (path, headers dict, body) per POST; statuses: answers for
-    successive POSTs (200 once they run out); refuse_headers: header names (any case) that ntfy answers 400 for, as it
+    successive POSTs (200 once they run out; a 3xx names /moved, where a GET is answered 200); gets: the paths of the
+    GETs that came; refuse_headers: header names (any case) that ntfy answers 400 for, as it
     does for an Actions value it can't read: a POST that carries one is answered 400 and takes no entry of `statuses`."""
 
     def __init__(self, port=0, log=None):
         super().__init__(("127.0.0.1", port), _NtfyHandler)
         self.posts = []
+        self.gets = []
         self.statuses = []
         self.refuse_headers = []
         self.log = log
@@ -974,6 +1008,13 @@ class _NtfyHandler(BaseHTTPRequestHandler):
         else:
             status = server.statuses.pop(0) if server.statuses else 200
         self.send_response(status)
+        if 300 <= status < 400:
+            self.send_header("Location", "http://127.0.0.1:%d/moved" % server.server_port)
+        self.end_headers()
+
+    def do_GET(self):
+        self.server.gets.append(self.path)
+        self.send_response(200)
         self.end_headers()
 
     def log_message(self, format, *args):

@@ -162,14 +162,30 @@ def test_capture_push_follows_the_verdict_and_always_notify(store, book, notifie
     assert case["decided"] == decided and [c[0] for c in notifier.calls] == (["capture"] if decided == "push" else [])
     assert store.finding(fid)["text"] == "coturn crashed" + suffix
     if decided == "push":
-        assert notifier.calls[0][1:] == ("vps: coturn crashed", ("a loop test\n" if push is not None else "") +
-                                         "the body", 4)
+        assert notifier.calls[0][1:] == (("vps: a loop test", "a loop test\nMatched: coturn crashed\nthe body", 4)
+                                         if push is not None else ("vps: coturn crashed", "the body", 4))
     # closed once it has a verdict and a decision; with no verdict it waits for the triage still queued
     assert (case["closed"] is not None) == (push is not None)
     if push is None:
         book.verdict(cid, Verdict(["late"], push=True), None, NOW + 400)    # a late push still pushes
         assert store.case(cid)["closed"] == NOW + 400 and store.case(cid)["decided"] == "push"
         assert len(notifier.calls) == 1
+
+
+@pytest.mark.parametrize("why, title", [
+    (["The disk sdb had no errors. It is web1's own cache. Nothing to do."], "The disk sdb had no errors"),
+    (["A short stall, over in 2 s.", "Plan a new disk."], "A short stall, over in 2 s"),
+    (["Is it the cable? Look at port 3 e.g. with a tester"], "Is it the cable?"),
+    (["web1.example.com lost its link, e.g. for a minute, v2.1 on no. 5"],
+     "web1.example.com lost its link, e.g. for a minute, v2.1 on no. 5"),
+    (["The disk " + "stalled " * 40 + "again. Replace it."], "The disk " + "stalled " * 40 + "again")])
+def test_a_captures_push_is_titled_by_its_verdicts_first_sentence(store, book, notifier, why, title):
+    """The body keeps the why whole: a phone shows some forty characters of a title."""
+    cid, fid = capture(store, book, title="*I/O error*")
+    book.verdict(cid, Verdict(why, push=True), None, NOW + 30)
+    [(_, said, body, _)] = notifier.calls
+    assert said == "vps: " + title and body == "\n".join(why) + "\nMatched: *I/O error*\nthe body"
+    assert store.case(cid)["title"] == "*I/O error*" and store.finding(fid)["text"] == "*I/O error* (pushed)"    # the page's
 
 
 def test_capture_with_triage_off_or_given_up_closes_at_its_decision(store, notifier):
@@ -363,7 +379,7 @@ def test_a_verdict_whose_push_failed_pushes_at_the_next_tick(store, book, notifi
     assert notifier.calls == [] and store.case(cid)["decided"] is None
     book.tick(NOW + 35)    # long before the deadline
     case = store.case(cid)
-    assert [c[2] for c in notifier.calls] == ["a real stall on sdw\nthe body"] and case["decided"] == "push"
+    assert [c[1] for c in notifier.calls] == ["vps: a real stall on sdw"] and case["decided"] == "push"
     assert "no verdict" not in [ln["kind"] for ln in store.lines(cid)] and case["closed"] == NOW + 35
     book.tick(NOW + WAIT_S)
     assert len(notifier.calls) == 1
@@ -379,7 +395,7 @@ def test_a_late_push_verdict_pushes_once_after_the_digest(store, book, notifier,
     book.tick(NOW + WAIT_S)
     assert store.case(cid)["decided"] == "digest" and notifier.calls == []
     book.verdict(cid, Verdict(["a real problem"], push=True), None, NOW + 400)
-    assert len(notifier.calls) == 1 and notifier.calls[0][2].startswith("a real problem")
+    assert len(notifier.calls) == 1 and "a real problem" in notifier.calls[0][1 if kind == "capture" else 2]
     assert store.case(cid)["decided"] == "push"
     if kind == "capture":
         assert store.finding(fid)["text"] == "coturn crashed (pushed)" and store.case(cid)["closed"] == NOW + 400
@@ -512,6 +528,20 @@ def test_fix_code_expires_when_the_case_closes(store, book, notifier):
     book.finding_closed(row["id"], NOW + 50)
     assert store.case_fix_code(cid, NOW + 50) is None and store.use_fix_code(code, NOW + 51) is None
     assert book.detail(cid, NOW + 51, with_code=True)["fix"] is None
+
+
+def test_a_captures_fix_works_after_its_case_settled_until_it_is_dismissed(store, book, notifier):
+    """The case settles in the step that queues its push: before, the push's button was dead when it arrived."""
+    cid, _ = capture(store, book)
+    book.verdict(cid, Verdict(["a restart should do"], push=True, fix=MODEL_FIX), None, NOW + 40)
+    [button] = notifier.extras[0]["actions"]
+    code = button["url"].rsplit("/", 1)[1]
+    assert store.case(cid)["close_reason"] == "settled"
+    assert store.fix_code(code)["expires"] == NOW + 40 + FIX_TTL_S
+    assert book.detail(cid, NOW + 3600, with_code=True)["fix"]["code"] == code    # the page's button, for a view push
+    assert book.detail(cid, NOW + 40 + FIX_TTL_S)["fix"] is None    # its day is over
+    book.dismiss(cid, NOW + 7200)
+    assert store.use_fix_code(code, NOW + 7201) is None and book.detail(cid, NOW + 7201)["fix"] is None
 
 
 def test_a_late_fix_lands_on_the_case_page(store, book, notifier):
@@ -796,7 +826,7 @@ def test_briefs_and_detail(store, book):
     assert b == {"id": cid, "host": "vps", "kind": "rule", "source": "finding", "title": "frps.service failed",
                  "opened": NOW, "closed": None, "decided": "push", "quiet": False, "quiet_text": "", "needs_claude": False,
                  "claude_label": "", "agent_state": "", "why": "stale lock", "triage": "done", "level": "fail",
-                 "idea": "", "hosts": ["vps"]}
+                 "idea": "", "yours": False, "hosts": ["vps"]}
     d = book.detail(cid, NOW + 6)
     assert d["verdict"]["why"] == ["stale lock", "second line"] and d["evidence"].startswith("fail vps")
     assert [ln["kind"] for ln in d["lines"]] == ["opened", "verdict", "pushed"] and d["fix"] is None
@@ -944,6 +974,21 @@ def test_security_note_always_pushes(store, book, notifier):
     off.open_note("odd sudoers entry", security=True, now=NOW)
     off.tick(NOW + WAIT_S)
     assert len(notifier.calls) == 2 and notifier.extras[1]["security"] is True
+
+
+def test_a_security_notes_line_does_not_say_the_model_could_not_settle_it(store, book, notifier):
+    def said(cid):
+        return [ln["text"] for ln in store.lines(cid) if ln["kind"] == "needs Claude Code"]
+    sec = book.open_note("a key was added by hand", host="vps", security=True, now=NOW)
+    book.verdict(sec, Verdict(["it is an old one"]), None, NOW + 10)
+    other = book.open_note("check the prune", host="vps", urgent=True, now=NOW)
+    book.verdict(other, Verdict(["no tool for that"], settled=False), None, NOW + 10)
+    assert said(sec) == ["it waits for you or Claude Code"]    # the model is never asked to settle it
+    assert said(other) == ["{model} could not settle it: it waits for Claude Code"]
+    off = book_for(store, notifier, key="")
+    third = off.open_note("odd sudoers entry", security=True, host="vps", now=NOW)
+    off.tick(NOW + WAIT_S)
+    assert said(third) == ["it waits for you or Claude Code"]
 
 
 def test_note_over_4kb_is_refused_with_its_size(store, book):
@@ -1340,10 +1385,9 @@ def test_a_look_closes_only_what_the_users_resolve_would_close_on_its_host(store
     assert store.case(unpushed)["decided"] is None and notifier.calls == []
     theirs = "not an open item a daily look raised on vps"
     assert [ln["text"] for ln in store.lines(look2["id"]) if ln["kind"] == "attention"] == [
-        "not resolved: case %d: %s" % (named[0], theirs), "not resolved: case %d: %s" % (named[1], theirs),
-        "not resolved: case %d: %s" % (note, theirs),
         "not resolved: case %d: a security item closes by your own Resolve" % unpushed,
-        "not resolved: case 999999: " + theirs, "not resolved: case %d: %s" % (2 ** 70, theirs)]
+        # one line for all that are no open item of a look there, however many the model names
+        "not resolved: case %d, case %d, case %d, … (5 in all): %s" % (named[0], named[1], note, theirs)]
     look3 = look_of(store, book, "vps", day + DAY)    # an item named twice closes once
     disk = vps["vps: disk 91%"]["id"]
     book.verdict(look3["id"], Verdict(["x"], resolved=[{"id": disk, "why": "84% now"}, {"id": disk, "why": "again"}]),
@@ -2281,6 +2325,286 @@ def test_agent_tools_line_is_only_on_a_local_monday(store, book):
     assert book.digest_parts(0, monday + 86400)["agent_tools_line"] == ""
 
 
+# -- a problem that comes back is counted on one case -----------------------------------------------------------------
+
+STALL = "the disk in bay 2 stalled 30 s"
+
+
+def capture_at(store, book, at, host="vps", title="*I/O error*", always=False):
+    eid = store.add_event(at, "vps-firewatcher", "firewatcher", host, title, "the body", always, {})
+    fid = store.upsert_finding("firewatcher", host, "event:%d" % eid, key="event:%d" % eid, level="note", text=title,
+                               now=at, seen_streak=1, missing_streak=0, expires=at + DAY)
+    return book.open_for_event(eid, host, title, "the body", "", always, at, finding_id=fid)
+
+
+def again_at(store, book, at, repeats, push=True, why=STALL, host="vps"):
+    """A capture at `at` whose verdict, a minute later, says it repeats case `repeats`; its id."""
+    cid = capture_at(store, book, at, host)
+    book.verdict(cid, Verdict([why], push=push, repeats=repeats), None, at + 60)
+    return cid
+
+
+def watched(store, book, at=NOW - 10 * DAY, host="vps", title="A disk on vps has frozen three times", key="disk-stall"):
+    """A suggestion the user accepted as "watch only"; housekeepd closed it itself as idle after 7 days."""
+    cid = store.add_case(host=host, source="scout", kind="suggestion", title=title, ident="idea:" + key, opened=at,
+                         decided="none", decided_at=at, triage="off", idea="accepted", evidence="x")
+    store.add_line(cid, at, "opened", "from the scout, case 1")
+    book.tick(at + ASK_IDLE_CLOSE_S + 1)
+    assert store.case(cid)["close_reason"] == "done: idle for 7 days"
+    return cid
+
+
+def yours(book, store, cid):
+    return needs_you(book.brief(store.case(cid)), ())
+
+
+def test_a_problem_that_comes_back_is_counted_on_the_case_it_repeats(store, book, notifier):
+    watch = watched(store, book)
+    first = again_at(store, book, NOW, watch)
+    brief = book.brief(store.case(watch))
+    assert store.case(watch)["closed"] is None and yours(book, store, watch) and brief["level"] == "warn"
+    assert brief["title"] == "A disk on vps has frozen three times (came back once, 11-01 08:00)"
+    for n in (4, 13):    # nine days with no line between two of them: longer than an idle idea stays open
+        book.tick(NOW + n * DAY - 60)
+        last = again_at(store, book, NOW + n * DAY + 41 * 60, watch)
+    count = "came back 3 times since 11-01, last 11-14 08:41"
+    assert store.case(watch)["closed"] is None
+    assert book.brief(store.case(watch))["title"] == "A disk on vps has frozen three times (%s)" % count
+    assert [ln["text"] for ln in store.lines(watch) if ln["kind"] == "again"][0] == "case %d: %s" % (first, STALL)
+    assert [c[2] for c in notifier.calls][-1].splitlines() == ["A disk on vps has frozen three times: " + count, STALL,
+                                                                "Matched: *I/O error*", "the body"]
+    assert notifier.extras[-1]["click"] == PAGE + "#case/%d" % watch    # the tap opens the case that counts
+    assert store.case(last)["close_reason"] == "settled"    # the capture itself is done, as ever
+    assert [ln["text"] for ln in store.lines(last) if ln["kind"] == "repeats"] == [
+        "counted on case %d (A disk on vps has frozen three times): %s" % (watch, count)]
+    book.tick(NOW + 300 * DAY)
+    assert yours(book, store, watch)    # it waits for the user, however long
+    assert book.taps(store.case(watch)) == ["dismiss"]
+    book.dismiss(watch, NOW + 300 * DAY, "drive swapped")
+    assert store.case(watch)["close_reason"] == "done: drive swapped" and not yours(book, store, watch)
+    assert book.brief(store.case(watch))["title"] == "A disk on vps has frozen three times"
+
+
+def test_a_capture_counts_its_own_repeats_and_outlives_its_events_note(store, book):
+    first = again_at(store, book, NOW, None)
+    assert store.case(first)["closed"] is not None and not yours(book, store, first)
+    again_at(store, book, NOW + 3600, first)
+    assert yours(book, store, first) and book.brief(store.case(first))["title"].endswith("(came back once, 11-01 09:00)")
+    note = store.case(first)["finding_id"]
+    store.close_finding(note, NOW + DAY)    # the note's day is over: the count is not
+    book.finding_closed(note, NOW + DAY)
+    assert yours(book, store, first)
+    assert "resolve" in book.taps(store.case(first)) and "dismiss" in book.taps(store.case(first))
+    book.resolve(first, NOW + DAY)
+    assert store.case(first)["close_reason"] == "resolved by the user"
+
+
+@pytest.mark.parametrize("end", ["its verdict", "no verdict coming"])
+def test_a_capture_that_counts_a_repeat_is_not_closed_by_its_own_triage(store, book, end):
+    """One that always pushes goes out before its verdict, and a later event may be judged first and name it."""
+    first = capture_at(store, book, NOW, always=True)
+    book.tick(NOW + WAIT_S)    # pushed with no verdict, its triage still queued
+    again_at(store, book, NOW + 3600, first)
+    assert store.case(first)["closed"] is None and yours(book, store, first)
+    if end == "its verdict":
+        book.verdict(first, Verdict([STALL], push=True), None, NOW + 3700)
+    else:
+        book.triage_failed(first, "unreachable", NOW + 3700)
+        book.triage_failed(first, "unreachable", NOW + 3800)    # the retry: given up
+    assert store.case(first)["closed"] is None and yours(book, store, first)
+
+
+def test_a_capture_that_counts_is_named_by_its_why(store, book, notifier):
+    """Its title is only the log pattern that matched, which says nothing of the problem."""
+    first = again_at(store, book, NOW, None, why="The disk sdb stalled for 30 s. Nothing was lost.")
+    assert book.brief(store.case(first))["title"] == "*I/O error*"    # as ever while it counts none
+    again = again_at(store, book, NOW + 3600, first, why="The same disk stalled again")
+    said = "The disk sdb stalled for 30 s"
+    assert book.brief(store.case(first))["title"] == said + " (came back once, 11-01 09:00)"
+    assert notifier.calls[-1][2].splitlines()[0] == said + ": came back once, 11-01 09:00"
+    [line] = [ln["text"] for ln in store.lines(again) if ln["kind"] == "repeats"]
+    assert line == "counted on case %d (%s): came back once, 11-01 09:00" % (first, said)
+    assert store.case(first)["title"] == "*I/O error*"
+
+
+def test_an_item_a_look_raised_counts_repeats_and_no_look_closes_it_then(store, book):
+    look = look_of(store, book, "vps", NOW)
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "The disk in bay 2 is slow"}]), None, NOW + 60)
+    item = items_on(store)["The disk in bay 2 is slow"]["id"]
+    again_at(store, book, NOW + 3600, item)
+    look = look_of(store, book, "vps", NOW + DAY)
+    book.verdict(look["id"], Verdict(["x"], resolved=[{"id": item, "why": "no stall now"}]), None, NOW + DAY + 60)
+    assert store.case(item)["closed"] is None    # a disk that is well this morning has still stalled
+    assert [ln["text"] for ln in store.lines(look["id"]) if ln["kind"] == "attention"] == [
+        "not resolved: case %d: it counts a problem that comes back: it closes by your own word" % item]
+
+
+def _no_such(store, book):
+    return 999
+
+
+def _another_hosts(store, book):
+    return watched(store, book, host="web1")
+
+
+def _an_ask(store, book):
+    cid = book.open_ask("why is the disk slow", NOW - 60)
+    store.update_case(cid, host="vps")    # the capture's own host: it is refused for its kind, not for where it is
+    return cid
+
+
+def _a_rule_case(store, book):
+    return open_fail(store, book)[0]
+
+
+def _a_quiet_capture(store, book):
+    return again_at(store, book, NOW - DAY, None, push=False)
+
+
+def _a_counted_capture(store, book):
+    return again_at(store, book, NOW - DAY, watched(store, book))
+
+
+def _a_capture_dismissed_after_it_settled(store, book):
+    cid = again_at(store, book, NOW - DAY, None)    # pushed, and settled in that step
+    assert store.case(cid)["close_reason"] == "settled"
+    assert book.dismiss(cid, NOW - 60, "a test run") is True    # its note's Dismiss: how the case closed stands
+    return cid
+
+
+def _a_daily_look(store, book):
+    return look_of(store, book, "vps", NOW - DAY)["id"]    # the look itself, not an item it raised
+
+
+def _closed_long_ago(store, book):
+    return watched(store, book, at=NOW - 60 * DAY)
+
+
+def _an_older_filing(store, book):
+    old = watched(store, book)
+    watched(store, book, at=NOW - 9 * DAY)    # the same key, filed again since
+    return old
+
+
+def _done_by_the_user(store, book):
+    cid = watched(store, book)
+    store.update_case(cid, closed=None, close_reason=None)
+    book.dismiss(cid, NOW - 60)
+    return cid
+
+
+def _dismissed(store, book):
+    cid = _done_by_the_user(store, book)
+    store.update_case(cid, close_reason="dismissed: known")
+    return cid
+
+
+def _resolved(store, book):
+    cid = _done_by_the_user(store, book)
+    store.update_case(cid, close_reason="resolved by the user")
+    return cid
+
+
+def _withdrawn(store, book):
+    cid = _done_by_the_user(store, book)
+    store.update_case(cid, close_reason="withdrawn: replaced by another")
+    return cid
+
+
+@pytest.mark.parametrize("make", [_no_such, _another_hosts, _an_ask, _a_daily_look, _a_rule_case, _a_quiet_capture,
+                                  _a_counted_capture, _a_capture_dismissed_after_it_settled, _closed_long_ago,
+                                  _an_older_filing, _done_by_the_user, _dismissed, _resolved, _withdrawn])
+def test_the_models_word_alone_counts_nothing(store, book, notifier, make):
+    """What a verdict may name is the server's rule, and the list the model is shown is that same rule's."""
+    other = make(store, book)
+    before, sent = store.case(other), len(notifier.calls)
+    cid = again_at(store, book, NOW, other)
+    assert store.case(other) == before and "again" not in kinds_of(store, other)
+    [line] = [ln["text"] for ln in store.lines(cid) if ln["kind"] == "repeats"]
+    assert line == "not counted on case %d: no suggestion, item or pushed capture on vps that may count it" % other
+    assert [c[2] for c in notifier.calls[sent:]] == [STALL + "\nMatched: *I/O error*\nthe body"]    # as ever, no count
+    assert notifier.extras[-1]["click"] == PAGE + "#case/%d" % cid
+    assert "id %d," % other not in book.earlier_cases(store.case(cid), NOW + 60)
+
+
+def test_a_repeat_the_verdict_keeps_quiet_is_not_counted(store, book, notifier):
+    watch = watched(store, book)
+    cid = again_at(store, book, NOW, watch, push=False)
+    assert store.case(watch)["closed"] is not None and notifier.calls == []
+    assert [ln["text"] for ln in store.lines(cid) if ln["kind"] == "repeats"] == [
+        "not counted on case %d: the verdict says no push" % watch]
+
+
+def test_a_suggestion_about_several_hosts_counts_a_repeat_on_each(store, book):
+    watch = watched(store, book)    # filed on vps, its first host
+    store.update_case(watch, card="vps, web1")    # as a filing for both stores them
+    assert "id %d," % watch in book.earlier_cases(store.case(capture_at(store, book, NOW, host="web1")), NOW)
+    again_at(store, book, NOW + 3600, watch, host="web1")
+    assert store.case(watch)["closed"] is None and yours(book, store, watch)
+
+
+def test_a_case_that_still_counts_may_be_named_however_long_ago_it_opened(store, book):
+    """One open for weeks, a disk that stalls now and then, goes on counting."""
+    first = again_at(store, book, NOW - 45 * DAY, None)
+    again_at(store, book, NOW - 31 * DAY, first)    # open again from here on
+    again_at(store, book, NOW, first)
+    assert book.came_back(store.case(first)).startswith("came back 2 times since ")
+
+
+def test_a_verdict_that_comes_late_counts_too(store, book, notifier):
+    watch = watched(store, book)
+    cid = capture_at(store, book, NOW)
+    book.tick(NOW + WAIT_S)    # no verdict in time: it goes to the digest
+    assert store.case(cid)["decided"] == "digest"
+    book.verdict(cid, Verdict([STALL], push=True, repeats=watch), None, NOW + WAIT_S + 60)
+    assert yours(book, store, watch)
+    assert [c[2].splitlines()[0] for c in notifier.calls] == [
+        "A disk on vps has frozen three times: came back once, 11-01 08:00"]
+
+
+def test_a_capture_is_never_one_it_may_repeat_itself(store, book):
+    cid = capture_at(store, book, NOW, always=True)
+    book.tick(NOW + WAIT_S)    # pushed with no verdict yet, so of the kind a verdict may name
+    assert book.earlier_cases(store.case(cid), NOW + WAIT_S) == ""
+    book.verdict(cid, Verdict([STALL], push=True, repeats=cid), None, NOW + 300)
+    assert "again" not in kinds_of(store, cid)
+
+
+def test_a_capture_whose_named_case_was_refused_may_still_be_counted_on(store, book):
+    first = again_at(store, book, NOW, 999)    # no such case: the name goes with the refusal
+    again_at(store, book, NOW + 3600, first)
+    assert yours(book, store, first)
+
+
+def test_a_verdict_that_says_neither_push_nor_quiet_counts_nothing(store, book, notifier):
+    watch = watched(store, book)
+    cid = capture_at(store, book, NOW)
+    book.verdict(cid, Verdict([STALL], repeats=watch), None, NOW + 60)
+    assert store.case(watch)["closed"] is not None and "again" not in kinds_of(store, watch) and notifier.calls == []
+
+
+def test_the_model_is_shown_the_cases_a_capture_may_repeat_with_their_ids(store, book):
+    watch = watched(store, book)
+    pushed = again_at(store, book, NOW - DAY, None, why="the pool was full")
+    again_at(store, book, NOW - 60, watch)
+    cid = capture_at(store, book, NOW)
+    assert book.earlier_cases(store.case(cid), NOW).splitlines() == [
+        "- id %d, suggestion of 2026-10-22: A disk on vps has frozen three times, came back once, 11-01 07:59" % watch,
+        "- id %d, capture of 2026-10-31: *I/O error* (the pool was full)" % pushed]
+    assert book.earlier_cases(store.case(watch), NOW) == ""    # a capture's alone
+
+
+def test_a_counted_capture_whose_push_failed_pushes_the_count_once_later(store, book, notifier):
+    watch, real = watched(store, book), notifier.queue
+    notifier.queue = lambda *a, **kw: 1 / 0
+    again_at(store, book, NOW, watch)
+    notifier.queue = real
+    book.tick(NOW + 65)
+    book.tick(NOW + 70)
+    assert [c[2].splitlines()[0] for c in notifier.calls] == [
+        "A disk on vps has frozen three times: came back once, 11-01 08:00"]
+
+
 def _quiet_tool():
     from pathlib import Path
     from hkcore.toolspec import Tool
@@ -2420,6 +2744,7 @@ def test_seeded_entries_reads_the_list_through_the_overlay(store, notifier, tmp_
     (site / "security" / "expected" / "vps.txt").rmdir()
     (site / "security" / "expected" / "vps.txt").write_text("# nothing seeded\ntcp 9 reviewed\n")
     assert book.seeded_entries("vps") == []
+    assert book.seeded_entries("HUB.lan") == book.seeded_entries("hub") != []    # one file name for every reader
 
 
 def test_scout_brief_holds_a_host_with_an_unreadable_list_and_drops_ones_with_no_list_or_nothing_left(store, notifier, tmp_path):

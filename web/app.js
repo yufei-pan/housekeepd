@@ -364,9 +364,10 @@ function renderSummary(s, now) {
   const ofIdea = (idea) => open.filter((c) => c.kind === "suggestion" && c.idea === idea);    // an accepted one is a case
   const ideas = ofIdea("new");
   const tasks = ofIdea("task");
-  // One with a prompt waiting is that prompt's row, as any case is: not in its list as well.
-  renderSuggestions(s, ideas.filter((c) => !asking.has(c.id)), tasks.filter((c) => !asking.has(c.id)), now, caseSeen,
-    ideas.length);
+  // One with a prompt waiting is that prompt's row, as any case is, and one that needs you is a row there: not in its
+  // list as well.
+  const listed = (c) => !asking.has(c.id) && !c.needs_you;
+  renderSuggestions(s, ideas.filter(listed), tasks.filter(listed), now, caseSeen);
   // a fold's row stands for every case in its `cases`: none of them is listed again under Cases
   const rowCases = findings.flatMap((f) => (Array.isArray(f.cases) && f.cases.length ? f.cases : [f.case]));
   const shown = new Set([...rowCases, ...own.map((c) => c.id), ...ideas.map((c) => c.id), ...tasks.map((c) => c.id)]);
@@ -470,10 +471,11 @@ function scoutLine(sc, now) {
 
 // The Suggestions section under the notes: what waits, the folded tasks, the scout's line and Look now, which needs the
 // agent and the scout's own files (`hk scout` works with no `at`). With none of these there is nothing to show.
-function renderSuggestions(s, ideas, tasks, now, seen, waiting = ideas.length) {
+function renderSuggestions(s, ideas, tasks, now, seen) {
   const sc = s.scout;
-  // "None waiting" only when none is: one at a prompt is that prompt's row, and the verdict counts it.
-  $("suggestion-list").className = waiting ? "flist" : "flist none";
+  // "None waiting" only when the verdict counts none: one at a prompt is that prompt's row and is still counted, and one
+  // that needs you is a row there and is not.
+  $("suggestion-list").className = s.verdict && s.verdict.suggestions ? "flist" : "flist none";
   syncChildren($("suggestion-list"), ideas.map((c) => cachedCase("idea", c, now, seen)));
   syncChildren($("task-list"), tasks.map((c) => cachedCase("idea", c, now, seen)));
   $("tasks").hidden = !tasks.length;
@@ -1164,7 +1166,7 @@ function hhmm(ts, now) {
   return now - ts > DAY_S * 0.9 ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${t}` : t;
 }
 
-const LINE_PREFIX = new Set(["opened", "closed", "resolved", "attention", "opened case", "no verdict", "fix dropped", "settled", "suggestions", "joined"]);
+const LINE_PREFIX = new Set(["opened", "closed", "resolved", "attention", "opened case", "no verdict", "fix dropped", "settled", "suggestions", "joined", "again", "withdrew"]);
 
 function lineText(ln, name) {
   if (ln.kind === "verdict") return `${name} triaged`;
@@ -1940,7 +1942,7 @@ function caseEls(c, now, message, view) {
   if (suggestions.length) out.push(suggestionsEl(suggestions, say));
   if (c.autofix_running && !closed) {    // a tap now would start a second fix for the same problem
     out.push(el("p", { class: "autofix-running" }, "An auto-fix is running for this problem."));
-  } else if (c.fix && c.fix.code && !closed) {
+  } else if (c.fix && c.fix.code) {    // on a closed case too: the server sends one only while its code works
     const a = { tool: c.fix.tool, host: c.fix.host, args: c.fix.args || {}, fix_label: c.fix.confirm_label };
     const fix = tapButton(c.fix.label || "Run the fix", "fix-run", say,
       async () => {
@@ -2056,7 +2058,8 @@ function caseEls(c, now, message, view) {
 // Resolve: the user's "I fixed it". With a check behind the case (the server's `resolve_check`) it runs that check now,
 // which takes the tool's time, so the button says it is checking; the answer's words are the server's. Without one it
 // closes the case as resolved by the user. A check that finds it still there, or can't tell, says so in amber: it keeps
-// the case open, or, on a person's own look (`closed` in the answer), closes it by their word all the same.
+// the case open, or closes it by their word all the same (`closed` in the answer: their own look, or a finding the
+// check could not look at).
 // The check can take about a minute and a redraw (a poll, coming back to the page) builds the button again, so the
 // case's view says it is at work (`view.checking`) and the new button draws as working, not as a tap to make twice.
 function resolveTap(c, say, view) {

@@ -799,8 +799,8 @@ def test_a_pending_reboot_and_only_a_pending_reboot_gives_its_note_a_reboot_butt
     rc, text = go([], sd, modules_dir=modules_folder(tmp_path, installed))    # go's release is 7.2.11-arch1-1
     assert not [c for c in sd.calls if c[0] == "pacman"]    # the kernels are read from their folders
     from hkcore import blocks as hkblocks
-    actions = [(a.label, a.tool, a.args, a.for_key, a.host) for a in hkblocks.parse(text).actions]
-    assert actions == ([("Reboot", "reboot", {"if_pending": "true"}, "reboot", None)] if button else [])    # on the run's own host
+    actions = [(a.label, a.tool, a.args, a.for_key) for a in hkblocks.parse(text).actions]
+    assert actions == ([("Reboot", "reboot", {"if_pending": "true"}, "reboot")] if button else [])
 
 
 def test_a_failed_update_with_a_pending_reboot_has_both_buttons(monkeypatch, tmp_path):
@@ -1135,7 +1135,7 @@ def test_updates_button_carries_unit_and_exact_steps(monkeypatch):
     journal = "!! app (all hosts) failed\n\x1b[31m  FAILED  %s\x1b[0m\n  FAILED  app (all hosts)\n" % long
     rc, text = failed_run(journal, monkeypatch)
     from hkcore.blocks import Action
-    assert actions_of(text) == [Action("Retry", "update-retry", None,
+    assert actions_of(text) == [Action("Retry", "update-retry",
                                        {"unit": "update.service", "steps": json.dumps(["app (all hosts)", long],
                                                                                       separators=(",", ":"))},
                                        "update:update.service")]
@@ -1265,45 +1265,76 @@ APT_UNITS = {"apt-daily-upgrade.service": {"Result": "success", "ExecMainExitTim
 APT = has_only("apt-get", "unattended-upgrade")
 
 
-@pytest.mark.parametrize("read, units, silent, modules_read, has", [
-    ("systemctl show update.timer", NO_TIMER, lambda argv: "update.timer" in argv, True, None),    # "never ran"
-    ("systemctl show update.service", APT_UNITS, lambda argv: argv[-2:] == ["-p", "LoadState"], True, APT),
-    ("systemctl show update.service", GPU1_UNITS, lambda argv: "InvocationID" in argv, True, None),    # the run's id
-    ("journalctl for update.service's last result", NO_TIMER, lambda argv: "json" in argv, True, None),
-    ("the pending-reboot check", HEALTHY, None, False, None),    # "nothing pending"
-    ("the pending-reboot check", GPU1_UNITS, None, False, None),    # and a failed run's Retry with it
+@pytest.mark.parametrize("read, units, silent, has", [
+    ("systemctl show update.timer", NO_TIMER, lambda argv: "update.timer" in argv, None),    # "never ran"
+    ("systemctl show update.service", APT_UNITS, lambda argv: argv[-2:] == ["-p", "LoadState"], APT),
+    ("systemctl show update.service", GPU1_UNITS, lambda argv: "InvocationID" in argv, None),    # the run's id
+    ("journalctl for update.service's last result", NO_TIMER, lambda argv: "json" in argv, None),
 ])
-def test_a_read_with_no_answer_makes_the_card_one_line_and_exit_3(monkeypatch, tmp_path, read, units, silent,
-                                                                   modules_read, has):
-    """Each read the card judges from. No answer is never "never ran", no apps line, the unit's last 400 lines, the
-    timer's time in place of the last run's result (after a reboot), or "nothing pending". On a pacman host the
-    pending-reboot check reads the modules folder (here a file in its place: it can't be listed) and asks no command,
-    so its line names none."""
+def test_a_read_with_no_answer_makes_the_card_one_line_and_exit_3(monkeypatch, tmp_path, read, units, silent, has):
+    """Each read the card judges from. No answer is never "never ran", no apps line, the unit's last 400 lines or the
+    timer's time in place of the last run's result (after a reboot)."""
     monkeypatch.setenv("HK_HOST", "gpu1")
-    (tmp_path / "modules-is-a-file").write_text("")
-    modules = modules_folder(tmp_path, BOOTED) if modules_read else str(tmp_path / "modules-is-a-file")
     sd = Systemd(units, {GPU1_ID: GPU1_JOURNAL}, silent=silent)
-    assert go([], sd, has=has, tmp=tmp_path, modules_dir=modules) == (
+    assert go([], sd, has=has, tmp=tmp_path, modules_dir=modules_folder(tmp_path, BOOTED)) == (
         3, "update status not read: %s gave no answer\n" % read)
 
 
-def test_the_one_line_for_a_reboot_check_with_no_answer_names_the_command_that_gave_none(monkeypatch, tmp_path):
-    """A dnf host without the needs-restarting command (dnf exits 1 with its words on stderr): the operator sees which
-    command to look at. apt reads files and asks no command, so its line names none."""
-    monkeypatch.setenv("HK_HOST", "vps")
-    dnf_units = {"dnf-automatic.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN}}
-    sd = Systemd(dnf_units)
+def dnf_without_its_plugin(result, when=GPU1_WHEN):
+    """A dnf host without the needs-restarting command: dnf exits 1 with its words on stderr."""
+    sd = Systemd({"dnf-automatic.service": {"Result": result, "ExecMainExitTimestamp": when}})
 
     def run(argv, timeout=10):
         if argv[0] == "dnf":
             return 1, "", "No such command: needs-restarting. Please use /usr/bin/dnf --help\n"
         return sd(argv, timeout)
 
-    assert go([], run, has=has_only("dnf")) == (
-        3, "update status not read: the pending-reboot check (dnf -q needs-restarting -r) gave no answer\n")
-    (tmp_path / "boot-is-a-file").write_text("")    # /boot can't be listed, and no flag says otherwise
-    assert go([], Systemd(APT_UNITS), has=APT, tmp=tmp_path, boot_dir=str(tmp_path / "boot-is-a-file")) == (
-        3, "update status not read: the pending-reboot check gave no answer\n")
+    return run
+
+
+def test_a_reboot_check_with_no_answer_leaves_the_rest_of_the_card(monkeypatch, tmp_path):
+    """The card shows the update's state, and a line names what gave no answer (the command to look at on a dnf host;
+    apt and pacman read files); the reboot key is one the run could not look at, never "nothing pending". A failed run
+    keeps its Retry. Only the unit's own Result still greys the card (exit 1)."""
+    monkeypatch.setenv("HK_HOST", "vps")
+    unread = "pending reboot not read: %s gave no answer"
+    dnf = "dnf -q needs-restarting -r"
+    rc, text = go([], dnf_without_its_plugin("success"), has=has_only("dnf"))
+    assert rc == 0 and strip_spans(text).splitlines()[:2] == ["update ok · Sun 04:01 PST", unread % dnf]
+    assert blocks(text)["status"] == ["unknown [reboot] %s gave no answer" % dnf] and actions_of(text) == []
+    (tmp_path / "a-file").write_text("")    # a folder that can't be listed
+    rc, text = go([], Systemd(APT_UNITS), has=APT, tmp=tmp_path, boot_dir=str(tmp_path / "a-file"))
+    assert rc == 0 and strip_spans(text).splitlines()[:3] == [
+        "update ok · Sun 04:01 PST", "apps · update ok · Sun 04:01 PST", unread % "the host's kernel files"]
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    rc, text = go([], Systemd(GPU1_UNITS, {GPU1_ID: GPU1_JOURNAL}), tmp=tmp_path, modules_dir=str(tmp_path / "a-file"))
+    assert rc == 0 and unread % "the host's kernel files" in text
+    assert "daily update failed at agent-cli (ops)" in text and [a.tool for a in actions_of(text)] == ["update-retry"]
+    sd = Systemd(HEALTHY, silent=lambda argv: argv[0] == "systemctl")
+    assert go([], sd, tmp=tmp_path, modules_dir=str(tmp_path / "a-file"))[0] == 1
+
+
+def test_a_reboot_check_that_never_answers_holds_its_own_note_and_no_other_finding(tmp_path, monkeypatch):
+    """The engine with the card's real output, on a dnf host whose plugin is gone for good: the open reboot note stays,
+    and a failed update opens its warn, which closes once an update works again."""
+    from test_hk_engine import feed, make_engine
+    monkeypatch.setenv("HK_HOST", "vps")
+    engine = make_engine(tmp_path)
+
+    def runs(result):
+        for _ in range(3):
+            rc, text = go([], dnf_without_its_plugin(result), has=has_only("dnf"))
+            feed(engine, "updates", "vps", [], extra=text, exit=rc, step=600)
+        return sorted(f["key"] for f in engine.store.open_findings() if f["tool"] == "updates")
+
+    try:
+        feed(engine, "updates", "vps", ["note [reboot] reboot pending (core packages updated since boot)"])
+        feed(engine, "updates", "vps", ["note [reboot] reboot pending (core packages updated since boot)"])
+        assert runs("exit-code") == ["reboot", "update:dnf-automatic.service"]
+        assert runs("success") == ["reboot"]
+    finally:
+        engine.close()
+        engine.store.close()
 
 
 def test_a_run_id_read_never_falls_back_to_an_older_run(monkeypatch):

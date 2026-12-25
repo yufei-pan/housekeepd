@@ -28,25 +28,33 @@ from hkcore.blocks import (LEVEL_ORDER, LINE_CUT, LINE_MAX, Walker, buttons_for,
                            group_face, one_line, parse, verdict_text)
 from hkcore.buttons import ButtonFilter
 from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S,
-                          UNREACHABLE, CaseBook, _reason, needs_you, note_refused, scout_turn_on, weigh_due)
+                          UNREACHABLE, CaseBook, _dismiss_refused, _reason, needs_you, note_refused, scout_turn_on,
+                          weigh_due)
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.inventory import InventoryFilter
-from hkcore.notify import DAILY_CAP, PRIORITY, clean_text
+from hkcore.notify import DAILY_CAP, PRIORITY, clean_text, failing
 from hkcore.proposals import Proposals
-from hkcore.runner import RunResult, run_tool
+from hkcore.runner import OUTPUT_CAP, RunResult, run_tool
 from hkcore.safelist import SafeList
 from hkcore.toolspec import HOSTS_TOOL, INVENTORY_TOOL
 from hkcore.triage import button_note, refused_restart
 
 GREY_WARN_S = 600
 #   ten 60 s runs: nothing stayed grey that long in the measured week, so it never misfired
+HEALTH_STALE_S = 120    # the tick is "stale" past this: its longest ordinary gap in a week was 70.4 s
 DEBOUNCE_RUNS = 2
 #   one missed run of a 60 s tool is a blip: unreachable streaks of one run were seen in the week
 UNREACHABLE_AFTER_S = 180
 #   three 60 s runs: it filtered the one-run blips and let every real outage (373 s and longer) through
 EVENT_KEEP_S = 86400
-EVENT_HOST = re.compile(r"[A-Za-z0-9._-]{1,64}")    # a host name an event may bring that nobody configured
+METRICS_MAX = 500    # metrics one run stores. The most a real run stored is 101 (the host card's, 2026-12-24): five times that
+#   leaves room for a bigger host
+FINDINGS_MAX = 1000    # findings a tool has open on one host, and security findings as many again: a run opens none past
+#   it. The most a real run of one tool on one host printed is 172 (2026-12-25), so this is nearly six times that
+EVENTS_DAY_MAX = 5000    # events one client may bring in 24 h, then TooManyEvents. It is there for the disk: the largest
+#   event takes 194 KB of the store, so a sender gone wrong stops at about 1 GB a day, and 5000 is 34 times the busiest
+#   real day (145 in 24 h)
 
 GREY = "hk:grey"
 STOPPED = "stopped by housekeepd shutdown"
@@ -166,6 +174,9 @@ BUSY = "an auto-fix is running for this problem"    # a tap on a fix while the s
 # "could not run" (its rule pauses)
 NOT_RUN = "not run: %s"
 CUT_OFF = "its output was cut off"
+# The first line of the card of a run whose output was cut: first, so no block the cut left open can take it in
+CUT_NOTE = "{{warn:This run printed more than %d MiB: the rest is missing here, and nothing closes until a run is whole}}\n\n" % (
+    OUTPUT_CAP >> 20)
 OFF_WHY_MAX = 200    # characters of the reason a tool is off
 OFF_NO_WHY = "turned off"    # the reason when nobody gave one: Tool.off is never empty while it's off
 
@@ -200,6 +211,11 @@ class HoldRefused(ValueError):
     def __init__(self, code, words):
         super().__init__(words)
         self.code = code
+
+
+class TooManyEvents(Exception):
+    """A client past EVENTS_DAY_MAX (429): its event is not taken. What the sender does with it then is its own rule, so
+    the housekeepd card names the client (`events_refused`)."""
 
 
 class Stopping(Exception):
@@ -286,15 +302,19 @@ def _could_not_tell(r, known=()):
 
 def _could_not_tell_about(ident, unsure, parsed):
     """Why a run can't say whether the finding `ident` is gone, or "" when it can: the run's own answer (`unsure`,
-    _could_not_tell's), else the words of the run's `unknown [<ident>]` line (the tool says it could not look at that
-    key, `Parsed.unknown`). The two places that act on one finding's absence ask it: `_apply_ok`'s close of a missing
-    finding and a Resolve check. `_apply_ok` looks at what the run printed first and never asks about a printed
-    finding; the Resolve check asks about its case's finding, printed or not, and counts a printed one as there only
-    when the run was applied (`applied and ident in printed`)."""
+    _could_not_tell's), else the words of the run's `unknown` line for it (the tool says it could not look there,
+    `Parsed.unknown`): the line of its own key, or, for a key with a `/` after its prefix, the line `<prefix>:*/*`,
+    which a tool prints when it can't name the keys it could not look at (`tunnel:*/*`). That one form is all that
+    stands for more than its own text. The two places that act on one finding's absence ask it: `_apply_ok`'s close of
+    a missing finding and a Resolve check. `_apply_ok` looks at what the run printed first and never asks about a
+    printed finding; the Resolve check asks about its case's finding, printed or not, and counts a printed one as there
+    only when the run was applied (`applied and ident in printed`)."""
     if unsure:
         return unsure
-    if ident in parsed.unknown:
-        return one_line(parsed.unknown[ident]) or "it could not look at %s" % one_line(ident)
+    prefix, _, rest = ident.partition(":")
+    for key in (ident, prefix + ":*/*") if "/" in rest else (ident,):
+        if key in parsed.unknown:
+            return one_line(parsed.unknown[key]) or "it could not look at %s" % one_line(ident)
     return ""
 
 
@@ -362,9 +382,9 @@ def fold_notes(findings, zone, now):
     `cases` lists every note's case, oldest first; its `since` is the newest note's, so a repeat a minute ago reads as now;
     and its text ends with FOLD_MARK, how many and the first one's local time ("yesterday" before it when that was
     the day before today, its date when that was any other day: a note lives 24 h, but a night the clocks go forward
-    holds two dates in 24 h), words that never go stale between polls. The verdict still counts each note. Every other
-    finding stays as it is, a tool's note too (its Dismiss is its own row's). One fold, at the source, for the page, hk
-    and the digest alike."""
+    holds two dates in 24 h), words that never go stale between polls. The verdict counts the rows, so a fold is one
+    note there. Every other finding stays as it is, a tool's note too (its Dismiss is its own row's). One fold, at the
+    source, for the page, hk and the digest alike."""
     out, at, first = [], {}, {}
     for f in findings:
         if f["dismiss"] is not True or not f["key"].startswith("event:"):
@@ -439,6 +459,8 @@ class Engine:
         self._closed = False    # close() found no worker left: start_worker starts none from then on
         self.started = clock()
         self.last_tick = self.started
+        self.events_error = ""    # why the loopback listener isn't there (web.make_events_server), "" when it is
+        self.events_refused = {}    # client -> when one of its events was last refused (EVENTS_DAY_MAX)
         self.stopping = False
         self._apply_tool_states()
         self._close_departed()
@@ -712,7 +734,7 @@ class Engine:
             env["HK_AGENT_PATH"] = ":".join(self.config.agent.path)
         return env
 
-    def _run(self, tool, host, args, detail, on_output, scheduled, case=None):
+    def _run(self, tool, host, args, detail, on_output, scheduled, case=None, by_hand=False):
         """One run, with an output folder of its own (removed again when it stays empty). Its output is read once on
         the way through (blocks.Walker), which cuts a line over blocks.LINE_MAX (`_cut_line`), with a block for each
         kind that leaves the text: an image block is decoded into that folder (images.ImageFilter), and an inventory
@@ -722,7 +744,8 @@ class Engine:
         this run on: that is what a card shows, and no guard. The guard is run_now's door, which every run for a button, a
         code or a rule passes. Only a local tool learns the folder. A `run_on = "local"` tool
         runs here for every host, as that host (HK_HOST); a tool with an `expected` param gets the host's Expected item
-        keys in it. An agent tool that isn't as approved raises LookupError instead."""
+        keys in it. `by_hand` says a person asked for this run itself, and the tool can read it (hktool.by_hand). An agent
+        tool that isn't as approved raises LookupError instead."""
         self._verify_agent_tool(tool)
         if tool.run_on == "local" and not host.local:    # every run of it, scheduled, manual or triage's
             here = next((h for h in self.hosts if h.local), None)
@@ -760,7 +783,8 @@ class Engine:
 
         try:
             r = self.runner(tool, host, args, detail, lib_dirs=self.lib_dirs,
-                            env=self._tool_env(host), on_output=sink)
+                            env=self._tool_env(host), on_output=sink, by_hand=by_hand,
+                            runtime=Path(self.config.socket).parent)
         except Exception as e:    # the run row is finished like any failed run
             self._log("running %s on %s" % (tool.name, host.name), e)
             r = RunResult(tool.name, host.name, started, self.clock(), None, False, False, "", False, "", None, None,
@@ -859,8 +883,9 @@ class Engine:
         """The one door every run passes but a card's own (its scheduled run and the Resolve check's, with no
         arguments, which restart nothing): a button's tap, a fix code, a safe-list rule, triage's reads, `hk run` and
         the Tools list. A restart that triage.refused_restart names (asked here, now) runs only `by_hand` and naming no
-        `case` (a run that names one is a Claude turn's: `hk` sends HK_CASE): otherwise ValueError(NOT_RUN), whatever
-        stored button, code, offer or rule asked for it and whenever that was made. `by_hand` has no default, so a new
+        `case` (a run that names one is a model's: a Claude turn's, whose `hk` sends HK_CASE, or a read of triage's):
+        otherwise ValueError(NOT_RUN), whatever stored button, code, offer or rule asked for it and whenever that was
+        made. `by_hand` has no default, so a new
         caller has to say it: True only for a run that is the user's own word or a Claude turn's `hk run`, which only
         `hk run` and the Tools list send (`/api/run`'s `by_hand`), never a button, a code or a rule.
         A `person_only` tool (a reboot) runs only `by_hand`, or for a tap on its button, which the door checks itself
@@ -877,9 +902,9 @@ class Engine:
         detail view's button is neither `by_hand` nor a finding's. Leaving `page` out can only refuse.
         A tool marked `holds_container` (a hold) runs, by hand too, only for a container the inventory has a row for,
         not exposed, with no open known-exploited or exposed CVE finding (`_hold_door`): otherwise HoldRefused, a
-        ValueError(NOT_RUN) with the refusal's `code`. A run that names a `case` is a Claude turn's (`hk` sends
-        HK_CASE), and a turn holds with `hk hold` (`Engine.hold`, which asks `scout_turn_on` itself and gives the
-        weigh's start, never an argument, the turn's own word), so a run that names a case is HoldRefused with
+        ValueError(NOT_RUN) with the refusal's `code`. A run that names a `case` is a model's, and a turn holds with
+        `hk hold` (`Engine.hold`, which asks `scout_turn_on` itself and gives the weigh's start, never an argument, the
+        turn's own word), so a run that names a case is HoldRefused with
         HOLD_NO_TURN unless it is `Engine.hold`'s own (`via_hold`, which only it sets and no request carries). A typed
         run names none, and its `weigh_start` is the person's own word.
         An unscheduled (manual) run, by hand or not: never touches findings or the card's latest output, except the
@@ -888,8 +913,12 @@ class Engine:
         follow it (the page's Run now, `hk read --fresh`). The twin takes the instance's run slot as the scheduled run
         does, so no scheduled run starts beside it, and frees it the same way (`_slot_free`). One that finds the slot
         taken (its scheduled run, or another twin, is running) is a plain manual run: shown, applied to nothing. `case`
-        puts the case on the run's row."""
+        puts the case on the run's row, and says that a model wrote the arguments (a Claude turn's, or the triage
+        model's). They leave this host for the one the tool reads (journal's `grep`), so they are redacted first, as
+        every text a model is sent is: a search for a secret looks for `[redacted]` and finds nothing."""
         tool, host = self._instance(tool_name, host_name)
+        if case is not None:
+            raw_args = scrub.redact_tree(raw_args, self.config.secrets())
         if tool.page_only and not page:
             raise ValueError(NOT_RUN % (toolspec.PAGE_ONLY % tool.name))
         args = toolspec.resolve_args(tool, raw_args, self._today())
@@ -916,7 +945,7 @@ class Engine:
                 if twin:
                     self._running.add(key)
         try:
-            run_id, r = self._run(tool, host, args, detail, on_output, False, case)
+            run_id, r = self._run(tool, host, args, detail, on_output, False, case, by_hand=by_hand and case is None)
             self.apply(tool, host, run_id, r, self.clock(), scheduled=twin)
         finally:
             if twin:
@@ -1044,32 +1073,55 @@ class Engine:
         exit 3, a source did not answer; or one cut off at the output cap) counts what it printed, new and changed
         findings alike, but acts on no absence (`unsure`, asked at four places below): it closes nothing for being
         missing and moves no miss streak, drops no group member, no old-form CVE item and no inventory row. What the
-        silent source, or the output past the cut, would have shown is not known to be gone. A group's level and the
+        silent source, or the output past the cut, would have shown is not known to be gone. The card of a cut run says
+        so first (CUT_NOTE): an incomplete run's own text names its silent source. A group's level and the
         open case's buttons follow what it printed, as for a whole run. A key the run says it could not look at (an
         `unknown [<key>]` line, `_could_not_tell_about`) is the same for that one finding alone: it neither closes nor
-        moves its miss streak, and the rest of the run counts as whole. The key is a finding's own: a group's key holds
-        the group's row, and its members with it, when the run prints none of them (a run that prints one makes the
-        group a printed finding, and the group's drop of the members it did not print (`set_group`) follows the
-        run-wide answer alone); the key of one member of a group holds nothing. No shipped tool prints `unknown` for a
-        member."""
+        moves its miss streak, and the rest of the run counts as whole. The key is a finding's own (or the form
+        `<prefix>:*/*`): a group's key holds the group's row, and its members with it, when the run prints none of them
+        (a run that prints one makes the group a printed finding, and the group's drop of the members it did not print
+        (`set_group`) follows the run-wide answer alone); the key of one member of a group holds nothing. No shipped
+        tool prints `unknown` for a member.
+        A run stores its first METRICS_MAX metrics, and opens no finding past FINDINGS_MAX open ones for its tool and
+        host, security findings counted apart. A finding with no room is on the card alone until there is some. The bound
+        takes nothing from a whole run: what such a run does not print closes as ever and makes that room (a cut run
+        closes nothing, so it makes none). The card says each of these on its first lines, the cut first: at the end, a
+        block the run left open would take the line in."""
         unsure = _could_not_tell(r)    # an ok or incomplete run: incomplete, cut off, or ""
         parsed = parse(r.output)
-        if parsed.metrics:
-            self.store.add_samples(tool.name, host.name, parsed.metrics, now)
-        self.store.set_latest(tool.name, host.name, run_id, r.output, now, None, None, detail=r.detail,
-                              exit=r.exit)
-        self._unsure[(tool.name, host.name)] = unsure    # always the answer of the run latest.run_id names
-        if r.rows is not None and tool.name == INVENTORY_TOOL:    # another tool's block can't close the host's rows
-            self.store.inventory_apply(host.name, r.rows, r.rows_whole and not unsure, now)
+        said, metrics = CUT_NOTE if r.truncated else "", dict(list(parsed.metrics.items())[:METRICS_MAX])
+        if metrics:
+            self.store.add_samples(tool.name, host.name, metrics, now)
+        if len(parsed.metrics) > METRICS_MAX:
+            said += "{{dim:metrics: %d in this run, the first %d kept}}\n\n" % (len(parsed.metrics), METRICS_MAX)
         current = _printed(parsed)
         rows = {row["ident"]: row for row in self.store.open_findings()
                 if row["tool"] == tool.name and row["host"] == host.name}
+        expected = self._baseline(tool, host, current, rows, r.incomplete, now)
+        groups = _fold(current)
+        # The bound, on what would open now, so after the baseline and the fold: what is open already, a group's members
+        # and what the baseline rules no finding take no room. Security findings have a room of their own, so plain ones
+        # never take the place of one that would push
+        room = {security: FINDINGS_MAX - sum((row["kind"] == "security") == security for row in rows.values())
+                for security in (False, True)}
+        left = 0
+        for ident, f in list(current.items()):
+            if ident not in rows:
+                room[f.kind == "security"] -= 1
+                if room[f.kind == "security"] < 0:
+                    del current[ident]
+                    left += 1
+        if left:
+            said += ("{{dim:findings: %d of this run not opened: at most %d plain and %d security findings are open at "
+                     "once}}\n\n" % (left, FINDINGS_MAX, FINDINGS_MAX))
+        self.store.set_latest(tool.name, host.name, run_id, said + r.output, now, None, None, detail=r.detail, exit=r.exit)
+        self._unsure[(tool.name, host.name)] = unsure    # always the answer of the run latest.run_id names
+        if r.rows is not None and tool.name == INVENTORY_TOOL:    # another tool's block can't close the host's rows
+            self.store.inventory_apply(host.name, r.rows, r.rows_whole and not unsure, now)
         if GREY in rows:
             self._close(rows[GREY], now)
-        expected = self._baseline(tool, host, current, rows, r.incomplete, now)
         if tool.name == CVE_TOOL and not unsure:
             self._drop_copied(host.name)
-        groups = _fold(current)
         fixes = {(tool.name, host.name): _by_finding(parsed.actions)}    # read once, however many findings it printed
         quick = tool.every is not None and tool.every >= NO_DEBOUNCE_EVERY_S
         for ident, f in current.items():
@@ -1274,6 +1326,8 @@ class Engine:
         if prev and (prev["text"] != text or prev["level"] != level) and self.cases.note_dismissed(prev):
             # a dismissed note in other words, or at another level, is a new one: shown again, and counted
             self.store.set_finding_case(fid, None)
+        if prev and prev["kind"] == "detector" and prev["level"] != level and self.cases.closed_by_user(prev):
+            self.store.set_finding_case(fid, None)    # the user's close was about the level it had then
         pushed = prev["pushed"] if prev else 0
         since = prev["first_seen"] if prev else now
         if prev and prev["case_id"] is not None:
@@ -1292,8 +1346,9 @@ class Engine:
         elif level == "fail":
             case_kind = "rule" if passed and not pushed else None
         elif kind == "detector":
-            # not for a note its person dismissed (read after the let-go above, so words that changed still open one)
-            case_kind = "detector" if passed and not self.cases.note_dismissed(self.store.finding(fid)) else None
+            # not again once the user closed its case (read after the let-go above, so another level, or a dismissed
+            # note's other words, still opens one)
+            case_kind = "detector" if passed and not self.cases.closed_by_user(self.store.finding(fid)) else None
         if case_kind:
             # the case pushes (or not) within WAIT_S (cases.py); open_for_finding finds the open one
             row = self.store.finding(fid)
@@ -1600,13 +1655,32 @@ class Engine:
             if problem is not None:
                 with self._lock:
                     self._fixing.discard(problem)
+        return r, self._offer_run(fix, r)
+
+    def _offer_run(self, fix, r):
+        """The safe-list offer a run earned: `fix` is what _button_fix said of it before it ran (None: no button's), `r`
+        its result. None when it earned none."""
         if fix is None or fix_result(r)[0] != "worked":
-            return r, None
+            return None
         try:
-            return r, self.safe.offer_for_fix({**fix, "run_id": r.run_id}, self.clock())
+            return self.safe.offer_for_fix({**fix, "run_id": r.run_id}, self.clock())
         except Exception as e:    # the run's result stands whatever became of the offer
-            self._log("offering a run of %s for the safe list" % tool_name, e)
-            return r, None
+            self._log("offering a run of %s for the safe list" % r.tool, e)
+            return None
+
+    def run_in_turn(self, case_id, tool_name, host_name, raw_args, detail, on_output, **how):
+        """A Claude turn's `hk run` (`/api/run` naming the case hk sends), as run_now runs it. When it is the current button
+        of that case's own open finding, and it worked, the case gets the safe-list offer that a tap on the button earns:
+        a fix the user had Claude make can be learned too, and it still takes their one tap. The turn is told nothing of
+        it."""
+        case = self.store.case(case_id)
+        f = self.store.finding(case["finding_id"]) if case and case["finding_id"] is not None else None
+        fix = None    # read before the run: the card runs again after it, and its button may be gone
+        if f is not None and f["closed"] is None:
+            fix = self._button_fix(tool_name, host_name, raw_args, {"tool": f["tool"], "host": f["host"], "key": f["ident"]})
+        r = self.run_now(tool_name, host_name, raw_args, detail, on_output, case=case_id, **how)
+        self._offer_run(fix and {**fix, "case_id": case_id}, r)
+        return r
 
     def _button_fix(self, tool_name, host_name, raw_args, finding):
         """The safe list's view of the run when it is one of the open finding's current buttons, else None."""
@@ -1696,15 +1770,18 @@ class Engine:
     def on_event(self, client, payload, now):
         """An event (a firewatcher capture): stored, shown as a note for EVENT_KEEP_S, and a capture case opened,
         which triage judges and which pushes within WAIT_S by the rules (cases.py); nothing is pushed here. When it
-        cannot be stored this raises, so the sender is told and pushes it itself. `always_notify` (older senders:
-        `push`) says the capture always pushes; `excerpt` is the capture's text, cut at EXCERPT_MAX bytes."""
+        cannot be stored this raises, so the sender is told and can push it itself. `always_notify` (older senders:
+        `push`) says the capture always pushes; `excerpt` is the capture's text, cut at EXCERPT_MAX bytes. A client past
+        EVENTS_DAY_MAX is refused too (TooManyEvents), so a sender gone wrong doesn't fill the store.
+        Its host is the one `client`, the token's name in the config, stands for (_client_host). The host the payload
+        names decides nothing: the case's first line quotes it when it names another."""
         if not isinstance(payload, dict):
             raise ValueError("an event is a JSON object")
         title = payload.get("title")
         if not isinstance(title, str) or not title.strip():
             raise ValueError("title: required text")
         fields = {}
-        for name, default in (("host", client), ("body", ""), ("source", "firewatcher"), ("excerpt", "")):
+        for name, default in (("host", ""), ("body", ""), ("source", "firewatcher"), ("excerpt", "")):
             value = payload.get(name, default)
             if value is None and name == "excerpt":
                 value = ""
@@ -1714,19 +1791,13 @@ class Engine:
         always = payload.get("always_notify", payload.get("push", True))
         if not isinstance(always, bool):
             raise ValueError("%s: expected true or false" % ("always_notify" if "always_notify" in payload else "push"))
-        known = find_host(self.hosts, fields["host"]) if fields["host"] else None
-        if known:
-            host = known.name
-        elif not fields["host"]:
-            host = client
-        elif fields["host"] == client or EVENT_HOST.fullmatch(fields["host"]):
-            host = fields["host"]    # the client's name (a key in the root-only config), or a plain name nobody configured
-        else:    # free text is never a case's host: it is printed in headers. The words stay in the evidence.
-            sent = "Host as sent: %s" % json.dumps(scrub.head(fields["host"], 200, self.config.secrets()))
-            fields["body"] = "%s\n%s" % (fields["body"], sent) if fields["body"] else sent
-            host, fields["host"] = "unknown", ""
+        watched, sent = self._client_host(client), fields["host"]
+        host = watched.name if watched else client
+        named = find_host(self.hosts, sent)
+        own = named == watched if watched else sent == client
         title = title.strip()
-        for prefix in (host, fields["host"]):    # the core adds "<host>: " itself (firewatcher's titles carry it)
+        # the core adds "<host>: " itself (firewatcher's titles carry it); a name that is another watched host's stays
+        for prefix in (host, sent if watched and named in (None, watched) else ""):
             rest = title[len(prefix) + 1:].strip() if prefix else ""
             if rest and title[:len(prefix) + 1].lower() == prefix.lower() + ":":
                 title = rest
@@ -1735,12 +1806,21 @@ class Engine:
         excerpt = scrub.cut(fields["excerpt"], EXCERPT_MAX, self.config.secrets())
         stored = {k: v for k, v in payload.items() if k != "excerpt"}    # the excerpt is kept on the case
         with self._lock:
+            if self.store.events_of(client, now - 86400) >= EVENTS_DAY_MAX:
+                self.events_refused[client] = now
+                raise TooManyEvents("%s has sent %d events in 24 h: this one is not taken" % (client, EVENTS_DAY_MAX))
             eid = self.store.add_event(now, client, source, host, title, fields["body"], always, stored)
             fid = self.store.upsert_finding(source, host, "event:%d" % eid, key="event:%d" % eid, level="note",
                                             text=title, now=now, seen_streak=1, missing_streak=0,
                                             expires=now + EVENT_KEEP_S)
-            self.cases.open_for_event(eid, host, title, fields["body"], excerpt, always, now, finding_id=fid)
+            self.cases.open_for_event(eid, host, title, fields["body"], excerpt, always, now, finding_id=fid,
+                                      client=client, sent_host="" if own else sent)
         return eid
+
+    def _client_host(self, client):
+        """The watched host an event client stands for: the one its name in `[tokens]` names, whole or before its last
+        `-` (`vps-firewatcher`), or None."""
+        return find_host(self.hosts, client) or find_host(self.hosts, client.rpartition("-")[0])
 
     # -- status --------------------------------------------------------------------------------------
 
@@ -1883,7 +1963,12 @@ class Engine:
         finding it doesn't print closes on that one read unless it can't tell. Each check adds a `check` line with the
         run's whole output. The reason goes on that line and after the close reason. A person's own look
         (CaseBook.own_look) that the check left open, `still` or `unknown`, then closes by their word (CaseBook.resolve:
-        `resolved by the user`), its turn stops as with no check, and the words say the finding stays on its card."""
+        `resolved by the user`), its turn stops as with no check, and the words say the finding stays on its card.
+
+        One `unknown` is the person's to end, since no run will say the finding is gone: the run could tell as a whole,
+        didn't print the finding, and has an `unknown` line for its key. Then their word closes the case, whatever its
+        kind (CaseBook.resolve), and the finding with it, with no Resolved push; its turn stops and the words end
+        `; closed on your word`. A security case still to push stays open, as for any close by word."""
         with self._lock:
             case = self.cases._case(case_id)
             if case["closed"] is not None:
@@ -1922,10 +2007,16 @@ class Engine:
                 unsure, applied = self._unsure.get((tool.name, host.name), "its answer was not kept"), True
             else:
                 unsure, applied = _could_not_tell(r, self.config.secrets()), r.ok or r.incomplete    # what apply applies
+            run_told = not unsure    # the run could tell as a whole: only a line for this key can still be in the way
             unsure = _could_not_tell_about(ident, unsure, read)    # or the run says it could not look at this key
-            gone = False
+            gone = held = False
             if unsure and not (applied and ident in printed):    # a run that was applied and printed it: still there
                 state, words = "unknown", "%s could not tell: %s" % (where, unsure)
+                # `own`: the case's finding is no bar here; a closed case and a security case still to push are
+                held = (run_told and row["closed"] is None
+                        and _dismiss_refused(self.store.case(case_id), own=True) is None)
+                if held:
+                    words += "; closed on your word"
             elif live is not None and ident in printed:    # whatever became of the case (a rule case that closed as its
                 state, words = "still", "%s still shows it: %s %s" % (    # fail dropped to warn)
                     where, live["level"], one_line(live["text"]))
@@ -1939,10 +2030,14 @@ class Engine:
             if gone and not self._close(row, now):    # its Resolved push could not be queued: the next run tries again
                 words += "; the case closes at its next run (its Resolved push could not be queued)"
             case = self.store.case(case_id)
-            word = state != "fixed" and case["closed"] is None and self.cases.own_look(case) is not None
-            if word:    # a person's own look the check left open closes by their word; its finding stays on its card
+            own = not held and state != "fixed" and case["closed"] is None and self.cases.own_look(case) is not None
+            word = held or own    # closes by the person's word
+            if word:
                 self.cases.resolve(case_id, now)    # its reason is on the check line, and joins the close reason below
-                words += "; the finding stays on its card until %s stops reporting it" % tool.name
+                if held:    # after its case, which so reads `resolved by the user`: no run would ever end the finding
+                    self._close(row, now, resolve=False)
+                else:    # a person's own look the check left open: its finding stays on its card
+                    words += "; the finding stays on its card until %s stops reporting it" % tool.name
                 case = self.store.case(case_id)
             if why and case["closed"] is not None and case["closed"] >= now:    # it closed in this check: the reason too
                 self.store.update_case(case_id, close_reason="%s: %s" % (case["close_reason"], why))
@@ -2008,7 +2103,6 @@ class Engine:
         closed_waiting = {p["case"] for p in agent["prompts"]} - {c["id"] for c in open_cases}
         need = (sum(r["level"] in ("warn", "fail") for r in rows) + sum(c["needs_you"] for c in open_cases)
                 + len(closed_waiting))
-        notes = sum(r["level"] == "note" for r in rows)
         actions = {}
         findings = [{"id": r["id"], "tool": r["tool"], "host": r["host"], "key": r["ident"], "level": r["level"],
                      "text": r["text"], "since": r["first_seen"], "actions": self._actions(r, latest, actions),
@@ -2027,6 +2121,7 @@ class Engine:
             if f["autofix"]:
                 f["text"] += " (auto-fix %s)" % f["autofix"]
         findings = fold_notes(findings, self.zone, now)
+        notes = sum(f["level"] == "note" for f in findings)    # rows, as the page, hk and the digest list them
         worst = {}
         for r in rows:
             k = (r["tool"], r["host"])
@@ -2048,7 +2143,8 @@ class Engine:
                               "order": tool.order, "color": _color(rank, any(s["grey"] for s in sections)),
                               "sections": sections})
         off = [{"name": r["name"], "why": self._off_text(r), "since": r["at"]} for r in self.store.tool_states()]
-        waiting = self.cases.suggestion_counts(now)["waiting"]    # never in `need`: a suggestion is no problem
+        # never in `need` too: a waiting suggestion is no problem, and one that needs you is not counted as waiting
+        waiting = self.cases.suggestion_counts(now)["waiting"]
         # read after `agent`: a turn that starts in between is still left out of the user's sessions
         turns = self.agent.turn_sessions()
         titles = {c["id"]: c["title"] for c in open_cases}
@@ -2180,6 +2276,34 @@ class Engine:
         """The hosts that have history for `metric` (the API's host is optional when there is one)."""
         return self.store.metric_hosts(metric)
 
+    def _pushes_failing(self):
+        """notify.failing, or None with no `ntfy_url`: nothing is pushed then, and an old refusal is no news."""
+        return failing(self.store) if self.config.ntfy_url else None
+
+    def health(self, now):
+        """"" while housekeepd does its work, else what stops it, for /api/health: its scheduler stopped (which says it
+        all), no run has reached any host, or its pushes have not gone out for GREY_WARN_S. Anyone who reaches the route
+        may read the words, so they are only these and a time: no host, no error's text. Takes no lock of the engine's."""
+        if now - self.last_tick > HEALTH_STALE_S:
+            return "no check started since %s" % self._at(self.last_tick)
+        out = []
+        reached = max([self.started, *list(self._last_ok.values())])
+        # Judged only while some tool asks a host that should be up at least twice in that time: with every such card
+        # turned off, or every such host one that may be off, a gap this long says nothing. Either way round: a clock
+        # set back leaves the schedule waiting for a time far ahead, with the scheduler still ticking
+        if abs(now - reached) > GREY_WARN_S and any(
+                t.run_on != "local" and t.every <= GREY_WARN_S / 2 and not h.may_be_off for t, h in self.instances()):
+            out.append("no host reached since %s" % self._at(reached))
+        stuck = self._pushes_failing()
+        # not at the first failed try: an outage of a minute or two is over at a retry (at 1 and 3 minutes), and whoever
+        # watches this route speaks after a few checks
+        if stuck and now - stuck[0] >= GREY_WARN_S:
+            out.append("pushes failing since %s" % self._at(stuck[0]))
+        return "; ".join(out)
+
+    def _at(self, ts):
+        return datetime.datetime.fromtimestamp(ts, self.zone).strftime("%a %H:%M")
+
     def _own_cpu_1h(self, cpu_s):
         """The daemon's own CPU seconds over the last hour, scaled to an hour when the samples cover less than that
         but at least 10 minutes; None before that. Samples are kept at most one a minute, back to an hour ago."""
@@ -2204,6 +2328,7 @@ class Engine:
         boot = float(Path("/proc/uptime").read_text().split()[0])
         rss_pages = int(Path("/proc/self/statm").read_text().split()[1])
         counts = self.store.push_counts(now - 86400)
+        stuck = self._pushes_failing()
         day = datetime.datetime.fromtimestamp(now, self.zone).date()
         midnight = datetime.datetime.combine(day, datetime.time(0), tzinfo=self.zone).timestamp()
         tools = []
@@ -2222,6 +2347,8 @@ class Engine:
                 "threads": threads, "db_bytes": self.store.size_bytes(), "out_bytes": tree_bytes(self.config.out_dir),
                 "pushes": {"sent_24h": counts.get("sent", 0), "failed_24h": counts.get("failed", 0),
                            "refused_24h": counts.get("refused", 0), "held_24h": counts.get("held", 0),
+                           # health's words, at once, and for the user's own card the reason
+                           "failing": "pushes failing since %s (%s)" % (self._at(stuck[0]), stuck[1]) if stuck else "",
                            "queued": self.store.push_counts(0).get("queued", 0),
                            "sent_today": self.store.sent_since(midnight), "daily_cap": DAILY_CAP,
                            "ntfy_url_set": bool(self.config.ntfy_url)},
@@ -2229,6 +2356,9 @@ class Engine:
                 # those ran in the hour (a tool since removed has runs but is not held), and how many are off
                 "tools_loaded": len(self.tools), "tools_off": sum(1 for t in self.tools.values() if t.off),
                 "tools_ran": len({s["tool"] for s in tools} & set(self.tools)),
+                "events_error": self.events_error,
+                # listed for a day after the last refusal: what was refused is gone unless its sender kept it
+                "events_refused": sorted(c for c, t in list(self.events_refused.items()) if now - t < 86400),
                 "tools": tools, "secret_paths": self.config.secret_problems(),
                 "broken_tools": [{"name": t.name, "error": t.error} for _, t in sorted(self.tools.items())
                                  if t.error and not t.off]}

@@ -508,6 +508,37 @@ def test_approve_tells_the_parent_in_turn_mode(engine, fake):
     assert text == tool_verdict_message("mine", True, "") and mode == "auto"
 
 
+@pytest.mark.parametrize("how", ["approve", "reject", "dismiss", "recovered"])
+def test_a_night_question_of_the_turn_a_tap_on_a_tool_starts_pushes(engine, fake, how):
+    """At 01:30 someone who taps on a tool's case is there for what Claude asks next. An Approve that a restart finishes
+    is nobody's tap: that turn's question waits for the digest."""
+    ask = {"ask": {"tool": "Bash", "input": {"command": "touch /srv/data/x", "description": "make it"}}}
+    play(fake, GOOD, [ask] + GOOD)
+    cid = engine.agent.ask(None, "write me a tool", NOW)
+
+    def reaches(state):
+        engine.clock.t += 2.0
+        engine.agent.tick(engine.clock.t)
+        return engine.store.case(cid)["agent_state"] == state
+    wait_until(lambda: reaches("idle"))
+    made = propose(engine, parent=cid)
+    engine.clock.t = NOW + 17.5 * 3600    # NOW is 08:00 UTC: 01:30 the next day
+    if how == "approve":
+        engine.proposals.approve(made["proposal"], "page", engine.clock.t)
+    elif how == "reject":
+        engine.proposals.reject(made["proposal"], "no", "page", engine.clock.t)
+    elif how == "dismiss":
+        engine.dismiss_case(made["case"], engine.clock.t)
+    else:
+        _crashed_approve(engine, made, 1)
+        engine.proposals.tell_approved(engine.proposals.recover(), engine.clock.t)
+    wait_until(lambda: reaches("waiting"))
+    engine.clock.t += engine.agent.PROMPT_PUSH_S
+    engine.agent.tick(engine.clock.t)
+    pushed = [c for c in engine.notifier.calls if c[0] == "prompt"]
+    assert (len(pushed), len(engine.agent.digest_parts()["prompt_lines"])) == ((0, 1) if how == "recovered" else (1, 0))
+
+
 def test_no_parent_starts_no_turn(engine, fake):
     engine.proposals.approve(propose(engine)["proposal"], "page", NOW)
     engine.proposals.reject(propose(engine, "other")["proposal"], "", "page", NOW)
@@ -815,6 +846,51 @@ def test_a_swap_of_a_card_pauses_the_safe_list_entry_that_watches_it(engine):
     assert len(lines) == 1 and lines[0].endswith("(the card host is off: replaced by host2)")
 
 
+FIX = {"run": RUN, "tool.toml": 'title = "Fix it"\nchanges = true\nauto = true\nhost = "any"\n'}
+
+
+def test_a_new_version_names_the_active_rules_that_already_run_the_tool(engine):
+    approved(engine, "fixit", FIX)
+    common = dict(tool="host", fix_tool="fixit", fix_args="{}", card="", finding_text="", proposed_case=None,
+                  proposed_run=None, proposed_at=NOW, approved_at=NOW, approved_via="page", approved_device="")
+    engine.store.add_entry(host="hub", key="unit:a", label="Fix a", state="active", **common)
+    engine.store.add_entry(host="hub", key="unit:b", label="Fix b", state="paused", **common)
+    review = review_of(engine, propose(engine, "fixit", {**FIX, "lib/help.txt": "better\n"}))
+    assert review["words"] == ["A new version of this tool"]
+    assert review["follows"] == ['The safe-list entry "Fix a" on hub is active: once approved, this version runs there by '
+                                 'itself, with no tap']
+    # true with a rule and with none, so it never reads as if no rule ran the tool yet
+    assert {"text": "Can run by itself as an auto-fix where the safe list allows it", "warn": True} in review["facts_words"]
+    no_auto = {**FIX, "tool.toml": FIX["tool.toml"].replace("auto = true\n", "")}
+    review = review_of(engine, propose(engine, "fixit", no_auto))
+    assert review["follows"] == ['The safe-list entry "Fix a" on hub names fixit: it hits "can\'t run", which pushes and '
+                                 'pauses (the tool fixit no longer has auto = true)']
+    assert review_of(engine, propose(engine, "other", FIX))["follows"] == []    # no rule names it
+
+
+UNIT_FIX = {**FIX, "tool.toml": FIX["tool.toml"] + '[params]\nunit = { type = "text" }\n'}
+
+
+@pytest.mark.parametrize("toml, off, why", [
+    (UNIT_FIX["tool.toml"].replace('"any"', '"vps"'), "", "the tool fixit does not run on hub"),
+    (UNIT_FIX["tool.toml"].replace("unit =", "service ="), "",
+     "its arguments no longer pass: unit: unknown parameter (this tool takes: service)"),
+    (UNIT_FIX["tool.toml"], "by hand", "the tool fixit is off: by hand"),    # Approve leaves it off
+])
+def test_a_new_version_a_rule_cannot_start_is_not_said_to_run(engine, toml, off, why):
+    approved(engine, "fixit", UNIT_FIX)
+    engine.store.add_entry(host="hub", key="unit:a", label="Fix a", state="active", tool="host", fix_tool="fixit",
+                           fix_args='{"unit":"a.service"}', card="", finding_text="", proposed_case=None,
+                           proposed_run=None, proposed_at=NOW, approved_at=NOW, approved_via="page", approved_device="")
+    assert review_of(engine, propose(engine, "fixit", {**UNIT_FIX, "lib/help.txt": "better\n"}))["follows"] == [
+        'The safe-list entry "Fix a" on hub is active: once approved, this version runs there by itself, with no tap']
+    if off:
+        engine.set_tool_off("fixit", off, "page", NOW + 2)
+    review = review_of(engine, propose(engine, "fixit", {**UNIT_FIX, "tool.toml": toml, "lib/help.txt": "other\n"}))
+    assert review["follows"] == ['The safe-list entry "Fix a" on hub names fixit: it hits "can\'t run", which pushes and '
+                                 'pauses (%s)' % why]
+
+
 def test_a_swap_of_a_fix_tool_says_the_buttons_go(engine):
     follows = "\n".join(review_of(engine, propose(engine, replaces=["unit-restart"]))["follows"])
     assert "unit-restart is a fix tool" in follows and "card button that names it disappears" in follows
@@ -1040,7 +1116,7 @@ def test_the_parent_is_told_outside_the_engine_lock(engine, fake, monkeypatch):
     cid = engine.cases.open_ask("x", NOW)
     seen = []
 
-    def watched(case_id, text, now):
+    def watched(case_id, text, now, *, tapped=False):
         seen.append((engine._lock._is_owned(), engine.cases._lock._is_owned()))
     monkeypatch.setattr(engine.agent, "tell", watched)
     engine.proposals.approve(propose(engine, "one", parent=cid)["proposal"], "page", NOW)

@@ -22,7 +22,7 @@ import hkinv
 from hkinv import OsInfo
 from hkcore import blocks
 from hkcore.toolspec import load_tools
-from test_hk_engine import HOSTS as ENGINE_HOSTS, RUN as ENGINE_RUN, SIX_H, calls, feed, make_engine, wait
+from test_hk_engine import HOSTS as ENGINE_HOSTS, RUN as ENGINE_RUN, SIX_H, calls, feed, make_engine, open_idents, wait
 from test_hk_hkinv import go_binary
 from test_hk_tool_inventory import World, ctr, ctr_id, docker, listener, uv_tool
 
@@ -689,6 +689,7 @@ def test_a_stopped_or_unread_container_is_counted_never_clear(tool, host, fake):
     host.proc(70, "/usr/sbin/app", root=host.container_root("c", database=False))
     r = go(tool, host, fake, ["--detail"])
     assert r.not_asked() == ["1 stopped container", "no package list: nodb", "the running kernel"]
+    assert set(r.parsed.unknown) == {"cve:kev/container/nodb", "cve:net/container/nodb"}    # a stopped one runs nothing
     assert "; 3 more not asked; " in r.card[0]
 
 
@@ -3023,6 +3024,41 @@ def test_a_silent_container_release_leaves_the_host_asked(tool, host, fake):
     assert len(fake.batches()) == 1
 
 
+@pytest.mark.parametrize("lost, why", [("the feed", "no feed for its OS"), ("the list", "no package list")])
+def test_a_container_that_cannot_be_asked_about_keeps_its_open_findings(tool, host, fake, watch, lost, why):
+    """Through the real Engine, a finding on each tier: the container's release lost its feed, or its package list went,
+    so its CVEs are not known, not gone. Both hold beside whole runs, and close once it is asked about and has none."""
+    tiers = {"cve:kev/container/svc", "cve:net/container/svc"}
+
+    def runs(count):
+        for _ in range(count):
+            r = go(tool, host, fake)
+            assert r.rc == 0
+            feed(watch, "cve", "hub", [], extra=r.text, step=SIX_H)
+        return r.parsed.unknown
+
+    docker(host, [])
+    assert runs(1) == {} and open_idents(watch) == set()    # the baseline
+    container_with_programs(host, fake, ports=PUBLISHED)
+    cron_beside(host, fake)
+    fake.add_kev(C, "BusyBox", "BusyBox")
+    assert runs(1) == {} and open_idents(watch) == tiers
+    status = host.root / "containers/svc/var/lib/dpkg/status"
+    if lost == "the feed":
+        fake.hits[("Debian:12", "openssl", "0.9.8")] = []
+    else:
+        status.rename(status.with_name("aside"))
+    assert runs(4) == dict.fromkeys(tiers, "container svc was not asked about: " + why)
+    assert open_idents(watch) == tiers
+    if lost == "the feed":
+        del fake.hits[("Debian:12", "openssl", "0.9.8")]
+    else:
+        status.with_name("aside").rename(status)
+    fake.hits.update({("Debian:12", "webd", "2.0-1"): [], ("Debian:12", "busybox", "1.0-1"): []})    # both fixed
+    assert runs(1) == {} and open_idents(watch) == tiers    # one run without them: the debounce, as ever
+    assert runs(1) == {} and open_idents(watch) == set()
+
+
 def test_a_silent_control_with_the_hosts_release_answering_is_exit_0(tool, host, fake):
     openssl_on_kev(host, fake)
     host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
@@ -4020,7 +4056,7 @@ def test_runs_on_python_39(tmp_path, fake):
         "dpkg-query -L": "/usr/lib/systemd/systemd\n",
         "apt-cache policy": "",
         "uname -r": RELEASE + "\n",
-        "ss -Hltnup": "",
+        "ss -HltnupS": "",
     }
     shim = textwrap.dedent('''
         import importlib.machinery, importlib.util, sys

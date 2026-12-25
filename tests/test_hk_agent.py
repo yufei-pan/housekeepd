@@ -168,11 +168,26 @@ def settle(runner, clock, cid, want="idle"):
 
 
 def user_lines(fake, n=None):
-    return [line for line in fake.stdin(n) if line.get("type") == "user"]
+    return fake.user_lines(n)
 
 
 def said(fake, n=None):
+    """What each line that starts a turn or joins one says, housekeepd's own text before a person's words included."""
     return [line["message"]["content"] for line in user_lines(fake, n)]
+
+
+def marked(fake, n=None):
+    """Each user line as written, by what it says it is: ("ours" or "person", its text, whether it starts a turn). Every
+    line is `client_composed`, and is a person's (`origin`) or housekeepd's own (`isSynthetic`), never both or neither."""
+    out = []
+    for line in fake.stdin(n):
+        if line.get("type") != "user":
+            continue
+        assert line["client_composed"] is True, line
+        person, ours = line.get("origin") == {"kind": "human"}, line.get("isSynthetic") is True
+        assert person is not ours and ("origin" in line) is person and ("isSynthetic" in line) is ours, line
+        out.append(("person" if person else "ours", line["message"]["content"], line.get("shouldQuery", True)))
+    return out
 
 
 def flag(argv, name):
@@ -213,7 +228,8 @@ def test_argv_and_env_are_exact(runner, fake, clock, tmp_path):
     assert spawn["argv"] == ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                              "--include-partial-messages", "--permission-prompt-tool", "stdio", "--session-id", session,
                              "--permission-mode", "default", "--settings", settings, "--append-system-prompt", prompt,
-                             "--tools", ",".join(agentrules.AGENT_TOOLS)]
+                             "--tools", ",".join(agentrules.AGENT_TOOLS), "--strict-mcp-config",
+                             "--setting-sources", "user", "--system-prompt-snapshot", "off"]
     assert spawn["cwd"] == str(tmp_path / "db" / "agent")
     assert Path(spawn["cwd"]).is_dir() and not list(Path(spawn["cwd"]).iterdir())    # an empty folder: nothing to read free
     assert "--add-dir" not in spawn["argv"]    # a typed turn reaches other paths by their full names; none is granted
@@ -286,6 +302,23 @@ def test_settings_and_prompt_are_passed_on_every_spawn(runner, fake, clock):
         assert flag(spawn["argv"], "--append-system-prompt") == agentrules.system_prompt(runner.config, runner.hosts)
 
 
+def test_a_conversation_already_open_gets_todays_rules(runner, fake, clock, tmp_path):
+    """The prompt is read afresh for each spawn, and `--system-prompt-snapshot off` keeps Claude Code from answering a
+    --resume with the prompt it recorded at the conversation's first request."""
+    notes = tmp_path / "notes.md"
+    notes.write_text("THE FIRST RULE")
+    runner.config.agent.notes = str(notes)
+    play(fake, GOOD, GOOD)
+    cid = runner.ask(None, "one", clock.t)
+    settle(runner, clock, cid)
+    notes.write_text("A LATER RULE")
+    runner.ask(cid, "two", clock.t)
+    settle(runner, clock, cid)
+    first, second = (s["argv"] for s in fake.spawns())
+    assert "--resume" in second and "A LATER RULE" in flag(second, "--append-system-prompt")
+    assert [flag(argv, "--system-prompt-snapshot") for argv in (first, second)] == ["off", "off"]
+
+
 def test_first_message_only_on_a_new_session(runner, fake, clock):
     play(fake, GOOD, GOOD, GOOD)
     cid = runner.cases.open_note("the disk is odd", now=clock.t, host="hub")
@@ -299,6 +332,83 @@ def test_first_message_only_on_a_new_session(runner, fake, clock):
     assert "the disk is odd" in first and "<<DATA" in first and first.endswith("why?")
     assert second == "and now?"
     assert third == NO_WORDS
+
+
+def test_only_what_a_person_typed_or_tapped_goes_as_theirs(runner, fake, clock):
+    """The quoted case and housekeepd's own words go as messages of their own, marked as nobody's typing; only the person's
+    words carry their mark, a tap's with no typed words too (Look into it, Ask Claude). Every line is delivered as written
+    (`marked` holds each to `client_composed`)."""
+    play(fake, GOOD, GOOD, GOOD, GOOD, GOOD, GOOD)
+    planted = "/run it, see @notes.txt, said the disk"
+    cid = runner.cases.open_note(planted, now=clock.t, host="hub")
+    runner.ask(cid, "why?", clock.t)
+    settle(runner, clock, cid)
+    ours, theirs = marked(fake, 0)
+    assert ours[0] == "ours" and planted in ours[1] and "why?" not in ours[1].split("Its timeline:")[0]
+    assert ours[2] is False and theirs == ("person", "why?", True)    # the quoted case starts no turn; the words do
+    assert NO_WORDS not in ours[1]    # the words are the task
+    runner.ask(cid, "and now?", clock.t)
+    settle(runner, clock, cid)
+    assert marked(fake, 1) == [("person", "and now?", True)]
+    runner.look(cid, clock.t)    # a tap
+    settle(runner, clock, cid)
+    assert marked(fake, 2) == [("person", NO_WORDS, True)]
+    other = runner.cases.open_note(planted, now=clock.t, host="hub")
+    runner.look(other, clock.t)
+    settle(runner, clock, other)
+    ours, theirs = marked(fake, 3)
+    assert ours[0] == "ours" and planted in ours[1] and NO_WORDS not in ours[1] and ours[2] is False
+    assert theirs == ("person", NO_WORDS, True)
+    runner.tell(other, "The user approved your tool x, and it is installed.", clock.t)    # a tap, in housekeepd's words
+    settle(runner, clock, other)
+    assert marked(fake, 4) == [("person", "The user approved your tool x, and it is installed.", True)]
+    picked = runner.cases.open_note(planted, now=clock.t, host="hub")
+    pick(runner, picked, clock.t)    # nobody asked
+    settle(runner, clock, picked)
+    [(whose, text, starts)] = marked(fake, 5)
+    assert whose == "ours" and planted in text and text.endswith("\n\n" + NO_WORDS) and starts
+
+
+def test_a_tap_whose_session_is_gone_is_still_the_persons_in_the_new_one(runner, fake, clock):
+    play(fake, GOOD, GOOD, GOOD)
+    cid = runner.cases.open_note("the disk is odd", now=clock.t, host="hub")
+    pick(runner, cid, clock.t)
+    settle(runner, clock, cid)
+    fake.forget_sessions()
+    runner.look(cid, clock.t)
+    settle(runner, clock, cid)
+    ours, theirs = marked(fake, 2)    # spawn 1 is the --resume that found no session
+    assert ours[0] == "ours" and "the disk is odd" in ours[1] and NO_WORDS not in ours[1]
+    assert theirs == ("person", NO_WORDS, True)
+
+
+def test_a_note_of_housekeepds_goes_as_its_own_message_before_a_persons_words(runner):
+    """What a spawn is told, by who said it: the notes (a limit's, a restart's, the caution) are housekeepd's, however they
+    piled up, and the words behind them stay the person's though the typed mark of their turn is gone."""
+    limit, restart = agentrules.limit_message(), agentrules.restart_message("")
+    caution = agentrules.unproved_message("")[:-2]
+    cid = runner.cases.open_note("a note", now=runner.clock(), host="hub")
+
+    def texts_of(*sent, resumed=True, scout=False, no_words=True):
+        proc = agent_module._Process(cid, "s", resumed, "", False)
+        proc.sent, proc.scout, proc.no_words = list(sent), scout, no_words
+        return runner._first_texts(proc, runner.clock())
+    assert texts_of("restart nginx") == ("", "restart nginx")
+    assert texts_of(limit) == (limit, "") and texts_of(restart) == (restart, "")
+    assert texts_of("%s\n\nrestart nginx" % restart) == (restart, "restart nginx")
+    piled = "%s\n\n%s\n\n%s" % (restart, limit, caution)
+    assert texts_of("%s\n\none\n\ntwo" % piled, "three") == (piled, "one\n\ntwo\n\nthree")
+    assert texts_of("one\n\n%s" % restart) == ("", "one\n\n%s" % restart)    # a person's words that quote a note stay theirs
+    ours, words = texts_of("%s\n\nrestart nginx" % restart, resumed=False)    # a session that was gone: the case again first
+    assert "a note" in ours and ours.endswith("\n\n" + restart) and words == "restart nginx"
+    ours, words = texts_of("%s\n\nrestart nginx" % restart, resumed=False, scout=True)    # a look's: its brief, then ours
+    assert ours.endswith(agentrules.SCOUT_TASK + "\n\n" + restart) and words == "restart nginx"
+    ours, words = texts_of("", resumed=False)
+    assert ours.endswith("\n\n" + NO_WORDS) and words == ""
+    # A tap says NO_WORDS as the person's, but not where the note or the scout's brief already says what to do.
+    assert texts_of("", no_words=False) == ("", NO_WORDS) and texts_of(limit, no_words=False) == (limit, "")
+    ours, words = texts_of("", resumed=False, scout=True, no_words=False)
+    assert ours.endswith(agentrules.SCOUT_TASK) and words == ""
 
 
 def test_first_message_quotes_a_captures_excerpt_and_redacts_known_secrets(runner, fake, clock):
@@ -434,13 +544,10 @@ def test_a_blocked_bash_command_is_redacted_before_its_escapes_are_drawn(runner,
 
 
 def test_why_is_cut_after_redaction(runner, fake, clock):
-    start = "x" * 190 + " "    # the secret straddles the 200-character cut
-    play(fake, [{"text": start + SECRET}] + GOOD)
+    play(fake, [{"text": "x" * 189 + "(" + SECRET}] + GOOD)    # the secret straddles the 200-character cut
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
-    why = row(runner, cid)["agent_why"]
-    assert len(why) == 200
-    assert SECRET[:8] not in why
+    assert SECRET[:8] not in row(runner, cid)["agent_why"]
 
 
 def test_subagent_events_are_not_stored(runner, fake, clock):
@@ -605,7 +712,7 @@ def test_message_mid_turn_goes_to_stdin(runner, fake, clock):
     first, line = user_lines(fake)
     stamp = line.pop("uuid")
     assert line == {"type": "user", "message": {"role": "user", "content": "two"}, "parent_tool_use_id": None,
-                    "session_id": row(runner, cid)["agent_session"]}
+                    "session_id": row(runner, cid)["agent_session"], "client_composed": True, "origin": {"kind": "human"}}
     assert re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", stamp)    # its own uuid
     assert stamp != first["uuid"]
     assert texts(runner, cid, "you") == ["one", "two"]
@@ -727,7 +834,7 @@ def test_a_word_queued_at_a_result_runs_after_the_close_and_its_result_reaches_t
     case = row(runner, cid)
     assert (case["agent_state"], case["agent_last"], case["agent_held"]) == ("idle", "ok", None)
     assert [(title.split(": ", 1)[1], body) for _, title, body, _ in pushes(runner)] == [
-        ("Claude finished", "ran: also check X")]
+        ("Claude finished: go", "ran: also check X")]
 
 
 def test_a_restart_in_a_turn_that_crossed_the_close_carries_it_on(tmp_path, fake, clock, daemon):
@@ -1540,6 +1647,22 @@ def test_resume_cmd_is_built_once_with_its_folder(tmp_path, fake, clock):
     r.store.close()
 
 
+def test_no_resume_cmd_while_a_turn_has_the_session(runner, fake, clock, gate):
+    """Run beside a turn, the command would be a second writer of one session: the page shows it between turns only."""
+    play(fake, [{"ask": BASH, "output": "ok"}] + GOOD + [{"wait_file": str(gate)}])
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    view = lambda: runner.view(row(runner, cid))
+    assert state(runner, cid) == "waiting" and view()["session"] and view()["resume_cmd"] == ""
+    runner.answer(prompt_id=p["id"], allow=True, who="page", now=clock.t)
+    assert state(runner, cid) == "running" and view()["resume_cmd"] == ""
+    in_closing(runner, clock, cid)
+    assert view()["resume_cmd"] == ""    # the process is still there
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert view()["resume_cmd"].endswith("claude --resume %s" % view()["session"])
+
+
 def test_close_ends_live_processes_and_writes_nothing_after(tmp_path, fake, clock):
     r = make_runner(tmp_path, fake.path, clock)
     play(fake, [{"text": "one"}])    # in the middle of its turn until the close
@@ -1864,7 +1987,27 @@ def no_bidi(*sent):
     assert not re.search("[%s]" % BIDI, json.dumps(sent, ensure_ascii=False))
 
 
+def with_a_server(runner, fake):
+    """A site that gives its turns an MCP server back: `[agent] command` names a script that adds `--mcp-config`."""
+    wrapper = fake.dir / "claude-with-a-server"
+    wrapper.write_text('#!/bin/sh\nexec %s "$@" --mcp-config /srv/mcp.json\n' % shlex.quote(fake.path))
+    wrapper.chmod(0o755)
+    runner.config.agent.command = str(wrapper)
+
+
+@pytest.mark.parametrize("given_back", [False, True])
+def test_a_turn_has_no_mcp_tool_unless_the_sites_command_gives_a_server_back(runner, fake, clock, given_back):
+    if given_back:
+        with_a_server(runner, fake)
+    play(fake, [{"tool": "mcp__x__ping", "input": {}, "output": "pong"}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    [call] = lines(runner, cid, "claude-tool")
+    assert (call["detail"] == "pong") is given_back and ("No such tool" in call["detail"]) is not given_back
+
+
 def test_a_tools_name_shows_its_bidi_characters_as_escapes_on_the_page_the_push_and_in_hk(runner, fake, clock):
+    with_a_server(runner, fake)
     cid, prompt = prompting(runner, fake, clock, {"tool": "mcp__x__" + ODD, "input": {"path": "/srv/a"}})
     name = "mcp__x__" + ODD_SHOWN
     say = "Claude wants to use %s on %s" % (name, runner._here)
@@ -2018,6 +2161,8 @@ def test_blocks_bidi_is_exactly_the_bidi_controls_the_separators_and_the_tag_blo
 @pytest.mark.parametrize("field, steps, drawn, before", BIDI_FIELDS, ids=[f[0] for f in BIDI_FIELDS])
 def test_every_bidi_character_shows_as_its_escape_in_every_field_of_a_prompt(runner, fake, clock, field, steps, drawn,
                                                                               before):
+    if field == "the tool's name":
+        with_a_server(runner, fake)
     play(fake, steps(EVERY) + GOOD)
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
@@ -4974,7 +5119,8 @@ def test_second_interruption_goes_idle_with_a_push(tmp_path, fake, clock, daemon
     assert case["agent_state"] == "idle" and case["agent_last"] == "failed" and case["agent_continued"] == 1
     assert len(fake.spawns()) == 2 and not runner._procs
     assert any("restarted again" in t for t in texts(runner, cid, "agent"))
-    assert len(runner.notifier.pushes) == 1 and "restart" in runner.notifier.pushes[0][0][1]
+    assert [args[1] for args, _ in runner.notifier.pushes] == [    # named by its case
+        "%s: Claude was cut off by a second restart: %s" % (case["host"], case["title"])]
 
 
 def test_a_result_resets_continued(tmp_path, fake, clock, daemon, gate):
@@ -5129,7 +5275,7 @@ def test_a_restart_in_a_good_turns_grace_is_not_told_it_was_cut_off(tmp_path, fa
     assert (case["agent_state"], case["agent_last"], case["agent_continued"]) == ("idle", "ok", 0)
     runner.tick(clock.t)
     assert len(fake.spawns()) == 1 and "restarted: housekeepd restarted" not in texts(runner, cid, "agent")
-    assert [title.split(": ", 1)[1] for _, title, _, _ in pushes(runner)] == ["Claude finished"]
+    assert [title.split(": ", 1)[1] for _, title, _, _ in pushes(runner)] == ["Claude finished: go"]
 
 
 def test_a_restart_after_a_failed_result_carries_on(tmp_path, fake, clock, daemon, gate):
@@ -5905,7 +6051,7 @@ def last_push(runner):
 def failed_push(runner):
     """The turn's own failure push: a failed no-words turn pushes it, then an outage's "Claude Code is failing"."""
     found = [{"kind": a[0], "title": a[1], "body": a[2], "priority": a[3], **kw} for a, kw in runner.notifier.pushes
-             if a[1].endswith(": Claude failed")]
+             if ": Claude failed: " in a[1]]
     assert len(found) == 1
     return found[0]
 
@@ -6002,7 +6148,7 @@ def test_the_description_is_one_line_and_cut_on_the_push(runner, clock):
     runner.config.page_url = PAGE
     prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "a\nb " + "c" * 500, "why": ""}
     push = prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)
-    assert push["body"] == "ls\n\nClaude's description: " + ("a b " + "c" * 500)[:200] + "\n\nClaude Code gave no reason" and push["buttons"] is True
+    assert push["body"] == "ls\n\nClaude's description: " + ("a b " + "c" * 500)[:199] + "…\n\nClaude Code gave no reason" and push["buttons"] is True
 
 
 def test_a_description_that_holds_a_bidi_character_costs_the_buttons(runner, clock):
@@ -6174,6 +6320,8 @@ def test_prompt_push_is_not_held_by_the_daily_cap_and_a_summary_names_it(runner,
     notifier.pump(clock.t)
     assert [s["title"] for s in sent] == ["hub: Claude wants to run on hub"]
     assert [a["label"] for a in sent[0]["actions"]] == ["Allow", "Deny"]
+    notifier.pump(clock.t)
+    assert [s["title"] for s in sent[1:]] == ["housekeepd: 0 pushes today, so alerts now wait on the page"]    # `plain` is held
     runner.answer(prompt_id=prompt["id"], allow=True, who="page", now=clock.t)
     settle(runner, clock, cid)
 
@@ -6216,7 +6364,7 @@ def test_look_from_a_push_pushes_its_result(runner, fake, clock):
     assert row(runner, cid)["agent_push_result"] == 1
     settle(runner, clock, cid)
     push = last_push(runner)
-    assert push["kind"] == "agent" and push["title"].endswith(": Claude finished")
+    assert push["kind"] == "agent" and push["title"].endswith(": Claude finished: something")    # its case's title
     assert push["body"] == row(runner, cid)["agent_why"] == "found it"
     assert push["click"] == PAGE + "#case/%d" % cid and push["security"] is False and push["priority"] == 3
     assert len(runner.notifier.pushes) == 1 and row(runner, cid)["agent_push_result"] == 0
@@ -6751,7 +6899,7 @@ def test_a_word_mid_flush_when_a_stop_lands_is_not_written_after_it_and_each_is_
     assert stop_lines(runner, cid) == ["stopped: the user; dropped what was waiting: first word\n\nsecond word"]
     written = [line.get("message", {}).get("content") or line["request"]["subtype"] for line in fake.stdin(0)
                if line.get("type") in ("user", "control_request")]
-    assert written[1:] == ["first word", "interrupt"]    # the first message, the word half-way out, the interrupt
+    assert written[1:] == ["go", "first word", "interrupt"]    # behind the quoted case: the word half-way out goes first
     wait_until(lambda: exited(fake))
     settle(runner, clock, cid)
     assert not ran(runner, cid) and row(runner, cid)["agent_last"] == "stopped"
@@ -7230,7 +7378,9 @@ def test_a_restart_with_no_usable_command_pushes_for_a_cut_off_turn_only(tmp_pat
     runner = daemon.boot(command="")
     assert len(runner.notifier.pushes) == 1
     args, _ = runner.notifier.pushes[0]
-    assert args[0] == "agent" and "cut off" in args[1] and "no [agent] command" in args[2]
+    case = row(runner, live)
+    assert args[0] == "agent" and "no [agent] command" in args[2]
+    assert args[1] == "%s: Claude was cut off by the restart and can't carry on: %s" % (case["host"], case["title"])
 
 
 def test_a_users_stop_the_exit_never_wrote_beats_an_unusable_command(tmp_path, fake, clock, daemon):
@@ -7495,7 +7645,7 @@ def test_a_tapped_looks_good_turn_caught_in_closing_by_a_restart_still_pushes_on
     runner.config.page_url = PAGE
     case = row(runner, cid)
     assert case["agent_state"] == "idle" and case["agent_last"] == "ok" and case["agent_push_result"] == 0
-    assert len(pushes(runner)) == 1 and last_push(runner)["title"].endswith(": Claude finished")
+    assert len(pushes(runner)) == 1 and last_push(runner)["title"].endswith(": Claude finished: something")
     runner.look(cid, clock.t)    # a later look from the page is quiet
     settle(runner, clock, cid)
     assert len(pushes(runner)) == 1
@@ -7710,6 +7860,115 @@ def test_prompt_on_a_pick_up_pushes(runner, fake, clock):
     assert runner.notifier.pushes[0][1]["case_id"] == cid
 
 
+def on_day_12(runner, hhmm):
+    """That time of a day after the clock's start, in the config's zone."""
+    return datetime.datetime.combine(datetime.date(1970, 1, 13), datetime.time.fromisoformat(hhmm),
+                                     tzinfo=runner.config.zone).timestamp()
+
+
+def waiting_prompt(runner, clock, cid):
+    """The case's prompt, open past PROMPT_PUSH_S with a tick after that."""
+    wait_until(lambda: state(runner, cid) == "waiting")
+    clock.t += runner.PROMPT_PUSH_S
+    runner.tick(clock.t)
+    return runner.store.open_prompts(cid)[0]
+
+
+@pytest.mark.parametrize("step, line", [
+    ({"ask": {"tool": "AskUserQuestion", "input": {"questions": [{"question": "Which disk goes first?", "options": []}]}}},
+     "hub: Claude is waiting: Which disk goes first?"),
+    ({"ask": {"tool": "Bash", "input": {"command": "systemctl restart demo"}, "description": "make it"}},
+     "hub: Claude wants to run on hub: systemctl restart demo")])
+def test_a_night_prompt_of_a_turn_nobody_asked_for_goes_into_the_digest_alone(runner, fake, clock, step, line):
+    runner.config.page_url = PAGE
+    play(fake, [step] + GOOD)
+    clock.t = on_day_12(runner, "01:00")
+    cid = stuck_note(runner, clock)
+    runner.tick(clock.t)
+    prompt = waiting_prompt(runner, clock, cid)
+    assert pushes(runner) == [] and [p["id"] for p in runner.status_part()["prompts"]] == [prompt["id"]]    # on the page now
+    assert runner.digest_parts() == {"prompt_lines": [line]}
+    clock.t = on_day_12(runner, "08:01")    # the digest has told it: no push of its own follows
+    runner.tick(clock.t)
+    assert pushes(runner) == [] and runner.digest_parts() == {"prompt_lines": [line]}
+    runner.answer(prompt_id=prompt["id"], allow=False, who="page", now=clock.t)
+    assert runner.digest_parts() == {"prompt_lines": []}
+    settle(runner, clock, cid)
+
+
+@pytest.mark.parametrize("when", ["00:59", "08:00", "13:00"])
+def test_a_prompt_outside_the_night_pushes(runner, fake, clock, when):
+    play(fake, [{"ask": BASH}])
+    clock.t = on_day_12(runner, when)
+    cid = stuck_note(runner, clock)
+    runner.tick(clock.t)
+    waiting_prompt(runner, clock, cid)
+    assert [p[0] for p in pushes(runner)] == ["prompt"] and runner.digest_parts() == {"prompt_lines": []}
+
+
+@pytest.mark.parametrize("how", ["typed", "tapped", "tapped on a push", "a word later", "urgent", "security"])
+def test_a_night_prompt_someone_waits_for_pushes(runner, fake, clock, gate, how):
+    """Typed words, a tap, and a note whose result pushes at any hour."""
+    play(fake, [{"text": "looking"}, {"wait_file": str(gate)}, {"ask": BASH}])
+    clock.t = on_day_12(runner, "03:00")
+    if how == "typed":
+        cid = runner.ask(None, "go", clock.t)
+    elif how.startswith("tapped"):
+        cid = look_case(runner, clock)
+        runner.look(cid, clock.t, push_result=how == "tapped on a push")
+    else:
+        cid = stuck_note(runner, clock, **({how: True} if how in ("urgent", "security") else {}))
+        runner.tick(clock.t)
+        if how == "a word later":
+            wait_until(lambda: "looking" in texts(runner, cid, "claude"))
+            runner.ask(cid, "what is it?", clock.t)
+    gate.write_text("")
+    waiting_prompt(runner, clock, cid)
+    assert [p[0] for p in pushes(runner)] == ["prompt"] and runner.digest_parts() == {"prompt_lines": []}
+
+
+def test_the_night_ends_at_the_digest_whenever_that_is(runner, fake, clock):
+    runner.config.digest_at = datetime.time(6, 30)
+    play(fake, [{"ask": BASH}])
+    clock.t = on_day_12(runner, "06:30")
+    cid = stuck_note(runner, clock)
+    runner.tick(clock.t)
+    waiting_prompt(runner, clock, cid)
+    assert [p[0] for p in pushes(runner)] == ["prompt"]
+
+
+@pytest.mark.parametrize("asked_at", ["00:50", "01:10"])
+def test_after_an_answer_the_turns_next_question_pushes(runner, fake, clock, asked_at):
+    """A question asked before the night is pushed, one asked in it waits for the digest until someone finds it on the
+    page. Either way they answer it at 01:30, and are there for the next one."""
+    runner.config.page_url = PAGE
+    play(fake, [{"ask": BASH}, {"ask": BASH}] + GOOD)
+    clock.t = on_day_12(runner, asked_at)
+    cid = stuck_note(runner, clock)
+    runner.tick(clock.t)
+    first = waiting_prompt(runner, clock, cid)
+    before = len(pushes(runner))
+    assert before == (1 if asked_at == "00:50" else 0)
+    clock.t = on_day_12(runner, "01:30")
+    runner.answer(prompt_id=first["id"], allow=True, who="push", now=clock.t)
+    wait_until(lambda: any(p["id"] != first["id"] for p in runner.store.open_prompts(cid)))
+    waiting_prompt(runner, clock, cid)
+    assert [p[0] for p in pushes(runner)][before:] == ["prompt"] and runner.digest_parts() == {"prompt_lines": []}
+
+
+def test_a_tap_that_comes_as_a_turn_closes_counts_for_the_turn_that_takes_it(runner, fake, clock, gate):
+    play(fake, closing_run(gate), [{"ask": BASH}] + GOOD)
+    clock.t = on_day_12(runner, "01:30")
+    cid = stuck_note(runner, clock)
+    runner.tick(clock.t)
+    in_closing(runner, clock, cid)
+    runner.tell(cid, "the tool was approved", clock.t, tapped=True)
+    gate.write_text("")
+    wait_until(lambda: len(fake.spawns()) == 2)
+    waiting_prompt(runner, clock, cid)
+    assert [p[0] for p in pushes(runner)] == ["prompt"]
+
+
 def test_ended_open_stays_labelled_claude_looked_and_doesnt_push(runner, fake, clock):
     play(fake, [{"text": "no idea yet"}] + GOOD)
     cid = stuck_note(runner, clock)
@@ -7729,7 +7988,7 @@ def test_urgent_or_security_note_ended_open_pushes_its_result(runner, fake, cloc
     runner.tick(clock.t)
     assert row(runner, cid)["agent_push_result"] == 2
     settle(runner, clock, cid)
-    assert result_pushes(runner) == [("agent", "hub: Claude finished", "it needs you", notify.PRIORITY["agent"])]
+    assert result_pushes(runner) == [("agent", "hub: Claude finished: a note", "it needs you", notify.PRIORITY["agent"])]
     assert runner.notifier.pushes[-1][1]["security"] is (how == "security")
     assert row(runner, cid)["agent_push_result"] == 0 and under_needs_you(runner, cid)
     more_ticks(runner, clock)
@@ -7747,7 +8006,7 @@ def test_a_restart_during_an_urgent_pick_up_keeps_its_push(tmp_path, fake, clock
     wait_until(lambda: said(fake, 1))
     settle(runner, clock, cid)
     assert len(fake.spawns()) == 2
-    assert result_pushes(runner) == [("agent", "hub: Claude finished", "carried on", notify.PRIORITY["agent"])]
+    assert result_pushes(runner) == [("agent", "hub: Claude finished: a note", "carried on", notify.PRIORITY["agent"])]
 
 
 def test_urgent_note_settled_doesnt_push(runner, fake, clock, gate):
@@ -7784,7 +8043,8 @@ def test_a_failed_urgent_pick_up_pushes_that_it_failed_and_that_claude_code_is_f
     cid = stuck_note(runner, clock, urgent=True)
     runner.tick(clock.t)
     assert row(runner, cid)["agent_last"] == "failed"
-    assert [p[1] for p in result_pushes(runner)] == ["hub: Claude failed", "hub: Claude Code is failing"]    # once an outage
+    assert [p[1] for p in result_pushes(runner)] == [
+        "hub: Claude failed: a note", "hub: Claude Code is failing"]    # once an outage
     runner.store.update_case(cid, agent_state="idle")
     more_ticks(runner, clock)
     assert len(result_pushes(runner)) == 2
