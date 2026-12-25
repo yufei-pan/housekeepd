@@ -3004,7 +3004,9 @@ entries go last, in the same commit as the change:
   kept container's packages in a question of its own, with its own bytes and a share of the run's time. When a container's
   question fails, that container is "not asked about" (a row under Not asked and an `unknown` line for its key), and the
   run stays whole. `Feeds.control_silent` is gone and `Feeds.part` new; `hkinv.mapped_files` takes the paths it is asked
-  about and answers `Maps(files, deleted, read)`; `hkinv.ecosystem` takes a version of up to three digits a part.
+  about and answers `Maps(files, deleted, read)`; `hkinv.ecosystem` takes a version of up to three digits a part. An
+  `unknown` line for a group's key now holds the members the run did not print also when it printed some (it held them only
+  when it printed none): a container that was not asked about can still print a CVE that another question told of.
 - Why we had to change: every question of a run shared the same requests, so a failure over one container's packages was a
   failure for the host's own.
 - Original design was wrong because: one batch is the fewest requests, and it was judged by its cost when all goes well.

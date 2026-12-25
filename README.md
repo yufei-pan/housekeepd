@@ -1054,13 +1054,12 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   read failed and the rest stand: that key's open finding stays as it is (no miss, no close; a Resolve on it answers
   `unknown`, "<tool> on <host> could not tell: <text>", and, when nothing else was in the way, closes it on the person's
   word), nothing opens for it, and the rest of the run counts as whole.
-  The key is a finding's own: a `group=` key holds the group's row, and its members with it, when the run prints none of
-  them (a run that prints one makes the group a printed finding, which still drops a member the run did not print on a
-  whole run); the key of one member of a group holds nothing. A tool that can't name the keys it could not look at
-  prints `<prefix>:*/*`, which stands for every key of that prefix with a `/` after it (`tunnel:*/*`, every target's
-  key, while a tunnel's targets aren't known); it is the one such form, and any other key names itself. Use it for a
-  state that lasts until it is fixed or ends by itself (the host card's mount that does not answer: until it answers or
-  is restarted), where exit 3 would hold the whole card that long.
+  The key is a finding's own: a `group=` key holds the group's row and its members, those the run did not print among
+  them, also when it prints some (the group then shows what was printed); the key of one member of a group holds nothing.
+  A tool that can't name the keys it could not look at prints `<prefix>:*/*`, which stands for every key of that prefix
+  with a `/` after it (`tunnel:*/*`, every target's key, while a tunnel's targets aren't known); it is the one such form,
+  and any other key names itself. Use it for a state that lasts until it is fixed or ends by itself (the host card's
+  mount that does not answer: until it answers or is restarted), where exit 3 would hold the whole card that long.
 - housekeepd keeps a run's first 500 metrics, and a tool has at most 1000 plain and 1000 security findings open on one
   host. A finding past that is on the card alone until there is room. A line on top of the card says so for either.
 - `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first, which leaves it no

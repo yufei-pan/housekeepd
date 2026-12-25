@@ -18,9 +18,9 @@ that key's open finding as it is (no miss counted, nothing closed, and a Resolve
 as on any whole run. A finding the run prints under the same key is that finding, and the line is ignored for it. The
 key is a finding's own; where the tool can't name what it could not look at, `<prefix>:*/*` stands for every key of
 that prefix with a `/` after it (`tunnel:*/*`, every target's key), and nothing else in a key is a pattern. A security
-group's key holds the group's row, and its members with it, when the run prints none of them (a run that prints one
-makes the group a printed finding, which still drops a member the run did not print on a whole run); the key of one
-member holds nothing, and no shipped tool prints `unknown` for a member.
+group's key holds the group's row and its members, those the run did not print among them, also when it prints some
+(the group then shows what was printed); the key of one member holds nothing, and no shipped tool prints `unknown` for a
+member.
 
 A `detail` block (detail(text)) is markdown only the detail view shows: the card leaves it out, and a whole run, the
 stored detail, hk read and a case's timeline draw it in place, after the findings: a report prints it last, so that the

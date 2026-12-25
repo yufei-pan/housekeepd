@@ -20,7 +20,8 @@ import hkinv
 from hkinv import OsInfo
 from hkcore import blocks
 from hkcore.toolspec import load_tools
-from test_hk_engine import HOSTS as ENGINE_HOSTS, RUN as ENGINE_RUN, SIX_H, feed, make_engine, open_idents
+from test_hk_engine import (HOSTS as ENGINE_HOSTS, RUN as ENGINE_RUN, SIX_H, feed, kinds, make_engine, open_idents,
+                            sec_cases, wait)
 from test_hk_hkinv import go_binary
 from test_hk_tool_inventory import World, ctr, docker, listener, uv_tool
 
@@ -2350,6 +2351,37 @@ def test_a_container_that_cannot_be_asked_about_keeps_its_open_findings(tool, ho
     fake.hits[("Debian:12", "libc6", "2.36-9")] = []    # fixed
     assert runs(1) == {} and open_idents(watch) == {key}    # one run without them: the debounce, as ever
     assert runs(1) == {} and open_idents(watch) == set()
+def test_expected_while_a_container_is_not_asked_about_marks_its_whole_finding(tool, host, fake, watch):
+    """Through the real Engine: `db`'s own question fails, and the CVE it shares with `a` still prints for it. The open
+    finding keeps the one that was not asked about, so an Expected tap then marks both and neither comes back."""
+    key = "cve:kev/container/db"
+
+    def run():
+        r = go(tool, host, fake)
+        assert r.rc == 0
+        feed(watch, "cve", "hub", [], extra=r.text, step=SIX_H)
+        return r
+
+    docker(host, [])
+    run()    # the baseline
+    docker(host, [ctr("a", pid=70), ctr("db", pid=71)])
+    kept(host, "c70", 70, exe="/usr/bin/app-helper", libc="2.36-8")    # of what it holds, only `app` is listed
+    kept(host, "c71", 71, exe="/usr/bin/app-helper")
+    app_on_kev(fake, B)
+    libc_on_kev(fake)
+    run()
+    wait(watch)
+    [case] = [c for c in sec_cases(watch) if c["ident"] == "cve/" + key]
+    fake.replies["/v1/querybatch"] = [("pass",), ("pass",)] + [("status", 500)] * 3    # the host's and `a`'s, then `db`'s
+    r = run()
+    assert set(r.parsed.unknown) == {key} and kev_key("container/db", B) in r.findings and kev_key("container/db") not in r.findings
+    watch.mark_expected(case["id"], watch.clock.t)
+    run()
+    run()
+    assert key not in open_idents(watch)
+    assert {i["key"] for i in watch.store.items(state="expected")} == {kev_key("container/db"), kev_key("container/db", B)}
+
+
 
 
 def test_a_silent_control_with_the_hosts_release_answering_is_exit_0(tool, host, fake):

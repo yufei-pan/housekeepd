@@ -269,7 +269,7 @@ def _could_not_tell(r, known=()):
     """Why a run can't say whether a finding is gone, or "" when it can: one that failed, timed out or never reached
     its host, an incomplete one (exit 3: a source that didn't answer may hold it), or one whose output was cut off at
     the runner's cap (what was past the cut may hold it). The one answer every place that acts on an absence asks; the
-    two that act on one finding's absence ask it through `_could_not_tell_about`, which adds the keys the run says it
+    three that act on one finding's absence ask it through `_could_not_tell_about`, which adds the keys the run says it
     could not look at."""
     if r.unreachable:
         return "the host did not answer"
@@ -289,10 +289,11 @@ def _could_not_tell_about(ident, unsure, parsed):
     _could_not_tell's), else the words of the run's `unknown` line for it (the tool says it could not look there,
     `Parsed.unknown`): the line of its own key, or, for a key with a `/` after its prefix, the line `<prefix>:*/*`,
     which a tool prints when it can't name the keys it could not look at (`tunnel:*/*`). That one form is all that
-    stands for more than its own text. The two places that act on one finding's absence ask it: `_apply_ok`'s close of
-    a missing finding and a Resolve check. `_apply_ok` looks at what the run printed first and never asks about a
-    printed finding; the Resolve check asks about its case's finding, printed or not, and counts a printed one as there
-    only when the run was applied (`applied and ident in printed`)."""
+    stands for more than its own text. The three places that act on one finding's absence ask it: `_apply_ok`'s close of
+    a missing finding, its drop of the members of a group that a run did not print, and a Resolve check. The close looks
+    at what the run printed first and never asks about a printed finding; the drop asks about a printed group; the
+    Resolve check asks about its case's finding, printed or not, and counts a printed one as there only when the run was
+    applied (`applied and ident in printed`)."""
     if unsure:
         return unsure
     prefix, _, rest = ident.partition(":")
@@ -1062,10 +1063,9 @@ class Engine:
         it printed, as for a whole run. A key the run says it could not look at (an
         `unknown [<key>]` line, `_could_not_tell_about`) is the same for that one finding alone: it neither closes nor
         moves its miss streak, and the rest of the run counts as whole. The key is a finding's own (or the form
-        `<prefix>:*/*`): a group's key holds the group's row, and its members with it, when the run prints none of them
-        (a run that prints one makes the group a printed finding, and the group's drop of the members it did not print
-        (`set_group`) follows the run-wide answer alone); the key of one member of a group holds nothing. No shipped
-        tool prints `unknown` for a member.
+        `<prefix>:*/*`): a group's key holds the group's row and its members, those the run did not print among them,
+        also when it prints some (the group then shows what was printed); the key of one member of a group holds
+        nothing. No shipped tool prints `unknown` for a member.
         A run stores its first METRICS_MAX metrics, and opens no finding past FINDINGS_MAX open ones for its tool and
         host, security findings counted apart. A finding with no room is on the card alone until there is some. The bound
         takes nothing from a whole run: what such a run does not print closes as ever and makes that room (a cut run
@@ -1111,7 +1111,8 @@ class Engine:
                           now=now, kind=f.kind, hold=f.hold if f.kind == "hog" else None,
                           debounce=not (quick and f.kind == "security"), members=groups.get(ident), fixes=fixes)
             if ident in groups:
-                self.store.set_group(tool.name, host.name, ident, [m.ident for m in groups[ident]], not unsure)
+                self.store.set_group(tool.name, host.name, ident, [m.ident for m in groups[ident]],
+                                     not _could_not_tell_about(ident, unsure, parsed))
         for ident, row in rows.items():
             if ident in expected:
                 self._close(row, now, resolve=False)    # an Expected item never counts as missing: it goes quietly

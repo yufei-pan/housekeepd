@@ -1435,19 +1435,20 @@ error.
   `_could_not_tell` is the one answer every place that acts on an absence asks:
   `_apply_ok` asks it once for the three places of a scheduled run (the close of a missing finding, the `seen` members a
   group drops, and the inventory's rows), and a Resolve check asks it for its own run
-  (see "A check" below). Two of the four act on one finding's absence, `_apply_ok`'s close of a missing finding and the
-  Resolve check, and they ask it through `_could_not_tell_about`, which adds the run's `unknown [<key>]` lines (the
-  two run-wide readers, the `seen` members a group drops and the inventory's rows,
-  ask the run's answer alone): a key the tool says it could not look at (a mount the host card could not read) holds its
+  (see "A check" below). Three of the four act on one finding's absence, `_apply_ok`'s close of a missing finding, the
+  `seen` members a group drops and the Resolve check, and they ask it through `_could_not_tell_about`, which adds the
+  run's `unknown [<key>]` lines (the one run-wide reader, the inventory's rows, asks the run's answer alone): a key the
+  tool says it could not look at (a mount the host card could not read) holds its
   open finding as an incomplete run would, for that finding alone (no miss, no close, a check answers `unknown` with the
   tool's words, or "it could not look at <key>" when the line has none), and the rest of the run counts as whole. The
   line's key names one finding, itself; the one other form, `<prefix>:*/*`, stands for every finding of that prefix
   with a `/` after it, for a tool that can't name the keys it could not look at: the Security card prints
   `unknown [tunnel:*/*]` while a tunnel's targets aren't known. A `*` or a `?` in any other key (a mount's path) is
   only itself. The
-  key is a finding's own: a group's key holds the group's row, and its members with it, when the run prints none of them
-  (a run that prints one makes the group a printed finding, and its unprinted members follow the run-wide answer alone);
-  the key of one member of a group holds nothing, as no shipped tool prints `unknown` for one. A finding the run prints
+  key is a finding's own: a group's key holds the group's row and its members, those the run did not print among them,
+  also when it prints some (the CVE watch prints a CVE of a container it could not ask about when another question told
+  of it); the group then shows what was printed. The key of one member of a group holds nothing, as no shipped tool
+  prints `unknown` for one. A finding the run prints
   under that key is that finding; a key with no open row opens nothing. A group's level and a case's fix buttons don't
   ask it: they follow what a run printed, even a run that can't tell. For a group's level that holds because no shipped
   tool prints a fail-level member in a group; a tool that did would need that settled first. A case takes new buttons

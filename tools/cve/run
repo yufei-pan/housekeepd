@@ -41,7 +41,8 @@ A hit Debian rates `unimportant` (in OSV's record) still pushes, and the card sa
 The host's own packages, programs and tools are asked in one question, and then each kept container's packages in one of
 its own, so what a container holds can cost no one else an answer. A kept container whose packages can't be asked about
 (its package list isn't there or can't be read, no feed covers its OS, or its question failed) is Not asked, and prints
-`unknown` for its key: its CVEs are not known, not gone, so an open finding on it holds.
+`unknown` for its key: its CVEs are not known, not gone, so an open finding on it holds with every CVE of it, though
+another's question may put some of them on the card.
 
 Exit 3, with the note `cve:not-asked`, when anything else didn't answer: an absence counts only when it was asked and
 answered, so nothing closes and no baseline is taken. Only names and versions leave the host for OSV (a Go program's
