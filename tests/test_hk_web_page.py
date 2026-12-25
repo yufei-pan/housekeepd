@@ -377,7 +377,8 @@ BLOCKS = [
     ("log, no title, no end", "```LOG\nonly line: a panic\n"),
     ("log, empty", "```log not checked\n\n```\n"),
     ("action", "```action\n" + BUTTONS + "```\n"),
-    ("detail", "`````detail\n**Listeners**\n````log listeners beyond loopback\n" + "\n".join(LOG_40) + "\n````\n"
+    ("detail", "`````detail\n**Listeners**\n```status\nwarn [d] one more than expected\n```\n"
+               "````log listeners beyond loopback\n" + "\n".join(LOG_40) + "\n````\n"
                "| a | b |\n|---|---|\n| 1 | 2 |\n```action\n" + BUTTONS + "```\n```metrics\nx 1\n```\n````detail\n*inner*\n"
                "```status\nfail [x] text, not a finding\n```\n````\n`````\n"),
     ("code", "~~~json\n{\"a\": [1, 2]}\n  | not | a table |\n```status\nfail [x] planted\n```\n~~~\n"),

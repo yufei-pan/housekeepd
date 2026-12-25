@@ -25,9 +25,8 @@ def vwidth(text):
 
 
 def drawn(text):
-    """`text` less what only colour changes: its escapes, or the level's word a finding's line has without it (_dot),
-    and the padding that word takes in a box."""
-    return re.sub(r"[ ]+", " ", re.sub("● (ok|note|warn|fail): ", "● ", plain(text)))
+    """`text` less what only colour changes: its escapes, or the level's word a finding's line has without it (_dot)."""
+    return re.sub("● (ok|note|warn|fail): ", "● ", plain(text))
 
 
 def test_sparkline():
@@ -53,6 +52,7 @@ def test_render_stream_status_metrics_and_log():
     assert out.endswith("pack.service, last 31 journal lines\n" + "".join("line%d\n" % i for i in range(30)) + "error: boom\n")
     # a run's output: every line of the log, under its title
     assert "\x1b[1m## Pack\x1b[0m" in coloured                     # headings bold
+    assert "\x1b[2mpack.service, last 31 journal lines\x1b[0m\n" in coloured
     assert "\x1b[33m● pack low\x1b[0m" in coloured and "\x1b[32m● all fine\x1b[0m" in coloured
     assert "\x1b[31merror: boom\x1b[0m" in coloured and "\x1b[31mline0" not in coloured
 
@@ -435,7 +435,29 @@ def test_without_colour_a_findings_line_says_its_level_in_a_word():
     assert [l for l in status if "●" in l] == ["● fail: hub: smbd.service failed", "● warn: gpu1: daily update failed",
                                                "● note: hub: reboot pending"]
     assert "● note: hub: reboot pending" in render_dashboard(st, 80, False)    # the notes' packed line too
+    coloured = plain(render_status(st, 80, True))    # in colour the dot says it, in hk status too
+    assert "● hub: reboot pending\n" in coloured and not re.search("● (ok|note|warn|fail):", coloured)
     assert render_stream(st["cards"][0]["sections"][0]["markdown"], 80, False).splitlines() == lines
+
+
+def test_without_colour_a_note_keeps_its_case_tag_whole():
+    """The level's word takes room that a dot alone does not: a note too long for its line is cut before its case tag,
+    never in it, alone on its line or packed behind another."""
+    for n in range(20, 90):
+        st = host_status()
+        st["findings"] = [_note("hub", "kernel", case=24), _note("hub", "x" * n, case=25)]
+        out = render_dashboard(st, 80, False)
+        assert "[case 24]" in out and "[case 25]" in out, n
+
+
+def test_a_finding_is_one_cut_line_in_a_box_and_whole_where_its_card_is_read():
+    md = "```status\nwarn [p] pack %send\n```\n" % ("low " * 40)
+    st = host_status()
+    st["cards"] = [_card("power", [("hub", md)])]
+    box = _box_of(render_dashboard(st, 80, False).splitlines(), 80, "power")
+    assert len(box) == 3 and box[1].rstrip(" │").endswith("…")    # the borders and the finding
+    read = [t for t, _ in term.section_lines({"host": "hub", "markdown": md}, 40, None, False)]    # hk tui's finding view
+    assert len(read) > 1 and " ".join(t.strip() for t in read).endswith("low end")
 
 
 def test_dashboard_all_good_has_no_findings_section():
@@ -449,7 +471,8 @@ def test_dashboard_colour_rules():
     st = host_status()
     off = render_dashboard(st, 100, False, host=None, hide=set())
     on = render_dashboard(st, 100, True, host=None, hide=set())
-    assert "\x1b" not in off and drawn(on) == drawn(off)
+    spaced = lambda text: re.sub(" +", " ", drawn(text))    # a box pads past the room the level's word takes
+    assert "\x1b" not in off and spaced(on) == spaced(off)
     assert "\x1b[31m" in on and "\x1b[33m" in on and "\x1b[2;34m●" in on    # red, amber, a blue dot (notes)
 
 
