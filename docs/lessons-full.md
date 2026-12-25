@@ -3062,12 +3062,14 @@ entries go last, in the same commit as the change:
 
 ## 2026-12-25 An alarm ends on proof, and a verdict needs a look
 - Changed: `/api/health` says `pushes failing since ...` until a push goes out, once it has said it; before, the withdrawal
-  of the one failing push ended it with ntfy still away (meta `pushes_failing_told`). A "Resolved" push has the case whose
-  alert it ends (`pushes.case_id`), and that, not its title, finds the newer alert that makes it untrue. An auto-fix whose
-  finding no run of its card has seen since ends `unchecked`, with no push and no pause, where it read "failed: ... is still
-  there". A run that the core had to kill is no answer from its host. `hktool.read_journal` raises `NoAnswer` for a run's id
-  with not one line, and the guests card exits 3 when `/etc/pve` is there but not served, where it said "No guests". A
-  proposal's review shows no facts, and Approve answers 409, once its `tool.toml` no longer loads.
+  of the one failing push ended it with ntfy still away (meta `pushes_failing_told`). When nothing else is left to send,
+  one push of kind `back` (priority 2) is queued to end it. A "Resolved" push has the case whose alert it ends
+  (`pushes.case_id`), and that, not its title, finds the newer alert that makes it untrue. An auto-fix whose finding no
+  run of its card has seen since stays `checking` until one has looked, where it read "failed: ... is still there"; one
+  whose finding closed with no run seeing it clear ends `unchecked`. A run that the core had to kill is no answer from its
+  host. The Updates card takes a journal with not one line of a run as unread where it reads it for the run's notes alone,
+  and the guests card exits 3 when `/etc/pve` is there but not served, where it said "No guests". A proposal's review
+  shows no facts, and Approve answers 409, once its `tool.toml` no longer loads.
 - Why we had to change: each of them told the phone or the page something nobody had looked at. The watchdog would have said
   "works again" in the middle of an outage. A "Resolved" would have followed a newer failure whose title held another number
   (six of eight real pairs had other words). A host's hard outage was put off by the very runs it hung.
@@ -3079,9 +3081,9 @@ entries go last, in the same commit as the change:
   its id from the first version: words made for people hold numbers that move.
 
 ## 2026-12-25 A cap on a question whose answer is bounded only refuses
-- Changed: the journal tool takes any `since` (`30d`, `60d`); before, one over 7 days was exit 2. What it reads is bounded as
-  before, by its line count and its 55 s, and a cut read says so. New: when the host's journal starts later than the time
-  asked, the head line says `the journal here starts later than that`.
+- Changed: the journal tool takes any `since` (`30d`, `60d`, a date such as `2026-11-24`); before, one over 7 days was
+  exit 2. What it reads is bounded as before, by its line count and its 55 s, and a cut read says so. New: when the host's
+  journal starts later than the time asked, the head line says `the journal here starts later than that`.
 - Why we had to change: in a week four questions of Claude's turns were refused, each about a fault over a month, and the
   turns went on with one week of it. The longest read, 60 days of 3.9 GB, takes 0.2 s.
 - Original design was wrong because: the cap was one more line of defence for the model's untrusted arguments, with no
