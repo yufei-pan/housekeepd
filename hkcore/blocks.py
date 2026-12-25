@@ -308,17 +308,17 @@ class Finding:
 
 @dataclass
 class Action:
+    """A button a run printed. It has no host: it runs on the host whose run printed it, whatever its arguments say."""
     label: str
     tool: str
-    host: object    # str | None
     args: dict
     for_key: object    # str | None
 
 
 def buttons_for(actions, host, key):
-    """The fix buttons among `actions` (a parse's) whose `for` names the finding `key` on `host`, as
-    {label, tool, host, args}: one without a host of its own is for the finding's host."""
-    return [{"label": a.label, "tool": a.tool, "host": a.host or host, "args": dict(a.args)}
+    """The fix buttons among `actions` (a parse's of a run on `host`) whose `for` names the finding `key`, as
+    {label, tool, host, args}."""
+    return [{"label": a.label, "tool": a.tool, "host": host, "args": dict(a.args)}
             for a in actions if a.for_key == key]
 
 
@@ -590,6 +590,9 @@ def _parse_actions(body, p):
 
 
 def _make_action(item):
+    """The Action of one JSON object, or None. A `host` among its arguments is dropped (Action), and half a character (a
+    JSON escape can hold a lone surrogate) reads as U+FFFD: the store and a push can't hold one."""
+    from hkcore.scrub import clean_text    # here, not at the top: scrub imports this module
     if not isinstance(item, dict):
         return None
     label, tool, args, for_key = item.get("label"), item.get("tool"), item.get("args", {}), item.get("for")
@@ -602,6 +605,6 @@ def _make_action(item):
         s = _str_arg(v)
         if s is None:
             return None
-        clean[str(k)] = s
-    host = clean.pop("host", None)
-    return Action(label.strip(), tool.strip(), host, clean, for_key or None)
+        clean[clean_text(k)] = clean_text(s)
+    clean.pop("host", None)
+    return Action(clean_text(label.strip()), clean_text(tool.strip()), clean, clean_text(for_key) if for_key else None)

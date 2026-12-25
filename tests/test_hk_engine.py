@@ -1542,7 +1542,7 @@ def test_verdict_all_good_and_notes_only(engine):
 def test_actions_attach_to_their_finding(engine):
     actions = ("```action\n"
                '{"label": "Restart smbd", "tool": "unit-restart", "args": {"unit": "smbd"}, "for": "unit:smbd.service"}\n'
-               '{"label": "Restart nmbd on router", "tool": "unit-restart", "args": {"host": "router", "unit": "nmbd"},'
+               '{"label": "Restart nmbd", "tool": "unit-restart", "args": {"host": "router", "unit": "nmbd"},'
                ' "for": "unit:smbd.service"}\n'
                '{"label": "Other", "tool": "unit-restart", "args": {"unit": "x"}, "for": "unit:x.service"}\n'
                '{"label": "Loose", "tool": "unit-restart", "args": {"unit": "y"}}\n'
@@ -1550,9 +1550,9 @@ def test_actions_attach_to_their_finding(engine):
     feed(engine, "host", "hub", ["warn [unit:smbd.service] smbd.service failed"], extra=actions)
     f = findings(engine)[0]
     assert f["actions"] == [{"label": "Restart smbd", "tool": "unit-restart", "host": "hub", "args": {"unit": "smbd"},
-                             "fix_label": None},
-                            {"label": "Restart nmbd on router", "tool": "unit-restart", "host": "router",
-                             "args": {"unit": "nmbd"}, "fix_label": None}]    # this unit-restart has no label
+                             "fix_label": None},    # this unit-restart has no label
+                            {"label": "Restart nmbd", "tool": "unit-restart", "host": "hub",    # where the run was
+                             "args": {"unit": "nmbd"}, "fix_label": None}]
     feed(engine, "host", "hub", [], exit=1, reason="exit 1")    # the last ok output still holds the actions
     assert len(findings(engine)[0]["actions"]) == 2
 

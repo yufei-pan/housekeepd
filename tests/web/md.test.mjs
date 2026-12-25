@@ -142,8 +142,8 @@ test("an unknown line is read apart and draws nothing", () => {
 
 test("action JSON is escaped into data-action", () => {
   const body = '{"label": "Restart \\"smbd\\" <now>", "tool": "unit-restart", ' +
-    '"args": {"host": "hub", "unit": "smbd\\"><script>alert(1)</script>", "n": 3, "b": true}}';
-  const h = renderMarkdown("```action\n" + body + "\n```", {});
+    '"args": {"unit": "smbd\\"><script>alert(1)</script>", "n": 3, "b": true}}';
+  const h = renderMarkdown("```action\n" + body + "\n```", { host: "hub" });
   const m = h.match(/<button class="action" type="button" data-action="([^"]*)">([^<]*)<\/button>/);
   assert(m, h);
   assert(!m[1].includes("<") && !m[1].includes(">") && m[1].includes("&quot;"));
@@ -228,12 +228,13 @@ test("chart draws the band, the average and a local time axis", () => {
   assert(!renderChart({ series: { "<script>": [1, 2] } }).includes("<script"));
 });
 
-test("an action without a host runs on the host its output came from", () => {
+test("an action runs on the host its output came from", () => {
   const body = '```action\n{"label": "Restart", "tool": "unit-restart", "args": {"unit": "smbd"}}\n```';
   const m = renderMarkdown(body, { host: "vps" }).match(/data-action="([^"]*)"/);
   assert.equal(JSON.parse(unesc(m[1])).host, "vps");
-  const own = renderMarkdown(body.replace('"unit": "smbd"', '"unit": "smbd", "host": "hub"'), { host: "vps" });
-  assert.equal(JSON.parse(unesc(own.match(/data-action="([^"]*)"/)[1])).host, "hub");
+  const named = renderMarkdown(body.replace('"unit": "smbd"', '"unit": "smbd", "host": "hub"'), { host: "vps" });
+  assert.deepEqual(JSON.parse(unesc(named.match(/data-action="([^"]*)"/)[1])),
+    { label: "Restart", tool: "unit-restart", args: { unit: "smbd" }, host: "vps" });    // whatever its arguments say
   assert.equal(JSON.parse(unesc(renderMarkdown(body, {}).match(/data-action="([^"]*)"/)[1])).host, null);
 });
 

@@ -53,16 +53,28 @@ def test_metric_names_and_values():
 
 
 def test_action_json():
-    p = parse('```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"host": "hub", "unit": "smbd"}, "for": "unit:smbd"}\n```')
-    assert p.actions == [Action("Restart smbd", "unit-restart", "hub", {"unit": "smbd"}, "unit:smbd")]
+    p = parse('```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"unit": "smbd"}, "for": "unit:smbd"}\n```')
+    assert p.actions == [Action("Restart smbd", "unit-restart", {"unit": "smbd"}, "unit:smbd")]
+
+
+def test_a_button_runs_on_the_host_its_run_was_on():
+    p = parse('```action\n{"label": "A", "tool": "t", "args": {"host": "hub", "unit": "smbd"}, "for": "k"}\n```')
+    assert p.actions == [Action("A", "t", {"unit": "smbd"}, "k")]    # a `host` among its arguments is dropped
+    assert blocks.buttons_for(p.actions, "vps", "k") == [{"label": "A", "tool": "t", "host": "vps", "args": {"unit": "smbd"}}]
+
+
+def test_half_a_character_in_a_button_is_a_replacement_character():
+    """A JSON escape can hold a lone surrogate, which the store and a push can't take."""
+    p = parse('```action\n{"label": "A \\udce9", "tool": "t\\ud83d", "args": {"k\\udce9": "v\\udce9"}, "for": "f\\udce9"}\n```')
+    assert p.actions == [Action("A \ufffd", "t\ufffd", {"k\ufffd": "v\ufffd"}, "f\ufffd")] and p.bad_lines == []
 
 
 def test_action_variants_and_bad():
     p = parse('```action\n{"label": "A", "tool": "t", "args": {"n": 3}}\n{"label": "B"}\nnot json\n```')
-    assert p.actions == [Action("A", "t", None, {"n": "3"}, None)]
+    assert p.actions == [Action("A", "t", {"n": "3"}, None)]
     assert len(p.bad_lines) == 2
     multi = parse('```action\n{\n  "label": "A",\n  "tool": "t",\n  "args": {}\n}\n```')
-    assert multi.actions == [Action("A", "t", None, {}, None)]
+    assert multi.actions == [Action("A", "t", {}, None)]
 
 
 def test_chart_json():

@@ -446,7 +446,8 @@ function argText(v) {
   return null;
 }
 
-// hkcore/blocks.py _make_action: label and tool required, args flat text, host taken out of args.
+// hkcore/blocks.py _make_action: label and tool required, args flat text. A `host` in args is dropped: a button runs on
+// the host whose run printed it (actionBlock, ctx.host).
 export function makeAction(item) {
   if (!item || typeof item !== "object" || Array.isArray(item)) return null;
   const { label, tool } = item;
@@ -460,9 +461,8 @@ export function makeAction(item) {
     if (s === null) return null;
     clean[k] = s;
   }
-  const host = clean.host === undefined ? null : clean.host;
   delete clean.host;
-  return { label: pyStrip(label), tool: pyStrip(tool), host, args: clean };
+  return { label: pyStrip(label), tool: pyStrip(tool), args: clean };
 }
 
 export function actionButton(a) {
@@ -488,8 +488,7 @@ function actionBlock(body, ctx) {
   const buttons = [];
   for (const item of items) {
     const a = makeAction(item);
-    if (a && !a.host && ctx.host) a.host = ctx.host;    // as the core does: the host the output came from
-    if (a) buttons.push(actionButton(a));
+    if (a) buttons.push(actionButton({ ...a, host: ctx.host || null }));    // the host the output came from
     else bad.push(JSON.stringify(item));
   }
   return (buttons.length ? `<div class="actions">${buttons.join("")}</div>` : "") +

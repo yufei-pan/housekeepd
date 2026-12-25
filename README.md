@@ -983,7 +983,7 @@ value goes in on one line, cut to 80 characters, and a missing one gives the par
 Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices = [...]`) and `host`.
 
 `run` prints markdown: prose, plus fenced blocks housekeepd acts on (`status`, `metrics`, `chart`, `log`, `action`,
-`image`, `detail` (what only the detail view shows) and `inventory`; only the tool named `inventory` gives the host's rows to housekeepd). The helper `tools/_lib/hktool.py` (Python 3.9) writes them for you, and its docstring explains each:
+`image`, `detail` (what only the detail view shows) and `inventory`; only the tool named `inventory` gives the host's rows to housekeepd). An `action` is a button, and it runs on the host the run was on: a `host` among its arguments is dropped. The helper `tools/_lib/hktool.py` (Python 3.9) writes them for you, and its docstring explains each:
 
     import hktool
     r = hktool.Report()

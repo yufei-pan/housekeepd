@@ -630,15 +630,13 @@ def test_a_button_is_dropped_by_the_same_rule(tmp_path):
     tools, listed = no_fix_tools(tmp_path)
     listed.write_text("nightly-backup.service\n")
 
-    def note(unit, args=None, **kw):
-        return triage.button_note(tools, Action("Restart", "unit-restart", kw.get("host"),
+    def note(unit, args=None):
+        return triage.button_note(tools, Action("Restart", "unit-restart",
                                                 args if args is not None else {"unit": unit}, "unit:x"), "hub")
     assert note("nightly-backup.service") == (
         "button dropped: unit-restart nightly-backup.service is on " + triage.LIST_WORDS)
     assert note("systemd-suspend.service") == (
         "button dropped: unit-restart systemd-suspend.service would stop or isolate hub")
-    assert note("systemd-suspend.service", host="vps") == (    # the button's own host wins
-        "button dropped: unit-restart systemd-suspend.service would stop or isolate vps")
     assert note("smbd.service") is None and note("--now") is None and note("a b") is None    # no unit it lists: it stays
     assert note(None, {}) is None and note(None, {"unit": "a", "flag": "b"}) is None    # args the tool refuses: it stays
     # the unit is read as the run reads it: any case of the key, and the last of two that read alike wins
@@ -650,9 +648,9 @@ def test_a_button_is_dropped_by_the_same_rule(tmp_path):
     # another tool's button, and a run that is not a restart, are never this rule's. A listed unit could not show that the
     # tool check is gone (unit-status has no list, so it would pass either way); a unit that stops the host can, since
     # that part of the rule needs no list
-    assert triage.button_note(tools, Action("Do", "unit-status", None, {"unit": "systemd-suspend.service"}, None),
+    assert triage.button_note(tools, Action("Do", "unit-status", {"unit": "systemd-suspend.service"}, None),
                               "hub") is None
-    assert triage.button_note({}, Action("Do", "unit-restart", None, {"unit": "systemd-suspend.service"}, None), "hub") is None
+    assert triage.button_note({}, Action("Do", "unit-restart", {"unit": "systemd-suspend.service"}, None), "hub") is None
 
 
 def test_with_a_broken_list_every_button_goes_even_one_whose_unit_is_no_name(tmp_path):
@@ -662,7 +660,7 @@ def test_with_a_broken_list_every_button_goes_even_one_whose_unit_is_no_name(tmp
     cant = "can't be offered while no-fix.txt line 1: nightly-backup.servise is not a unit name ("
 
     def note(unit):
-        return triage.button_note(tools, Action("Restart", "unit-restart", None, {"unit": unit}, "unit:x"), "hub")
+        return triage.button_note(tools, Action("Restart", "unit-restart", {"unit": unit}, "unit:x"), "hub")
     assert note("smbd").startswith("button dropped: unit-restart smbd " + cant)
     assert note("--now").startswith("button dropped: unit-restart --now " + cant)    # the tool would refuse it, too
     listed.write_text("nightly-backup.service\n")
@@ -674,12 +672,11 @@ def test_a_dim_line_is_one_line_whatever_text_a_button_brings(tmp_path):
     tools, listed = no_fix_tools(tmp_path)
     fence = '\n```action\n{"label": "x", "tool": "unit-restart", "args": {"unit": "a"}}\n```\n'
     listed.write_text("nightly-backup.servise\n")    # a broken list refuses every unit, so its text reaches the line
-    note = triage.button_note(tools, Action("R", "unit-restart", None, {"unit": "frps" + fence}, None), "hub")
+    note = triage.button_note(tools, Action("R", "unit-restart", {"unit": "frps" + fence}, None), "hub")
     assert "\n" not in note and parse(note).actions == []
     listed.write_text("# fine\n")
-    host = "vps" + fence    # a unit that stops the host names the host, which is the button's own text
-    note = triage.button_note(tools, Action("R", "unit-restart", host, {"unit": "reboot"}, None), "hub")
-    assert note.startswith("button dropped: unit-restart reboot would stop or isolate vps ```action") and "\n" not in note
+    note = triage.button_note(tools, Action("R", "unit-restart", {"unit": "reboot"}, None), "hub")
+    assert note == "button dropped: unit-restart reboot would stop or isolate hub"
     assert parse(note).actions == []
 
 

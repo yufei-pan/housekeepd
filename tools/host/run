@@ -118,11 +118,11 @@ class Judged:
     def add(self, level, key, text):
         self.findings.append(Finding(level, key, text))
 
-    def restart_button(self, host_name, unit, key):
+    def restart_button(self, unit, key):
         # A transient scope, a slice or a device cannot be restarted: the finding stays, with no button.
         if unit.endswith(NOT_RESTARTABLE):
             return
-        self.actions.append(Action("Restart %s" % unit, "unit-restart", {"host": host_name, "unit": unit}, key))
+        self.actions.append(Action("Restart %s" % unit, "unit-restart", {"unit": unit}, key))
 
     def extend(self, other):
         self.findings += other.findings
@@ -1410,7 +1410,7 @@ def judge_units(host_name, failed, states, core, containers=None):
             continue
         j.add("fail" if unit in core_ids else "warn", key, "%s failed" % cell(unit, 80))
         if re.fullmatch(r"[A-Za-z0-9@._:\-]+", unit) and not unit.startswith("-"):
-            j.restart_button(host_name, unit, key)
+            j.restart_button(unit, key)
     for unit in sorted(core):
         st = states.get(unit)
         if not st:
@@ -1427,7 +1427,7 @@ def judge_units(host_name, failed, states, core, containers=None):
             j.add("fail", "core:" + unit, "%s cannot start (%s)" % (cell(unit, 80), cell(st.load, 20)))
     if ts_bad:
         j.add("fail", "tailscaled", "tailscaled is %s" % cell(ts.active, 20))
-        j.restart_button(host_name, "tailscaled.service", "tailscaled")
+        j.restart_button("tailscaled.service", "tailscaled")
     upd = states.get("update.service")
     updating = bool(upd and upd.active in ("activating", "active"))
     for name, running in sorted((containers or {}).items()):

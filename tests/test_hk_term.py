@@ -62,7 +62,7 @@ def test_render_stream_draws_nothing_for_an_unknown_line():
 
 
 def test_render_stream_action_and_chart():
-    text = ('```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"host": "hub", "unit": "smbd"}}\n```\n'
+    text = ('```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"unit": "smbd"}}\n```\n'
             '```chart\n{"title": "Pack voltage", "metric": "power.pack_v", "since": "24h"}\n```\n'
             '```chart\n{"title": "Two", "metrics": ["a.x", "a.y"]}\n```\n')
     calls = []
@@ -71,8 +71,11 @@ def test_render_stream_action_and_chart():
         calls.append((metric, spec.get("since")))
         return [1, 2, 3, 4, 5, 6, 7, 8] if metric != "a.y" else None
 
-    out = render_stream(text, 80, False, history=history)
-    assert "[Restart smbd] hk run unit-restart --host hub unit=smbd" in out
+    out = render_stream(text, 80, False, history=history, host="hub")
+    assert "[Restart smbd] hk run unit-restart --host hub unit=smbd" in out    # the host the run was on
+    inside = '````detail\n```action\n{"label": "R", "tool": "t", "args": {"host": "vps"}}\n```\n````\n'
+    assert "[R] hk run t --host hub\n" in render_stream(inside, 80, False, host="hub")    # whatever its arguments say
+    assert "[R] hk run t\n" in render_stream(inside, 80, False)
     assert "Pack voltage: " + "▁▂▃▄▅▆▇█" in out
     assert "Two\n" in out and "a.x: ▁" in out and "a.y: (no data)" in out
     assert calls == [("power.pack_v", "24h"), ("a.x", None), ("a.y", None)]
@@ -86,8 +89,8 @@ def test_a_button_of_a_tool_only_the_page_runs_is_drawn_without_a_command(monkey
     "(only on the page)" in its place, any spelling of the name, and still print the other buttons' commands."""
     monkeypatch.setattr(term, "PAGE_ONLY", frozenset({"answer"}))
     text = ('```action\n{"label": "B (Recommended)", "tool": "Answer", "args": {"id": "U52", "pick": "B"}}\n```\n'
-            '```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"host": "hub", "unit": "smbd"}}\n```\n')
-    out = render_stream(text, 80, False)
+            '```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"unit": "smbd"}}\n```\n')
+    out = render_stream(text, 80, False, host="hub")
     assert "[B (Recommended)] (only on the page)\n" in out and "hk run answer" not in out.lower()
     assert "[Restart smbd] hk run unit-restart --host hub unit=smbd" in out
     st = host_status()

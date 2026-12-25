@@ -2320,7 +2320,7 @@ def test_failed_core_unit_is_fail_other_is_warn_with_restart_action():
     r = host.judge_units("vps", failed={"logrotate.service": "loaded", "frps.service": "loaded"}, states={}, core=host.load_hosts(HOSTS_TXT)["vps"]["core"])
     assert ("warn", "unit:logrotate.service") in keys(r) and ("fail", "unit:frps.service") in keys(r)
     acts = {a.args["unit"]: a for a in r.actions}
-    assert acts["logrotate.service"].args == {"host": "vps", "unit": "logrotate.service"}
+    assert acts["logrotate.service"].args == {"unit": "logrotate.service"}
     assert acts["logrotate.service"].tool == "unit-restart" and acts["logrotate.service"].label == "Restart logrotate.service"
     assert acts["logrotate.service"].for_key == "unit:logrotate.service"
     text = {f.key: f.text for f in r.findings}
@@ -2426,7 +2426,7 @@ def test_tailscaled_down_is_fail_and_absent_is_fine():
     assert keys(down) == [("fail", "tailscaled")] and down.findings[0].text == "tailscaled is inactive"
     r = host.judge_units("vps", {"tailscaled.service": "loaded"}, {"tailscaled.service": host.State("loaded", "failed", "failed", "enabled")}, [])
     assert keys(r) == [("fail", "tailscaled")]    # once, with the button
-    assert r.actions[0].args == {"host": "vps", "unit": "tailscaled.service"} and r.actions[0].for_key == "tailscaled"
+    assert r.actions[0].args == {"unit": "tailscaled.service"} and r.actions[0].for_key == "tailscaled"
     for ok in ("active", "activating", "reloading"):
         assert host.judge_units("vps", [], {"tailscaled.service": host.State("loaded", ok, "", "enabled")}, []).findings == []
     assert host.judge_units("router", [], {"tailscaled.service": ("not-found", "inactive")}, []).findings == []
@@ -2648,7 +2648,7 @@ def test_main_local_fixture(tmp_path, monkeypatch):
     assert any(l.startswith("fail [unit:frps.service]") for l in blocks["status"][0].splitlines())
     action = json.loads(blocks["action"][0])
     assert action == {"label": "Restart frps.service", "tool": "unit-restart",
-                      "args": {"host": "hub", "unit": "frps.service"}, "for": "unit:frps.service"}
+                      "args": {"unit": "frps.service"}, "for": "unit:frps.service"}
 
 
 def test_main_detail_has_the_tables(tmp_path, monkeypatch):

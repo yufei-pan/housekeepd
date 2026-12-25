@@ -1181,7 +1181,9 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
 - `chart`: JSON, either a history chart (metrics from the store) or data the tool computed.
 - `log`: lines shown as they are, in a box.
 - `action`: a button, `{"label", "tool", "args", "for"}`. `for` ties it to a finding's key, which makes it that
-  finding's fix. A `unit-restart` button for a unit whose restart is no fix never leaves the run's text: `buttons.py`
+  finding's fix. It runs on the host whose run printed it: it has no host of its own, and a `host` among its arguments is
+  dropped (`blocks._make_action`, `md.js` `makeAction`), so a finding's words and its button are always about one host.
+  Each client is told that host and names it (the page's confirm, the terminal's `hk run ... --host` line). A `unit-restart` button for a unit whose restart is no fix never leaves the run's text: `buttons.py`
   takes it out on the way through and leaves one dim line, `button dropped: unit-restart <unit> <why>`, where it stood
   (see Units whose restart is no fix, under Cases).
 - `image`: a PNG or JPEG in base64. `images.py` decodes it into the run's output folder and puts a markdown image
@@ -2352,7 +2354,8 @@ keeps the deadline and puts a running triage back in the queue.
 
 **One-tap fixes.** A case's fix is its finding's own `action`, or one the model proposed. A model fix must name an
 installed `changes = true` tool, the case's own host, and arguments the tool's params accept; anything else is
-dropped, a restart of a unit that stops or isolates the host too.
+dropped, a restart of a unit that stops or isolates the host too. A card's own action is always for the
+card's host.
 
 **Units whose restart is no fix.** The whole rule is written here, once: the README, the code's comments and the other
 sections point to it.

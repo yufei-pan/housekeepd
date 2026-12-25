@@ -460,9 +460,9 @@ def refused_restart(tools, tool_name, host, args):
 
 def button_note(tools, action, host):
     """The dim line that takes a card's `unit-restart` button out of a run's text (buttons.ButtonFilter), or None when
-    the button stays: `action` is a blocks.Action, `host` the host the run read (the button's own host, when it has
-    one, wins). A button whose arguments the tool refuses stays: the tool itself says so."""
-    refused = refused_restart(tools, action.tool, action.host or host, action.args)
+    the button stays: `action` is a blocks.Action, `host` the host the run read, where a tap would run it. A button
+    whose arguments the tool refuses stays: the tool itself says so."""
+    refused = refused_restart(tools, action.tool, host, action.args)
     return "button dropped: " + refused if refused else None
 
 
