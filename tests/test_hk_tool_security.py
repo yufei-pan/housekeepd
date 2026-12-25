@@ -1122,12 +1122,15 @@ def test_a_tunnel_program_started_so_its_targets_cannot_be_told_is_the_state(tun
 
 
 def test_an_sctp_listener_shows_wherever_it_is_bound(monkeypatch):
-    """`ss` prints one of an SCTP socket's addresses, so one on loopback may be on others too."""
+    """`ss` prints one of an SCTP socket's addresses, so one on loopback may be on others too, and no text names it."""
     monkeypatch.setenv("HK_HOST", "web1")
     text = ('sctp LISTEN 0 5 127.0.0.1:41100 0.0.0.0:* users:(("relay",pid=9,fd=3))\n'
             'sctp LISTEN 0 5 *:41101 *:* users:(("relay",pid=9,fd=4))\n')
-    keys = [f.key for f in mod.judge(mod.parse_ss(text), [], "web1")]
+    found = mod.judge(mod.parse_ss(text), [], "web1")
+    keys = [f.key for f in found]
     assert keys == ["listen:sctp/41100:relay", "listen:sctp/41101:relay"]
+    assert [f.text for f in found] == ["relay listens on * port %d/sctp, not on the expected list" % p for p in (41100, 41101)]
+    assert mod.detail_lines(mod.classify(mod.parse_ss(text), []))[0] == "sctp *:41100  relay  NOT EXPECTED"
     listed = mod.parse_expected("SCTP 41100 relay  # the relay\nsctp *\n")
     assert [(e.proto, e.port, e.process) for e in listed] == [("sctp", 41100, "relay"), ("sctp", "*", "-")]
     assert mod.judge(mod.parse_ss(text), listed, "web1") == []

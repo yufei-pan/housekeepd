@@ -4,7 +4,7 @@ beyond loopback and the tailnet, checked against the host's expected list (expec
 port a tunnel running here publishes.
 
 A socket on 127.0.0.0/8, ::1 or lo, or on the tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48, tailscale0), is ignored;
-every other one ("beyond": *, 0.0.0.0, [::], LAN, public, link-local, docker bridges; an SCTP one wherever it is, as `ss`
+every other one ("beyond": *, 0.0.0.0, [::], LAN, public, link-local, docker bridges; an SCTP one reads as `*`, as `ss`
 prints only one of its addresses) must match a `tcp`, `udp` or `sctp` line of the list or it is a warn. Firewalls are
 ignored on purpose. Apart from that, each target the configs of the site's tunnel programs name
 (hkinv.read_tunnels, the reading the CVE watch shares) is reviewed on its own, by its address and port,

@@ -141,7 +141,8 @@ installed, joined by "or". How that reads in the shapes that are not plain:
 
 Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
 `security/expected/<host>.txt` (the listeners you expect, a line each: `tcp`, `udp` or `sctp`, the port, the process;
-`<host>` is the host's name up to its first dot, in lower case). Without them the tools still run: `security` notes
+`<host>` is the host's name up to its first dot, in lower case). An SCTP listener shows as `*`, whatever it is bound
+to: `ss` prints only one of the addresses it holds. Without them the tools still run: `security` notes
 that the host has no list, and the host card shows no purpose or core units. You add them through the site layer. A
 run carries only its own host's list and its own host's lines of `hosts.txt`.
 The daemon alone reads `unit-restart/no-fix.txt`, the units whose restart is no fix (see Triage); without it no unit is

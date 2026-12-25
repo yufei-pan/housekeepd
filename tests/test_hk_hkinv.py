@@ -1284,6 +1284,33 @@ def test_an_sctp_socket_is_read_as_the_others():
     assert hkinv.sock_flags(got[0], set(), set()) == ["exposed:sctp/41100"]
 
 
+def test_an_sctp_sockets_printed_address_is_not_taken_for_its_address():
+    """`ss` prints one of the addresses it holds, so it reads as `*`; the device it is bound to is the socket's own."""
+    line = 'sctp LISTEN 0 5 %s:41100 0.0.0.0:* users:(("relay",pid=9,fd=3))\n'
+    for printed in ("127.0.0.1", "0.0.0.0", "198.51.100.7", "*", "[::1]", "100.64.0.9"):
+        [s] = hkinv.parse_ss(line % printed)
+        assert (s.addr, hkinv.beyond(s)) == ("*", True), printed
+    [s] = hkinv.parse_ss(line % "0.0.0.0%lo")
+    assert (s.addr, s.iface, hkinv.beyond(s)) == ("*", "lo", False)
+
+
+def test_no_tunnel_target_reaches_an_sctp_listener():
+    """frp carries TCP and UDP, so a target on its port is not this listener; while the targets aren't known, every
+    listener counts."""
+    [sctp] = hkinv.parse_ss('sctp LISTEN 0 5 *:41100 *:*\n')
+    [tcp] = hkinv.parse_ss('tcp LISTEN 0 5 *:41100 *:*\n')
+    target = {("127.0.0.1", 41100)}
+    assert hkinv.sock_flags(tcp, target, set())[1:] == ["exposed:tunnel/41100"]
+    assert hkinv.sock_flags(sctp, target, set()) == ["exposed:sctp/41100"]
+    assert hkinv.sock_flags(sctp, {hkinv.EVERY_LISTENER}, set()) == ["exposed:sctp/41100", "exposed:tunnel/41100"]
+
+
+def test_an_sctp_socket_of_the_kernel_is_found_again_at_another_printed_address():
+    line = 'sctp LISTEN 0 5 %s:41100 0.0.0.0:*\n'
+    (rc, socks, _), calls = read_sockets_with((0, line % "127.0.0.1", ""), (0, line % "198.51.100.7", ""))
+    assert rc == 0 and len(calls) == 2 and [(s.addr, s.port, s.names) for s in socks] == [("*", 41100, ["kernel"])]
+
+
 def read_sockets_with(*replies):
     """hkinv.read_sockets over `replies` ((rc, text, stderr) each, one per `ss` call): its result, and the calls."""
     calls, replies = [], list(replies)

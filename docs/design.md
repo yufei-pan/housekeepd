@@ -529,7 +529,10 @@ it doesn't know:
   the same of one socket. A listener the kernel holds is still there; nothing is stored between runs, and a second
   read that fails fails the Security run as the first would (and leaves the inventory's and the CVE watch's sockets
   unanswered, as a failing first read does). An SCTP socket can hold several addresses and `ss` prints one of them
-  (iproute2 6.15, tried 2026-12-24), so it always counts as beyond loopback (`hkinv.beyond`). On a kernel without a
+  (iproute2 6.15, tried 2026-12-24: one open to all read as the address of its latest client), so `parse_ss` gives it
+  the address `*`: it counts as beyond loopback unless it is bound to a device that isn't, and no text names an address
+  of it. A container's published SCTP port is not read from `ss` and keeps the address docker names. No named tunnel
+  target reaches an SCTP listener (`hkinv.tunneled`): frp's services are TCP or UDP. On a kernel without a
   protocol `ss` prints the others and exits 0 (tried with DCCP). UDP-Lite is not read: `ss` has no option for it, and
   Linux 7.1 drops it. The lines are put together in one pass (`_ss_lines`), and the card reads and masks a process's
   command line once, however many ports it holds.

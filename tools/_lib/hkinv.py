@@ -1273,7 +1273,8 @@ def clean_name(text, limit=40):
     return s if len(s) <= limit else s[:limit - 1] + "…"
 
 
-SS = ("ss", "-HltnupS")    # -S: SCTP too. `ss` has no option for UDP-Lite
+SS = ("ss", "-HltnupS")    # -S: SCTP too. Asking loads no module: the kernel loads SCTP's diag module only once
+#   SCTP is in use (since 4.17; tried on a host that had not loaded SCTP). `ss` has no option for UDP-Lite
 PROTOS = ("tcp", "udp", "sctp")    # the protocols it is asked for, as it names them
 
 
@@ -1297,7 +1298,9 @@ def _ss_lines(text):
 
 def parse_ss(text):
     """Sockets from `ss -HltnupS`: Netid State Recv-Q Send-Q Local:Port Peer:Port [users:((\"name\",pid=..,fd=..),..)].
-    A socket without users has the process `kernel` (nfsd, lockd). Lines that are not a socket are skipped."""
+    A socket without users has the process `kernel` (nfsd, lockd). Lines that are not a socket are skipped. An SCTP
+    socket can hold several addresses and `ss` prints one of them (iproute2 6.15, tried: a socket open to all can read
+    as the address of its latest client), so its address is `*`: any, as far as the line tells."""
     socks = []
     for line in _ss_lines(text):
         f = line.split(None, 6)
@@ -1311,7 +1314,8 @@ def parse_ss(text):
         users = f[6] if len(f) > 6 else ""
         names = list(dict.fromkeys(n for n, _ in USER.findall(users)))    # each once, in order
         pids = list(dict.fromkeys(map(int, PID.findall(users))))    # a crafted name can add a pid, never take the real one away
-        socks.append(Sock(f[0].lower(), m.group(1), m.group(2) or "", port, names or ["kernel"], pids))
+        proto = f[0].lower()
+        socks.append(Sock(proto, "*" if proto == "sctp" else m.group(1), m.group(2) or "", port, names or ["kernel"], pids))
     return socks
 
 
@@ -1368,10 +1372,7 @@ def listening(sock):
 
 
 def beyond(sock):
-    """True unless the socket is on loopback or the tailnet. An SCTP socket always is: it can hold several addresses, and
-    `ss` prints one of them (iproute2 6.15, tried)."""
-    if sock.proto == "sctp":
-        return True
+    """True unless the socket is on loopback or the tailnet."""
     if sock.iface in LOOPBACK_IFACES or sock.iface in TAILNET_IFACES:
         return False
     ip, _ = listening(sock)
@@ -2236,9 +2237,11 @@ def tunneled(sock, targets, ips):
     listener, or `targets` holds EVERY_LISTENER. One rule, measured with frp 0.72.0 (tests/fixtures/tunnel-reach.json): a
     connection to an address is taken by the listener at that address or at any address of its IP version (`listening`),
     and a target is the addresses frp tries for it (`dialled`). A name we can't place may be any of them, so it reaches
-    every listener on its port here."""
+    every listener on its port here. No named target reaches an SCTP listener: frp carries no SCTP."""
     if EVERY_LISTENER in targets:
         return True
+    if sock.proto == "sctp":
+        return False
     at, versions = listening(sock)
     for ip, port in targets:
         if port != sock.port or not here(ip, ips):

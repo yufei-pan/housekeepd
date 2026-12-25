@@ -954,6 +954,13 @@ def test_a_loopback_published_port_alone_is_not_exposed(tool, world):
     assert not any(f.startswith("exposed:") for f in world.go(tool).flags("container", "docker", "c"))
 
 
+@pytest.mark.parametrize("address, exposed", [("127.0.0.1", []), ("0.0.0.0", ["exposed:sctp/5000"])])
+def test_a_published_sctp_port_keeps_the_address_docker_names(tool, world, address, exposed):
+    world.proc(204, "/app/server", root=world.container_root("s"))
+    docker(world, [ctr("s", pid=204, ports={"5000/sctp": [{"HostIp": address, "HostPort": "5000"}]})])
+    assert [f for f in world.go(tool).flags("container", "docker", "s") if f.startswith("exposed:")] == exposed
+
+
 def test_a_host_network_container_takes_its_processes_listeners(tool, world):
     root = world.container_root("hostnet")
     world.proc(210, "/app/server", root=root)
