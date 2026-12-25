@@ -1758,32 +1758,31 @@ waived there: it keeps automatic watching from a flap, and here a person says it
 check adds a `check` line, `the user's check: <words>`, with the run's whole output (a run's own output cap bounds it) and its run id,
 before any close line it causes; a reason goes on that line and after the close reason (`resolved: <reason>`). The
 answer is `{check, words, closed, run}`. A person's own look or a detector's case that the check left open closes by their
-word then (above, "A person's own look closes on their word"). The daily look's evidence says how each closed case closed (`closed (<reason>)`),
-so a fixed case never reads like a dismissed one; `hk case` and the page show `close_reason` already.
+word then (above, "A person's own look closes on their word"). The daily look's evidence says how each closed case closed
+(`closed (<reason>)`), so a fixed case never reads like a dismissed one; `hk case` and the page show `close_reason` already.
 
 **A problem that comes back is counted on one case.** An event's case settles within minutes, so a disk that stalled nine
 times had nine closed cases, and the suggestion the user had answered "Watch only for now" had closed itself as idle. The
 triage model is shown the host's earlier cases with a capture's evidence (`CaseBook.earlier_cases`: a line each with the
-id, the kind, the day and the title, and a capture's first why line), and its verdict may name the one this is a repeat of,
-`"repeats": <id>`, the number alone. The field's words tell the model to take an id from that list only, whatever the
+id, the kind, the day and the title, and a capture's first why line), and its verdict may name the one this is a repeat
+of, `"repeats": <id>`, the number alone. The field's words tell the model to take an id from that list only, whatever the
 host's notes name, and of several that fit the one that already came back, else the oldest, so one problem keeps one
-count. `CaseBook._repeatable` is the one rule for what it is shown and what counts: on the same
-host, a suggestion that names it (the newest filing of its key; one about several hosts counts on each), a plain item a
-daily look raised, or a capture that pushed and was not
-itself counted on another case; open, or closed in the last 30 days (`REPEAT_S`) by anything but the user's own word or the
-scout's withdrawal (`_ended_by_word`), and never a capture whose note the user dismissed after it had settled (its
-`dismissed` line; its close reason stays `settled`). `CaseBook._count` runs before the push, and only for a verdict that says push: the named case gets an
-`again` line at the capture's time (`case <n>: <first why line>`) and, if it had closed by itself, opens again; the
-capture gets a `repeats` line with that case's id, title and count, so a wrong id shows as one, or with why it was not
-counted. There is no column for the count: `CaseBook.came_back` reads the `again` lines (`Store.came_back`) and gives the one
-wording every client shows, which `brief` puts after the case's name (as `Engine.status` does with a finding's suffixes) and
-`_push` leads the capture's body with after that name (`CaseBook._name`: the title, but for a capture the first sentence of
-its why, since its title is only the log pattern that matched); the push's click opens the case that counts. Such a case is `yours` (`CaseBook._yours`): under
-Needs you at level `warn`, counted there alone (a suggestion that counts is in no list or count of waiting suggestions
-and tasks), and never closed by itself: not by
-idleness, nor with its event's note, nor by a daily look's `resolved` (a disk that is well this morning has still stalled).
-Dismiss, Resolve, or Done on an accepted suggestion ends it, and a repeat after that starts a case of its own. Two captures of
-one occurrence count as two when the model names the case for both.
+count. `CaseBook._repeatable` is the one rule for what it is shown and what counts: on the same host, a suggestion that
+names it (the newest filing of its key; one about several hosts counts on each), a plain item a daily look raised, or a
+capture that pushed and was not itself counted on another case; open, or closed in the last 30 days (`REPEAT_S`) by
+anything but the user's own word or the scout's withdrawal (`_ended_by_word`), and never a capture whose note the user
+dismissed after it had settled (its `dismissed` line; its close reason stays `settled`). `CaseBook._count` runs before the
+push, and only for a verdict that says push: the named case gets an `again` line at the capture's time (`case <n>: <first
+why line>`) and, if it had closed by itself, opens again; the capture gets a `repeats` line with that case's id, title and
+count, so a wrong id shows as one, or with why it was not counted. There is no column for the count: `CaseBook.came_back`
+reads the `again` lines (`Store.came_back`) and gives the one wording every client shows, which `brief` puts after the
+case's name (as `Engine.status` does with a finding's suffixes) and `_push` leads the capture's body with after that name
+(`CaseBook._name`: the title, but for a capture the first sentence of its why, since its title is only the log pattern
+that matched); the push's click opens the case that counts. Such a case is `yours` (`CaseBook._yours`): under Needs you at
+level `warn`, counted there alone (a suggestion that counts is in no list or count of waiting suggestions and tasks), and
+never closed by itself: not by idleness, nor with its event's note, nor by a daily look's `resolved` (a disk that is well
+this morning has still stalled). Dismiss, Resolve, or Done on an accepted suggestion ends it, and a repeat after that
+starts a case of its own. Two captures of one occurrence count as two when the model names the case for both.
 
 **Scouts and suggestions.** A `scout` case is one turn of the daily scout (`[scout]`, off until `at` is set), and a
 `suggestion` is an idea it filed. Both have source `scout`, open decided (`none`) with triage off, as a `finding` case does,
@@ -1802,8 +1801,7 @@ dropping only their timelines. An open key is refused, naming its case; a closed
 unless `again` says what changed, which goes on top of the body. A closed row's `close_reason` is `dismissed`, `dismissed:
 <reason>`, `expired`, `done`, `done: <reason>` (Dismiss on an accepted one), `done: idle for 7 days` or `withdrawn: <why>` (the scout's own). `[scout] max_new`, when set, counts what was filed on the local day, however it ended
 and `again` included; `max_waiting`, when set, counts the waiting ones: open, with `idea` `new`, and counting no problem
-that comes back (below, `CaseBook._idea_waiting`). Neither is set by
-default, and nothing caps a filing (2026-11-07, the user: "no cap"): the push window folds a flood of pushes. A title is
+that comes back (below, `CaseBook._idea_waiting`). Neither is set by default, and nothing caps a filing (2026-11-07, the user: "no cap"): the push window folds a flood of pushes. A title is
 one line, and a body has no size of its own beyond the route's 64 KiB: a push cuts what is long.
 
 `idea` is `new`, `task` or `accepted`, and `taps` follow it: Accept, Make it a task and Dismiss; Accept and Dismiss; Dismiss.
