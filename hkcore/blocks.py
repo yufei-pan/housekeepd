@@ -590,8 +590,10 @@ def _parse_actions(body, p):
 
 
 def _make_action(item):
-    """The Action of one JSON object, or None. A `host` among its arguments is dropped (Action), and half a character (a
-    JSON escape can hold a lone surrogate) reads as U+FFFD: the store and a push can't hold one."""
+    """The Action of one JSON object, or None. A `host` among its arguments is dropped (Action) in every spelling that
+    `hk run`, which prints the button as a command line, reads as the host (cli.parse_run: any case, `--host`, a key
+    holding `=`), so the page and the terminal send and print the same. Half a character (a JSON escape can hold a lone
+    surrogate) reads as U+FFFD: the store and a push can't hold one."""
     from hkcore.scrub import clean_text    # here, not at the top: scrub imports this module
     if not isinstance(item, dict):
         return None
@@ -605,6 +607,6 @@ def _make_action(item):
         s = _str_arg(v)
         if s is None:
             return None
-        clean[clean_text(k)] = clean_text(s)
-    clean.pop("host", None)
+        if k.partition("=")[0].strip().lstrip("-").lower() != "host":
+            clean[clean_text(k)] = clean_text(s)
     return Action(clean_text(label.strip()), clean_text(tool.strip()), clean, clean_text(for_key) if for_key else None)

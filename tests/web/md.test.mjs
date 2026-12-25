@@ -235,6 +235,12 @@ test("an action runs on the host its output came from", () => {
   const named = renderMarkdown(body.replace('"unit": "smbd"', '"unit": "smbd", "host": "hub"'), { host: "vps" });
   assert.deepEqual(JSON.parse(unesc(named.match(/data-action="([^"]*)"/)[1])),
     { label: "Restart", tool: "unit-restart", args: { unit: "smbd" }, host: "vps" });    // whatever its arguments say
+  for (const key of ["Host", "HOST", "--host", "-Host", " host ", "--HOST ", "host=x", "--host=x"]) {
+    const h = renderMarkdown(body.replace('"unit": "smbd"', `"unit": "smbd", ${JSON.stringify(key)}: "@hub"`), { host: "vps" });
+    assert.deepEqual(JSON.parse(unesc(h.match(/data-action="([^"]*)"/)[1])).args, { unit: "smbd" }, key);
+  }
+  const other = renderMarkdown(body.replace('"unit": "smbd"', '"hosts": "a", "x-host": "b"'), { host: "vps" });
+  assert.deepEqual(JSON.parse(unesc(other.match(/data-action="([^"]*)"/)[1])).args, { hosts: "a", "x-host": "b" });
   assert.equal(JSON.parse(unesc(renderMarkdown(body, {}).match(/data-action="([^"]*)"/)[1])).host, null);
 });
 

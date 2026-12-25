@@ -1,5 +1,6 @@
 import base64
 import itertools
+import json
 import os
 import re
 
@@ -61,6 +62,18 @@ def test_a_button_runs_on_the_host_its_run_was_on():
     p = parse('```action\n{"label": "A", "tool": "t", "args": {"host": "hub", "unit": "smbd"}, "for": "k"}\n```')
     assert p.actions == [Action("A", "t", {"unit": "smbd"}, "k")]    # a `host` among its arguments is dropped
     assert blocks.buttons_for(p.actions, "vps", "k") == [{"label": "A", "tool": "t", "host": "vps", "args": {"unit": "smbd"}}]
+
+
+@pytest.mark.parametrize("key", ["host", "Host", "HOST", "--host", "-Host", " host ", "--HOST ", "host=x", "--host=x"])
+def test_every_spelling_hk_reads_as_the_host_is_dropped_from_a_button(key):
+    body = json.dumps({"label": "A", "tool": "t", "args": {key: "@hub", "unit": "smbd"}})
+    assert parse("```action\n%s\n```" % body).actions == [Action("A", "t", {"unit": "smbd"}, None)]
+
+
+@pytest.mark.parametrize("key", ["hosts", "hostname", "x-host", "ho st"])
+def test_a_parameter_that_is_no_spelling_of_host_stays(key):
+    body = json.dumps({"label": "A", "tool": "t", "args": {key: "v"}})
+    assert parse("```action\n%s\n```" % body).actions == [Action("A", "t", {key: "v"}, None)]
 
 
 def test_half_a_character_in_a_button_is_a_replacement_character():

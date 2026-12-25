@@ -446,8 +446,8 @@ function argText(v) {
   return null;
 }
 
-// hkcore/blocks.py _make_action: label and tool required, args flat text. A `host` in args is dropped: a button runs on
-// the host whose run printed it (actionBlock, ctx.host).
+// hkcore/blocks.py _make_action: label and tool required, args flat text. A `host` in args is dropped, in every spelling
+// that hk reads as one: a button runs on the host whose run printed it (actionBlock, ctx.host).
 export function makeAction(item) {
   if (!item || typeof item !== "object" || Array.isArray(item)) return null;
   const { label, tool } = item;
@@ -459,9 +459,8 @@ export function makeAction(item) {
   for (const [k, v] of Object.entries(args)) {
     const s = argText(v);
     if (s === null) return null;
-    clean[k] = s;
+    if (pyStrip(k.split("=")[0]).replace(/^-+/, "").toLowerCase() !== "host") clean[k] = s;
   }
-  delete clean.host;
   return { label: pyStrip(label), tool: pyStrip(tool), args: clean };
 }
 
