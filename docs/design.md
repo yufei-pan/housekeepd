@@ -970,13 +970,16 @@ logged, and the last 400 lines would be an older run's). When journalctl gives n
 exits 3, with no finding and no button, so the open finding, a case on it and the case's Retry code stay as they were
 ("Closing" below: a case's buttons follow what a run printed, so a finding printed without its button would void the
 code). The card's other reads raise it the same way: `show()` (the timer, the apps unit's `LoadState`, the failed
-run's id), `journal_last_run` (systemd's closing line, which answers rc 0 with no output when nothing matches) and a
-pending-reboot check that gives None. There are two exceptions. The unit's own `Result`: with none (no answer, or none
-in it) nothing more is read and the run exits 1, greying the card. It is the first thing systemd is asked, so a systemd
-that answers nothing greys the card rather than leaving it at one line, unless the pending-reboot check (which asks no
-systemd, and runs before it) gave no answer first: then the card is that check's one line. And the reads made only for a
-run's notes (below): no button follows them, so `card()` catches their `NoAnswer` itself, prints what it has read and
-exits 3.
+run's id) and `journal_last_run` (systemd's closing line, which answers rc 0 with no output when nothing matches). There
+are three exceptions. The unit's own `Result`: with none (no answer, or none in it) nothing more is read and the run
+exits 1, greying the card. It is the first thing systemd is asked, so a systemd that answers nothing greys the card
+rather than leaving it at one line. The reads made only for a run's notes (below): no button follows them, so `card()`
+catches their `NoAnswer` itself, prints what it has read and exits 3. And a pending-reboot check that gives None: it
+decides one finding, so the package row carries what gave no answer (`Row.unread`), and `card()` prints everything else,
+the line `pending reboot not read: <what> gave no answer` and `unknown [reboot]`, and exits 0. An open reboot note then
+stays as it is (without its button for that run), and every other finding opens and closes as on any whole run. Exit 3
+would keep them all from closing for as long as the check gives none, which on a dnf host without dnf-plugins-core is
+every run: a daily update that failed once would read as failed until the plugin is installed.
 After its start, `update-retry` gives a read with no answer (`systemctl show`, the new run's journal) one answer: the
 reading ends and the start's own exit decides (124 still running, 0 a note, anything else a fail with systemctl's
 words), with no step named.

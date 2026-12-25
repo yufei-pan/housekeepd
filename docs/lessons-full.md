@@ -2659,3 +2659,18 @@ entries go last, in the same commit as the change:
   who decides now has no weigh that began earlier.
 - Lesson: when one tool serves a program and a person, each param is asked of the person as they would say it, and what
   they would not know has the default that fits them. The program passes its own value.
+
+## 2026-12-24 A read that decides one finding holds that finding, not the card
+- Changed: when the Updates card's pending-reboot check gives no answer, the card prints everything else it read, one
+  line `pending reboot not read: <what> gave no answer`, and `unknown [reboot]`, with exit 0. Before, the whole card was
+  the one line `update status not read: the pending-reboot check (<command>) gave no answer`, with exit 3.
+- Why we had to change: on a dnf host without dnf-plugins-core the check never answers, so the card never said whether
+  the daily update worked, and a failed one was not shown. It was written down as a known limitation.
+- Original design was wrong because: it gave every read of the card the one answer that a failed run's journal needs
+  (2026-11-16, "A reader that can't answer raises, and a card prints no finding it can't back with its buttons"). The
+  reboot check backs one note and one button of its own, and nothing else on the card reads it. Exit 3 with the rest
+  printed, the notes' way, was the next idea and is wrong here too: a check that never answers would keep every finding
+  from closing, so an update that failed once would read as failed for good.
+- Lesson: ask of each read which findings it decides. One that decides findings whose keys are known says `unknown` for
+  those keys, and the rest of the run counts as whole; exit 3 is for a read whose keys can't be named (a run's notes, keyed
+  by their own text), and one line in place of the card only for a read that everything on it needs.

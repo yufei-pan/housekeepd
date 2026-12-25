@@ -996,9 +996,10 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   keeps the findings it printed but closes none for being missing, so a silent source never sends a false
   "Resolved". A card whose read gives no answer on such a run may print one line naming that read instead, and no
   finding: an open case's fix buttons follow the run's, so a finding printed without its button voids the case's fix
-  code. The Updates card does this for every read but two: a unit's own `Result`, which exits 1 instead (the card
-  greys), and a read made only for a run's notes, which prints the rest of the card and exits 3 (see "The update run's
-  notes"). Its readers raise `hktool.NoAnswer`, which `main` catches once. Exit 2 is a refused
+  code. The Updates card does this for every read but three: a unit's own `Result`, which exits 1 instead (the card
+  greys), a read made only for a run's notes, which prints the rest of the card and exits 3 (see "The update run's
+  notes"), and the pending-reboot check, which decides one key: the card prints the rest and says so for that key
+  (`r.unknown`, below). Its readers raise `hktool.NoAnswer`, which `main` catches once. Exit 2 is a refused
   argument (`hk run --help`): it greys the card like any other exit, but a run someone asked for by hand isn't counted
   as a failure, since it was answered where it was typed. Any other exit greys the card and keeps its last good output.
 - `r.unknown(key, text)` says the run could not look at one key, `unknown [<key>] <text>` in the status block, where one
@@ -1041,13 +1042,12 @@ safe-list rule, and triage never proposes one.
   journalctl for <unit>'s log gave no answer`, with exit 3 and no finding or button: a journal not read is no list of
   steps, and an open case keeps the Retry it had. The card's other reads work the same way (systemctl for the unit's
   timer, for `update.service` beside apt or dnf, and for the failed run's id; journalctl for how the last run ended,
-  after a reboot; the pending-reboot check, whose line names the command that gave none, such as
-  `dnf -q needs-restarting -r` on a dnf host without that command, and none on an apt or pacman host, where it reads
-  files): no answer is never "never ran", no apps line or nothing pending. The reads made only for a run's notes are
-  the exception (see "The update run's notes"). On a dnf host, install dnf-plugins-core (the
-  `needs-restarting` command); without it the card stays that one line on every run (docs/limitations.md). Only a
-  unit whose own `Result` systemctl doesn't give fails the run (exit 1: the card greys, and warns after 10 minutes);
-  that is the first thing the card asks systemd.
+  after a reboot): no answer is never "never ran" or no apps line. The reads made only for a run's notes are an
+  exception (see "The update run's notes"), and so is the pending-reboot check: the card shows everything else and one
+  more line, such as `pending reboot not read: dnf -q needs-restarting -r gave no answer`, a reboot note that is open
+  stays open, and none opens. On a dnf host, install dnf-plugins-core (the `needs-restarting` command); without it that
+  line is on every run. Only a unit whose own `Result` systemctl doesn't give fails the run (exit 1: the card greys, and
+  warns after 10 minutes); that is the first thing the card asks systemd.
 - **The hand-off.** Just before `systemctl start <unit>`, `update-retry` writes `/run/housekeepd-update-only`,
   mode 0600, through a temp file and a rename. It removes the file after the run in any case. It writes no file
   when there are no steps, or for `apt-daily-upgrade.service` and `dnf-automatic.service`, which rerun whole.
