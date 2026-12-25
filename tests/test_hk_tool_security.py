@@ -632,14 +632,6 @@ def test_script_of_each_interpreter_form(comm, argv, script):
     assert mod.script_of(comm, argv) == script
 
 
-@pytest.mark.parametrize("comm,argv,script", SCRIPT_FORMS)
-def test_the_engines_copy_of_script_of_agrees(comm, argv, script):
-    """The engine reads old item texts with its own copy (hkcore.engine._script_of, the words after argv[0]): the
-    two must not drift apart."""
-    from hkcore.engine import _script_of
-    assert _script_of(comm, list(argv or [])[1:]) == mod.script_of(comm, argv) == script
-
-
 def test_the_interpreter_key_and_its_fallback():
     text = ss(tcp("0.0.0.0:11079", 'users:(("python3",pid=42,fd=3))'))
     argv = {42: ["/usr/bin/python3", "-m", "http.server", "47123"]}

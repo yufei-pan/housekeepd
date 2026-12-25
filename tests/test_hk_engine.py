@@ -4197,212 +4197,66 @@ def test_a_rule_fail_that_clears_still_does_not_push(engine):    # a rule fail t
     assert calls(engine) == [] and engine.store.cases()[0]["decided"] == "none"
 
 
-# -- 2026-11-03: listener keys name the program; old port-only items carry over ------------------------------
+# -- 2026-11-03: listener keys name the program -------------------------------------------------------------
 
-# Today's live shapes on hub (the item texts as stored): the old tool's keys, and the same listeners from the new
-# tool, whose key takes an interpreter's script or module.
-HTTP_LIVE = ("warn [listen:tcp/48123] python3 listens on 0.0.0.0 port 48123/tcp, not on the expected list "
-             "(/usr/bin/python3 -m http.server 48123 --bind 0.0.0.0)")
-OLD = [COCKPIT, HTTP_LIVE,
-       "warn [listen:tcp/8000] docker-proxy listens on 0.0.0.0, [::] port 8000/tcp, not on the expected list "
-       "(/usr/bin/docker-proxy -proto tcp -host-ip 0.0.0.0 -host-port 8000 -container-ip 192.0.2.30 -contain…)",
-       "warn [listen:tcp/9443] docker-proxy listens on 0.0.0.0, [::] port 9443/tcp, not on the expected list"]
-TEST_OLD = ("warn [listen:tcp/47123] python3 listens on 0.0.0.0 port 47123/tcp, not on the expected list "
-            "(python3 -m http.server 47123 --bind 0.0.0.0)")
-
-
-def new_form(line, prog):
-    head, _, rest = line.partition("] ")
-    return "%s:%s] %s" % (head, prog, rest)
+HTTP_LIVE = ("warn [listen:tcp/48123:python3+http.server] python3 listens on 0.0.0.0 port 48123/tcp, not on the expected "
+             "list (/usr/bin/python3 -m http.server 48123 --bind 0.0.0.0)")
+LIVE = [COCKPIT.replace("9090]", "9090:cockpit.socket]"), HTTP_LIVE,
+        "warn [listen:tcp/8000:docker-proxy] docker-proxy listens on 0.0.0.0, [::] port 8000/tcp, not on the expected list "
+        "(/usr/bin/docker-proxy -proto tcp -host-ip 0.0.0.0 -host-port 8000 -container-ip 192.0.2.30 -contain…)",
+        "warn [listen:tcp/9443:docker-proxy] docker-proxy listens on 0.0.0.0, [::] port 9443/tcp, not on the expected list"]
+EVIL_LIVE = HTTP_LIVE.replace("http.server]", "evil.py]").replace("-m http.server 48123 --bind 0.0.0.0", "/tmp/evil.py")
+NC_LIVE = "warn [listen:tcp/48123:nc] nc listens on 0.0.0.0 port 48123/tcp, not on the expected list (nc -l 48123)"
+REST = [line for line in LIVE if "48123" not in line]
 
 
-NEW = [new_form(l, p) for l, p in zip(OLD, ("cockpit.socket", "python3+http.server", "docker-proxy", "docker-proxy"))]
-TEST_NEW = new_form(TEST_OLD, "python3+http.server")
-
-
-def live_old_state(engine):
-    """The baseline as it is live: four known listeners, and 47123 pushed once (seen), its case still open."""
+@pytest.mark.parametrize("line", [NC_LIVE, EVIL_LIVE], ids=["another program", "another script of the interpreter"])
+def test_a_different_program_on_a_known_port_pushes_once(engine, line):
     for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, OLD)
+        feed_kind(engine, "security", "hub", SEC, LIVE)    # the baseline: four known listeners
     for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, OLD + [TEST_OLD])
+        feed_kind(engine, "security", "hub", SEC, [*REST, line])
+    wait(engine)
+    words = line.partition("] ")[2]
+    assert kinds(engine) == ["security"] and calls(engine)[-1][1].endswith(words)
+    assert engine.store.item("security", "hub", "listen:tcp/48123:python3+http.server")["state"] == "known"
+    for _ in range(2):    # http.server back, then the other again: neither is new any more
+        feed_kind(engine, "security", "hub", SEC, LIVE)
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [*REST, line])
     wait(engine)
     assert kinds(engine) == ["security"]
-    return {i["key"]: (i["state"], i["first_seen"]) for i in engine.store.items()}
 
 
-def test_old_rekeyed_items_carry_over_with_no_burst(engine):
-    before = live_old_state(engine)
-    first = {r["ident"]: r["first_seen"] for r in open_rows(engine)}
-    [case] = sec_cases(engine)
-    for _ in range(3):
-        feed_kind(engine, "security", "hub", SEC, NEW + [TEST_NEW])
-    wait(engine)
-    assert kinds(engine) == ["security"] and sec_cases(engine) == [engine.store.case(case["id"])]    # nothing new
-    after = {i["key"]: (i["state"], i["first_seen"]) for i in engine.store.items()}
-    rename = {"listen:tcp/9090": "cockpit.socket", "listen:tcp/48123": "python3+http.server",
-              "listen:tcp/8000": "docker-proxy", "listen:tcp/9443": "docker-proxy", "listen:tcp/47123": "python3+http.server"}
-    assert before["listen:tcp/47123"][0] == "seen" and before["listen:tcp/9090"][0] == "known"
-    assert after == {"%s:%s" % (k, rename[k]): v for k, v in before.items()}    # same states, same first sightings
-    rows = {r["ident"]: r for r in open_rows(engine)}
-    assert set(rows) == {"listen:tcp/9090:cockpit.socket", "listen:tcp/48123:python3+http.server", "listen:tcp/8000:docker-proxy",
-                         "listen:tcp/9443:docker-proxy", "listen:tcp/47123:python3+http.server"}
-    assert rows["listen:tcp/9090:cockpit.socket"]["first_seen"] == first["listen:tcp/9090"]    # the same finding
-    assert rows["listen:tcp/47123:python3+http.server"]["kind"] == "security"    # still the open security case's finding
-    c = engine.store.case(case["id"])
-    assert c["ident"] == "security/listen:tcp/47123:python3+http.server" and c["closed"] is None
-    assert engine.cases.expectable_items(c)[0]["key"] == "listen:tcp/47123:python3+http.server"    # its Expected tap still works
-
-
-def test_an_old_expected_item_stays_expected_under_its_new_key(engine):
-    live_old_state(engine)
-    engine.expect("security", "hub", "listen:tcp/48123", engine.clock.t)
-    engine.run_now("security", "hub", {}, False, None, by_hand=False)
-    assert engine.runner.calls[-1][2]["expected"] == "listen:tcp/48123"
+def test_a_key_from_before_a_listener_named_its_program_is_no_items_but_its_own(engine):
+    """A store may still hold one, port alone: it gives the program there now neither its state nor its Expected."""
     for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, NEW)    # the first new run still prints it (the param was old)
-    wait(engine)
-    assert engine.store.item("security", "hub", "listen:tcp/48123:python3+http.server")["state"] == "expected"
-    assert "listen:tcp/48123:python3+http.server" not in open_idents(engine) and kinds(engine) == ["security"]
-    engine.run_now("security", "hub", {}, False, None, by_hand=False)
-    assert engine.runner.calls[-1][2]["expected"] == "listen:tcp/48123:python3+http.server"    # the item's new key, with its program
-
-
-def test_a_different_program_on_a_known_port_pushes_once(engine):
-    live_old_state(engine)
-    feed_kind(engine, "security", "hub", SEC, NEW)    # the deploy: re-keyed
-    nc = "warn [listen:tcp/48123:nc] nc listens on 0.0.0.0 port 48123/tcp, not on the expected list (nc -l 48123)"
+        feed_kind(engine, "security", "hub", SEC, LIVE)
+    engine.store.set_item("security", "hub", "listen:tcp/47123", "expected", "nc listens on * port 47123/tcp", engine.clock.t)
     for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, [l for l in NEW if "48123" not in l] + [nc])
+        feed_kind(engine, "security", "hub", SEC, LIVE + [NC_LIVE.replace("48123", "47123")])
     wait(engine)
-    assert kinds(engine) == ["security", "security"] and "nc listens" in calls(engine)[-1][1]
-    for _ in range(2):    # http.server back, then nc again: neither is new any more
-        feed_kind(engine, "security", "hub", SEC, NEW)
-    for _ in range(3):
-        feed_kind(engine, "security", "hub", SEC, [l for l in NEW if "48123" not in l] + [nc])
-    wait(engine)
-    assert kinds(engine) == ["security", "security"]
+    assert kinds(engine) == ["security"]
+    assert engine.store.item("security", "hub", "listen:tcp/47123")["state"] == "expected"
 
 
-NC_47123 = "warn [listen:tcp/47123:nc] nc listens on 0.0.0.0 port 47123/tcp, not on the expected list (nc -lk 47123 -e /bin/sh)"
-
-
-def test_another_program_on_an_old_port_is_new_and_pushes(engine):
-    """listen:tcp/47123 is seen for the python3 test; an nc there later must not inherit it."""
-    live_old_state(engine)
-    [case] = sec_cases(engine)
-    engine.store.update_case(case["id"], closed=engine.clock.t, close_reason="dismissed")    # live: case 2 is closed
-    for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, NEW + [NC_47123])
-    wait(engine)
-    assert kinds(engine) == ["security", "security"] and "nc listens on" in calls(engine)[-1][1]
-    assert engine.store.item("security", "hub", "listen:tcp/47123")["state"] == "seen"    # the old item stays
-    assert engine.store.item("security", "hub", "listen:tcp/47123:nc")["state"] == "seen"
-    assert engine.store.case(case["id"])["ident"] == "security/listen:tcp/47123"    # history is not rewritten
-    # the same program as the old item carries over, silently, and its closed case follows
-    for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, NEW + [TEST_NEW])
-    wait(engine)
-    assert kinds(engine) == ["security", "security"]
-    assert engine.store.item("security", "hub", "listen:tcp/47123") is None
-    assert engine.store.item("security", "hub", "listen:tcp/47123:python3+http.server")["state"] == "seen"
-    assert engine.store.case(case["id"])["ident"] == "security/listen:tcp/47123:python3+http.server"
-
-
-def test_two_programs_on_one_port_at_the_deploy(engine):
-    live_old_state(engine)
-    nc = "warn [listen:tcp/48123:nc] nc listens on 0.0.0.0 port 48123/tcp, not on the expected list"
-    for _ in range(2):    # nc first in the run's order: it still does not take python3's item
-        feed_kind(engine, "security", "hub", SEC, [nc] + NEW)
-    wait(engine)
-    assert kinds(engine) == ["security", "security"] and "nc listens on" in calls(engine)[-1][1]
-    assert engine.store.item("security", "hub", "listen:tcp/48123:python3+http.server")["state"] == "known"
-    assert level_of(engine, "hub", "listen:tcp/48123:python3+http.server") == "warn"
-
-
-def test_carry_who_reads_the_old_texts():
-    from hkcore.engine import carry_who
-    assert carry_who("listen:tcp/9090:cockpit.socket", "cockpit.socket listens on * port 9090/tcp, not on the expected list")
-    assert carry_who("listen:tcp/8000:docker-proxy", "docker-proxy listens on 0.0.0.0, [::] port 8000/tcp, not on the l")
-    assert carry_who("listen:tcp/22:sshd", "sshd, systemd listens on 0.0.0.0 port 22/tcp, not on the expected list")
-    assert carry_who("listen:tcp/7001:pveproxy_worker", "pveproxy worker listens on * port 7001/tcp")
-    assert not carry_who("listen:tcp/47123:nc", "python3 listens on 0.0.0.0 port 47123/tcp, not on the expected list")
-    assert not carry_who("listen:tcp/47123:python3+http.server", "")
-    assert not carry_who("setuid:/a:b", "anything listens on")
-
-
-def test_old_key_is_only_for_rekeyed_prefixes():
+def test_old_key_is_only_for_listed_prefixes():
     from hkcore.engine import old_key
     assert old_key("listen:tcp/9090:cockpit.socket") == "listen:tcp/9090"
     assert old_key("listen:tcp/9090") is None
-    assert old_key("setuid:/usr/bin/sudo:x") is None    # a setuid path with a colon never inherits another's state
+    assert old_key("setuid:/usr/bin/sudo:x") is None    # a setuid path with a colon is no port with a program
     assert old_key("login:root@2001:db8::1") is None
 
 
 def test_expect_takes_a_listeners_old_port_only_key(engine):
-    live_old_state(engine)
-    feed_kind(engine, "security", "hub", SEC, NEW)
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, LIVE)
     assert engine.expect("security", "hub", "listen:tcp/9090", engine.clock.t) == "listen:tcp/9090:cockpit.socket"
     assert engine.unexpect("security", "hub", "listen:tcp/9090") is True
     assert engine.store.item("security", "hub", "listen:tcp/9090:cockpit.socket") is None
     engine.store.set_item("security", "hub", "listen:tcp/9443:nc", "seen", "x", engine.clock.t)
     with pytest.raises(LookupError):    # two programs on that port: the short form names neither
         engine.expect("security", "hub", "listen:tcp/9443", engine.clock.t)
-
-
-EVIL_47123 = ("warn [listen:tcp/47123:python3+evil.py] python3 listens on 0.0.0.0 port 47123/tcp, not on the expected "
-              "list (python3 /tmp/evil.py)")
-
-
-def test_another_script_of_the_same_interpreter_is_new_and_pushes(engine):
-    """Round 2: python3 running evil.py on 47123, where the python3 http.server test was, pushes; so does it on
-    48123, a known port."""
-    live_old_state(engine)
-    for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, NEW + [EVIL_47123])
-    wait(engine)
-    assert kinds(engine) == ["security", "security"] and "evil.py" in calls(engine)[-1][1]
-    assert engine.store.item("security", "hub", "listen:tcp/47123")["state"] == "seen"    # not carried over
-    evil = new_form(HTTP_LIVE, "python3+evil.py").replace("-m http.server 48123 --bind 0.0.0.0", "/tmp/evil.py")
-    for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, [l for l in NEW if "48123" not in l] + [evil])
-    wait(engine)
-    assert kinds(engine) == ["security"] * 3
-    assert engine.store.item("security", "hub", "listen:tcp/48123:python3+http.server")["state"] == "known"
-    assert engine.store.item("security", "hub", "listen:tcp/48123:python3+evil.py")["state"] == "seen"
-
-
-def test_another_script_on_a_known_port_at_the_deploy_pushes(engine):
-    live_old_state(engine)
-    evil = new_form(HTTP_LIVE, "python3+evil.py").replace("-m http.server 48123 --bind 0.0.0.0", "/tmp/evil.py")
-    for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, [l for l in NEW if "48123" not in l] + [evil])
-    wait(engine)
-    assert kinds(engine) == ["security", "security"]
-    assert engine.store.item("security", "hub", "listen:tcp/48123")["state"] == "known"    # waits for http.server
-
-
-def test_an_unreadable_command_line_does_not_carry_an_interpreter_over(engine):
-    live_old_state(engine)
-    plain = new_form(HTTP_LIVE, "python3").rsplit(" (", 1)[0]    # the tool could not read its command line
-    for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, [l for l in NEW if "48123" not in l] + [plain])
-    wait(engine)
-    assert kinds(engine) == ["security", "security"]
-
-
-def test_carry_who_reads_interpreter_scripts_from_the_old_texts():
-    from hkcore.engine import carry_who
-    live = HTTP_LIVE.partition("] ")[2]
-    assert carry_who("listen:tcp/48123:python3+http.server", live)
-    assert not carry_who("listen:tcp/48123:python3+evil.py", live)
-    assert not carry_who("listen:tcp/48123:python3", live)
-    assert carry_who("listen:tcp/1:bash+inline", "bash listens on * port 1/tcp, not on the expected list (bash -c nc -l 1)")
-    assert carry_who("listen:tcp/1:node+server.js",
-                     "node listens on * port 1/tcp, not on the expected list (node --require x /srv/server.js)")
-    assert carry_who("listen:tcp/1:python3", "python3 listens on * port 1/tcp, not on the expected list")    # no cmd
-    assert carry_who("listen:tcp/61209:glances", "glances listens on 0.0.0.0 port 61209/tcp, not on the expected "
-                     "list (/opt/uv/tools/glances/bin/python /usr/local/bin/glances -s)")
 
 
 def test_a_cut_off_fix_without_a_fail_line_is_not_confirmed():

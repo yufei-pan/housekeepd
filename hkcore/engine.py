@@ -62,66 +62,13 @@ STOPPING = "housekeepd is stopping"
 NO_DEBOUNCE_EVERY_S = 3600    # a security finding from a tool this slow opens its case at the first sighting
 #   a tool slower than hourly would take hours to confirm a security finding by two runs
 EXPECTED_PARAM = "expected"    # a tool with this param gets the host's Expected item keys on every run
-# An old security listener item's text: `<who>[, <who>...] listens on ..., not on the expected list[ (<command line>)]`.
-_LISTEN_WHO = re.compile(r"(.+?)(?:, | listens on )")
-_LISTEN_CMD = "not on the expected list ("    # what stands before the command line, which ends the text with its ")"
-WHO_ODD = re.compile(r"[^\w.@+-]")    # as the security tool cleans a key's program part (KEY_ODD)
-# The same rules as script_of in tools/_lib/hkinv.py (a tool library, not importable from here).
-_INTERPRETER = re.compile(r"(python[\d.]*|node|nodejs|perl[\d.]*|ruby[\d.]*|php[\d.]*|bash|sh|dash|zsh|java)$")
-_SHELLS = {"bash", "sh", "dash", "zsh"}
-_VALUE_FLAGS = {"-W", "-X", "-cp", "-classpath", "--class-path", "-r", "--require"}
-
-
-def _script_of(comm, args):
-    """An interpreter's script or module from the words after it (the security tool's script_of), or ""."""
-    if not _INTERPRETER.match(comm):
-        return ""
-    shell = comm in _SHELLS
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == "-m":
-            return args[i + 1] if i + 1 < len(args) else ""
-        if a.startswith("-m") and not shell and not a.startswith("--"):
-            return a[2:]
-        if a == "-c" or (shell and a.startswith("-") and not a.startswith("--") and "c" in a[1:]) or \
-                (not shell and a in ("-e", "--eval")):
-            return "inline"
-        if a == "--":
-            return os.path.basename(args[i + 1]) if i + 1 < len(args) else ""
-        if a.startswith("-"):
-            i += 2 if a in _VALUE_FLAGS else 1
-            continue
-        return os.path.basename(a.rstrip("/")) or a
-    return ""
-
-
-def _key_part(text):
-    """As the security tool's clean_name then KEY_ODD: at most 40 characters, odd ones as _."""
-    text = " ".join(text.split())
-    return WHO_ODD.sub("_", text if len(text) <= 40 else text[:39] + "…")
-
-
-def _listen_who(text):
-    """The program part an old listener item's text names (python3+http.server, cockpit.socket), or None."""
-    m = _LISTEN_WHO.match(text or "")
-    if m is None:
-        return None
-    who, cmd = m.group(1), text.partition(_LISTEN_CMD)[2]
-    words = cmd[:-1].split() if cmd.endswith(")") else []
-    script = _script_of(who, words[1:]) if words else ""
-    return _key_part(who) + ("+" + _key_part(script) if script else "")
-
-
-# Item key prefixes whose keys gained a `:<who>` tail, each with the reader of the who in an old item's text:
-# security's `listen:tcp/9090` became `listen:tcp/9090:cockpit.socket` (2026-11-03), with an interpreter's script
-# (`listen:tcp/47123:python3+http.server`). An old item carries over only to the same who (carry_who).
-REKEYED = {"listen:": _listen_who}
+OLD_KEYS = ("listen:",)    # item key prefixes whose keys gained a `:<who>` tail: `listen:tcp/9090` became
+#   `listen:tcp/9090:cockpit.socket` on 2026-11-03, and a person may still type the old form (_item_keys)
 
 
 def old_key(key):
-    """The key `key` had before its prefix in REKEYED gained a `:<who>` tail, or None."""
-    for prefix in REKEYED:
+    """The key `key` had before its prefix in OLD_KEYS gained a `:<who>` tail, or None."""
+    for prefix in OLD_KEYS:
         head, sep, _ = key[len(prefix):].partition(":") if key.startswith(prefix) else ("", "", "")
         if sep and head:
             return prefix + head
@@ -136,15 +83,6 @@ def every_carrier(key):
     (tools/cve/run), else None. The carrier holds no `:`, so the first one ends it, whatever the ID holds."""
     head, sep, ident = key.partition(":")[2].partition(":")
     return "cve:kev:" + ident if key.startswith("cve:kev/") and head != "kev/" and ident else None
-
-
-def carry_who(new_key, old_text):
-    """The old item, whose text is `old_text`, names the same who as `new_key`'s tail: only then it carries over."""
-    for prefix, who_of in REKEYED.items():
-        if new_key.startswith(prefix):
-            who = who_of(old_text)
-            return who is not None and who == new_key[len(prefix):].partition(":")[2]
-    return False
 
 
 def _core_ident(ident):
@@ -1168,8 +1106,7 @@ class Engine:
         - an expected item is no finding (its idents are returned: an open row of one closes quietly);
         - anything else is new: it stays a security finding, and its case marks the item seen (_observe).
         A group's member is ruled as any line, by its group's open row; _fold makes one finding of what is left.
-        Until the baseline is taken (only incomplete runs so far) every one is treated as known. An item stored under
-        a key's old form (REKEYED) that names the same who is moved to the new key first, so it keeps its state."""
+        Until the baseline is taken (only incomplete runs so far) every one is treated as known."""
         sec = {i: f for i, f in current.items() if f.kind == "security"}
         mark = "baseline:%s:%s" % (tool.name, host.name)
         taken = self.store.meta_get(mark) is not None
@@ -1182,8 +1119,6 @@ class Engine:
         expected = set()
         for ident, f in sec.items():
             item = self.store.item(tool.name, host.name, ident) if taken else None
-            if taken and item is None:
-                item = self._carry_over(tool.name, host.name, ident, rows)
             state = item["state"] if item else ("known" if not taken else None)
             row = rows.get(f.group or ident)
             ruling = _ruling(state, f, row)
@@ -1195,17 +1130,6 @@ class Engine:
             elif ruling:
                 current[ident] = dataclasses.replace(f, level=ruling, kind="")
         return expected
-
-    def _carry_over(self, tool, host, ident, rows):
-        """The item under ident's old key (REKEYED), moved to ident when its text names the same who, or None (a
-        different program on the port is new). `rows` (the open findings by ident) follows the move."""
-        old = old_key(ident)
-        item = self.store.item(tool, host, old) if old else None
-        if item is None or not carry_who(ident, item["text"]) or not self.store.rekey_item(tool, host, old, ident):
-            return None
-        if old in rows:
-            rows[ident] = {**rows.pop(old), "ident": ident, "key": ident}
-        return self.store.item(tool, host, ident)
 
     def _reached(self, tool, host, now):
         """A run the host answered (any exit, or a timeout) proves it is up, whatever the tool did."""
@@ -1394,7 +1318,7 @@ class Engine:
 
     def _item_keys(self, tool, host, key, state=None):
         """The keys of the items `key` names (in `state`, when given): the item of that key; for `cve:kev:<ID>`, that
-        CVE's member on every carrier (`every_carrier`); for a listener's in its old form (REKEYED: `listen:tcp/9090`), the
+        CVE's member on every carrier (`every_carrier`); for a listener's in its old form (OLD_KEYS: `listen:tcp/9090`), the
         one item that has it as its old key, when exactly one does. [] when none."""
         key = str(key).strip()
         mine = [i["key"] for i in self.store.items(host=host, state=state) if i["tool"] == tool]
@@ -1403,7 +1327,7 @@ class Engine:
             return named
         if tool == CVE_TOOL and key.startswith("cve:kev:"):
             return [k for k in mine if every_carrier(k) == key]
-        if any(key.startswith(p) and ":" not in key[len(p):] for p in REKEYED):
+        if any(key.startswith(p) and ":" not in key[len(p):] for p in OLD_KEYS):
             hits = [k for k in mine if old_key(k) == key]
             if len(hits) == 1:
                 return hits
