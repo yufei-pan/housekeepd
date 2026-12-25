@@ -16,9 +16,9 @@ from hk_testlib import HOSTS_TOML, FakeNtfy, make_tool, wait_until
 from hkcore.blocks import segments, strip_spans
 from hkcore.cases import HOG_AGAIN_S, WAIT_S
 from hkcore.config import AgentConfig, Config, find_host, load_hosts
-from hkcore.engine import (CUT_NOTE, DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, HEALTH_STALE_S, METRICS_MAX, UNREACHABLE,
-                           UNREACHABLE_AFTER_S, Engine, fold_notes)
-from hkcore.notify import digest_text
+from hkcore.engine import (CUT_NOTE, DEBOUNCE_RUNS, EVENT_KEEP_S, EXPECT_SETTLE_S, GREY_WARN_S, HEALTH_STALE_S,
+                           METRICS_MAX, UNREACHABLE, UNREACHABLE_AFTER_S, Engine, fold_notes)
+from hkcore.notify import PushError, digest_text
 from hkcore.runner import RunResult
 from hkcore.store import Store
 from hkcore.term import render_dashboard
@@ -1765,6 +1765,38 @@ def test_broken_card_tool_is_grey(tmp_path):
 # -- scheduling and errors ------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("then", ["reached", "raised", "failed"])
+def test_a_run_that_never_reached_its_host_is_due_again_in_a_minute(engine, then):
+    """A reboot cuts the runs that started beside it: a card with a ten-minute or a daily pace must not show what it read
+    before the reboot for a whole pace more. One that did reach its host waits its pace, whatever its tool did."""
+    key = ("updates", "router")
+    engine.runner.script[key] = result("updates", "router", NOW, exit=255, unreachable=True, reason="unreachable: ssh exit 255")
+
+    def run_all():
+        for f in engine.tick(engine.clock.t):
+            f.result(10)
+
+    run_all()
+    assert engine.next_due[key] == NOW + 60 and engine.next_due[("updates", "gpu1")] == NOW + 600
+    engine.clock.t += 60
+    engine.runner.script[key] = {"reached": "", "raised": OSError("fork failed"),
+                                 "failed": result("updates", "router", NOW, exit=1, reason="exit 1")}[then]
+    run_all()
+    assert engine.next_due[key] == NOW + 660
+
+
+def test_a_host_that_is_down_is_not_asked_every_minute_by_its_slow_cards(engine):
+    """Its unreachable finding is open, so all its cards are due as soon as one run reaches it: nothing to hurry for."""
+    key = ("updates", "router")
+    unreachable_minutes(engine, "router", 4)
+    engine.runner.script[key] = result("updates", "router", NOW, exit=255, unreachable=True, reason=NO_ROUTE)
+    engine._running.add(key)
+    engine._scheduled_run(engine.tools["updates"], host_of("router"))
+    assert engine.next_due[key] == engine.clock.t + 600
+    feed(engine, "host", "router", [])
+    assert due(engine, "updates", "router")
+
+
 def test_tick_runs_due_instances_once_and_skips_running(engine):
     engine.runner.gate = threading.Event()
     futures = engine.tick(NOW)
@@ -2876,17 +2908,43 @@ def test_run_on_local_runs_once_per_host_locally_and_never_marks_reachability(tm
         e.store.close()
 
 
-def test_expected_and_undo_rerun_the_card_at_once(engine):
+def test_expected_and_undo_rerun_the_card(engine):
+    key = ("security", "hub")
     case = new_listener_pushed(engine)
-    engine.next_due[("security", "hub")] = engine.clock.t + 300
+    engine.next_due[key] = engine.clock.t + 300
     engine.mark_expected(case["id"], engine.clock.t)
-    assert due(engine, "security", "hub")
-    engine.next_due[("security", "hub")] = engine.clock.t + 300
-    engine._running.add(("security", "hub"))    # a run in flight starts again once it ends
+    assert engine.next_due[key] == engine.clock.t + EXPECT_SETTLE_S
+    engine.next_due[key] = engine.clock.t + 300
+    engine._running.add(key)    # a run in flight starts again once it ends
     assert engine.unexpect("security", "hub", "listen:tcp/4444")
-    assert due(engine, "security", "hub") and ("security", "hub") in engine._rerun
-    engine._running.discard(("security", "hub"))
+    assert engine.next_due[key] == engine.clock.t + EXPECT_SETTLE_S and key in engine._rerun
+    engine._slot_free(engine.tools["security"], key, None)
+    assert engine.next_due[key] == engine.clock.t + EXPECT_SETTLE_S and key not in engine._rerun and key not in engine._running
     assert not engine.unexpect("security", "hub", "listen:tcp/4444")
+
+
+def test_many_expected_taps_in_a_row_rerun_their_card_once(engine):
+    """138 taps two seconds apart had run one host's scan 138 times. The card's text leaves each line out at its tap."""
+    def ran():
+        return sum(c[:2] == ("security", "hub") for c in engine.runner.calls)
+
+    def ticks(seconds):
+        for _ in range(seconds):
+            engine.clock.t += 1
+            for f in engine.tick(engine.clock.t):
+                f.result(10)
+
+    lines = ["warn [listen:tcp/%d:nc] nc listens on * port %d/tcp" % (p, p) for p in range(7000, 7020)]
+    feed_kind(engine, "security", "hub", SEC, lines)    # the baseline: known, amber
+    for tool, host in engine.instances():
+        engine.next_due[(tool.name, host.name)] = engine.clock.t + 3600
+    for port in range(7000, 7020):
+        engine.expect("security", "hub", "listen:tcp/%d:nc" % port, engine.clock.t)
+        assert "port %d/" % port not in section(engine, "security", "hub")["markdown"]
+        ticks(2)
+    assert ran() == 0
+    ticks(EXPECT_SETTLE_S)
+    assert ran() == 1
 
 
 def test_a_security_case_closed_while_its_finding_stays_never_pushes_again(engine):
@@ -4012,7 +4070,8 @@ def test_expect_by_item_reaches_a_known_listener_and_undo_forgets_it(engine):
     assert level_of(engine, "hub", "listen:tcp/9090") == "warn"
     engine.expect("Security", "HUB", "listen:tcp/9090", engine.clock.t)
     assert engine.store.item("security", "hub", "listen:tcp/9090")["state"] == "expected"
-    assert level_of(engine, "hub", "listen:tcp/9090") is None and due(engine, "security", "hub")
+    assert level_of(engine, "hub", "listen:tcp/9090") is None
+    assert engine.next_due[("security", "hub")] == engine.clock.t + EXPECT_SETTLE_S
     feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])
     assert level_of(engine, "hub", "listen:tcp/9090") is None and calls(engine) == []
     [mine] = engine.notes()["expected"]["hub"]

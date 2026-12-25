@@ -1397,7 +1397,13 @@ together pass 1 GiB, never one a card's latest output names. A run's folder is n
 
 ## The engine
 
-`Engine.tick()` starts every due (tool, host) instance that is not already running, on a thread pool. A tool an hour
+`Engine.tick()` starts every due (tool, host) instance that is not already running, on a thread pool. An instance is due
+its `every` after its last run ended, with three exceptions (`next_due`). A run that never reached its host is due again
+in a minute (`RETRY_S`): a reboot cuts the daily and six-hourly runs that start beside it, and those cards would show what
+they read before it for a whole pace more. Not while the host has its unreachable finding, since its cards are all due
+once it answers. A run of a `changes` tool makes every card of its host due. And an Expected tap or its Undo makes the
+item's card due `EXPECT_SETTLE_S` (10 s) later, counted from the last of several, so many taps in a row are one run; the
+card's text leaves an expected line out at the tap itself. A tool an hour
 apart or slower goes on a pool of its own (`slow_pool_size`, the core count by default: its runs wait on ssh), since its run may take minutes on every host at
 once and every 60 s card would wait behind it. `close()` tells both pools first, then waits for both, then for the
 workers: every thread that runs a tool outside the pools (a fix, an auto-fix a run's `apply` starts, an `/api/run`

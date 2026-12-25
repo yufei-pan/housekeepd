@@ -61,7 +61,10 @@ STOPPED = "stopped by housekeepd shutdown"
 STOPPING = "housekeepd is stopping"
 NO_DEBOUNCE_EVERY_S = 3600    # a security finding from a tool this slow opens its case at the first sighting
 #   a tool slower than hourly would take hours to confirm a security finding by two runs
+RETRY_S = toolspec.DEFAULT_EVERY    # a run that never reached its host starts again after this: a card's own pace
 EXPECTED_PARAM = "expected"    # a tool with this param gets the host's Expected item keys on every run
+EXPECT_SETTLE_S = 10    # its card runs this long after the last Expected tap (or Undo) of a row, once: of 152 gaps of under
+#   a minute between two taps 150 were shorter (to 2026-12-25), and 138 taps in five minutes had run one scan 138 times
 OLD_KEYS = ("listen:",)    # item key prefixes whose keys gained a `:<who>` tail: `listen:tcp/9090` became
 #   `listen:tcp/9090:cockpit.socket` on 2026-11-03, and a person may still type the old form (_item_keys)
 
@@ -621,7 +624,7 @@ class Engine:
         return futures
 
     def _scheduled_run(self, tool, host):
-        key = (tool.name, host.name)
+        key, r = (tool.name, host.name), None
         try:
             try:
                 args = toolspec.resolve_args(tool, {}, self._today())
@@ -631,16 +634,21 @@ class Engine:
                 return
             self.apply(tool, host, run_id, r, self.clock())
         finally:
-            self._slot_free(tool, key)
+            self._slot_free(tool, key, r)
 
-    def _slot_free(self, tool, key):
-        """The instance's scheduled run (or its twin) has ended: the next is a whole `every` away, or due at once when
-        it was marked due while this one ran (`_rerun`)."""
+    def _slot_free(self, tool, key, r):
+        """The instance's scheduled run (or its twin) has ended, with the result `r` (None: it raised). The next is a
+        whole `every` away; a time it was marked due for while this one ran stands (`_rerun`). A run that never reached its
+        host read nothing, so it is due again in RETRY_S: a reboot cut the daily and six-hourly cards' runs, and they
+        stayed grey for a day (four times in a week, 2026-12). Not while the host has its unreachable finding: its cards
+        are all due as soon as it answers (`_reached`)."""
         with self._lock:
             self._running.discard(key)
-            rerun = key in self._rerun
-            self._rerun.discard(key)
-            self.next_due[key] = 0 if rerun else self.clock() + tool.every
+            if key in self._rerun:
+                self._rerun.discard(key)
+                return
+            cut = r is not None and r.unreachable and self._find(HOSTS_TOOL, key[1], UNREACHABLE) is None
+            self.next_due[key] = self.clock() + (min(tool.every, RETRY_S) if cut else tool.every)
 
     def _tool_env(self, host):
         """The environment for a run: the engine's own `env`, which the daemon builds with the configured paths of its
@@ -860,7 +868,7 @@ class Engine:
                     "%s: only the scout's turn holds a container, with `hk hold`, which gives the weigh's start itself "
                     "[%s]" % (tool.name, HOLD_NO_TURN)))
             self._hold_door(tool, host, args[tool.holds_container])
-        key = (tool.name, host.name)
+        key, r = (tool.name, host.name), None
         twin = False
         if tool.keep_detail and detail and not raw_args:
             with self._lock:
@@ -872,7 +880,7 @@ class Engine:
             self.apply(tool, host, run_id, r, self.clock(), scheduled=twin)
         finally:
             if twin:
-                self._slot_free(tool, key)
+                self._slot_free(tool, key, r)
         if tool.changes:
             self._mark_due(host.name)
         return r
@@ -1335,7 +1343,7 @@ class Engine:
 
     def _expect_item(self, item, now):
         self.store.set_item(item["tool"], item["host"], item["key"], "expected", item["text"], now)
-        self._run_soon(item["tool"], item["host"])    # its card counts the item expected at once
+        self._run_soon(item["tool"], item["host"], EXPECT_SETTLE_S)    # its card counts the item expected
 
     def _item_names(self, tool, host):
         t = self._tool_named(tool)
@@ -1352,7 +1360,7 @@ class Engine:
             keys = [i["key"] for i in members] or self._item_keys(tool_name, host_name, key, "expected")
             gone = any([self.store.delete_item(tool_name, host_name, k, state="expected") for k in keys])
             if gone:
-                self._run_soon(tool_name, host_name)
+                self._run_soon(tool_name, host_name, EXPECT_SETTLE_S)
             return gone
 
     @staticmethod
@@ -1597,11 +1605,12 @@ class Engine:
                         "case_id": row["case_id"]}
         return None
 
-    def _run_soon(self, tool_name, host_name):
-        """The (tool, host) instance is due now; a running one starts again once it ends (as _mark_due)."""
+    def _run_soon(self, tool_name, host_name, wait=0):
+        """The (tool, host) instance is due now, or `wait` s from now, each call from its own time, so many in a row are one
+        run; a running one starts again once it ends (as _mark_due)."""
         with self._lock:
             key = (tool_name, host_name)
-            self.next_due[key] = 0
+            self.next_due[key] = self.clock() + wait if wait else 0
             if key in self._running:
                 self._rerun.add(key)
 
