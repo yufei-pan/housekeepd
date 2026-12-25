@@ -21,7 +21,8 @@ of them (a run that prints one makes the group a printed finding, which still dr
 whole run); the key of one member holds nothing, and no shipped tool prints `unknown` for a member.
 
 A `detail` block (detail(text)) is markdown only the detail view shows: the card leaves it out, and a whole run, the
-stored detail, hk read and a case's timeline draw it in place. Findings, metrics and card buttons never come from it;
+stored detail, hk read and a case's timeline draw it in place, after the findings: a report prints it last, so that the
+cut of an output over housekeepd's cap (1 MiB) takes it first. Findings, metrics and card buttons never come from it;
 an action inside one draws as it does in a live detail view. A tool that prints its --detail part this way can set
 `keep_detail = true` in tool.toml: its scheduled runs then pass --detail, and one run gives both the card and the detail.
 
@@ -264,6 +265,7 @@ def _field(value):
 class Report:
     def __init__(self):
         self._parts = []      # md / log / chart text, in the order added
+        self._details = []    # detail blocks, printed last
         self._findings = {}    # (kind, hold, known, again, group key) -> status lines, in first-use order
         self._heads = {}    # group key -> its words
         self._metrics = []
@@ -273,12 +275,12 @@ class Report:
         self._parts.append(str(text).rstrip("\n"))
 
     def detail(self, text):
-        """Markdown for the detail view alone, as a ```detail block (the card leaves it out). Its fence is longer
-        than any backtick run in it, so a `log` or table inside stays inside."""
+        """Markdown for the detail view alone, as a ```detail block (the card leaves it out), printed after everything
+        else (`emit`). Its fence is longer than any backtick run in it, so a `log` or table inside stays inside."""
         body = str(text).strip("\n")
         if body.strip():
             fence = fence_for(body)
-            self._parts.append("%sdetail\n%s\n%s" % (fence, body, fence))
+            self._details.append("%sdetail\n%s\n%s" % (fence, body, fence))
 
     def status(self, level, text, key=None, kind=None, hold=None, known=None, again=None, group=None):
         """A finding. kind: security (or sec), hog or detector; none for a card finding. hold: seconds or a
@@ -363,7 +365,9 @@ class Report:
         self._actions.append(json.dumps(item))
 
     def emit(self, out=None):
-        """Print what was added since the last emit (a tool may emit progress, then more)."""
+        """Print what was added since the last emit (a tool may emit progress, then more): the card's text, the findings,
+        the metrics, the buttons, then the detail blocks. The runner cuts an output over its cap at the end, and the
+        detail is the one part that grows with what a host holds, so it is what a cut takes."""
         out = out or sys.stdout
         blocks = list(self._parts)
         plain = ("", None, None, None, "")
@@ -375,7 +379,8 @@ class Report:
             blocks.append("```metrics\n%s\n```" % "\n".join(self._metrics))
         for a in self._actions:
             blocks.append("```action\n%s\n```" % a)
-        self._parts, self._findings, self._heads, self._metrics, self._actions = [], {}, {}, [], []
+        blocks += self._details
+        self._parts, self._details, self._findings, self._heads, self._metrics, self._actions = [], [], {}, {}, [], []
         if blocks:
             out.write("\n\n".join(blocks) + "\n")
             out.flush()
@@ -471,11 +476,12 @@ def _signal_all(pids, sig):
 
 def cell(text, limit=60):
     """Untrusted text as one markdown table cell: every run of whitespace, control characters (newlines included) and
-    what cannot be printed (a surrogate left by a name that is not UTF-8) becomes one space, the ends are trimmed, the text is cut at `limit` characters with an ellipsis, and `|` is
-    written `\\|` (the page splits a row on an unescaped `|` only), and "{{" and "}}" become "{ {" and "} }" (so the text
-    cannot forge a colour span). Everything else is kept: it is text, and a cell or a status line is one line, so
+    what cannot be printed (a surrogate left by a name that is not UTF-8) becomes one space, the ends are trimmed, the
+    text is cut at `limit` characters with an ellipsis, and `|` is written `\\|` (the page splits a row on an unescaped
+    `|` only), "{{" and "}}" become "{ {" and "} }" (so the text cannot forge a colour span), and "](" becomes "] (" (so
+    it cannot be a link or an image). Everything else is kept: it is text, and a cell or a status line is one line, so
     backticks cannot open a block."""
-    s = _unbrace(" ".join(_NOT_IN_A_CELL.sub(" ", str(text)).split()))
+    s = _unbrace(" ".join(_NOT_IN_A_CELL.sub(" ", str(text)).split())).replace("](", "] (")
     if len(s) > limit:
         s = s[:max(0, limit - 1)] + "…"
     return s.replace("|", "\\|")
@@ -486,7 +492,9 @@ _ASSIGN = re.compile(r"^([A-Za-z_][\w.-]*)=")
 _AUTH_HEADER = re.compile(r"authorization:(.*)$", re.I)    # searched: -HAuthorization:, Proxy-Authorization:
 _SCHEMES = ("bearer", "basic", "digest", "token", "negotiate", "ntlm")
 _USER_FLAGS = ("-u", "--user")    # curl -u user:password
-_URL_PASSWORD = re.compile(r"\b([a-z][a-z0-9+.-]*://[^/\s:@]*):[^/\s]*@", re.I)    # up to the last @: p@ss
+# Of the scheme, only its last character: a pattern over the whole of it is tried from each of its characters, and costs
+# the square of a long word's length. The password goes up to the last @: p@ss.
+_URL_PASSWORD = re.compile(r"([a-z0-9+.-]://[^/\s:@]*):[^/\s]*@", re.I)
 
 
 def _unquote(word):
@@ -569,6 +577,29 @@ def _mask_word(raw, pending):
     return lead + _URL_PASSWORD.sub(lambda u: u.group(1) + ":***@", word) + trail, pending
 
 
+def _masked_words(argv):
+    """argv's words as mask_cmdline shows them, one by one; a pending value is one, whatever it holds."""
+    pending = None    # what comes next: "mask", "auth" (an Authorization value) or "user" (-u's value)
+    for arg in (str(a) for a in argv):
+        if pending and arg.strip() and not _starts_flag(arg):
+            text, pending = _pending_value(arg, pending)
+            yield text
+            continue
+        lead, core, trail = _unquote(arg.strip())
+        name, sep, value = core.partition("=")
+        if (len(value.split()) > 1 and name.startswith("-") and not re.search(r"\s", name)
+                and _SECRET_NAME.search(name)):
+            text, pending = _pending_value(value, "mask")    # --password=two words: all of the value
+            yield lead + name + "=" + text + trail
+            continue
+        for raw in arg.split():
+            if pending and not _starts_flag(raw):
+                text, pending = _pending_value(raw, pending)
+            else:
+                text, pending = _mask_word(raw, pending)
+            yield text
+
+
 def mask_cmdline(argv, limit=120):
     """A command line as one cell, with secret values written ***. Quotes at a word's ends are kept but do not
     hide it from the rules:
@@ -581,27 +612,13 @@ def mask_cmdline(argv, limit=120):
     - the password in scheme://user:pass@ (user:***@).
     A following argument that starts with "-" is never masked (it is the next flag). An argument that is not a
     pending value is split on whitespace, so a script given to sh -c is masked word by word. Then cut at `limit`
-    as cell() does."""
-    out = []
-    pending = None    # what comes next: "mask", "auth" (an Authorization value) or "user" (-u's value)
-    for arg in (str(a) for a in argv):
-        if pending and arg.strip() and not _starts_flag(arg):
-            text, pending = _pending_value(arg, pending)
-            out.append(text)
-            continue
-        lead, core, trail = _unquote(arg.strip())
-        name, sep, value = core.partition("=")
-        if (len(value.split()) > 1 and name.startswith("-") and not re.search(r"\s", name)
-                and _SECRET_NAME.search(name)):
-            text, pending = _pending_value(value, "mask")    # --password=two words: all of the value
-            out.append(lead + name + "=" + text + trail)
-            continue
-        for raw in arg.split():
-            if pending and not _starts_flag(raw):
-                text, pending = _pending_value(raw, pending)
-            else:
-                text, pending = _mask_word(raw, pending)
-            out.append(text)
+    as cell() does; the words past the cut are not read."""
+    out, room = [], limit
+    for text in _masked_words(argv):
+        out.append(text)
+        room -= max(1, len(_NOT_IN_A_CELL.sub("", text)))    # what cell() leaves of it, at least
+        if room < 0:
+            break
     return cell(" ".join(out), limit)
 
 

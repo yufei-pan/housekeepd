@@ -11,6 +11,7 @@ import zoneinfo
 import pytest
 
 from hk_testlib import HOSTS_TOML, make_tool, wait_until
+from hkcore.blocks import segments, strip_spans
 from hkcore.cases import HOG_AGAIN_S, WAIT_S
 from hkcore.config import AgentConfig, Config, find_host, load_hosts
 from hkcore.engine import DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, UNREACHABLE, UNREACHABLE_AFTER_S, Engine, fold_notes
@@ -383,6 +384,18 @@ def test_cut_off_runs_close_nothing_for_being_missing(engine):    # past the out
     feed(engine, "host", "vps", [])    # whole runs again: now gone is gone
     feed(engine, "host", "vps", [])
     assert open_idents(engine) == set() and kinds(engine) == ["fail", "resolved"]
+
+
+def test_the_card_of_a_cut_off_run_says_so_first(engine):
+    feed(engine, "host", "vps", [FRPS], truncated=True)
+    first, rest = section(engine, "host", "vps")["markdown"].split("\n", 1)
+    assert strip_spans(first) == "This run printed more than 1 MiB: the rest is missing here, and nothing closes until a run is whole"
+    assert first.startswith("{{warn:") and "frps" in rest
+    left_open = "```log\nthe cut came in here"    # whatever the cut left open, the line is outside it
+    feed(engine, "host", "vps", [FRPS], extra=left_open, truncated=True)
+    assert segments(section(engine, "host", "vps")["markdown"])[0].body == first
+    feed(engine, "host", "vps", [FRPS])
+    assert "more than 1 MiB" not in section(engine, "host", "vps")["markdown"]
 
 
 def test_a_cut_off_run_moves_no_miss_streak(engine):

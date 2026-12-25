@@ -2633,3 +2633,17 @@ entries go last, in the same commit as the change:
   carry the reason, show them as its reason fields would be shown. This is 2026-11-05 "A label from outside is data, not
   a name", for a label that is missing, and RULES' "An absence counts as evidence only when the source was asked and
   answered".
+
+## 2026-12-24 What a cut takes is the part nobody acts on
+- Changed: `Report.emit` prints the `detail` blocks last, after the findings, the metrics and the buttons (they stood
+  where they were added, before the findings). The card of a run whose output was cut at the cap starts with a line of
+  the engine's that says so (`CUT_NOTE`), stored before the output. A cut run closes nothing, as before.
+- Why we had to change: the runner keeps the first 1 MiB of a run's output. A scheduled CVE run prints its detail too,
+  and the detail grows with what a host and its containers hold, so on a host with enough of it the cut fell on the
+  findings and metrics after it: the run ended with exit 0, its card's first lines stood, and nothing on it said that
+  the rest was missing.
+- Original design was wrong because: the order of the blocks was the order in which a person reads them, and nobody asked
+  which end a cut takes. The cut was known to the engine alone, where it stops a close, and was on no page.
+- Lesson: where an output has a cap, print what a program acts on first and what grows with the input last, so that a cut
+  takes the part nobody acts on; and a cut that a record knows of is said where a person reads the record. 2026-11-03
+  "a cut read says so", for a run's own output, and 2026-11-06 "A claim is true on its own line".

@@ -131,9 +131,29 @@ def test_report_detail_fences_what_it_is_given_and_drops_nothing_else():
     out = io.StringIO()
     r.emit(out)
     text = out.getvalue()
-    assert text.startswith("2 files\n\n```detail\n| a | b |\n|---|---|\n| 1 | 2 |\n```\n\n````detail\nhas ``` a fence:")
-    assert [s.kind for s in blocks.segments(text)] == ["markdown", "detail", "detail", "status"]
+    assert text.startswith("2 files\n\n```status\nwarn [k] x\n```\n\n"
+                           "```detail\n| a | b |\n|---|---|\n| 1 | 2 |\n```\n\n````detail\nhas ``` a fence:")
+    assert [s.kind for s in blocks.segments(text)] == ["markdown", "status", "detail", "detail"]
     assert blocks.drop_detail(text).split() == ["2", "files", "```status", "warn", "[k]", "x", "```"]
+
+
+def test_a_cut_takes_the_detail_and_leaves_what_housekeepd_acts_on():
+    r = hktool.Report()
+    r.md("2 files")
+    r.detail("x" * 100 + "\n")
+    r.status("warn", "x", key="k", kind="security")
+    r.metric("known", 2)
+    r.action("Look", "t", {}, for_key="k")
+    r.detail("y" * 100)
+    out = io.StringIO()
+    r.emit(out)
+    text = out.getvalue()
+    p = blocks.parse(text[:text.index("x" * 100) + 50])    # cut inside the first detail block
+    assert [f.key for f in p.findings] == ["k"] and p.metrics == {"known": 2.0} and [a.label for a in p.actions] == ["Look"]
+    r.md("more")
+    more = io.StringIO()
+    r.emit(more)
+    assert more.getvalue() == "more\n"    # printed once
 
 
 def test_the_terminal_draws_a_detail_block_in_place():

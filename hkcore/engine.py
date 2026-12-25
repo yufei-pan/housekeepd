@@ -34,7 +34,7 @@ from hkcore.images import ImageFilter
 from hkcore.inventory import InventoryFilter
 from hkcore.notify import DAILY_CAP, PRIORITY, clean_text
 from hkcore.proposals import Proposals
-from hkcore.runner import RunResult, run_tool
+from hkcore.runner import OUTPUT_CAP, RunResult, run_tool
 from hkcore.safelist import SafeList
 from hkcore.toolspec import HOSTS_TOOL, INVENTORY_TOOL
 from hkcore.triage import button_note, refused_restart
@@ -166,6 +166,9 @@ BUSY = "an auto-fix is running for this problem"    # a tap on a fix while the s
 # "could not run" (its rule pauses)
 NOT_RUN = "not run: %s"
 CUT_OFF = "its output was cut off"
+# The first line of the card of a run whose output was cut: first, so no block the cut left open can take it in
+CUT_NOTE = "{{warn:This run printed more than %d MiB: the rest is missing here, and nothing closes until a run is whole}}\n\n" % (
+    OUTPUT_CAP >> 20)
 OFF_WHY_MAX = 200    # characters of the reason a tool is off
 OFF_NO_WHY = "turned off"    # the reason when nobody gave one: Tool.off is never empty while it's off
 
@@ -1030,7 +1033,8 @@ class Engine:
         exit 3, a source did not answer; or one cut off at the output cap) counts what it printed, new and changed
         findings alike, but acts on no absence (`unsure`, asked at four places below): it closes nothing for being
         missing and moves no miss streak, drops no group member, no old-form CVE item and no inventory row. What the
-        silent source, or the output past the cut, would have shown is not known to be gone. A group's level and the
+        silent source, or the output past the cut, would have shown is not known to be gone. The card of a cut run says
+        so first (CUT_NOTE): an incomplete run's own text names its silent source. A group's level and the
         open case's buttons follow what it printed, as for a whole run. A key the run says it could not look at (an
         `unknown [<key>]` line, `_could_not_tell_about`) is the same for that one finding alone: it neither closes nor
         moves its miss streak, and the rest of the run counts as whole. The key is a finding's own: a group's key holds
@@ -1042,8 +1046,8 @@ class Engine:
         parsed = parse(r.output)
         if parsed.metrics:
             self.store.add_samples(tool.name, host.name, parsed.metrics, now)
-        self.store.set_latest(tool.name, host.name, run_id, r.output, now, None, None, detail=r.detail,
-                              exit=r.exit)
+        self.store.set_latest(tool.name, host.name, run_id, (CUT_NOTE if r.truncated else "") + r.output, now, None,
+                              None, detail=r.detail, exit=r.exit)
         self._unsure[(tool.name, host.name)] = unsure    # always the answer of the run latest.run_id names
         if r.rows is not None and tool.name == INVENTORY_TOOL:    # another tool's block can't close the host's rows
             self.store.inventory_apply(host.name, r.rows, r.rows_whole and not unsure, now)

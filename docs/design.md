@@ -117,7 +117,8 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 files. A tool file wins a name clash with a `_lib` file; neither can replace `off-limits.txt`. `tool.toml` itself is never in the tar. The tar goes on stdin to `runner.WRAPPER`, a small Python 3.9
 program passed with `python3 -c`, locally or through `ssh -o BatchMode=yes`. The wrapper unpacks it in a temp
 folder, runs `run` in its own session with the arguments as `key=value`, kills the whole process group at the
-timeout, and reports the run's rusage on stderr. Output is capped at 1 MiB.
+timeout, and reports the run's rusage on stderr. Output is capped at 1 MiB; the card of a run cut there says so in its
+first line (see "Closing", under The engine).
 
 Exit codes: 0 is a whole run; 3 means one of the tool's sources did not answer (findings it printed count, but
 none closes for being missing); 124 is a timeout; 255 from ssh is an unreachable host. Anything else fails the run.
@@ -1191,7 +1192,8 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   body in place, as they draw the rest of the output. Findings, metrics and card buttons never come from it: to
   `parse()` it is one fence, as a `log` is. An `action` inside one draws as it does in a live detail view (a button on
   the page, its `hk run` line in a terminal). Its fence is longer than any backtick run in it, so a `log` or a table
-  inside stays inside.
+  inside stays inside. A report prints its detail blocks last (`Report.emit`), after the findings, the metrics and the
+  buttons: the detail is the part that grows with what a host holds, so a cut at the output cap takes it first.
 - `inventory`: what is on the host, one row a line, five tab-separated fields: `<kind>`, `<source>`, `<name>`,
   `<version>`, `<flags>` (`hktool`'s `Report.block`). `inventory.py` takes the rows out on the way through, on every
   run, so no row reaches `latest`, `parse`, a stream or `/api/status`. A row has a kind
@@ -1415,7 +1417,8 @@ markdown goes through `blocks.parse()`, and its findings are matched against the
   The engine never pushes these itself.
 - **Closing.** A finding missing from two whole runs in a row closes. An incomplete run (exit 3) closes nothing, and
   neither does a run cut off at the output cap: what was past the cut is not known to be gone. Either one counts what it
-  printed and moves no miss streak. `_could_not_tell` is the one answer every place that acts on an absence asks:
+  printed and moves no miss streak. An incomplete run's own text names its silent source; the card of a cut one starts
+  with a line of the engine's (`CUT_NOTE`, stored before the output, so no fence the cut left open can hold it). `_could_not_tell` is the one answer every place that acts on an absence asks:
   `_apply_ok` asks it once for the four places of a scheduled run (the close of a missing finding, the `seen` members a
   group drops, the CVE watch's old-form items, and the inventory's rows), and a Resolve check asks it for its own run
   (see "A check" below). Two of the five act on one finding's absence, `_apply_ok`'s close of a missing finding and the

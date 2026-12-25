@@ -1009,7 +1009,8 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   whole run); the key of one member of a group holds nothing. Use it for a state that lasts until it is
   fixed or ends by itself (the host card's mount that does not answer: until it answers or is restarted), where exit 3
   would hold the whole card that long.
-- `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first.
+- `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first, which leaves it no
+  colour span, link or image.
 - A finding can be marked `kind="security"`, `"hog"` or `"detector"`, with `hold=` for a hog and `known=` for an
   item in the first baseline, and `again=` for an item seen before that is back with no open security finding (default
   what `known=` is, so a tool that never heard of it behaves as before; `again="warn"` shows it amber, with no case and
@@ -1555,7 +1556,8 @@ Each is explained in `docs/limitations.md`.
   the host's whatever its root, and one that chroots itself into a folder of the host's own tree (avahi) is the host's
   in any mount namespace while that folder stands.
 - A run whose output passes the 1 MiB output cap is cut off: what it printed counts, and nothing closes for being
-  missing until a whole run (not in `docs/limitations.md`: `docs/design.md`, "Closing", explains it).
+  missing until a whole run; its card says so in its first line (not in `docs/limitations.md`: `docs/design.md`,
+  "Closing", explains it).
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port (unless
   its package counts as live another way: a setuid or setgid file, scripts or architecture-independent files, or a file
