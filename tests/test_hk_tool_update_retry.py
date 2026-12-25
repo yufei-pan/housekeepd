@@ -186,21 +186,30 @@ def test_a_read_after_the_start_with_no_answer_leaves_the_verdict_to_the_start(t
         assert not [a for a, _ in fake.calls if a[:2] == ["journalctl", "-u"]]
 
 
-@pytest.mark.parametrize("own, says", [
+@pytest.mark.parametrize("own, log", [
     ("Failed to start Daily update.\n", "```log apt-daily-upgrade.service, last 40 journal lines\nFailed to start Daily "
-     "update.\n```\n\n```status\nfail [retry] apt-daily-upgrade.service ended 'exit-code'\n```\n"),
-    ("", "```status\nfail [retry] systemctl start apt-daily-upgrade.service exited 1: Job for update.service failed.\n```\n"),
+     "update.\n```\n\n"),
+    ("", ""),
 ], ids=["systemd's own lines", "not even those: the journal lost them"])
-def test_a_new_run_that_logged_nothing_names_no_step_of_an_older_run(tmp_path, own, says):
+def test_a_new_run_that_logged_nothing_names_no_step_of_an_older_run(tmp_path, own, log):
     """The new run failed before it logged while the unit's last 400 lines hold an older run's failed step: the report names
-    no step, and those lines are never read. With not one line for the run the journal gave no answer: the start's own exit
-    decides."""
+    no step, and those lines are never read."""
     only = str(tmp_path / "update-only")
     fake = Fake(only, result="exit-code", journal="", start_rc=1)
     fake.older, fake.own = "!! old-step failed\n", own
     code, out = go(["unit=apt-daily-upgrade.service"], fake, tmp_path)
-    assert code == 0 and out == says
+    assert code == 0 and out == log + "```status\nfail [retry] apt-daily-upgrade.service ended 'exit-code'\n```\n"
     assert not [a for a, _ in fake.calls if a[:2] == ["journalctl", "-u"]]
+
+
+def test_a_journal_that_lost_the_run_cannot_say_the_hand_off_was_not_taken(tmp_path):
+    only = str(tmp_path / "update-only")
+    fake = Fake(only, journal="")    # the unit ran and ended well; not one line of the run can be read back
+    fake.own = ""
+    rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
+    assert rc == 0 and fake.seen is not None
+    assert "note [retry] could not tell whether the step hand-off was taken" in out
+    assert "did not take" not in out and "ok [retry]" not in out
 
 
 def test_retry_does_not_start_when_systemctl_does_not_answer(tmp_path):

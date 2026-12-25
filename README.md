@@ -1093,10 +1093,11 @@ safe-list rule, and triage never proposes one.
   The card finds the names in lines of three shapes: `  FAILED  <name>`, `== <name>: FAILED` and
   `!! <name> failed`, in the failed run's own journal (what its processes logged, and systemd's own lines about the run,
   so a run killed before it printed still shows why in `--detail`), or in the unit's last 400 lines when systemd gives no
-  run id (a run that logged nothing itself names no step). When journalctl gives no answer, or no line at all for the
-  run, not even systemd's own (the journal lost them), the card is one line, `update status not read:
-  journalctl for <unit>'s log gave no answer`, with exit 3 and no finding or button: a journal not read is no list of
-  steps, and an open case keeps the Retry it had. The card's other reads work the same way (systemctl for the unit's
+  run id (a run that logged nothing itself names no step). When journalctl gives no answer, the card is one line,
+  `update status not read: journalctl for <unit>'s log gave no answer`, with exit 3 and no finding or button: a journal
+  not read is no list of steps, and an open case keeps the Retry it had. A journal that answers with no line at all for
+  the run, not even systemd's own (it lost them), still leaves the unit's own verdict: a failed run is a failed run,
+  with no step named and no Retry. The card's other reads work the same way (systemctl for the unit's
   timer, for `update.service` beside apt or dnf, and for the failed run's id; journalctl for how the last run ended,
   after a reboot): no answer is never "never ran" or no apps line. The reads made only for a run's notes are an
   exception (see "The update run's notes"), and so is the pending-reboot check: the card shows everything else and one
@@ -1124,8 +1125,9 @@ safe-list rule, and triage never proposes one.
     journal, by exact message, whatever the journal's length. Without it, a run that otherwise ended success
     was whole, and the tool reports `fail … the update script did not take the step hand-off, so every step ran`.
     This covers a script that never reads the file and one that ignored a stale file. A run that failed keeps its
-    own `fail` text, with `; the step hand-off was not taken` appended. When the run's invocation can't be found or
-    journalctl fails, a run that ended success gets `note … could not tell whether the step hand-off was taken`.
+    own `fail` text, with `; the step hand-off was not taken` appended. When the run's invocation can't be found,
+    journalctl fails or the journal holds not one line of the run, a run that ended success gets
+    `note … could not tell whether the step hand-off was taken`.
   - The 120 s age starts when `update-retry` writes the file. A unit whose start waits on an `After=` dependency
     for longer than that runs every step, and is reported the same way.
 
@@ -1163,7 +1165,8 @@ safe-list rule, and triage never proposes one.
     at the check deadline);
   - `fail the update script did not take the step hand-off, so every step ran`, for a run that otherwise ended
     success (a failed run gets its own text plus `; the step hand-off was not taken`);
-  - `note could not tell whether the step hand-off was taken`, which is not a confirmation;
+  - `note could not tell whether the step hand-off was taken`, which is not a confirmation (no invocation id, a
+    journalctl that fails, or a journal that holds not one line of the new run);
   - `note <unit> is still running after 85 min`, which is not a confirmation: the Updates card judges the run;
   - `note <unit> is running now, so nothing was started; the Updates card will judge it`: no start, no hand-off file,
     and no pause at once of an approved auto-fix (the finding decides at the check deadline).

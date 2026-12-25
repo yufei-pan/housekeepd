@@ -985,16 +985,17 @@ def read_journal(run, unit, invocation):
     """The unit's last run's journal text: its invocation when systemd knows the id, else its last 400 lines. The
     invocation's text is what its processes logged plus systemd's own lines about the run (`INVOCATION_ID=` from pid 1:
     "Main process exited", "Failed with result"; its processes carry `_SYSTEMD_INVOCATION_ID=`, systemd's lines do not),
-    so a run that failed before it logged still says why. Even the invocation is capped (2000 lines, newest kept) so a
+    so a run that failed before it logged still says why. An id whose read answered with no line at all is returned as it
+    is, never the last 400 lines in its place: they would be an older run's, naming its failed step and offering a Retry
+    for it. systemd logs lines of its own about every run, so no line means a journal that lost them, and a caller for whom
+    that would read as "nothing happened" checks for it. Even the invocation is capped (2000 lines, newest kept) so a
     runaway unit cannot flood the tool. Raises NoAnswer when journalctl gives none (rc != 0: it failed, or run_cmd's 124
-    timeout), and when it has no line at all for the id: systemd logs lines of its own about every run, so the journal
-    wasn't found or has lost them (journalctl still exits 0), and that is no "no failed step, no note". The unit's last 400
-    lines would be an older run's then, naming its failed step and offering a Retry for it."""
+    timeout): an unread journal names no step."""
     if invocation:
         # `+` is journalctl's OR: the run's own processes, or pid 1's lines about the run
         rc, out, _ = run(["journalctl", "_SYSTEMD_INVOCATION_ID=" + invocation, "+", "INVOCATION_ID=" + invocation,
                           "_PID=1", "-n", "2000", "-o", "cat", "--no-pager"], 20)
-        if rc != 0 or not out.strip():
+        if rc != 0:
             raise NoAnswer("journalctl for %s's log" % unit)
         return out
     rc, out, _ = run(["journalctl", "-u", unit, "-n", "400", "-o", "cat", "--no-pager"], 20)

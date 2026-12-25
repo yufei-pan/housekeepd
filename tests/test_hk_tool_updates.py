@@ -1354,20 +1354,38 @@ def test_a_run_id_read_never_falls_back_to_an_older_run(monkeypatch):
     assert not [c for c in sd.calls if c[:2] == ["journalctl", "-u"]]
 
 
-@pytest.mark.parametrize("result, says", [
-    ("exit-code", "update status not read: journalctl for update.service's log gave no answer\n"), ("success", "update ok")])
-def test_a_journal_without_one_line_of_a_run_is_no_answer(monkeypatch, capsys, result, says):
+@pytest.mark.parametrize("argv", [[], ["--detail"]], ids=["card", "detail"])
+def test_a_failed_run_whose_journal_lost_it_keeps_its_warn(monkeypatch, argv):
     """systemd logs lines of its own about every run, so a journal that has none for the run's id lost them or wasn't found,
-    and journalctl exits 0 all the same. Read as "no failed step, no note", it closed a note that came back hours later,
-    and would void a failed run's Retry."""
+    and journalctl exits 0 all the same. The unit's Result still says that the run failed: the card says so, with no step
+    and no Retry, and never reads an older run's lines for them."""
     monkeypatch.setenv("HK_HOST", "gpu1")
-    units = {"update.service": dict(GPU1_UNITS["update.service"], Result=result)}
+    sd = Systemd(GPU1_UNITS, {"update.service": "!! old-step failed\n"}, own={GPU1_ID: ""})
+    rc, text = go(argv, sd)
+    assert rc == 0 and "old-step" not in text and actions_of(text) == []
+    assert "daily update failed (update.service ended 'exit-code', " in text
+    assert not [c for c in sd.calls if c[:2] == ["journalctl", "-u"]]
+
+
+def test_a_journal_without_one_line_of_a_run_read_for_its_notes_is_no_answer(monkeypatch, capsys):
+    """Read as "no note", a journal that lost the run closed a note that came back hours later."""
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    units = {"update.service": dict(GPU1_UNITS["update.service"], Result="success")}
     sd = Systemd(units, {"update.service": "  note  an older run's\n"}, own={GPU1_ID: ""})
     rc, text = go([], sd)
-    assert rc == 3 and strip_spans(text).startswith(says) and "```status" not in text and actions_of(text) == []
+    assert rc == 3 and strip_spans(text).startswith("update ok") and "```status" not in text and actions_of(text) == []
     assert not [c for c in sd.calls if c[:2] == ["journalctl", "-u"]]
-    if result == "success":
-        assert "notes of update.service not read" in capsys.readouterr().err
+    assert "notes of update.service not read" in capsys.readouterr().err
+
+
+def test_a_stale_runs_detail_log_that_is_empty_keeps_the_cards_lines(monkeypatch):
+    """--detail reads a stale run's journal for its log: one that has no line costs the log alone, not the stale warn."""
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    sd = Systemd({"update.service": dict(GOOD["update.service"])}, {}, own={NOTES_ID: ""})
+    rc, text = go(["--detail"], sd, now=GPU1_NOW + 3 * 86400)
+    assert rc == 0 and strip_spans(text).startswith("update stale · Sun 04:01 PST\n")
+    assert blocks(text)["status"] == ["warn [update-stale:update.service] update.service has not run since "
+                                      "Sun 2026-11-01 04:01 PST"]
 
 
 # pid 1's lines about a run that was killed, as journalctl -o cat prints them for a failed oneshot (systemd 252 and 257,

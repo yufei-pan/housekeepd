@@ -919,9 +919,8 @@ the update script through `/run/housekeepd-update-only`, which it writes just be
 after it in any case. The script deletes it on reading and trusts it only for its own unit within 120 s, so no
 state outlives the one run. The steps come from the failed run's own journal (its processes' lines, and systemd's own
 lines about the run: `journalctl _SYSTEMD_INVOCATION_ID=<id> + INVOCATION_ID=<id> _PID=1`), or from the unit's last 400
-lines only when systemd gave no run id; an id whose journal holds systemd's own lines alone names no step (the run failed before it
-logged, and the last 400 lines would be an older run's). When journalctl gives no answer, or not one line for the id
-(systemd logs some about every run, so the journal lost them or wasn't found, and journalctl exits 0 all the same),
+lines only when systemd gave no run id; an id whose journal holds systemd's own lines alone, or no line at all, names no
+step (the run failed before it logged, and the last 400 lines would be an older run's). When journalctl gives no answer,
 `hktool.read_journal` raises `hktool.NoAnswer`: the card's `main` catches it once, prints one line naming the read and
 exits 3, with no finding and no button, so the open finding, a case on it and the case's Retry code stay as they were
 ("Closing" below: a case's buttons follow what a run printed, so a finding printed without its button would void the
@@ -955,8 +954,9 @@ baseline-ruled security line: "Dismiss on a tool's note", under Cases.) Every no
 so a note is read only if it is among them: a script that prints its notes in a summary at the end of its run is always
 read, one that prints a note among its items is read while fewer than 2000 of its run's lines come after the note. With
 no run id the read is the unit's last 400 lines instead, which can hold an earlier run's summary too, and its notes then
-show until its lines leave the 400. A read made only for the notes that gives no answer makes the card print what it has
-read as usual, say so on stderr and exit 3, so no note closes for being missing; a read that a failed run's steps (and
+show until its lines leave the 400. A read made only for the notes that gives no answer, or not one line for the run's id
+(systemd logs some about every run, so the journal lost them or wasn't found, and journalctl exits 0 all the same),
+makes the card print what it has read as usual, say so on stderr and exit 3, so no note closes for being missing; a read that a failed run's steps (and
 so its Retry) or a stale run's `--detail` log needs still makes the card one line, as above. `--detail` logs a failed or
 stale run's journal (its last 40 lines) only, as before.
 
