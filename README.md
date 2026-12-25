@@ -564,7 +564,8 @@ how it closed and may raise it again, as a new case, if its check finds the caus
     hk tell --urgent --host nas "smbd stopped answering after the update"
 
 A note waits for the daily look on or after `--after`. `--urgent` is looked at now, and `--security` always pushes.
-A note is at most 4 KB. One the model can't settle stays under "Needs you". In `hk cases` it reads `needs-claude`, and
+A note is at most 4 KB. One the model can't settle stays under "Needs you", and so does every `--security` note until you
+close it: neither the model nor Claude settles one. In `hk cases` it reads `needs-claude`, and
 `claude-looked` once Claude has looked at it. With the agent on, Claude picks such a note up by itself (see below).
 
 ## Claude Code

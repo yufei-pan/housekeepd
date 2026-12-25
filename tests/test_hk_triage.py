@@ -699,12 +699,15 @@ def test_the_tool_and_the_core_name_the_same_eleven_unit_types():
     assert sorted(re.findall(r'"\.(\w+)"', kept)) == sorted(triage.UNIT_TYPES)
 
 
-def test_a_security_note_offers_no_push():
+def test_a_security_note_offers_no_push_and_is_not_the_models_to_settle():
     sec = {"kind": "note", "host": "hub", "urgent": 1, "security": 1}
     v, _ = check_verdict({"why": "w", "push": False, "settled": True}, sec, TOOLS, W_HOSTS, TODAY)
-    assert v.push is None and v.settled is True
-    system = messages_for(dict(RULE, **sec), "", "", [], [], "m")[0]["content"]
+    assert v.push is None and v.settled is None
+    system, user = (m["content"] for m in messages_for(dict(RULE, **sec), "", "", [], [], "m"))
     assert '"push": true or false' not in system and 'there is no "push" field' in system
+    assert "settled" not in system + user    # not asked for
+    plain = messages_for(dict(RULE, **dict(sec, security=0)), "", "", [], [], "m")[0]["content"]
+    assert '"settled": true only when' in plain
     v, _ = check_verdict({"why": "w", "push": False}, {"kind": "note", "host": "hub", "urgent": 0}, TOOLS, W_HOSTS,
                          TODAY)
     assert v.push is None    # a deferred note goes to the digest
@@ -1074,6 +1077,17 @@ def test_a_note_that_asks_for_what_the_tools_cannot_do_is_not_settled(world):
     llm.replies = ['{"why": ["pruned 1.1 d ago"], "settled": true}']
     t.run_one(store.case(other))
     assert store.case(other)["close_reason"].startswith("settled by")
+
+
+def test_a_security_note_stays_open_whatever_the_model_says_of_it(world):
+    store, book, engine, llm, t, notifier = world
+    cid = book.open_note("a key was added to root's authorized_keys by hand", host="hub", security=True, now=NOW)
+    llm.replies = ['{"why": ["the key is an old one"], "settled": true}']
+    t.run_one(book.next_triage())
+    case = store.case(cid)
+    assert (case["closed"], case["decided"], case["needs_claude"]) == (None, "push", 1)    # pushed, and it waits
+    assert _json.loads(case["verdict"])["why"] == ["the key is an old one"]    # its why still shows
+    assert len(notifier.calls) == 1
 
 
 def test_the_whole_triage_ends_at_its_limit_though_the_answer_still_trickles_in(world, monkeypatch):

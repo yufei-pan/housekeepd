@@ -46,7 +46,7 @@ class Verdict:
     why: list
     push: object = None        # bool | None
     fix: object = None         # {"tool", "host", "args"} | None
-    settled: object = None     # bool | None
+    settled: object = None     # bool | None: a note's, never a security note's
     security: bool = False
     digest: list = field(default_factory=list)
     attention: list = field(default_factory=list)
@@ -568,7 +568,7 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
     note = None
     if decides_push(case):
         verdict.push = _bool(v.get("push"))
-    if kind == "note":
+    if kind == "note" and not case.get("security"):    # a security note closes by a person's word (settle_note)
         verdict.settled = _bool(v.get("settled"))
     if deferred_note:    # a look names security per attention item (_KIND_FIELDS)
         verdict.security = v.get("security") is True
@@ -683,10 +683,8 @@ _KIND_FIELDS = {
 
 def _fields_for(case):
     kind = case.get("kind")
-    if kind == "note":
-        if not case.get("urgent"):
-            return ("why", "settled", "security", "fix")
-        return ("why", "push", "settled", "fix") if decides_push(case) else ("why", "push_no", "settled", "fix")
+    if kind == "note" and not case.get("security"):    # a security note is asked what a rule or a security case is
+        return ("why", "push", "settled", "fix") if case.get("urgent") else ("why", "settled", "security", "fix")
     return _KIND_FIELDS.get(kind, ("why", "push_no", "fix"))
 
 

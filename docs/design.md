@@ -2625,7 +2625,10 @@ given the standing change (`STANDING_CHANGES`), stands between a turn and them; 
 **The inbox.** `POST /api/tell` (`hk tell`) stores a note of at most 4 KB as a case. An urgent note is triaged
 now; a deferred one waits for the first daily look on or after its date. A security note always pushes.
 The triage model marks a note `settled` only when what it asks was answered or checked with its read-only tools; a request
-they can't carry out (a shell command, a file read) is `settled: false`, and the note goes to `needs_claude`. A fix it
+they can't carry out (a shell command, a file read) is `settled: false`, and the note goes to `needs_claude`. A security
+note is never the model's to settle, as it is never Claude's (`hk settle`, below): the model isn't asked for `settled` on
+one, an answer that gives it all the same is read without it (`triage.check_verdict`), and the note stays under Needs you,
+with the model's why, until a person closes it. A fix it
 proposes with a `unit` argument is kept only when that unit's name, with or without `.service`, appears in the case's
 title or evidence or in what this triage's tools returned (`fix dropped: ... not named`): the check only narrows, so
 text from outside can't add a button, and a unit the model made up has none.
