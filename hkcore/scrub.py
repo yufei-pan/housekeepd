@@ -2,7 +2,8 @@ r"""Secret patterns out of text that leaves this machine or housekeepd: every pu
 answer of the API (web.py's door, `redact_tree`).
 
 It is built against accidental leaks, with simple rules; the shapes it doesn't cover are in docs/limitations.md. Every
-rule looks at the same text, never at another rule's result, and what redact() hides is the union of their hits:
+rule looks at the same text, its terminal codes out (_without_codes), never at another rule's result, and what redact()
+hides is the union of their hits:
 - a known value (`known`: the config's secrets and what secretfiles reads) in each form a writer gives it, and the start or
   end of one that a cut left (_known_spans);
 - a private key (key_spans);
@@ -10,17 +11,7 @@ rule looks at the same text, never at another rule's result, and what redact() h
 
 TOKEN_RULES, VALUE_RULES and PLACEHOLDERS, with the names they use, are copied from claude-scrub (its claude_scrub.py, first
 at commit 3e79b19fb11d9bf272d063182ef39cdb7162cc20, 2026-11-07); a change there is copied again. An R or S number beside a
-rule is one of its design notes'.
-
-Terminal codes (ANSI: CSI, charset
-designators, OSC, raw, JSON-escaped, spelled out or in caret form) are read two ways besides the text as it is, as in
-claude-scrub: each code one space on the lines that hold one (S19, R44), and the text with its codes out (S48, S79,
-S90, S98, S104, S107: the strip pass). How the rules are applied is housekeepd's own: the union of every rule's hits (_hidden),
-not rewriting in turn, each code one space (claude-scrub collapses it to a private-use character), and the strip
-pass reading codes that only spaces and codes follow to the end of the text as gone (strip_codes). When
-claude-scrub's patterns change, copy them
-again and name the change here."""
-import array
+rule is one of its design notes'."""
 import bisect
 import functools
 import hashlib
@@ -320,8 +311,8 @@ def _known_spans(text, known):
 
 
 def redact(text, known=()):
-    """`text` with every secret replaced by [redacted]: the union of every rule's hits on the text (_hidden, _hits: the
-    private-key blocks, the `known` values, any piece of one a cut left, claude-scrub's token patterns and its value
+    """`text` with every secret replaced by [redacted]: the union of every rule's hits on the text (_hidden, _spans: the
+    private keys, the `known` values, any piece of one a cut left, claude-scrub's token patterns and its value
     patterns), hits that overlap or touch one [redacted]. Every rule scans all of it, marker-shaped text too, so
     nothing inside brackets escapes; only an exact marker
     (`[redacted]`, `[redacted 12]`: nothing but digits, so it holds no secret) is set aside, and of a named marker
@@ -450,231 +441,46 @@ def view_tag(untagged, updated):
     return "".join(out)
 
 
-# At most this many rounds after the first. In 30,000 texts of a corpus of glued secrets (key fragments right before
-# every rule's sample, and the reviewer's) no redact needed more than 2 extra rounds that found something (597 needed
-# 1, 4 needed 2), and the real-shaped corpus files and log lines needed none. Without a cap, planted log text (glued
-# tokens, each needing the one before blanked) costs a full scan per token: 800 tokens, 37 KB, 801 rounds, 8.9 s.
-EXTRA_ROUNDS = 3
+# Terminal codes: colours and the other CSI sequences, and a character set's name (`tput sgr0` prints one), their ESC raw or
+# as JSON writes it.
+_CODES = re.compile(r"(?:(?:\x1b|(?<!\\)\\++u001[bB])(?:\[[0-?]*[ -/]*[@-~]|[()][0-9A-Za-z]))+")
 
 
-def _merged(spans):
-    """`spans` sorted, those that overlap or touch made one."""
-    out = []
-    for x, y in sorted(spans):
-        if out and x <= out[-1][1]:
-            out[-1] = (out[-1][0], max(y, out[-1][1]))
-        else:
-            out.append((x, y))
-    return out
+def _without_codes(text):
+    """`text` with its terminal codes out, and a function from a place in that to its place in `text`. So a value a code
+    splits is whole (grep's colour on a common letter, bat's in pieces), and a token right after one starts where its rule
+    looks."""
+    parts, starts, moved, at = [], [0], [0], 0
+    for m in _CODES.finditer(text):
+        parts.append(text[at:m.start()])
+        starts.append(starts[-1] + m.start() - at)
+        at = m.end()
+        moved.append(at - starts[-1])
+    return "".join(parts) + text[at:], lambda p: p + moved[bisect.bisect_right(starts, p) - 1]
 
 
-def _hits(text, known):
-    """Every rule's hits on `text`, merged (_merged). Each rule looks at `text` itself, never at another rule's result,
-    so no match can hide another's from its rule. Then again on `text` with each hit so far collapsed to one NUL, its
-    positions mapped back: a hit can make the edge another rule needs (a known value right before a token is the edge
-    the token's `(?<![A-Za-z0-9])` asks for), and a rule with a bounded gap (`curl-user`'s 300, `short-flag`'s 200)
-    measures its gap with each hit as one character, as rewriting each to `[redacted]` in turn did. Until a round
-    finds nothing new, at most EXTRA_ROUNDS more: what a rule finds on the text or on it with the hits found so far
-    collapsed is hidden (not every order rules could have run in: a hit that eats the word another rule anchors on,
-    glued with no separator, still hides that one). Most texts take one or two rounds."""
-    spans = _merged(_hits_once(text, known))
-    for _ in range(EXTRA_ROUNDS):
-        if not spans:
-            break
-        found = _merged(spans + _window_hits(text, spans, "\x00", lambda t: _hits_once(t, known)))
-        if found == spans:
-            return spans
-        spans = found
-    return spans
-
-
-def _window_hits(text, groups, char, hits):
-    """hits() on the lines of `text` that hold one of `groups` (sorted, apart), each group collapsed to `char`, the
-    spans mapped back to `text`: a span that starts or ends on a collapsed character covers its group whole. Only
-    those lines, and every other line reads as it did: an edge before a token, a bounded gap and a value after its
-    label all lie on one line. A window that ends before the text gets its newline and armour after it, so no rule
-    takes the window's end for the text's (the private-key rule's `\\Z`, a key cut short, or cut inside its END line):
-    key_gap stops at five dashes, so of two armour lines in a row the first can be a cut END line but the second blocks
-    the way to `\\Z`, and no other rule's match crosses a newline into `-----`. A window that starts after the text's
-    start gets the same pair before it (R99, R105), so no rule takes the window's start for the text's (revision 6's
-    mirror read the text's start as a first line cut by `tail -c`; revision 7's reads a line start, which a window's
-    start is, with the pair or without, and the pair stays by R105's lesson). Its hits move back by the pair's length;
-    none starts inside the pair: no rule starts a match on its dashes or line breaks (the head's armour needs `BEGIN`,
-    the mirror's top line is base64, a value rule's value follows its label) but a known value, and one of 6 characters
-    or more with no line break doesn't fit in five dashes. The map is a bisect over the groups, so the cost is the
-    lines rescanned, not a list as long as the text (a 1 MiB run with one hit rescans one line)."""
-    windows = []    # [start, end) of the lines that hold a group, merged
-    for x, y in groups:
-        ws, we = text.rfind("\n", 0, x) + 1, text.find("\n", y)
-        we = len(text) if we < 0 else we
-        if windows and ws <= windows[-1][1]:
-            windows[-1][1] = max(windows[-1][1], we)
-        else:
-            windows.append([ws, we])
-    found, g = [], 0
-    for ws, we in windows:
-        parts, marks, spans, at, length = [], [], [], ws, 0    # marks: where each collapsed group sits, in the window
-        while g < len(groups) and groups[g][0] < we:
-            x, y = groups[g]
-            parts += [text[at:x], char]
-            length += x - at
-            marks.append(length)
-            spans.append((x, y))
-            length += 1
-            at, g = y, g + 1
-        parts.append(text[at:we])
-        if we < len(text):
-            parts.append("\n-----\n-----")    # the text goes on: not its end to the rules (a span over the newline maps back)
-        lead = "-----\n-----\n" if ws > 0 else ""    # the text started before: not its start to the rules (R99)
-
-        def back(p, end, ws=ws, marks=marks, spans=spans):    # the place in `text` of the window's character p
-            i = bisect.bisect_right(marks, p) - 1
-            if i >= 0 and marks[i] == p:
-                return spans[i][1] if end else spans[i][0]
-            o = ws + p if i < 0 else spans[i][1] + p - marks[i] - 1
-            return o + 1 if end else o
-        found += [(back(x - len(lead), False), back(y - len(lead) - 1, True)) for x, y in hits(lead + "".join(parts))
-                  if y > x]
-    return found
-
-
-# ---------------------------------------------------------------- copied from claude_scrub.py -------------------
-# How an ESC and a BEL are written in text, in one table: ANSI's three starts (CSI, charset, OSC), the OSC ends and
-# has_ansi all read it, so a form that starts a code also ends one and is looked for. Per ESC form: its pattern, the
-# pattern of an ST (ESC then a backslash) in that form, and the strings that show it may be in a text.
-# - raw;
-# - behind a run of backslashes: as JSON writes it, `\\u001b` (JSON inside JSON doubles the backslashes: b of them
-#   before the `u`), or spelled out in text: `\e`, `\033`, `\x1b` (a script's echo, a log, a Python repr), `\33`
-#   (strace), `\E` (bash's `set -x`, `printf %q`, `declare -p`), `\u{1b}` (Rust's and Swift's debug strings);
-# - as `cat -v` prints it, `^[`.
-# An ST's backslash is the text's own backslash escaped as the ESC's were: raw writes it once, the backslash-led forms as
-# 2b backslashes after the ESC's b (`\u001b\\` in JSON, `\x1b\\` in a repr; the count is exact, a back-reference).
-# A caret ST takes any run: `cat -v` writes `^[\`, and JSON then doubles its backslash (`^[\\` in a transcript or `jq`
-# output) but not its `^[`; a run after it can't be the next code's, which starts with `^` or an ESC.
-# A backslash-led ESC starts only where its run of backslashes starts (the lookbehind): otherwise every backslash of a
-# run starts a scan of its own, and a run of K before an unended OSC body or a run with no code after it cost K times
-# the scan (1,000 backslashes and 1 MB of body took 46 s of CPU, claude-scrub's S114 measure). So an ST
-# followed at once by another backslash-led code leaves its own 2b backslashes to that code, whose run starts there
-# (the lookahead branch): the two codes still meet.
-_BS_ESC = r'(?:u001[bB]|e|E|033|33|x1[bB]|u\{1[bB]\})'  # what follows the backslashes of a JSON or spelled-out ESC
-ESC_FORMS = (
-    (r'\x1b', r'\x1b\\', ('\x1b',)),
-    (r'(?<!\\)\\++' + _BS_ESC,
-     r'(?P<b>\\++)' + _BS_ESC + r'(?:(?=(?P=b)(?P=b)\\++' + _BS_ESC + r'[\[\]()])|(?P=b)(?P=b))',
-     ('\\u001', '\\e[', '\\e]', '\\e(', '\\e)', '\\E[', '\\E]', '\\E(', '\\E)', '\\033', '\\33[', '\\33]', '\\33(', '\\33)',
-      '\\x1b', '\\x1B', '\\u{1b}', '\\u{1B}')),
-    (r'\^\[', r'\^\[\\++', ('^[[', '^[(', '^[)', '^[]')),
-)
-BEL_FORMS = (r'\x07', r'\^G', r'\\++(?:u0007|x07|a|007|7|u\{7\})')  # raw, cat -v, JSON, spelled (\x07 \a \007, strace \7, Rust \u{7})
-_ESC = '(?:' + '|'.join(esc for esc, _, _ in ESC_FORMS) + ')'
-_OSC_END = '(?:' + '|'.join(BEL_FORMS + tuple(st for _, st, _ in ESC_FORMS)) + ')'
-# ANSI: a terminal code, once or more. Three shapes:
-# - CSI: ESC [ then ECMA-48's parameter bytes (0x30-0x3F: digits, `;`, and `:` of `38:2::255:0:0m`), intermediate
-#   bytes and a final byte; also 8-bit CSI (U+009B);
-# - a charset designator: ESC ( or ESC ) then one character (`tput sgr0` prints ESC ( B before its ESC [ m; `cat -v`
-#   prints that as `^[(B^[[m`);
-# - OSC: ESC ] then a string and BEL or ST, as OSC 8 hyperlinks (`ESC]8;;URL ESC\ text ESC]8;; ESC\`) and window titles
-#   are. The string stops at a backslash, `^`, ESC, BEL or newline, so an OSC with no end is no code and each scan ends at
-#   the next opener; with each backslash-led opener starting once per run (above), the whole pass is linear in the text:
-#   no cap on an OSC's length.
-ANSI = re.compile(r'(?:' + _ESC + r'\[|\x9b)[0-?]*[ -/]*[@-~]|' + _ESC + r'[()][0-9A-Za-z]'
-                  r'|' + _ESC + r'\][^\x07\x1b\\^\n]*?' + _OSC_END)
-ANSI_TRIGGERS = ('\x9b',) + tuple(t for _, _, triggers in ESC_FORMS for t in triggers)
-
-
-def has_ansi(text):
-    return any(t in text for t in ANSI_TRIGGERS)
-
-
-ANSI_RUN = re.compile('(?:' + ANSI.pattern + ')+')  # codes one after another, as one
-
-
-def _at_line_edge(text, a, b):
-    """Whether text[a:b] touches a line's start or end (a newline, raw or JSON-escaped, or the text's edge)."""
-    return (a == 0 or text[a - 1] in '\r\n' or text[a - 2:a] in ('\\n', '\\r')
-            or b == len(text) or text[b] in '\r\n' or text[b:b + 2] in ('\\n', '\\r'))
-# ---------------------------------------------------------------- end of the copy -------------------------------
-
-
-# What a run of codes at a line's start or end leaves in the stripped text: one character no rule takes into a match
-# (no rule's class holds a NUL, and a text with one is no text to secretfiles), so a key with no END line doesn't run
-# on into the coloured line after it, as the code itself stops it in the text as it is.
-_EDGE = "\x00"
-
-
-def strip_codes(text, ends=True):
-    """`text` with its terminal codes out, as the strip pass reads it, and a map from a place in that back to one in
-    `text`: (stripped, back), back(p) the place of stripped character p. A run of codes inside a line goes; one at a
-    line's start or end (_at_line_edge) stays one _EDGE. With `ends`, the text ends where it ends: a run with nothing
-    but spaces, tabs, newlines and codes after it goes too, edge or not, since no rule can run on past it, and the
-    third private-key rule's cut branch needs the end of the text right after its piece (a coloured line cut inside a
-    key's first body line: `ESC[32m+MC4CAQ...ESC[m` then a newline). Without `ends` the text is read as a line that
-    more text follows (the stream's hold, web._LineDoor). Memory: the stripped copy and two integers per run."""
-    xs, ys = array.array('q'), array.array('q')
-    for m in ANSI_RUN.finditer(text):
-        xs.append(m.start())
-        ys.append(m.end())
-    zone, k = len(text), len(xs)    # zone: where the codes and spaces that end the text start
-    while ends:
-        while zone and text[zone - 1] in ' \t\r\n':
-            zone -= 1
-        if not k or ys[k - 1] != zone:
-            break
-        k -= 1
-        zone = xs[k]
-    parts, starts, shifts, last, removed = [], array.array('q'), array.array('q'), 0, 0
-    for x, y in zip(xs, ys):
-        kept = '' if x >= zone or not _at_line_edge(text, x, y) else _EDGE
-        parts += [text[last:x], kept]
-        starts.append(x - removed + len(kept))    # the first stripped place after the run
-        removed += y - x - len(kept)
-        shifts.append(removed)    # how much was removed up to there
-        last = y
-    parts.append(text[last:])
-
-    def back(p):
-        i = bisect.bisect_right(starts, p) - 1
-        return p + (shifts[i] if i >= 0 else 0)
-    return ''.join(parts), back
-
-
-def _hits_seen(text, known, left=0):
-    """(spans, left): _hits on `text`, then where it holds a terminal code (has_ansi) on the views of it the rules should see, the
-    hits mapped back: the lines that hold a code with each code one space (_window_hits), so a token right after a
-    code's `m` has the edge its rule asks for and a value after a coloured label is still after its label; and the
-    text with its codes out (strip_codes), so a value or a key the codes split is whole: grep or ugrep --color
-    highlighting a letter or digit in it, a highlighter colouring it in pieces (bat), a BEGIN line split by a code
-    (claude-scrub's strip pass, S48). Each code is one space in the first view even where a code is none (a bare `ESC[`
-    then eats the next character there, but the hits on the text as it is still find a token or known value there),
-    and only codes inside a line go in the second (a code at a line's start or end stays a boundary). A private key is
-    looked for in the text with its codes out alone (key_spans, which takes and gives `left`)."""
-    spans = _hits(text, known)
-    codes = [m.span() for m in ANSI.finditer(text)] if has_ansi(text) else []
-    if not codes:
-        keys, left = key_spans(text, left)
-        return _merged(spans + keys), left
-    spans += _window_hits(text, codes, " ", lambda t: _hits(t, known))
-    stripped, back = strip_codes(text)
-    keys, left = key_spans(stripped, left)
-    spans += [(back(x), back(y - 1) + 1) for x, y in _hits(stripped, known) + keys if y > x]
-    return _merged(spans), left
-
-
-def _hits_once(text, known):
-    """One round of every rule's hits on `text` but the private keys': the token patterns (the whole match), the known values and the pieces of one a cut left, and the value patterns (group 1, when the check agrees)."""
-    spans = [m.span() for rx in _TOKENS for m in rx.finditer(text)]
-    spans += _known_spans(text, known)
+def _spans(text, known, left=0):
+    """Where `text` holds a secret: every rule's hits, those that overlap or touch made one span, in order; and how far a
+    private key still open at its end reaches (key_spans, which takes `left` too)."""
+    plain, place = _without_codes(text)
+    hits, left = key_spans(plain, left)
+    hits += [m.span() for rx in _TOKENS for m in rx.finditer(plain)] + _known_spans(plain, known)
     for rx, check in _VALUES:
-        spans += [m.span(1) for m in rx.finditer(text) if not check or check(m.group(1))]
-    return spans
+        hits += [m.span(1) for m in rx.finditer(plain) if check(m.group(1))]
+    spans = []
+    for x, y in sorted(hits):
+        x, y = place(x), place(y - 1) + 1
+        if spans and x <= spans[-1][1]:
+            spans[-1] = (spans[-1][0], max(y, spans[-1][1]))
+        else:
+            spans.append((x, y))
+    return spans, left
 
 
 def _hidden(text, known, literal, left=0):
     """The one pipeline behind redact() and notes_view(): `text` with each secret replaced by [redacted], and the marks
     [(where, raw, literal)] that say what each [redacted] stands for, in order; and key_spans' `left`. The secrets are the union of every
-    rule's hits on `text` (_hits), hits that overlap or touch one span, so order does not matter: a known value inside a
-    key no longer breaks the key's rule, and the no-END key rule eating the start of a token on the next line no longer
-    leaves the rest for no rule to see. Text that `literal` matches is set aside as a literal mark: redact() sets aside
+    rule's hits on `text` (_spans). Text that `literal` matches is set aside as a literal mark: redact() sets aside
     only exact markers and a named marker's `[redacted N` (_PLAIN_MARK), which hold no secret; the notes view any
     marker-shaped text (MARK), hidden whole,
     so it may hide more than redact(), never less. A hit inside one literal is no text of a secret (a known value
@@ -682,7 +488,7 @@ def _hidden(text, known, literal, left=0):
     lits = [m.span() for m in literal.finditer(text)]
     lit_ends = [y for _, y in lits]
     spans = []
-    hits, left = _hits_seen(text, known, left)
+    hits, left = _spans(text, known, left)
     for x, y in hits:
         k = bisect.bisect_right(lit_ends, x)    # the first literal that ends after x
         if k < len(lits) and lits[k][0] <= x and y <= lits[k][1]:

@@ -2896,32 +2896,16 @@ it; the scout reviews it, through `listeners:<host>`.
 `Config.secrets()` is the one known set: the triage key, every event token, and every value in the files under
 `secret_paths`. Every redaction point takes it as `scrub.redact`'s `known` (pushes and the digest, stored case and
 conversation lines, the triage model's door and its tool arguments, the first message of a Claude Code session and
-the scout's, and the API's door), so a value added there needs no new call site. `scrub.redact` and the notes view
-are one pipeline (`scrub._hidden`): every rule (the private keys', the known values, the pieces a cut left, the
-token rules, the value rules) looks at the same text, never at another rule's result, and the hidden spans are the
-union of their hits, hits that overlap or touch one span. Order does not matter, so no rule's match can hide another's.
-A round
-then runs again on the lines that hold a hit, each hit so far collapsed to one NUL (positions mapped back by a bisect
-over the hits, so a 1 MiB run with one hit rescans one line and peaks at a few MB), until nothing new is
-found (at most 3 more rounds, `scrub.EXTRA_ROUNDS`: in 30,000 glued test texts none needed more than 2, and without a
-cap glued tokens cost a full scan each, 800 of them 8.9 s), since a hit can make the edge another rule needs
-(a known value right before a token meets the token's `(?<![A-Za-z0-9])`), and a rule with a bounded gap
-(`curl-user`'s 300 characters, `short-flag`'s 200) must measure it with each hit as one character, as rewriting each
-to `[redacted]` did: `curl -H "Authorization: Bearer <a 370-character JWT>" -u alice:<pw>` hides the password. This
-covers what a rule finds on the text, or on it with the hits so far collapsed; not every order rules could have run
-in (a hit that eats the word another rule anchors on, with no separator between, as a secret glued onto `mysql`). A terminal code (`scrub.ANSI`, claude-scrub's: CSI with ECMA-48's parameters, colon form included;
-a charset designator, `ESC ( B` from `tput sgr0`; OSC, an OSC 8 hyperlink or a window title, ended by BEL or ST; each
-with its ESC raw, JSON-escaped as `\u001b`, spelled `\e`, `\033` or `\x1b`, strace's `\33`, bash's `\E`, Rust's and
-Swift's `\u{1b}`, as `cat -v`'s `^[`, or 8-bit CSI; a backslash-led ESC starts only where its run of backslashes
-starts, so the pass is linear in the text)
-is read two more ways, only when the text holds one (`scrub.has_ansi`). On the lines that hold one, each code is one
-space to the rules, positions mapped back the same way, so a token right after a code's `m` meets its rule's edge
-(a CSI's final byte is any, so a bare `ESC[` and the letter after it are one space too, which a value after a label
-behind it needs). And the strip pass (`scrub.strip_codes`, from claude-scrub) runs every rule on the text with its
-codes out, spans mapped back by a bisect over the runs of codes, so a value or key a code splits is whole: grep or
-ugrep `--color` highlighting a common letter or digit in a key-folder value (120 to 362 of 596 lines showed before),
-bat colouring a value in pieces, a BEGIN line split by a code. Both views stay: the first is what sees a token glued after a letter by a code (`TOKEN ESC[0m hf_`
-with no spaces), the second a value split inside. The codes themselves stay where they were outside a hidden span. 
+the scout's, and the API's door), so a value added there needs no new call site. The redaction is built against
+accidental leaks, with simple rules (the user, 2026-11-13: "We do not cover every possible way to leak it. if it is
+getting complicated, drop it. Only build the simple stuff."); what it doesn't cover is in `docs/limitations.md`. Every
+rule (the known values and the pieces of them a cut left, the private keys, the token rules, the value rules) looks at
+the same text, never at another rule's result, and what `scrub.redact` hides is the union of their hits, hits that
+overlap or touch one span (`scrub._spans`). So the rules have no order, and one pass is enough. That text is the one
+given with its terminal codes out (`scrub._without_codes`: colours and other CSI sequences, and the character set's name
+`tput sgr0` prints, their ESC raw or as JSON writes it), each hit mapped back: a value a code splits is whole there (grep
+`--color` on a common letter, bat colouring a value in pieces), and a token right after a code starts where its rule
+looks. A code inside a hidden value goes with it; every other one stays.
 
 A **private key** in text is runs of base64 near its armour lines, whatever stands between the runs: a journal's prefix
 or a quote mark on every line, a colour, JSON's escapes, another service's lines. So a key is found by a walk over the

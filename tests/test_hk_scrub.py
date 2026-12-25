@@ -654,22 +654,6 @@ def test_a_literal_marker_text_left_unchanged_saves():
     assert save(stored, lambda s: s + "\nmore") == stored + "\nmore"
 
 
-def test_the_extra_hit_rounds_are_capped_so_planted_text_costs_linear_time(monkeypatch):
-    """R32: a chain of glued telegram-shaped tokens, each ending in a digit, needs the one before blanked for its
-    `(?<![0-9])`: one more round a token. Capped at EXTRA_ROUNDS (the measured reason is beside it), 800 of them (37
-    KB) take a handful of rounds, not 801 (8.9 s uncapped)."""
-    import time
-    calls = []
-    real = scrub._hits_once
-    monkeypatch.setattr(scrub, "_hits_once", lambda t, k: calls.append(1) or real(t, k))
-    tok = "1234567890:AA" + "b" * 32 + "7"    # made up
-    text = "x " + tok * 800 + " end"
-    start = time.process_time()
-    out = redact(text)
-    assert len(calls) <= 1 + scrub.EXTRA_ROUNDS and time.process_time() - start < 1
-    assert out.startswith("x [redacted]")
-
-
 def test_a_json_escape_before_a_token_counts_as_its_edge():
     """R33: a rule that refuses a letter or digit before its match also takes a JSON escape there (`\\n`, `\\r`,
     `\\t`), as text a tool prints as JSON has: each token kind, a netrc password, a Nextcloud app password and a
@@ -696,19 +680,6 @@ def test_repeated_heads_with_no_end_cost_linear_time():
     assert time.process_time() - start < 3 and PEM_BODY[0] not in out
     two = "x\n" + PEM.replace("-----END", "-----BEGIN " "PRIVATE KEY-----\n" + PEM_BODY[1] + "\n-----END") + "\ny"
     assert not any(line in redact(two) for line in PEM_BODY)    # a head inside a block still ends hidden
-
-
-def test_a_bounded_gap_counts_each_hit_as_one_character():
-    """R39: `curl-user` looks 300 characters ahead and `short-flag` 200, measured on the text as the old rewriting
-    left it, a hit as `[redacted]`. Each hit counts as one character in the extra rounds, so a long token or known value
-    in that gap no longer pushes the password out of reach."""
-    jwt = "ey" "J" + "A" * 120 + ".ey" "J" + "B" * 120 + "." + "C" * 124    # made up, 370 characters
-    pw = "Pw1" "x9qZ"
-    long_known = "K" + "a1" * 124 + "Z"    # made up, 250 characters
-    for text, known in (('curl https://example.com -H "Authorization: Bearer %s" -u alice:%s' % (jwt, pw), ()),
-                        ('mysql --init-command="%s" -u root -p%s' % (long_known, pw), (long_known,)),
-                        ('redis-cli -h example.com "%s" -a %s' % (long_known, pw), (long_known,))):
-        assert len(text) > 250 and pw not in redact(text, known), text[:20]
 
 
 def test_mysql_p_as_the_first_argument_is_hidden():
@@ -764,70 +735,6 @@ def test_mysql_p_as_the_first_argument_is_hidden():
         start = time.process_time()
         assert not any(True for _ in rx.finditer(unit * 100_000)), unit
         assert time.process_time() - start < 10, unit
-
-
-def test_a_token_right_after_a_colour_code_is_hidden_in_redact_the_view_and_the_stream():
-    """R44 (claude-scrub's S19): a colour code's last letter (`m`, `K`) glued to a token failed the token's
-    `(?<![A-Za-z0-9])`. Each ANSI CSI sequence, raw or JSON-escaped, is one space to the rules, positions mapped back,
-    so the codes stay and the token goes."""
-    from hkcore import web
-    b = "Ab1" * 12
-    shapes = [("\x1b[32m", "hf" "_" + b, "\x1b[0m"),    # a coloured token
-              ("x \x1b[01;31m\x1b[K", "gh" "p_" + b, "\x1b[m\x1b[K y"),    # grep --color=always's match
-              ("\x1b[1m", "sk-" + "A1b2" * 9, ""),
-              ('{"log": "\\u001b[32m', "hf" "_" + b, '\\u001b[0m"}')]    # as JSON escapes it
-    for before, token, after in shapes:
-        text = before + token + after + "\n"
-        shown = redact(text)
-        assert token[3:] not in shown and shown == before + "[redacted]" + after + "\n", repr(before)
-        assert token[3:] not in scrub.notes_view(text, (), None)[0]
-        door = web._LineDoor(lambda: ())
-        assert "".join(door.feed(text) + door.end()) == shown
-    assert "Hunter2" "pass9x" not in redact("password: \x1b[1m" + "Hunter2" "pass9x" + "\x1b[0m")    # after a label
-    # A token glued after a letter by a code: with the code out the letter is its edge, so only the view with each
-    # code one space sees it (the reason those windows stay beside the strip pass).
-    for code in ("\x1b[0m", "\\u001b[0m", "\x1b]8;;\x1b\\"):
-        text = "TOKEN" + code + "hf" "_" + b + " end\n"
-        assert b not in redact(text) and b not in _streamed(text, 3), repr(code)
-
-
-def test_a_bare_escape_bracket_never_eats_the_first_letter_of_a_token_or_a_known_value():
-    """R47 (claude-scrub's S24): there a bare `ESC[` and a token's first letter read as one code and the token showed.
-    Here the hits on the text as it is still find the token and the known value, and the collapse (any final byte)
-    is what finds a value after a label behind a bare `ESC[`; `[mK]` alone would show that one."""
-    from hkcore import web
-    token, known = "hf" "_" + "Ab1" * 12, "Zq8wXy7vUt6sRp5oN4m"
-    for esc in ("\x1b[", "\\u001b["):
-        for value, keys in ((token, ()), (known, (known,))):
-            text = "x " + esc + value + " y\n"
-            shown = redact(text, keys)
-            assert value[1:] not in shown and shown == "x " + esc + "[redacted] y\n", (esc, value)
-            assert value[1:] not in scrub.notes_view(text, keys, None)[0]
-            door = web._LineDoor(lambda keys=keys: keys)
-            assert "".join(door.feed(text) + door.end()) == shown
-        for label in ("password: ", "token=", "api_key = "):
-            text = label + esc + "Hunter2" "pass9x y\n"
-            assert "unter2" "pass9x" not in redact(text) and "unter2" "pass9x" not in scrub.notes_view(text, (), None)[0], label
-
-
-def test_a_big_text_with_one_hit_costs_little_memory_in_the_extra_rounds():
-    """The extra rounds and the colour-code view rescan only the lines that hold a hit or a code, mapped back by a
-    bisect over the collapsed groups, never a list of positions as long as the text (claude-scrub's per-character
-    lists cost about 76 bytes a character: +3 GB for 40 MB). 1 MiB with one line of hits and one colour code peaks at a
-    few MB (3.9 measured)."""
-    import tracemalloc
-    lines = ["plain log line %06d with nothing secret in it at all\n" % i for i in range(20000)]
-    lines[10000] = "token=" + "Ab1" * 5 + " and gh" "p_" + "Ab1" * 12 + "\n"
-    lines[15000] = "\x1b[32mhf" "_" + "Ab1" * 12 + "\x1b[0m\n"
-    text = "".join(lines)
-    assert len(text) > 1 << 20
-    tracemalloc.start()
-    try:
-        out = redact(text)
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert "Ab1" * 5 not in out and peak < 32 << 20
 
 
 # -- a known value as text holds it, and the pieces a cut leaves ----------------------------------------------------
@@ -1393,238 +1300,37 @@ def test_an_encoded_space_ends_a_bearer_value():
             assert redact(text) == text.replace(v, "[redacted]"), text
 
 
-# ---- colour codes inside a value: the rules also read the text with its codes out (claude-scrub's S48) ----
-# The terminal codes a reader's terminal drops, by the standard's own shape and not scrub's ANSI, so codes left inside
-# a leaking value can't hide the leak from a test (claude-scrub's S82).
-_TERMINAL_CODES = re.compile(r"(?:\x1b\[|\^\[\[|\x9b|\\+(?:u001[bB]|e|033|x1[bB])\[)[0-?]*[ -/]*[@-~]"
-                             r"|(?:\x1b|\\+(?:u001[bB]|e|033|x1[bB])|\^\[)[()][0-9A-Za-z]"
-                             r"|(?:\x1b|\\+(?:u001[bB]|e|033|x1[bB])|\^\[)\][^\x07\x1b]*?"
-                             r"(?:\x07|\^G|\\+(?:u0007|x07|a|007)|(?:\x1b|\^\[|\\+(?:u001[bB]|e|033|x1[bB]))\\+)")
+# ---- terminal codes: the rules read the text with its codes out ----
+def test_a_colour_splits_no_value_and_hides_no_start_of_one():
+    """A known value, a token, a labelled value and a key with grep's highlight inside, or a colour or a character set's
+    name right before (what `tput sgr0` ends with), the ESC raw or as JSON writes it: each is hidden from its first
+    character to its last, the codes inside it too, and every other code stays. In the door and the stream."""
+    pw, gh, hf = "Zq7" + _r(14), "gh" "p_" + _r(36), "hf" "_" + _r(34)
+    for esc in ("\x1b", "\\u001b", "\\\\u001B"):
+        on, off, reset = esc + "[01;31m" + esc + "[K", esc + "[m" + esc + "[K", esc + "(B" + esc + "[m"
+
+        def lit(v):    # as `grep --color` prints it when it matches a letter or two of the value
+            return v[:5] + on + v[5] + off + v[6:9] + on + v[9:11] + off + v[11:]
+        for text in ("x {} y", "x " + reset + "{}" + reset + " y", "x " + on + "{}" + off + ": more"):
+            for value in (KEY, gh, hf):
+                for shown in (value, lit(value)):
+                    t = text.format(shown) + "\n"
+                    assert redact(t, (KEY,)) == text.format(M) + "\n" == _streamed(t, 7, (KEY,)), (value[:3], t)
+        for label in ("password" + off + ": " + on, '{"password' + off + '": ' + on + '"', "--token " + on, "DB_PASS" + off + "=" + on):
+            for shown in (pw, lit(pw)):
+                assert redact(label + shown + reset + " end") == label + M + reset + " end", (label, shown == pw)
+        key, body = _made_key("pkcs8")
+        text = "".join(lit(line) + "\n" for line in key.splitlines())
+        out = redact(text)
+        assert out.count(M) == len(body) and _shows(body, scrub._without_codes(out)[0]) == [] and out == _streamed(text, 7)
 
 
-def _shown(values, out, width=12):
-    """The values with any `width` characters of them in `out`, read as a terminal shows it (its codes out)."""
-    out = _TERMINAL_CODES.sub("", out)
-    return [v for v in values if any(v[i:i + width] in out for i in range(len(v) - width + 1))]
-
-
-def test_shown_reads_the_output_without_its_colour_codes():
-    v = "Ab3dEf6Gh8Jk" + "Lm0Np2Qr"
-    assert _shown([v], v[:6] + "\x1b[01;31m\x1b[K" + v[6] + "\x1b[m\x1b[K" + v[7:]) == [v]
-    assert _shown([v], v[:10] + "[redacted]" + v[10:]) == []    # a marker is no code: 10 and 10 characters
-
-
-def _grep_colour(pattern, path, *flags):    # the real grep's own codes; GREP_COLORS left out so its defaults apply
-    import os
-    import subprocess
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GREP_COLOR")}
-    return subprocess.run(["grep", "--color=always", *flags, pattern, str(path)], capture_output=True, text=True,
-                          env=env).stdout
-
-
-def _ugrep_colour(pattern, text):    # ugrep --color=always's codes (ugrep need not be installed): ESC[1;31m, ESC[m
-    return re.sub(pattern, lambda m: "\x1b[1;31m" + m.group() + "\x1b[m", text)
-
-
-def _bat_split(text, seed=3):    # a highlighter that colours every 6 to 12 characters, with bat's gutter
-    rng = _random.Random(seed)
-    out = []
-    for i, line in enumerate(text.split("\n")[:-1]):
-        pieces, p = [], 0
-        while p < len(line):
-            q = min(len(line), p + rng.randint(6, 12))
-            pieces.append("\x1b[38;5;%dm%s\x1b[0m" % (rng.randint(100, 250), line[p:q]))
-            p = q
-        out.append("\x1b[38;5;244m%4d │\x1b[0m " % (i + 1) + "".join(pieces) + "\n")
-    return "".join(out)
-
-
-def _colour_shapes(path):
-    """A key file printed by every colouring tool S48 names: grep --color on a common letter, a digit and a class,
-    ugrep's codes, bat's highlighter split (made up), and the real batcat or bat -l py when it is installed."""
-    import shutil
-    import subprocess
-    plain = path.read_text()
-    shapes = {"grep -i a": _grep_colour("a", path, "-i"), "grep 0": _grep_colour("0", path),
-              "grep [A-Z]": _grep_colour("[A-Z]", path), "ugrep a": _ugrep_colour("a", plain),
-              "ugrep 7": _ugrep_colour("7", plain), "bat split": _bat_split(plain)}
-    bat = shutil.which("batcat") or shutil.which("bat")
-    if bat:    # bat itself splits a value at its + and / operators
-        shapes["bat -l py"] = subprocess.run([bat, "--color=always", "--paging=never", "-l", "py", str(path)],
-                                             capture_output=True, text=True).stdout
-    return shapes
-
-
-def test_a_key_folder_value_split_by_colour_codes_shows_nothing_in_the_door_or_the_stream(tmp_path):
-    """S48: a `secret_paths` value printed split by colour codes at every match of a common letter or digit showed
-    120-362 of 596 lines. The rules also run on the text with its codes out, spans mapped back; the stream sends what
-    the door does. Made-up key, token and password; the values are what secretfiles reads from the files."""
-    from hkcore import secretfiles
-    _, body = _made_key("openssh", seed=11)
-    token = "tok" + _r(29) + "7"
-    password = "Zq7" + "a" + _r(9) + "0" + "a"    # holds the letter and the digit grep highlights
-    key_file, tok_file = tmp_path / "id_c", tmp_path / "tokens"
-    key_file.write_text(SSH_HEAD + "\n" + "\n".join(body) + "\n" + SSH_TAIL + "\n")
-    tok_file.write_text(token + "\n" + password + "\n")
-    known = tuple(secretfiles.values_of(key_file.read_text()) + secretfiles.values_of(tok_file.read_text()))
-    assert set(body[1:]) | {token, password} <= set(known)
-    shapes = {}
-    for path in (key_file, tok_file):
-        for name, t in _colour_shapes(path).items():
-            shapes[name] = shapes.get(name, "") + t
-    for name, t in shapes.items():
-        assert "\x1b[" in t, name    # the tool did colour it
-        for vname, v in PREFIXED_VARIANTS.items():
-            text = v(t)
-            out = redact(text, known)
-            assert _shown(body[1:] + [token, password], out) == [], (name, vname)
-            for size in (1, 7, 4096):
-                assert _streamed(text, size, known) == out, (name, vname, size)
-
-
-def test_a_private_key_whose_begin_line_a_code_splits_is_hidden_in_the_door_and_the_stream(tmp_path):
-    """Not a key-folder key: only the private-key rules see it, and they need its BEGIN line whole: grep --color on a
-    word of it, a word diff, delta (made-up key)."""
-    _, body = _made_key("pkcs8", seed=12)
-    path = tmp_path / "plain-key.pem"
-    plain = "notes\n" + PK_HEAD + "\n" + "\n".join(body) + "\n" + PK_TAIL + "\nafter\n"
-    path.write_text(plain)
-    shapes = {"grep --color -A 9 BEGIN": _grep_colour("BEGIN", path, "-A", "9"),
-              "grep --color -A 9 PRIVATE": _grep_colour("PRIVATE", path, "-A", "9"),
-              "grep --color -A 9 E": _grep_colour("E", path, "-A", "9"),
-              "word diff": plain.replace("-----BEGIN PRIVATE", "-----BEGIN \x1b[32mPRIVATE\x1b[m"),
-              "delta": plain.replace("BEGIN PRIVATE KEY", "\x1b[1;32mBEGIN\x1b[0m PRIVATE KEY")}
-    for name, t in shapes.items():
-        assert "\x1b[" in t, name
-        for vname, v in PREFIXED_VARIANTS.items():
-            text = v(t)
-            out = redact(text)
-            assert _shown(body[:-1], out) == [] and "[redacted]" in out, (name, vname)
-            for size in (1, 7, 4096):
-                assert _streamed(text, size) == out, (name, vname, size)
-
-
-def test_a_strip_pass_hit_maps_back_to_the_text():
-    """The codes inside the value go with it; those outside stay where they were."""
-    value = "Zq7" + _r(10) + "9"
-    for codes in (("\x1b[1;31m", "\x1b[m"), ("\x1b[01;31m\x1b[K", "\x1b[m\x1b[K"), ("\\u001b[32m", "\\u001b[0m")):
-        split = value[:5] + codes[0] + value[5] + codes[1] + value[6:]
-        text = "a " + codes[0] + "x" + codes[1] + " " + split + " " + codes[0] + "b" + codes[1]
-        assert redact(text, (value,)) == "a " + codes[0] + "x" + codes[1] + " [redacted] " + codes[0] + "b" + codes[1]
-
-
-def test_caret_charset_colon_and_8bit_codes_split_nothing():
-    """`cat -v` prints ESC as ^[; `tput sgr0` prints ESC ( B; tmux and kitty write colon-form parameters; 8-bit CSI
-    is U+009B (claude-scrub's S79, S90). A value or a token any of them splits is whole once the codes are out; a
-    literal `^[[` in plain text with no secret near it changes nothing."""
-    value = "Zq7" + _r(10) + "9"
-    gh = "gh" "p_" + _r(36)
-    pairs = [("^[[1;31m", "^[[m"), ("\x1b(B", "\x1b[m"), ("\x1b)0", "\x1b(B"), ("\x1b[38:2::255:0:0m", "\x1b[0m"),
-             ("\x1b[4:3m", "\x1b[24m"), ("\x9b1;31m", "\x9b0m"), ("\\u001b(B", "\\u001b[m"), ("\\\\u001b(B", "\\u001b[0m"),
-             ("^[[01;31m^[[K", "^[[m^[[K"), ("^[[31m", "^[(B^[[m")]
-    for a, b in pairs:
-        text = "x " + value[:5] + a + value[5] + b + value[6:] + " y"
-        assert redact(text, (value,)) == "x [redacted] y", (a, b)
-        assert _streamed(text + "\n", 3, (value,)) == "x [redacted] y\n", (a, b)
-        assert redact("x " + gh[:9] + a + gh[9] + b + gh[10:] + " y") == "x [redacted] y", (a, b)
-    for plain in ('grep -o "[^[[:space:]]*" f', "cat -v shows ^[[1;31m for a colour", "a regex ^[[:alpha:]]+ here",
-                  "use ^[[ as the escape", "the 8-bit \x9b is a C1 control"):
-        assert redact(plain) == plain, plain
-
-
-def test_osc_sequences_and_spelled_out_escapes_split_nothing():
-    """OSC 8 hyperlinks (and window titles) and an ESC spelled out in text (`\\e[`, `\\033[`, `\\x1b[`, as a script
-    echoes them or a log quotes them) split a stored value or a token (claude-scrub's S98). Text that is no code stays,
-    and an unended OSC costs linear time."""
+def test_terminal_codes_cost_linear_time():
     import time
-    value = "Zq7" + _r(10) + "9"
-    gh = "gh" "p_" + _r(36)
-    E = "\x1b"
-    pairs = [(E + "]8;;http://example.com/a" + E + "\\", E + "]8;;" + E + "\\"), (E + "]8;;http://example.com/a\x07", E + "]8;;\x07"),
-             (E + "]0;a window title\x07", ""), ("^[]8;;http://example.com/a^[\\", "^[]8;;^[\\"),
-             ("^[]8;;http://example.com/a^G", "^[]8;;^G"),
-             ("\\u001b]8;;http://example.com/a\\u001b\\\\", "\\u001b]8;;\\u001b\\\\"),
-             ("\\\\u001b]8;;http://example.com/a\\\\u001b\\\\\\\\", "\\\\u001b]8;;\\\\u001b\\\\\\\\"),
-             ("\\u001b]8;;http://example.com/a\\u0007", "\\u001b]8;;\\u0007"),
-             ("\\e[1;31m", "\\e[0m"), ("\\033[1;31m", "\\033[0m"), ("\\x1b[1;31m", "\\x1b[0m"),
-             ("\\\\x1B[1;31m", "\\\\x1B[0m"), ("\\e(B", "\\e[m"),
-             # strace's write() of grep --color, bash's set -x / printf %q / declare -p, Rust's and Swift's debug strings
-             ("\\33[01;31m\\33[K", "\\33[m\\33[K"), ("\\E[01;31m\\E[K", "\\E[m\\E[K"), ("\\u{1b}[1;31m", "\\u{1b}[0m"),
-             ("\\u{1B}[1;31m", "\\u{1B}[0m")]
-    for a, b in pairs:
-        text = "x " + value[:5] + a + value[5:9] + b + value[9:] + " y"
-        assert redact(text, (value,)) == "x [redacted] y", (a, b)
-        assert _streamed(text + "\n", 5, (value,)) == "x [redacted] y\n", (a, b)
-        assert redact("x " + gh[:9] + a + gh[9:14] + b + gh[14:] + " y") == "x [redacted] y", (a, b)
-    for plain in ("a " + E + "]0;a title and no end", "x ^[]foo and ^[]bar", "tab \\end of line \\escape", "C:\\etc\\hosts",
-                  "a regex ^[a-z]+ and \\e", 'echo "\\e" then nothing'):
-        assert redact(plain) == plain, plain
-    # no length cap (claude-scrub's S107): a long OSC (a 5,000-character title or URL) is a code like a short one
-    long = E + "]8;;http://example.com/" + "u" * 5000
-    assert redact("x " + value[:5] + long + E + "\\" + value[5:9] + E + "]8;;" + E + "\\" + value[9:] + " y",
-                  (value,)) == "x [redacted] y"
-    # linear: 300,000 `^[]` with no end (each stops at the next `^`); an unended OSC behind a run of 1,000 backslashes
-    # (each backslash of the run started a scan of the 1 MB body: 46 s of CPU before a backslash-led opener started once
-    # per run, claude-scrub's S114); and a long run of backslashes with a colour code after it (each backslash started an
-    # opener that took the rest of the run: 80,000 took 14 s of CPU before, its S122)
-    start = time.process_time()
-    redact("^[]" * 300000)
-    redact("\\" * 1000 + "e]8;;" + "a" * 1000000)
-    redact("\\" * 100000 + "z\\u001b[0m")
-    # claude-scrub measured 1.6 s of CPU for the three (2026-11-08, load ~320); before, the OSC case alone took 39 s and
-    # the run 18 s: 10 s is 6x the one and a quarter of the other
-    assert time.process_time() - start < 10, "an unended OSC is not linear"
-
-
-def test_every_spelling_of_an_osc_start_and_end_splits_nothing():
-    """One table of spellings (ESC_FORMS, BEL_FORMS) serves ANSI's starts, its OSC ends and has_ansi: a form that opens
-    an OSC also ends it, with an ST or a BEL in any of its forms (claude-scrub's S104). Each start x each end, a value
-    and a token split, door and stream; and an ST followed at once by the next code ends one code where the next
-    starts (claude-scrub's S114, S115, S120)."""
-    esc_spellings = {"raw": ("\x1b", "\\"), "caret": ("^[", "\\"), "json": ("\\u001b", "\\\\"),
-                     "json twice": ("\\\\u001b", "\\\\\\\\"), "json upper": ("\\u001B", "\\\\"),
-                     "spelled e": ("\\e", "\\\\"), "spelled 033": ("\\033", "\\\\"), "spelled x1b": ("\\x1b", "\\\\"),
-                     "spelled x1b, escaped": ("\\\\x1b", "\\\\\\\\"),
-                     "caret, JSON": ("^[", "\\\\"), "caret, JSON twice": ("^[", "\\\\\\\\"),    # `cat -v` output in JSON
-                     "strace 33": ("\\33", "\\\\"), "strace 33, in JSON": ("\\\\33", "\\\\\\\\"), "bash E": ("\\E", "\\\\"),
-                     "Rust u{1b}": ("\\u{1b}", "\\\\"), "Swift u{1B}": ("\\u{1B}", "\\\\")}
-    bel_spellings = {"raw": "\x07", "caret": "^G", "json": "\\u0007", "json twice": "\\\\u0007", "spelled x07": "\\x07",
-                     "spelled a": "\\a", "spelled 007": "\\007", "strace 7": "\\7", "Rust u{7}": "\\u{7}"}
-    value = "Zq7" + _r(10) + "9"
-    gh = "gh" "p_" + _r(36)
-    ends = {"ST " + n: esc + bs for n, (esc, bs) in esc_spellings.items()}
-    ends.update({"BEL " + n: bel for n, bel in bel_spellings.items()})
-    for oname, (opener, _) in esc_spellings.items():
-        for ename, end in ends.items():
-            a, b = opener + "]8;;http://example.com/a" + end, opener + "]8;;" + end
-            for secret, known in ((value, (value,)), (gh, ())):
-                text = "x " + secret[:5] + a + secret[5:9] + b + secret[9:] + " y"
-                assert redact(text, known) == "x [redacted] y", (oname, ename)
-                assert _streamed(text + "\n", 5, known) == "x [redacted] y\n", (oname, ename)
-    for oname, (opener, bs) in esc_spellings.items():
-        close, openr = opener + "]8;;" + opener + bs, opener + "]8;;http://example.com/a" + opener + bs
-        # a backslash-led code starts where its run of backslashes starts, so an ST's 2b backslashes before the next
-        # backslash-led code are that code's and the ST ends after its ESC; raw and caret codes split where the text does
-        text = close + openr
-        spans = [m.span() for m in scrub.ANSI.finditer(text)]
-        assert len(spans) == 2 and spans[0][0] == 0 and spans[0][1] == spans[1][0] and spans[1][1] == len(text), (oname, spans)
-        assert opener[0] == "\\" or spans[0][1] == len(close), (oname, spans)
-        assert redact("x " + value[:5] + close + openr + value[5:] + " y", (value,)) == "x [redacted] y", oname
-        assert scrub.has_ansi("a " + opener + "]8;;u" + opener + "\\ b"), oname
-
-
-def test_the_other_colour_shapes_are_hidden():
-    """jq -C's code before the quote, bat's code between a key and its `=`, and a token a grep highlight splits
-    (made up)."""
-    pw = "Zq7" + _r(10) + "4"
-    gh = "gh" "p_" + _r(36)
-    shapes = {"jq -C": ('{\x1b[1;34m"password"\x1b[0m: \x1b[0;32m"%s"\x1b[0m}' % pw, pw),
-              "bat =": ("\x1b[38;5;231mpassword\x1b[0m\x1b[38;5;203m=\x1b[0m\x1b[38;5;186m%s\x1b[0m" % pw, pw),
-              "grep token": ("see %s\x1b[01;31m\x1b[K%s\x1b[m\x1b[K%s ok" % (gh[:10], gh[10], gh[11:]), gh)}
-    for name, (t, secret) in shapes.items():
-        for vname, v in PREFIXED_VARIANTS.items():
-            out = redact(v(t))
-            assert secret[4:12] not in out and secret[-8:] not in out, (name, vname)
+    for unit in ("\x1b[0m", "\x1b[", "\x1b[0;", "\\", "\\u001b[", "\\u001b[0m", "\x1b[0mx"):
+        start = time.process_time()
+        scrub._without_codes(unit * ((1 << 20) // len(unit)))
+        assert time.process_time() - start < 3, unit    # 0.3 s at most here
 
 
 # ---- real private keys, made for the test ----
