@@ -2858,23 +2858,19 @@ entries go last, in the same commit as the change:
 
 ## 2026-12-24 A program that reads its surroundings is told each input, and who said each message
 - Changed: every spawn of the CLI passes `agentrules.DECLARED` (`--strict-mcp-config`, `--setting-sources user`,
-  `--system-prompt-snapshot off`), which only the scout's had in part. A turn that could use the user's MCP servers has
-  none now; a site gives one back in the script its `[agent] command` names. Claude Code 2.1.267 is the oldest that
-  knows the flags. And every user line says what it is: `client_composed`, then `origin` human for what a person typed
-  or tapped, or `isSynthetic` for housekeepd's own text and what it quotes; a spawn with both sends two lines. A
-  person's `/name` or `@file` reaches Claude as text.
-- Why we had to change: a review of what a turn starts from found three sources nobody had chosen for it (servers that
-  come with an account, files of the working folder all turns share, the system prompt a conversation recorded at its
-  first request), and one line format for everything, so the quoted case arrived as if the user had typed it. General
-  turns had made 10 MCP calls in about 10,000, and none of the 93 messages typed so far used `/` or `@/`, so nothing in
-  use was lost.
+  `--system-prompt-snapshot off`), and the settings it gets say `autoMemoryEnabled` false. A turn has no MCP server; a
+  site gives one back in the script its `[agent] command` names. Claude Code 2.1.267 is the oldest that knows the flags.
+  And every user line says what it is: `client_composed`, then `origin` human for what a person typed or tapped, or
+  `isSynthetic` for housekeepd's own text and what it quotes; a spawn with both sends two lines. A person's `/name` or
+  `@file` reaches Claude as text.
+- Why we had to change: a turn runs unattended and carries words that others wrote, so what it starts from, and whose
+  words each message holds, are for housekeepd to say and not for the program to find. Nothing in use is lost: general
+  turns had made 10 MCP calls in about 10,000, and none of the 93 messages typed so far used `/` or `@/`.
 - Original design was wrong because: it named what a turn may do (its rules, its tools) and left what it starts from to
-  the program's defaults, which are made for a person at a terminal in their own project. The scout's spawn had the flag
-  for the servers because a test on the real CLI had shown them; the finding was taken for the scout's, not for every
-  spawn's.
+  the program's defaults, which are made for a person at a terminal in their own project.
 - Lesson: list what a program reads at its start, and declare each source on every start, not only the strictest kind. In
   a message to it, say who is speaking in the fields it has for that, one speaker a message: the receiver weighs a request
-  by who made it, and a quote inside the user's message is the user's to it, whatever the text around it says.
+  by who made it.
 
 ## 2026-12-24 An offer the server words goes while it would do harm
 - Changed: a case's `agent.resume_cmd` is empty while a turn's process has the session (`running`, `waiting`, `closing`),

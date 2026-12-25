@@ -1985,9 +1985,9 @@ which set the mode of typed turns until 2026-12-13, is read as nothing. The mode
 Every spawn also passes `DECLARED`, so a turn starts from what housekeepd hands it and the user's own `~/.claude` alone:
 `--strict-mcp-config`, because `--tools` doesn't touch MCP tools (measured on the real CLI: with `--tools Bash,Read` alone
 `init.tools` still held 160 of them; with both it is `Bash` and `Read`, and no MCP server), and the servers come from the
-user's files, a plugin or the signed-in account, none of them chosen for these turns (since 2026-12-24
-on every turn: general turns had made 10 MCP calls in about 10,000; no `--mcp-config` goes with it, and a site gives a
-server back in the script its `[agent] command` names); `--setting-sources user`, because all turns share one working
+user's files, a plugin or the signed-in account, none of them chosen for these turns (general turns had made 10 MCP calls
+in about 10,000 when every turn was given none; no `--mcp-config` goes with it, and a site gives a server back in the
+script its `[agent] command` names); `--setting-sources user`, because all turns share one working
 folder, and a CLAUDE.md, settings, a skill or a hook that a cloned repository brings there is no instruction of the user's (their own CLAUDE.md, settings and hooks stay; whether an AGENTS.md there follows the flag, the CLI reference doesn't say);
 and `--system-prompt-snapshot off`, because Claude Code records a conversation's system prompt at its first request and
 answers a `--resume` with that until it compacts, so a rule added to the notes would not reach a conversation already open.

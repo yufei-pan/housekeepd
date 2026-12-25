@@ -101,7 +101,8 @@ change takes it. Reviewers read this first and don't raise these again.
   judged like any other. A turn that reads a planted log line has only the model's judgment and the classifier in the way
   (a probe of 2026-11-04 saw the classifier pass `curl … | sh`; Claude Code's page now lists that first among what it
   blocks by default; not probed again): the text could steer it to run something, or to send what it read out in a
-  search or an address. What housekeepd quotes goes to Claude Code marked as not the user's. A plain `ssh host systemctl restart x` takes no tap, and since 2026-12-13 neither does an `hk` command that changes something: the
+  search or an address. What housekeepd quotes goes to Claude Code marked as not the user's. A plain `ssh host
+  systemctl restart x` takes no tap, and since 2026-12-13 neither does an `hk` command that changes something: the
   classifier judges it (but for `hk settle`, which closes the turn's own note, and the scout's `hk suggest` and `hk
   hold`, which the server checks: Claude Code's allow rules run those), given housekeepd's own `autoMode` entry, which
   tells it to block these unless the user's message asked for them: approving, pausing, resuming or removing an
@@ -122,9 +123,9 @@ change takes it. Reviewers read this first and don't raise these again.
   hold in housekeepd's turns too. Other secret files, and routes those rules don't name, stay open: what stands between
   such a secret and what a steered turn sends is the model, its instructions (text outsiders can write is data and may
   be an attack), the classifier, the redaction hook on tool results, and housekeepd's own door on everything `hk` prints
-  and on what a turn's `hk read` sends another host. A turn has no MCP server to send by. Where a site's `[agent] command`
-  starts Claude Code in a sandbox of its own (the maintainer's does since 2026-12-21), a write outside the folders it
-  allows fails; reads, the network, docker and ssh are as before.
+  and on what a turn's `hk read` sends another host. A turn has no MCP server to send by, unless the site's `[agent]
+  command` gives it one. Where that command starts Claude Code in a sandbox of its own, a write outside the folders the
+  sandbox allows fails; reads, the network, docker and ssh are as without it.
 - Why: it is what the user's terminal sessions do, and the strict mode was no check at all: 99% of the prompts in half an
   hour were allowed, a deploy among them, because nobody reads them all. A wall around keys was weighed: running every
   turn as a dedicated unprivileged user is a real kernel boundary, but turns would lose root work (ssh, restarts,
