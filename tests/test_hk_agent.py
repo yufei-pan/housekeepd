@@ -389,9 +389,9 @@ def test_a_note_of_housekeepds_goes_as_its_own_message_before_a_persons_words(ru
     caution = agentrules.unproved_message("")[:-2]
     cid = runner.cases.open_note("a note", now=runner.clock(), host="hub")
 
-    def texts_of(*sent, resumed=True, scout=False):
+    def texts_of(*sent, resumed=True, scout=False, no_words=True):
         proc = agent_module._Process(cid, "s", resumed, "", False)
-        proc.sent, proc.scout = list(sent), scout
+        proc.sent, proc.scout, proc.no_words = list(sent), scout, no_words
         return runner._first_texts(proc, runner.clock())
     assert texts_of("restart nginx") == ("", "restart nginx")
     assert texts_of(limit) == (limit, "") and texts_of(restart) == (restart, "")
@@ -405,6 +405,10 @@ def test_a_note_of_housekeepds_goes_as_its_own_message_before_a_persons_words(ru
     assert ours.endswith(agentrules.SCOUT_TASK + "\n\n" + restart) and words == "restart nginx"
     ours, words = texts_of("", resumed=False)
     assert ours.endswith("\n\n" + NO_WORDS) and words == ""
+    # A tap says NO_WORDS as the person's, but not where the note or the scout's brief already says what to do.
+    assert texts_of("", no_words=False) == ("", NO_WORDS) and texts_of(limit, no_words=False) == (limit, "")
+    ours, words = texts_of("", resumed=False, scout=True, no_words=False)
+    assert ours.endswith(agentrules.SCOUT_TASK) and words == ""
 
 
 def test_first_message_quotes_a_captures_excerpt_and_redacts_known_secrets(runner, fake, clock):
