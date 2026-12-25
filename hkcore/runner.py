@@ -30,17 +30,22 @@ DRAIN_S = 2            # how long the readers may take once the wrapper has exit
 #   the readers end with the pipe; no run in the measured week needed more
 READ_DATA_MAX = 1 << 30    # RLIMIT_DATA of every process of a tool without `changes`
 #   what it maps to write to (its heap, 8 MiB for each thread's stack), so a source that sends without end ends that run
-#   and nothing else. The largest of 192,630 runs to 2026-12-24 held 177 MiB in memory, and the most a run was seen to map
-#   is 355 MiB (the host card's 42 threads on the largest host); node, npm, docker and ssh start under it. A `changes`
-#   tool may start something big
+#   and nothing else. The largest of 192,630 runs to 2026-12-24 held 177 MiB in memory; what is mapped is more, and the
+#   most seen is about 640 MiB (`npm ls -g`, which the inventory tool runs, on one host), so 1 GiB is 1.6 times that; node,
+#   docker and ssh start under it too. A `changes` tool may start something big
 CONTROL_PERSIST = "5m"
 #   the host card asks each host every minute, so the shared connection lasts while housekeepd watches, and ends soon after
 ALIVE_S = 10
 #   ssh asks a silent host this often and gives up after 3 unanswered, 40 s: inside the 55 s the host card's run gets (its 30 s
 #   and SSH_SETUP_S), so a host that went away reads as unreachable and not as a timeout, which counts as an answer
-CONTROL_FOLDER = re.compile(r"/[A-Za-z0-9/._+-]{0,44}")
-#   a folder a ControlPath can name as it is (no blank, quote, `%` or `$`), at most 45 characters: a socket's path ends at 107, and
-#   ssh first makes it as <folder>/ssh-<40 hex>.<16 characters>
+CONTROL_FOLDER = re.compile(r"/[A-Za-z0-9/._+-]*")
+CONTROL_WORD = re.compile(r"[A-Za-z0-9._+-]+")
+#   a folder, and a user or host name, that a ControlPath can hold as it is (no blank, quote, `%` or `$`)
+CONTROL_PATH_MAX = 90
+#   a socket's path ends at 107 characters, and ssh first makes it as <ControlPath>.<16 characters>
+SSH_REMARKS = ("ControlSocket ", "mux_client_", "Warning: Permanently added ")
+#   how ssh starts what it says on stderr about a shared connection it could not use and a key it has just kept, while the
+#   run goes on: never why a run failed
 RUSAGE = b"HK-RUSAGE "
 INCOMPLETE = 3         # a tool's exit when one of its sources did not answer (see hktool.INCOMPLETE)
 
@@ -208,15 +213,29 @@ def wrapper_argv(python: str, tool: Tool, host: str, detail: bool, args: dict[st
             str(0 if tool.changes else READ_DATA_MAX)] + ["%s=%s" % (k, v) for k, v in args.items()]
 
 
+def _control_path(runtime, user: str, name: str):
+    """The socket of the connection that the runs on the host `name` as `user` share, or None when a ControlPath can't
+    hold it: ssh refuses one that is too long or has a blank, and reads `%` and `$` as its own. It is named by the host's
+    name in hosts.toml, which is its own: ssh's `%C` is the same for two entries that reach one address in different ways
+    (a ProxyCommand, a HostKeyAlias)."""
+    folder = str(runtime or "")
+    path = "%s/ssh-%s@%s" % (folder, user, name)
+    if (CONTROL_FOLDER.fullmatch(folder) and CONTROL_WORD.fullmatch(user) and CONTROL_WORD.fullmatch(name)
+            and len(path) <= CONTROL_PATH_MAX):
+        return path
+    return None
+
+
 def ssh_argv(host: Host, user: str, remote: list[str], ssh: str = "ssh", runtime=None) -> list[str]:
     """The ssh command for one run. ssh takes the first value it reads of an option, so the host's own `ssh_options` win
     over what follows them, and all of it over the person's ssh config. A host whose key changed is refused, a new one's
-    is kept (accept-new). The runs on a host share one connection, housekeepd's own: its socket is in `runtime`, the
-    folder of housekeepd's own socket (none shared without a folder a socket's path fits in), since a connection someone
-    else opened checked the key by that one's options, and one housekeepd opened for others would end with it."""
+    is kept (accept-new). The runs on a host share one connection per user, housekeepd's own (_control_path): its socket
+    is in `runtime`, the folder of housekeepd's own socket, since a connection someone else opened checked the key by
+    that one's options, and one housekeepd opened for others would end with it."""
     options = ["StrictHostKeyChecking=accept-new", "ServerAliveInterval=%d" % ALIVE_S, "ServerAliveCountMax=3"]
-    if CONTROL_FOLDER.fullmatch(str(runtime or "")):
-        options += ["ControlPath=%s/ssh-%%C" % runtime, "ControlMaster=auto", "ControlPersist=" + CONTROL_PERSIST]
+    shared = _control_path(runtime, user, host.name)
+    if shared:
+        options += ["ControlPath=" + shared, "ControlMaster=auto", "ControlPersist=" + CONTROL_PERSIST]
     else:
         options.append("ControlPath=none")
     return [ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", *host.ssh_options,
@@ -364,6 +383,8 @@ def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_
     out.on_output = None
     code = None if killed else (128 - proc.returncode if proc.returncode < 0 else proc.returncode)
     tail = err.tail.decode("utf-8", errors="replace").strip()
+    if not host.local:
+        tail = "\n".join(line for line in tail.splitlines() if not line.startswith(SSH_REMARKS)).strip()
     last = tail.splitlines()[-1].strip() if tail else ""
     unreachable = not host.local and code == 255 and err.rusage is None
     timed_out = killed or bool(isinstance(err.rusage, dict) and err.rusage.get("timed_out"))

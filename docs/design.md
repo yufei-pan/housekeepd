@@ -134,12 +134,15 @@ mount and drive, asks for 2 MiB. A `changes` tool has no limit: it may start som
 `ConnectTimeout`, the host's own `ssh_options`, housekeepd's, then the person's ssh config. So a host can ask for more
 (`StrictHostKeyChecking=yes`) and no config of a person's changes the rest. `StrictHostKeyChecking=accept-new` keeps a
 new host's key and refuses one that changed: ssh exits 255, so the host is unreachable, with ssh's own reason. The runs on
-a host share one connection, whose socket is housekeepd's own, `ssh-%C` in the folder of its API socket: a connection some
-other program opened checked the key by that program's options, and one housekeepd opened for others ended when it
-stopped. The key is checked when a connection opens. A dead one ends after three unanswered questions 10 s apart
-(`ALIVE_S`), so a host that went away reads as unreachable within the host card's own run; a run that merely timed out
-counts as an answer from the host. With a socket folder over 45 characters, or with a character a `ControlPath` reads as
-something else, runs share none (`ControlPath=none`): ssh refuses to start with a path that doesn't fit.
+a host share one connection per user, whose socket is housekeepd's own, `ssh-<user>@<the host's name in hosts.toml>` in
+the folder of its API socket (ssh's `%C` is the same for two entries that reach one address in different ways): a
+connection some other program opened checked the key by that program's options, and one housekeepd opened for others
+ended when it stopped. The key is checked when a connection opens. A dead one ends after three unanswered questions 10 s
+apart (`ALIVE_S`), so a host that went away reads as unreachable within the host card's own run; a run that merely timed
+out counts as an answer from the host. A path over 90 characters (ssh first makes it 17 longer, and a socket's path ends
+at 107), or a folder, user or name with a character a `ControlPath` can't hold, shares none (`ControlPath=none`): ssh
+refuses to start with a path that doesn't fit. What ssh says on stderr about a shared connection it could not use, or a key
+it has just kept, is taken out of a run's stderr (`runner.SSH_REMARKS`), so it is never the reason a run gives.
 
 Exit codes: 0 is a whole run; 3 means one of the tool's sources did not answer (findings it printed count, but
 none closes for being missing); 124 is a timeout; 255 from ssh is an unreachable host. Anything else fails the run.

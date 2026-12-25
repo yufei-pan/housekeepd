@@ -1,5 +1,6 @@
 import io
 import os
+from pathlib import Path
 import re
 import shutil
 import signal
@@ -141,12 +142,12 @@ def test_tool_imports_hktool(tmp_path, host):
 
 def test_remote_tool_runs_through_fake_ssh_on_python_39(tmp_path):
     t = tool_of(tmp_path, ECHO)
-    r = run_on(VPS, t, tmp_path)
+    r = run_on(VPS, t, tmp_path, runtime=Path("/run/hk"))    # as the engine passes it
     assert r.ok, r
     assert "Python 3.9" in r.output
     assert r.cpu_s is not None and r.maxrss_kb > 0
     log = (tmp_path / "ssh" / "ssh.log").read_text()
-    assert '"-l", "root", "vps"' in log and '"BatchMode=yes"' in log
+    assert '"-l", "root", "vps"' in log and '"BatchMode=yes"' in log and '"ControlPath=/run/hk/ssh-root@vps"' in log
 
 
 def test_arguments_with_shell_characters_are_passed_literally(tmp_path, host):
@@ -533,7 +534,7 @@ HOLDS = """#!/usr/bin/env python3
 import os, resource, subprocess, sys
 print("limit", resource.getrlimit(resource.RLIMIT_DATA)[0], flush=True)
 subprocess.run([sys.executable, "-c", "import resource; print('child', resource.getrlimit(resource.RLIMIT_DATA)[0])"])
-held = bytearray(1200 << 20)    # mapped, never written to: over the limit, it is refused before it costs anything
+held = bytes(1200 << 20)    # mapped, never written to: over the limit, it is refused before it costs anything
 print("held")
 """
 
@@ -547,6 +548,8 @@ def test_a_tool_that_only_reads_may_hold_1_gib_and_one_that_changes_things_what_
     assert r.ok and r.output.endswith("held\n"), r
     r = run_on(host, tool_of(tmp_path / "c", ECHO), tmp_path)    # the next run is as before
     assert r.ok, r
+    r = run_on(host, tool_of(tmp_path / "d", "#!/usr/bin/env python3\nraise MemoryError\n", "changes = true\n"), tmp_path)
+    assert r.reason == "exit 1: MemoryError"    # it had no limit, so the reason claims none
 
 
 def test_kvm_ssh_argv():
@@ -554,19 +557,47 @@ def test_kvm_ssh_argv():
     assert ssh_argv(kvm, "root", ["true"], runtime="/run/housekeepd") == [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "HostKeyAlias=kvm",
         "-o", "StrictHostKeyChecking=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=10",
-        "-o", "ServerAliveCountMax=3", "-o", "ControlPath=/run/housekeepd/ssh-%C", "-o", "ControlMaster=auto",
+        "-o", "ServerAliveCountMax=3", "-o", "ControlPath=/run/housekeepd/ssh-root@kvm", "-o", "ControlMaster=auto",
         "-o", "ControlPersist=5m", "-l", "root", "100.64.0.7", "true"]
     assert ssh_argv(VPS, "u", ["echo", "a b", "$x"], ssh="/f/ssh")[-1] == "echo 'a b' '$x'"
 
 
 def test_a_run_shares_no_connection_when_its_socket_would_not_fit():
     """A socket's path ends at 107 characters, and ssh refuses a longer ControlPath, and one with a blank, whole."""
-    fits = "/" + "r" * 44
-    shared = lambda folder: [o for o in ssh_argv(VPS, "u", ["true"], runtime=folder) if o.startswith("Control")]
-    assert shared(fits) == ["ControlPath=%s/ssh-%%C" % fits, "ControlMaster=auto", "ControlPersist=5m"]
-    assert len(fits) + len("/ssh-") + 40 + len(".") + 16 == 107    # %C is 40 hex digits; ssh makes it as <path>.<16>
-    for folder in (fits + "r", "/run/a b", "/run/%h", "", None):
-        assert shared(folder) == ["ControlPath=none"], folder
+    def shared(folder, name="vps", user="u"):
+        h = Host(name, False, "vps", [], False, [])
+        return [o for o in ssh_argv(h, user, ["true"], runtime=folder) if o.startswith("Control")]
+    longest = "n" * (90 - len("/run/hk/ssh-u@"))
+    assert shared("/run/hk", longest) == ["ControlPath=/run/hk/ssh-u@%s" % longest, "ControlMaster=auto",
+                                          "ControlPersist=5m"]
+    assert len("/run/hk/ssh-u@" + longest) + len(".") + 16 == 107    # ssh makes it as <path>.<16> first
+    for folder, name, user in (("/run/hk", longest + "n", "u"), ("/run/a b", "vps", "u"), ("/run/%h", "vps", "u"),
+                               ("", "vps", "u"), (None, "vps", "u"), ("/run/hk", "my nas", "u"),
+                               ("/run/hk", "a/b", "u"), ("/run/hk", "%h", "u"), ("/run/hk", "vps", "a b")):
+        assert shared(folder, name, user) == ["ControlPath=none"], (folder, name, user)
+
+
+def test_each_host_and_user_has_a_connection_of_its_own():
+    """Two entries may reach one address in different ways, and a tool may run as another user."""
+    def socket_of(name, user="root"):
+        h = Host(name, False, "192.0.2.7", ["-o", "HostKeyAlias=" + name], False, [])
+        return next(o for o in ssh_argv(h, user, ["true"], runtime="/run/hk") if o.startswith("ControlPath="))
+    assert len({socket_of("a"), socket_of("b"), socket_of("a", "backup")}) == 3
+
+
+@pytest.mark.parametrize("ends", ["1", "255"])
+def test_what_ssh_says_about_the_connection_is_never_why_a_run_failed(tmp_path, ends):
+    """OpenSSH's own words on stderr when a shared connection could not be used, or as it keeps a new key: a run that
+    failed or never reached the host says why without them."""
+    ssh = tmp_path / "chatty-ssh"
+    ssh.write_text("#!/bin/sh\n"
+                   "printf 'ControlSocket /run/hk/ssh-u@vps already exists, disabling multiplexing\\r\\n' >&2\n"
+                   "printf 'mux_client_request_session: session request failed: Session open refused by peer\\r\\n' >&2\n"
+                   "printf \"Warning: Permanently added 'vps' (ED25519) to the list of known hosts.\\r\\n\" >&2\n"
+                   + ("printf '\\nHK-RUSAGE {}\\n' >&2\n" if ends == "1" else "") + "exit %s\n" % ends)
+    ssh.chmod(0o755)
+    r = run_tool(tool_of(tmp_path, ECHO), VPS, {}, False, lib_dirs=(LIB,), env={}, ssh=str(ssh))
+    assert r.reason == ("exit 1" if ends == "1" else "unreachable: ssh exit 255") and r.stderr_tail == "", r
 
 
 @pytest.mark.skipif(shutil.which("ssh") is None, reason="no ssh client")
