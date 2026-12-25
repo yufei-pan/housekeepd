@@ -97,7 +97,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
 | `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files, new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
 | `journal`, `unit-status` | read-only evidence the triage model may ask for |
-| `unit-restart` | restarts one unit that runs, failed or is enabled, on your tap or by a rule you approved; any other unit only by hand, and a target never |
+| `unit-restart` | restarts one unit that is meant to run (it runs, failed, is enabled or generated, or has run since boot), on your tap or by a rule you approved; any other unit only by hand, and a target never |
 | `update-retry` | reruns a failed daily update, only its failed steps, on your tap or by a rule you approved |
 | `container-updates` | on demand (`hk read container-updates <host>`), no card: the compose containers that have a newer image than the one they run, by `dockcheck.sh -n`, each with both images' created time and version, revision and source labels and its mount points inside the container; it updates nothing (see Container updates) |
 | `reboot` | reboots a host, on your tap on its pending-reboot note or in the Tools list, or by `hk run reboot --host H` (no fix code, rule or triage starts it; a Claude turn's `hk run` is judged by the permission mode); it waits for a running daily update |
@@ -518,8 +518,9 @@ anywhere but `triage_url`.
 
 **Units whose restart is no fix.** A restart of a target, or of a service that stops or isolates the host
 (`systemd-suspend.service`, the reboot tool's own `housekeepd-reboot` and the like) is never offered. `unit-restart` itself
-takes no target, even by hand, and restarts a unit that neither runs, failed nor is enabled only by hand: a button's tap,
-a rule or a Claude turn's `hk run` on one answers why (`it is inactive and static`) and starts nothing. Your site can name
+takes no target, even by hand, and starts a unit that neither runs, failed, is enabled or generated, nor has run since boot
+only by hand: a button's tap, a rule or a Claude turn's `hk run` on one answers why (`it is inactive, static and has not
+run since boot`) and starts nothing. Your site can name
 more, in `unit-restart/no-fix.txt` in its tools folder, for example a unit that runs a whole nightly job when started,
 whose failed mark a restart would only trade for a new run. Every word on a line that is not a comment names a unit
 (`.service` may be left off, any case, several to a line), `#` starts a comment, and a template (`backup@.service`) names each of its instances. For a listed unit housekeepd offers no
@@ -1024,7 +1025,7 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   push, each keeping its own key.
 - A param named `expected` is reserved: housekeepd fills it with the host's Expected keys on every run.
 - `hktool.by_hand()` says whether a person asked for this run itself (a typed `hk run`, the page's Tools list), and not a
-  button, a fix code, a rule, triage or a Claude turn. `unit-restart` starts a stopped unit only then.
+  button, a fix code, a rule, triage or a Claude turn. `unit-restart` starts a unit that is not meant to run only then.
 - A tool without `changes = true` may map at most 1 GiB in each of its processes (`RLIMIT_DATA`; 8 MiB of it for each
   thread's stack, unless `threading.stack_size` says less). One that needs more fails, and its card says
   `exit 1: MemoryError (a tool that only reads may hold 1 GiB)`: read a source you don't control up to a bound.

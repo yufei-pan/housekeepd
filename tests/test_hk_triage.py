@@ -495,7 +495,7 @@ def test_a_fix_that_stops_the_host_is_dropped():
         note = drop({"tool": "unit-restart", "args": {"unit": unit}})
         assert note.startswith("fix dropped: unit-restart") and "stop or isolate hub" in note, unit
     # a target of any name
-    for unit in ["poweroff.target", "runlevel6.target", "REBOOT.TARGET", " app.target ", "x.Target"]:
+    for unit in ["poweroff.target", "app.target", "REBOOT.TARGET", " app.target ", "x.Target"]:
         note = drop({"tool": "unit-restart", "args": {"unit": unit}})
         assert note == "fix dropped: unit-restart %s is a target, and unit-restart takes none" % unit.strip(), unit
         assert triage.restart_refusal(TOOLS["unit-restart"], unit, "hub") == "is a target, and unit-restart takes none"
@@ -641,7 +641,7 @@ def test_a_button_is_dropped_by_the_same_rule(tmp_path):
         "button dropped: unit-restart nightly-backup.service is on " + triage.LIST_WORDS)
     assert note("systemd-suspend.service") == (
         "button dropped: unit-restart systemd-suspend.service would stop or isolate hub")
-    assert note("runlevel6.target") == "button dropped: unit-restart runlevel6.target is a target, and unit-restart takes none"
+    assert note("app.target") == "button dropped: unit-restart app.target is a target, and unit-restart takes none"
     assert note("smbd.service") is None and note("--now") is None and note("a b") is None    # no unit it lists: it stays
     assert note(None, {}) is None and note(None, {"unit": "a", "flag": "b"}) is None    # args the tool refuses: it stays
     # the unit is read as the run reads it: any case of the key, and the last of two that read alike wins

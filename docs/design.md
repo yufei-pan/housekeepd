@@ -2390,10 +2390,12 @@ sections point to it.
   the run does (`resolve_args`) and asks `triage.restart_refusal` for it. The answer is worked out at each ask and
   written nowhere.
 - **The tool has two rules of its own** (`tools/unit-restart/run`), asked on the host as the run starts. It takes no
-  target, not by hand either: a target stands for a state of the host, not for a program. And it restarts a unit that runs (or is on its way up or down), failed or is enabled; any other only
+  target, not by hand either: a target stands for a state of the host, not for a program. And it restarts a unit that is
+  meant to run: one that runs (or is on its way up or down), failed, is enabled or generated (a quadlet, an fstab mount),
+  or has run since boot (`InactiveEnterTimestamp`: a unit that a timer, a socket or another unit starts). Any other only
   for a person's own run (`hktool.by_hand()`): exit 2, saying the state it is in. So `HOST_STOPPING_UNITS` names only
-  services that can be there as failed, such as a suspend that failed, which the host card would offer to restart: every
-  other one of systemd's is static and stopped, and the tool refuses it by that.
+  services that can have failed or run since boot, such as a suspend: any other unit that stops the host has not run
+  since boot, and the tool refuses it by that.
 - **The list** is `unit-restart/no-fix.txt`, the winning copy across the tool's layers (`site_no_fix`, read as
   utf-8-sig); no file lists nothing, and the core ships none. Every word on a line that is not a comment names a unit,
   in any case and with `.service` or not, and a template (`backup@.service`) names its instances. A word that can't be

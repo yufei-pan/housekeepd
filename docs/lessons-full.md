@@ -2654,10 +2654,10 @@ entries go last, in the same commit as the change:
   name", for who a message is about.
 
 ## 2026-12-24 Ask the state of a thing before keeping a list of names
-- Changed: `unit-restart` asks systemd what state the unit is in and restarts one that runs, failed or is enabled; any
-  other only for a person's own run, which a tool can now read (`hktool.by_hand()`, `HK_BY_HAND`). It takes no target,
-  not by hand either. The core's list of units whose restart stops the host went from 28 names to 13: only services that can
-  be on a card as failed.
+- Changed: `unit-restart` asks systemd what state the unit is in and restarts one that is meant to run (it runs, failed,
+  is enabled or generated, or has run since boot); any other only for a person's own run, which a tool can now read
+  (`hktool.by_hand()`, `HK_BY_HAND`). It takes no target, not by hand either. The core's list of units whose restart stops
+  the host went from 28 names to 13: only services that can have run or failed since boot.
 - Why we had to change: the list was meant to hold every unit whose restart stops or isolates the host, and it could not
   stay whole: a unit has aliases, and each systemd release can add more.
 - Original design was wrong because: it answered "is a restart a fix here?" with the names of the units where it is not,

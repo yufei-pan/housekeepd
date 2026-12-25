@@ -343,9 +343,9 @@ def _unit_ok(unit):
 
 
 # Services whose restart stops, reboots, suspends or isolates the host: never offered as a fix. `hk run` and the page
-# still run them, on the user's own word. The list is for one that failed (a suspend that did, say), which the host card
-# would offer to restart: one that is not running, failed or enabled is refused by the tool itself, and so is every
-# target (tools/unit-restart/run), whatever its name.
+# still run them, on the user's own word. The list is for one that has failed or run since boot (a suspend, say), which
+# the tool takes for one that is meant to run: a stopped one that never ran since boot and is not enabled or generated is
+# refused by the tool itself, and so is every target (tools/unit-restart/run), whatever its name.
 HOST_STOPPING_UNITS = frozenset((
     "rescue", "emergency",
     "systemd-poweroff", "systemd-reboot", "systemd-halt", "systemd-kexec", "systemd-soft-reboot", "systemd-exit",
