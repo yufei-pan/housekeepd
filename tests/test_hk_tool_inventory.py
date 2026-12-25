@@ -467,9 +467,9 @@ def test_mapped_files_says_which_are_deleted(world):
         "7f5-7f6 rw-s 00000000 00:01 4097 /memfd:probe (deleted)\n"
         "7f6-7f7 rw-s 00000000 00:01 4098 /SYSV00000000 (deleted)\n"
         "7f7-7f8 rw-p 00000000 00:01 4099 /anon_hugepage (deleted)\n")
-    assert hkinv.mapped_files(80, str(world.root / "proc")) == {
-        "/opt/a": False, "/usr/lib/libz.so.1": True, "/srv/metrics/data": False, "/[aio]": False}
-    assert hkinv.mapped_files(81, str(world.root / "proc")) == {}
+    proc, listed = str(world.root / "proc"), {"/opt/a", "/usr/lib/libz.so.1", "/usr/lib/other.so"}
+    assert hkinv.mapped_files(80, proc, listed) == ({"/opt/a", "/usr/lib/libz.so.1"}, {"/usr/lib/libz.so.1"}, True)
+    assert hkinv.mapped_files(81, proc, listed) == (set(), set(), False)
 
 
 def test_an_unowned_exe_is_a_binary_row(tool, world):

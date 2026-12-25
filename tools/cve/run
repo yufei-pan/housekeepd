@@ -38,8 +38,9 @@ wait.
 
 A hit Debian rates `unimportant` (in OSV's record) still pushes, and the card says so.
 
-A kept container whose packages can't be asked about (its package list isn't there or can't be read, or no feed covers
-its OS) is Not asked, and prints `unknown` for its key: its CVEs are not known, not gone, so an open finding on it holds.
+The host's own packages, programs and tools are asked in one question, and then each kept container's packages in one of
+its own, so what a container holds can cost no one else an answer. A kept container whose packages can't be asked about
+(its package list isn't there or can't be read, no feed covers its OS, or its question failed) is Not asked, and prints `unknown` for its key: its CVEs are not known, not gone, so an open finding on it holds.
 
 Exit 3, with the note `cve:not-asked`, when anything didn't answer: an absence counts only when it was asked and answered, so nothing closes and no baseline is taken. Only names and versions leave the host for OSV (a Go program's
 module path and a local Rust crate's name go too: docs/limitations.md), the IDs of the list's kernel entries (a public
@@ -70,6 +71,8 @@ DNF_STALE_S = 3 * 86400
 RECENT_DAYS = 14
 #   a fortnight of KEV entries, the scout design's line (a call)
 LINE_MAX = 8    # what one line lists before it sums the rest
+CONTAINERS_S = 240    # seconds for the questions about all the kept containers together. The tool has 600: the longest whole
+#   run took 57 (2026-11-07), and an answer begun at the last moment may run out its own 150 (a 30 s step, ANSWER_S)
 NAME_MAX = 60
 ORIGINS_NOT_READ = "package origins not read"    # the split of packages by repository failed: every package went to the question
 UNCAPPED = 1 << 16    # a cell's limit when nothing is to be cut
@@ -139,7 +142,8 @@ class Subject:
     held: set = dataclasses.field(default_factory=set)    # where it is live only as interpreted code held, never seen
     #   run: "" for the host, else a container's name
     vulns: dict = dataclasses.field(default_factory=dict)
-    ids: list = dataclasses.field(default_factory=list)
+    ids: Optional[list] = None    # OSV's IDs for it; None: not asked, or its ecosystem's canary was silent
+    whole: bool = False    # the records its IDs need were read too
 
     def vuln(self, key):
         return self.vulns.setdefault(key, Vuln(key))
@@ -214,6 +218,7 @@ class Run:
         self.paths = []    # programs not asked, by path
         self.no_list = []    # kept containers whose package list isn't there or can't be read
         self.no_feed = []    # kept containers on an OS OSV had nothing for
+        self.unanswered = {}    # kept containers whose own question failed: why
         self.members = {}    # a kept container's name: (its pid, its processes), or None when they can't be told
         self.lists_unread = []    # kept containers whose file lists didn't read whole: all they hold counts as live
         self.packages_unread = set()    # host packages whose file lists didn't read: each counts as live
@@ -235,8 +240,6 @@ class Run:
             return None
         try:
             return question(*args)
-        except cvefeeds.TooBig:    # one detail answer's alone: the caller has another road
-            raise
         except NotAnswered as e:
             self.facts.miss(source, str(e))
             return None
@@ -695,84 +698,115 @@ def read_records(r, s, records):
                 v.unimportant = v.unimportant or cvefeeds.is_unimportant(record, s.ecosystem, s.name)
 
 
-def named_record(r, osv_id):
-    """The record of an ID the batch named, read once a run whatever package named it, or None. OSV having none is no
-    answer: the batch just said it exists."""
+def named_record(r, feeds, osv_id):
+    """The record of an ID the batch named, read once a run whatever package named it. OSV having none is no answer: the
+    batch just said it exists."""
     if osv_id not in r.records:
-        record = r.ask("OSV", r.feeds.osv_record, osv_id)
+        record = feeds.osv_record(osv_id)
         if record is None:
-            r.facts.miss("OSV", "a record the batch named is missing")
+            raise NotAnswered("a record the batch named is missing")
         r.records[osv_id] = record
     return r.records[osv_id]
 
 
-def read_hits(r, s, kev):
+def read_hits(r, feeds, s, kev):
     """What a package's IDs need beyond the batch. /v1/query gives a language package's records in one question (its IDs
     spell no CVE, so each is needed); for a distribution's package it can be gigabytes, and the kernel's never ends. There,
     each ID that spells no CVE is read alone, and each hit on the list for its fix; so is a language package's whose one
     answer is too big to read."""
     if s.ecosystem in LANGUAGE_ECOSYSTEMS:
         try:
-            records = r.ask("OSV", r.feeds.osv_detail, s.query(), s.ids)
+            return read_records(r, s, feeds.osv_detail(s.query(), s.ids))
         except cvefeeds.TooBig:
             pass
-        else:
-            read_records(r, s, records or ())
-            return
     for osv_id in s.ids:
         cve = cvefeeds.cve_of_id(osv_id)
         if cve is None or cve in kev:
-            record = named_record(r, osv_id)
-            read_records(r, s, [record] if record else ())
+            read_records(r, s, [named_record(r, feeds, osv_id)])
 
 
-def silent_release(r, subjects):
-    """Subjects of ecosystems whose canary OSV answered with no hits: those ecosystems were not asked. A kept container's
-    is that image's alone, and said so, while the control answered; the host's own packages, any other question, and
-    every release while the control is silent (a dead release can't be told from Go's data changing) are no answer."""
-    for s in subjects:
-        if s.packages or not s.containers or r.feeds.control_silent:
-            r.facts.miss("OSV", "the %s canary had too few hits" % s.ecosystem)
-            if s.packages:
-                r.facts.asked = 0
-        else:
-            r.no_feed += s.containers
-
-
-def ask_osv(r, kev, kernel):
-    """IDs for every question in one batch, then what the findings need of them; last the ecosystems whose canary was silent
-    (`silent_release`: a miss it writes down makes `Run.ask` refuse OSV)."""
-    asked = [s for s in r.subjects.values() if s.ecosystem]
-    if not asked:
-        return
-    answers = r.ask("OSV", r.feeds.osv_batch, [s.query() for s in asked])
-    if answers is None:
-        if any(s.packages for s in asked):
-            r.facts.asked = 0
-        return
+def ask_ids(feeds, subjects):
+    """OSV's IDs for `subjects`, in one question, each kept on its subject; a CVE that an ID spells is a hit. Returns those
+    of an ecosystem whose canary was silent, which was not asked."""
     silent = []
-    for s, ids in zip(asked, answers):
+    for s, ids in zip(subjects, feeds.osv_batch([s.query() for s in subjects])):
         if ids is None:
             silent.append(s)
             continue
         s.ids = ids
-        for cve in map(cvefeeds.cve_of_id, ids):
-            if cve:
-                s.vuln(cve)
-        if ids:
-            read_hits(r, s, kev)
-        elif kernel and kernel in {base_name(p) for p in s.packages}:    # a running kernel has IDs: none is a wrong name
-            r.named["the running kernel"] = 1
-    silent_release(r, silent)
+        for cve in filter(None, map(cvefeeds.cve_of_id, ids)):
+            s.vuln(cve)
+    return silent
 
 
-def in_use(procs, maps, proc):
+def ask_hits(r, feeds, subjects, kev):
+    """What the findings need of the IDs on `subjects`, read once a subject."""
+    for s in subjects:
+        if s.ids is not None and not s.whole:
+            read_hits(r, feeds, s, kev)
+            s.whole = True
+
+
+def ask_osv(r, kev, kernel):
+    """The host's own packages, programs and tools first, in one question; then each kept container's in its own
+    (`ask_containers`), so that nothing a container holds can cost the host its answer. An ecosystem of the host's whose
+    canary was silent was not asked: no answer, written down last, since a miss makes `Run.ask` refuse OSV."""
+    own = [s for s in r.subjects.values() if s.ecosystem and (s.packages or not s.containers)]
+    silent = r.ask("OSV", ask_ids, r.feeds, own)
+    if silent is not None:
+        r.ask("OSV", ask_hits, r, r.feeds, own, kev)
+        if any(s.ids == [] and kernel in {base_name(p) for p in s.packages} for s in own):    # a running kernel has IDs:
+            r.named["the running kernel"] = 1    #   none is a wrong name
+        ask_containers(r, kev)
+    if any(s.packages for s in (own if silent is None else silent)):
+        r.facts.asked = 0
+    for s in silent or ():
+        r.facts.miss("OSV", "the %s canary had too few hits" % s.ecosystem)
+
+
+def ask_containers(r, kev):
+    """Each kept container's packages, in a question of its own with its own bytes (BODY_MAX, as much as one answer may be:
+    a hit is an ID and a date, some 80 bytes, and all 2,736 CVEs of the largest host measured, about 30 containers
+    included, are 0.2 MB) and in CONTAINERS_S for them all; those with the fewest packages first, so that one with an
+    endless list comes last. A package that the host or another container holds at the same version is asked once. Whatever
+    fails there, by the container's own list or OSV's silence, costs that container alone: it was not asked about
+    (`Run.unanswered`), said as for one with no package list, and its `unknown` line holds its open finding. So the run
+    stays whole. With OSV silent for the host's own question nothing is asked: that run is incomplete."""
+    held = {}
+    for s in r.subjects.values():
+        for name in s.containers:
+            held.setdefault(name, []).append(s)
+    ends = time.monotonic() + CONTAINERS_S
+    for name, subjects in sorted(held.items(), key=lambda item: (len(item[1]), item[0])):
+        if r.facts.missed("OSV"):
+            return
+        feeds = r.feeds.part(cvefeeds.BODY_MAX, ends)
+        try:
+            silent = ask_ids(feeds, [s for s in subjects if s.ids is None])
+            ask_hits(r, feeds, subjects, kev)
+        except NotAnswered as e:
+            r.unanswered[name] = str(e)
+            continue
+        if silent:
+            r.no_feed.append(name)
+    for name in [n for n in r.unanswered if all(s.whole for s in held[n])]:    # another container's question told it all
+        del r.unanswered[name]
+
+
+def merged(lists):
+    """Every path of `lists` (package file lists), as `usr_merged` spells it."""
+    return {hkinv.usr_merged(path) for files in lists for path in files}
+
+
+def in_use(procs, maps, proc, listed):
     """(paths, gone) of `procs`, whose `maps` (`hkinv.mapped_files`, by pid) were read: what they run, an interpreter's
-    script, and the files they have mapped or open; and the exes and code mappings of those whose file was deleted."""
+    script, and those of the files `listed` they have mapped or open; and the exes and code mappings of those whose file
+    was deleted."""
     paths, gone = set(), set()
     for p in procs:
-        paths.update([p.exe, hkinv.script_path(p.exe, p.argv)], maps[p.pid], hkinv.open_files(p.pid, proc))
-        gone.update([p.exe] if p.deleted else (), (path for path, deleted in maps[p.pid].items() if deleted))
+        paths.update([p.exe, hkinv.script_path(p.exe, p.argv)], maps[p.pid].files,
+                     listed & {hkinv.usr_merged(f) for f in hkinv.open_files(p.pid, proc)})
+        gone.update([p.exe] if p.deleted else (), maps[p.pid].deleted)
     paths.discard("")
     return paths, gone
 
@@ -780,7 +814,7 @@ def in_use(procs, maps, proc):
 def container_runs(r, name, wanted):
     """(live, held): those of `wanted`, (source, version), live in container `name`, and those of them live only as
     interpreted code held. Live is `runs`, as for the host's packages: its processes are those sharing its main process's
-    root, and the paths are as the container sees them (`container_programs`). A person's terminal in it (`docker exec
+    root, and the paths are as the container sees them. A person's terminal in it (`docker exec
     -it`), one other than its main process's (a container started with `-t` has its console), doesn't count without a
     listener in its own network namespace; a process with no terminal (`docker exec -i`) counts, as on the host. A
     source all of whose binary packages there are architecture-independent (scripts, jars, PHP: interpreters read them
@@ -793,17 +827,16 @@ def container_runs(r, name, wanted):
     root = at(r.root, "/proc/%d/root" % pid)
     console = next(p.tty for p in members if p.pid == pid)
     counted = [p for p in members if p.tty in (0, console) or hkinv.listens(p.pid, r.proc)]
-    maps = {p.pid: hkinv.mapped_files(p.pid, r.proc) for p in counted}
-    if counted and not any(maps.values()):
-        return None
-    paths, gone = in_use(counted, maps, r.proc)
-    ok = True
-    if gone:
-        owners, ok = hkinv.container_file_owners(root, sorted(gone))
+    files, independent, ok = hkinv.container_package_files(root, wanted)
+    if ok:
+        listed = merged(files.values())
+        maps = {p.pid: hkinv.mapped_files(p.pid, r.proc, listed) for p in counted}
+        if counted and not any(m.read for m in maps.values()):
+            return None
+        paths, gone = in_use(counted, maps, r.proc, listed)
+        owners, ok = hkinv.container_file_owners(root, sorted(gone)) if gone else ({}, True)
         if ok and gone - set(owners):
             return None
-    if ok:
-        files, independent, ok = hkinv.container_package_files(root, wanted)
     if not ok:
         r.lists_unread.append(name)
         return None
@@ -833,23 +866,28 @@ def judge_loaded(r, kev):
                     s.held.add(c)
 
 
-def judge_running(r, kev, served, maps):
-    """Whether a service runs something of each host package hit by the list: a file of it among what `served`
-    processes run (exe or script), map or hold open, or a setuid or setgid one (`runs`); else whether every package of
-    it is architecture-independent, or one of its files is script code (`hkinv.holds_script`), which counts held at all
+def hit_lists(r, kev):
+    """[(subject, its packages' files, whether their lists read whole)] for each host package hit by the list. Read only
+    for those: it costs a question each."""
+    return [(s,) + hkinv.package_files(s.packages, r.info, r.run) for s in r.subjects.values()
+            if s.packages and not s.runs and any(k in kev for k in s.vulns)]
+
+
+def judge_running(r, hits, listed, served, maps):
+    """Whether a service runs something of each host package hit by the list (`hits`, hit_lists): a file of it among what
+    `served` processes run (exe or script), map or hold open, or a setuid or setgid one (`runs`); else whether every package
+    of it is architecture-independent, or one of its files is script code (`hkinv.holds_script`), which counts held at all
     (`held`), as in `container_runs`; else, when its file list didn't read whole, it counts as live (`untold`, counted on
     the card and named in --detail), as a kept container's does: no exit 3, since the fallback pushes. The file test
-    comes first, and reads what part of the list did come back, so what is seen running is called running. Read only for
-    those: it costs a question each, and the served processes' open files are read only then."""
-    hits = [s for s in r.subjects.values() if s.packages and not s.runs and any(k in kev for k in s.vulns)]
+    comes first, and reads what part of the list did come back, so what is seen running is called running. The served
+    processes' open files are read only when there is a hit."""
     if not hits:
         return
-    running = in_use(served, maps, r.proc)[0]
-    machines, ok = hkinv.machines({n for s in hits for n in s.packages}, r.info, r.run)
+    running = in_use(served, maps, r.proc, listed)[0]
+    machines, ok = hkinv.machines({n for s, _, _ in hits for n in s.packages}, r.info, r.run)
     if not ok:
         r.facts.miss("package machines")
-    for s in hits:
-        files, ok = hkinv.package_files(s.packages, r.info, r.run)
+    for s, files, ok in hits:
         if runs(files, running, hkinv.setuid_files(files, r.root)):    # a list read in part still shows what runs
             s.runs = True
         elif all(machines.get(n) and machines[n] <= hkinv.INDEPENDENT for n in s.packages) or \
@@ -865,11 +903,8 @@ def judge_running(r, kev, served, maps):
 # -- gather ----------------------------------------------------------------------------------------------------------
 
 def replaced_programs(host_procs, maps):
-    names = set()
-    for p in host_procs:
-        if p.deleted or any(maps[p.pid].values()):
-            names.add(hkinv.clean_name(p.comm or os.path.basename(p.exe), NAME_MAX))
-    return sorted(names)
+    return sorted({hkinv.clean_name(p.comm or os.path.basename(p.exe), NAME_MAX)
+                   for p in host_procs if p.deleted or maps[p.pid].deleted})
 
 
 def not_asked_lines(r):
@@ -881,10 +916,11 @@ def not_asked_lines(r):
     no_feed = sorted(set(r.no_feed))
     if no_feed:
         labels.append("no feed for the OS of: " + ", ".join(no_feed))
+    labels += ["OSV did not answer about %s (%s)" % item for item in sorted(r.unanswered.items())]
     paths = sorted(set(r.paths))
     counts = sorted([*r.counted.items(), *r.others.items()], key=lambda item: item[1], reverse=True)    # most first
     rows = [plural(n, one, many) for (one, many), n in counts] + labels + paths + r.tails
-    return rows, sum(r.others.values()) + sum(r.named.values()) + len(no_feed) + len(paths)
+    return rows, sum(r.others.values()) + sum(r.named.values()) + len(no_feed) + len(r.unanswered) + len(paths)
 
 
 def gather(os_info, feeds, run, root="/"):
@@ -955,13 +991,15 @@ def gather(os_info, feeds, run, root="/"):
     container_subjects(r, ctrs, procs, host_key)
 
     ask_osv(r, facts.kev, kernel)
-    maps = {p.pid: hkinv.mapped_files(p.pid, r.proc) for p in host_procs}
-    served = [p for p in host_procs if p.pid in serving]
-    judge_running(r, facts.kev, served, maps)
+    hits = hit_lists(r, facts.kev)
+    listed = merged(files for _, files, _ in hits)
+    maps = {p.pid: hkinv.mapped_files(p.pid, r.proc, listed) for p in host_procs}
+    judge_running(r, hits, listed, [p for p in host_procs if p.pid in serving], maps)
     judge_loaded(r, facts.kev)
     facts.replaced = replaced_programs(host_procs, maps)
     facts.subjects = list(r.subjects.values())
-    facts.unasked = {**dict.fromkeys(r.no_feed, "no feed for its OS"), **dict.fromkeys(r.no_list, "no package list")}
+    facts.unasked = {**dict.fromkeys(r.no_feed, "no feed for its OS"), **dict.fromkeys(r.no_list, "no package list"),
+                     **{name: "OSV did not answer (%s)" % why for name, why in r.unanswered.items()}}
     facts.lists_unread = sorted(set(r.lists_unread))
     facts.packages_unread = sorted(r.packages_unread)
     facts.not_asked, facts.not_asked_more = not_asked_lines(r)

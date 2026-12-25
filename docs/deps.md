@@ -65,21 +65,17 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
   carries one canary for each ecosystem of the run: an ancient version that must have hits. A canary with no hits fails its own
   ecosystem alone (`None` for each of its queries, no extra request). Every request also carries a control, `Go stdlib
   1.20.0` (102 hits, measured 2026-11-06), as the Go ecosystem's own canary when a Go question is in it: Go has no
-  releases, so only OSV itself being down, or Go's data changing, silences it. Every request of a run carries the
-  canaries of all the run's ecosystems, so a request is no answer (exit 3) only when every one of them is silent, which
-  is OSV not answering, never a request that holds one silent release's questions alone. An answer its own canary vouches for always stands. The control silent beside canaries
-  that answer is OSV up with Go's data changed: Go reads as silent, and `Feeds.control_silent` is set, because a release
-  silent at the same time can't be told from a release gone. While it is set, a silent release is not answered, a kept
-  container's too (exit 3, and the answers that did come still count; nothing closes on a silence). With a Go question
-  that is the same: Go's own questions were not answered. With no Go question and no silent release the run is
-  unchanged. With the control answering, a release's canary silent only fails that release. (Rules tried and dropped: judged without the control, one silent release filling a
-  request would be an outage; judged by the control alone, a change in Go's data would make every host exit 3; judged by "every
-  canary silent", a release silent with Go would let a kept container's hit close; and raising for the whole request
-  when the control and another canary are silent would lose the host's own vouched answers.)
-  A kept image's release silent with the control answering is "not asked" for that container alone: the run is whole,
-  and its `unknown` lines hold an open finding on the container. With Go silent too the run is exit 3: a host keeping an
-  image on a release with no feed exits 3 for as long as Go's data stays changed, and its own answers still count and
-  still push. Alpine's canary is `curl 7.0.0` (20 to 91 hits on every release from v3.2 to v3.24, measured
+  releases, so only OSV itself being down, or Go's data changing, silences it. Every request of one question carries the
+  canaries of all its ecosystems, so a request is no answer only when every one of them is silent, which
+  is OSV not answering. An answer its own canary vouches for always stands. The control silent beside canaries
+  that answer is OSV up with Go's data changed: Go reads as silent. (Rules tried and dropped: judged without the control,
+  one silent release filling a request would be an outage; judged by the control alone, a change in Go's data would make
+  every host exit 3; judged by "every canary silent", a release silent with Go would let a kept container's hit close; and
+  raising for the whole request when the control and another canary are silent would lose the host's own vouched answers.)
+  The host's own questions go in one `osv_batch` and each kept container's in another: a silent ecosystem of the host's is
+  not answered (exit 3), and a kept image's release silent is "not asked" for that container alone, whether the control
+  answers (`no feed`) or not (nothing in its request answered): the run is whole, and its `unknown` line holds an open
+  finding on the container. Alpine's canary is `curl 7.0.0` (20 to 91 hits on every release from v3.2 to v3.24, measured
   2026-11-06; `openssl 0.9.8` has none on v3.9 to v3.14). Ubuntu has no package with hits on every release: 23.10 and
   25.04 give 0 for `openssl 0.9.8`, 24.10 gives **1** (`USN-7264-1`, and 0 for `curl`, `glibc`, `bash`, `zlib` and
   `sudo`), 24.04 LTS gives 59. One hit would read as an answer and every package there as clear, so Ubuntu's canary needs
@@ -132,7 +128,7 @@ rule, and a shape it doesn't know is "not answered", never "no vulnerabilities".
   release; no Alpine record is captured yet); otherwise only "a fix exists" may reach a push.
 - **What a read may cost.** An answer over `BODY_MAX` (32 MiB; `cvefeeds.TooBig` for a `/v1/query` one, which costs that package alone: the tool reads
   its IDs one by one) or past `ANSWER_S` (120 s, however slowly it trickles),
-  and a run past `RUN_MAX` (320 MiB, all reads of one `Feeds`), are not answered. Sizes seen on 2026-11-06: the largest
+  and a run past `RUN_MAX` (320 MiB, all reads of one `Feeds`; a container's own question has `BODY_MAX`), are not answered. Sizes seen on 2026-11-06: the largest
   answer was a 1000-query batch of one query repeated, 19.4 MB; the largest to one real question 1.4 MB; KEV 1.8 MB;
   a run of that list, the longest paged question and 50 of those details about 72 MB. Peak
   memory on Python 3.9, a hostile feed sending objects of one 18-byte ID each, measured under a cap: one page just under

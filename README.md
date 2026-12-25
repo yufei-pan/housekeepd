@@ -1560,7 +1560,7 @@ Each is explained in `docs/limitations.md`.
   in `Asked N of M`, the rest in `N more not asked`, but the kinds of thing never asked, a Go binary's dependencies and
   language packages inside containers, which it only names; on a pacman host such as Arch Linux that is every package,
   which the summary says in words); no automatic match can push for these. A finding still open on a kept container that joins it (its package list is gone or
-  can't be read, or the feed went silent on its release) stays open until the watch can ask about the container again: a
+  can't be read, the feed went silent on its release, or its own question to the feed failed) stays open until the watch can ask about the container again: a
   Resolve on it answers that the check could not tell, and an Expected tap closes it.
 - A CVE push can be off target, or stale after a vendor patch, and one CVE on three hosts, or on three things to fix on
   one host (packages, programs, containers), pushes three times; one Expected tap per thing per host ends each.

@@ -2710,3 +2710,18 @@ entries go last, in the same commit as the change:
 - Lesson: before showing a hint, ask what makes it go away. When the right action (a reload) leaves it standing and only a
   costlier one (a restart) clears it, people do the costlier one for the card's sake. "Words only, no push" is no guard:
   whatever a card says, the daily look reads. Leave such a hint out until its source can be asked.
+
+## 2026-12-25 A shared question answers for its worst asker
+- Changed: the CVE watch asks OSV about the host's own packages, programs and tools in one question, and then about each
+  kept container's packages in a question of its own, with its own bytes and a share of the run's time. When a container's
+  question fails, that container is "not asked about" (a row under Not asked and an `unknown` line for its key), and the
+  run stays whole. `Feeds.control_silent` is gone and `Feeds.part` new; `hkinv.mapped_files` takes the paths it is asked
+  about and answers `Maps(files, deleted, read)`; `hkinv.ecosystem` takes a version of up to three digits a part.
+- Why we had to change: every question of a run shared the same requests, so a failure over one container's packages was a
+  failure for the host's own.
+- Original design was wrong because: one batch is the fewest requests, and it was judged by its cost when all goes well.
+  What a container's image holds is anyone's text, and the answer for the host rested on it. The flag for "a silent release beside a silent control" existed only because the host and
+  the containers shared a request.
+- Lesson: where a request carries questions from parties that trust each other differently, let each party's go alone, with
+  its own budget, the most trusted first, so a failure is told of whoever caused it. The extra requests are the price; a
+  state that explained the shared request's failures often goes with it.

@@ -188,11 +188,12 @@ def os_release(root="/"):
 
 def ecosystem(info):
     """The feed's name for an OS, a host's or a container's, from a strict match on its ID and version, or ""."""
-    if info.id == "debian" and re.fullmatch(r"\d+", info.version_id):
+    if info.id == "debian" and re.fullmatch(r"[0-9]{1,3}", info.version_id):    # bounded, as each here: an image's own
+        #   words go into every question about it
         return "Debian:" + info.version_id
-    if info.id == "ubuntu" and re.fullmatch(r"\d\d\.\d\d", info.version_id):
+    if info.id == "ubuntu" and re.fullmatch(r"[0-9]{2}\.[0-9]{2}", info.version_id):
         return "Ubuntu:%s%s" % (info.version_id, ":LTS" if " LTS" in info.pretty else "")
-    m = re.match(r"(\d+\.\d+)(?:[._]|$)", info.version_id)
+    m = re.match(r"([0-9]{1,3}\.[0-9]{1,3})(?:[._]|$)", info.version_id)
     if info.id == "alpine" and m:
         return "Alpine:v" + m.group(1)
     return ""
@@ -576,7 +577,7 @@ _APK_FIELD = re.compile(r"^([PVoA]):(.*)$", re.M)
 _APK_PATH = re.compile(r"^([FR]):(.*)$", re.M)
 _LIST_LINE = re.compile(r"[^\n]+")
 _MERGED = re.compile(r"/(bin|sbin|lib|lib32|lib64|libx32)/")
-PATH_MAX = 4096    # a longer folder or file name in an apk record is no path
+PATH_MAX = 4096    # a longer folder or file name in an apk record is no path, nor is a longer one a process maps
 #   Linux's own PATH_MAX
 LIST_BUDGET = 4 * READ_LIMIT    # the bytes of .list files one question may read, hard links and all
 #   10 times the most .list bytes measured on one host (12.9 MB)
@@ -1494,28 +1495,41 @@ def chrooted(procs, host_key, proc="/proc", root="/"):
     return found
 
 
-def mapped_files(pid, proc="/proc"):
-    """{path: deleted} for the files a process has mapped, from /proc/<pid>/maps; {} when it can't be read. `deleted` is
-    of code: a segment mapped executable whose file is gone, which a library upgraded in place leaves; a deleted data
-    file (a database's, an AIO ring's, ld.so.cache after an update) runs no code. Shared memory and the like have no
+Maps = namedtuple("Maps", "files deleted read")
+
+
+def mapped_files(pid, proc="/proc", listed=frozenset()):
+    """Maps of a process, from /proc/<pid>/maps: `files`, those of the paths `listed` (as `usr_merged` spells them) it has
+    mapped; `deleted`, the paths of its replaced code: a segment mapped executable whose file is gone, which a library
+    upgraded in place leaves (a deleted data file, a database's, an AIO ring's, ld.so.cache after an update, runs no
+    code); and `read`, whether it showed any file: False when it can't be read. Shared memory and the like have no
     inode of a file, or sit in /dev, /memfd:, /SYSV or /anon: they are not files. Read a line at a time and whole, with
     no cap: the libraries loaded at start sit at the top of the address space, so at the end of the file, and a search
-    engine's index maps can run to tens of MB before them. The kernel bounds the file (`vm.max_map_count`, 1,048,576 on
-    the fleet): at that bound, every line a distinct file, it read in 0.49 s at 200 MB (measured 2026-11-11). What is
-    kept is one entry a file."""
-    found = {}
+    engine's index maps can run to tens of MB before them. The kernel bounds the lines (`vm.max_map_count`, 1,048,576 on
+    the fleet: at that bound, every line a distinct file, 0.49 s at 200 MB, measured 2026-11-11), not a path's length: no
+    package lists a file by a path longer than PATH_MAX, so one is passed over. What is kept is what `listed` names and
+    the replaced code, whatever else the process maps."""
+    files, deleted, read = set(), set(), False
     try:
         with open("%s/%s/maps" % (proc, pid), "rb") as f:
             for raw in f:
-                parts = _text(raw).rstrip("\n").split(None, 5)
-                if len(parts) < 6 or parts[4] == "0" or not parts[5].startswith("/") or parts[5].startswith(_NOT_FILES):
+                parts = raw.rstrip(b"\n").split(None, 5)
+                if len(parts) < 6 or parts[4] == b"0" or not parts[5].startswith(b"/"):
                     continue
-                deleted = parts[5].endswith(_DELETED)
-                path = parts[5][:-len(_DELETED)] if deleted else parts[5]
-                found[path] = found.get(path, False) or (deleted and "x" in parts[1])    # a file maps in several segments
+                gone = parts[5].endswith(_DELETED.encode())
+                path = _text(parts[5][:-len(_DELETED)] if gone else parts[5])
+                if path.startswith(_NOT_FILES):
+                    continue
+                read = True
+                if len(path) > PATH_MAX:
+                    continue
+                if gone and b"x" in parts[1]:
+                    deleted.add(path)
+                if usr_merged(path) in listed:
+                    files.add(usr_merged(path))
     except OSError:    # gone, or never readable: the process's maps say nothing
-        return {}
-    return found
+        return Maps(set(), set(), False)
+    return Maps(files, deleted, read)
 
 
 def _fd_targets(pid, proc):

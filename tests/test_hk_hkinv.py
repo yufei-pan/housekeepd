@@ -1269,7 +1269,28 @@ def test_maps_are_read_whole_whatever_their_length(tmp_path):
     (tmp_path / "70").mkdir()
     line = "7e0000-7e1000 r--s 00000000 08:01 99 /data/%s\n" % ("x" * 100)
     (tmp_path / "70/maps").write_text(line * ((17 << 20) // len(line)) + "7f0000-7f1000 r-xp 00000000 08:01 1 /lib/libc.so.6\n")
-    assert hkinv.mapped_files(70, str(tmp_path)) == {"/data/" + "x" * 100: False, "/lib/libc.so.6": False}
+    listed = {"/data/" + "x" * 100, "/usr/lib/libc.so.6"}    # as usr_merged spells them
+    assert hkinv.mapped_files(70, str(tmp_path), listed) == (listed, set(), True)
+
+
+def test_only_listed_files_and_replaced_code_are_kept_of_what_a_process_maps(tmp_path):
+    """Whatever else it maps, and however long the paths: no package lists a file by one longer than PATH_MAX."""
+    (tmp_path / "70").mkdir()
+    long = "/srv" + "/" + "x" * hkinv.PATH_MAX
+    lines = ["/srv/data%d" % n for n in range(1000)] + [long, long + " (deleted)", "/usr/lib/libz.so.1", "/opt/app.so (deleted)"]
+    (tmp_path / "70/maps").write_text("".join("7f0-7f1 r-xp 00000000 08:01 %d %s\n" % (n + 1, path) for n, path in enumerate(lines)))
+    assert hkinv.mapped_files(70, str(tmp_path), {"/usr/lib/libz.so.1", "/usr/lib/other.so"}) == (
+        {"/usr/lib/libz.so.1"}, {"/opt/app.so"}, True)
+    (tmp_path / "70/maps").write_text("7f0-7f1 r-xp 00000000 08:01 1 %s\n" % long)
+    assert hkinv.mapped_files(70, str(tmp_path), {long}) == (set(), set(), True)    # read, and nothing of it kept
+
+
+@pytest.mark.parametrize("os_id, version, name", [
+    ("debian", "13", "Debian:13"), ("debian", "1300", ""), ("debian", "1" * 5000, ""), ("debian", "\u0661\u0663", ""),
+    ("alpine", "3.24.1", "Alpine:v3.24"), ("alpine", "3." + "2" * 5000, ""), ("alpine", "3" * 5000 + ".2", ""),
+    ("ubuntu", "24.04", "Ubuntu:24.04"), ("ubuntu", "\u0662\u0664.\u0660\u0664", "")])
+def test_an_ecosystem_is_named_by_a_short_version_in_ascii_digits_alone(os_id, version, name):
+    assert hkinv.ecosystem(OsInfo(os_id, version, "", "")) == name
 
 
 DEBIAN_INFO = hkinv.OsInfo("debian", "13", "", "Debian 13")

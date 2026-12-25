@@ -1513,8 +1513,7 @@ def test_an_expected_kernel_member_prints_no_finding_and_counts(tool, host, fake
 
 def test_the_kernels_records_are_read_before_a_batch_that_spends_the_budget(tool, host, fake):
     pacman_host(host, release="6.19.10-arch1-1")
-    docker(host, [ctr("one", pid=70)])
-    host.proc(70, "/usr/sbin/app", root=host.container_root("c"))
+    uv_tool(host, "root", "sample-tool", "2.3.4")    # a question of the host's own
     small = sum(len(json.dumps(doc)) for doc in (fake.kev_doc, fake.vulns[KERNEL_CANARY]))
     fake.replies["/v1/querybatch"] = [("raw", b" " * (1 << 20) + b"{}")] * 3
     r = go(tool, host, fake, ["--detail"], budget=small + (1 << 16))
@@ -1876,9 +1875,7 @@ def test_red_hats_reads_come_before_a_batch_that_spends_the_budget(tool, host, f
     rocky(host, fake, kernel=TODAY)
     quiet_dnf(host)
     redhat_list(fake)
-    docker(host, [ctr("webapp", pid=70)])
-    kept(host, "c70", 70)
-    libc_on_kev(fake)
+    uv_tool(host, "root", "sample-tool", "2.3.4")    # a question of the host's own
     small = sum(len(json.dumps(doc)) for doc in [fake.kev_doc] + list(fake.redhat_records.values()))
     fake.replies["/v1/querybatch"] = [("raw", b" " * (1 << 20) + b"{}")] * 3
     r = go(tool, host, fake, ["--detail"], budget=small + (1 << 16))
@@ -2230,7 +2227,72 @@ def test_a_silent_container_release_leaves_the_host_asked(tool, host, fake):
     assert r.rc == 0 and kev_key("openssl") in r.findings
     assert "no feed for the OS of: old" in r.not_asked() and "Not answered" not in r
     assert "; 2 more not asked; " in r.card[0]    # the container, and the running kernel
-    assert len(fake.batches()) == 1
+    assert len(fake.batches()) == 2    # the host's and the container's, once each
+
+
+def two_containers(host, fake):
+    """The host's openssl and libc6 of the kept containers `a` and `db` (each its own version) on the list, all live."""
+    openssl_on_kev(host, fake, cve=B)
+    host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
+    docker(host, [ctr("a", pid=70), ctr("db", pid=71)])
+    kept(host, "c70", 70, libc="2.36-8")
+    kept(host, "c71", 71)
+    libc_on_kev(fake)
+    fake.hits[("Debian:12", "libc6", "2.36-8")] = fake.hits[("Debian:12", "libc6", "2.36-9")]
+
+
+def test_the_hosts_questions_go_first_and_each_containers_in_its_own(tool, host, fake):
+    two_containers(host, fake)
+    r = go(tool, host, fake)
+    named = [{q["package"]["name"] for q in batch[:-2]} for batch in fake.batches()]    # less its release's canary and the control
+    assert named == [{"systemd", "openssh-server", "openssl", "linux"}, {"libc6", "app"}, {"libc6"}]    # `app` 1.0-1 once
+    assert r.rc == 0 and set(r.findings) == {kev_key("openssl", B), kev_key("container/a"), kev_key("container/db")}
+
+
+@pytest.mark.parametrize("how, why", [("a failing answer", "HTTP 500"), ("too big an answer", "an answer over 1048576 bytes"),
+                                      ("no time", "no time was left for it")])
+def test_a_containers_question_that_fails_costs_that_container_alone(tool, host, fake, monkeypatch, how, why):
+    """The host's own findings, and another container's, stand in a whole run; it is not asked about, and its `unknown`
+    line holds its open finding."""
+    two_containers(host, fake)
+    if how == "a failing answer":
+        fake.replies["/v1/querybatch"] = [("pass",)] + [("status", 500)] * 3    # the host's, then the three tries for `a`
+    elif how == "too big an answer":
+        monkeypatch.setattr(cvefeeds, "BODY_MAX", 1 << 20)
+        fake.replies["/v1/querybatch"] = [("pass",), ("raw", b" " * ((1 << 20) + 1))]
+    else:
+        monkeypatch.setattr(tool, "CONTAINERS_S", -1)
+    lost = {"a", "db"} if how == "no time" else {"a"}
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and "Not answered" not in r
+    assert set(r.findings) == {kev_key("openssl", B)} | {kev_key("container/" + c) for c in {"a", "db"} - lost}
+    assert {row for row in r.not_asked() if row.startswith("OSV")} == {"OSV did not answer about %s (%s)" % (c, why) for c in lost}
+    assert r.parsed.unknown == {"cve:kev/container/" + c: "container %s was not asked about: OSV did not answer (%s)" % (c, why)
+                                for c in lost}
+    assert "; %d more not asked; " % (len(lost) + 1) in r.card[0]    # and the running kernel
+
+
+def test_a_container_whose_records_do_not_read_is_not_asked_about_and_shows_what_was(tool, host, fake):
+    two_containers(host, fake)
+    fake.replies["/v1/vulns"] = [("pass",)] + [("status", 500)] * 3    # the host's hit is read, then `a`'s is not
+    r = go(tool, host, fake)
+    assert r.rc == 0 and set(r.findings) == {kev_key("openssl", B), kev_key("container/a"), kev_key("container/db")}
+    assert set(r.parsed.unknown) == {"cve:kev/container/a"}    # `db`'s read the record
+
+
+def test_a_container_another_ones_question_told_all_about_was_asked_about(tool, host, fake):
+    two_containers(host, fake)
+    (host.root / "containers/c70/var/lib/dpkg/status").write_text((host.root / "containers/c71/var/lib/dpkg/status").read_text())
+    fake.replies["/v1/querybatch"] = [("pass",)] + [("status", 500)] * 3    # one image: `a`'s question fails, `db`'s asks it all
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and len(r.findings) == 3 and r.parsed.unknown == {} and "OSV did not answer" not in r
+
+
+def test_with_osv_silent_for_the_host_no_container_is_asked(tool, host, fake):
+    two_containers(host, fake)
+    fake.replies["/v1/querybatch"] = [("status", 500)] * 3
+    r = go(tool, host, fake)
+    assert r.rc == 3 and set(r.findings) == {"cve:not-asked"} and len(fake.batches()) == 3 and r.parsed.unknown == {}
 
 
 @pytest.mark.parametrize("lost, why", [("the feed", "no feed for its OS"), ("the list", "no package list")])
@@ -2285,17 +2347,19 @@ def test_a_silent_control_with_an_unpackaged_go_binary_is_exit_3(tool, host, fak
     assert kev_key("openssl") in r.findings    # the Debian answers are kept
 
 
-def test_a_silent_control_beside_a_silent_container_release_is_exit_3(tool, host, fake):
+def test_a_silent_control_beside_a_silent_container_release_is_that_containers_alone(tool, host, fake):
+    """In the container's own question nothing answered, and its release's silence can't be told from OSV's: it was not
+    asked about, and the host's run is whole."""
     openssl_on_kev(host, fake, fixed="3.0-2")
     host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
     old_container(host, fake)    # shape 3: no Go question, the host's release answers
     fake.hits[("Go", "stdlib", "1.20.0")] = []
     fake.hits[("Debian:12", "openssl", "0.9.8")] = []
     r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 3 and "Not answered" in r and "no feed for the OS of" not in r
-    assert "the Debian:12 canary had too few hits" in r and "no canary had enough hits" not in r    # OSV is up: not said down
-    assert r.findings[kev_key("openssl")].text.endswith("; fixed in 3.0-2")    # the host's own answer is kept, not thrown
-    #   away, its record's read too: the miss is written after the last read
+    assert r.rc == 0 and "Not answered" not in r and "no feed for the OS of" not in r
+    assert "OSV did not answer about old (no canary had enough hits)" in r.not_asked()
+    assert set(r.parsed.unknown) == {"cve:kev/container/old"}
+    assert r.findings[kev_key("openssl")].text.endswith("; fixed in 3.0-2")
     fake.hits[("Go", "stdlib", "1.20.0")] = [FakeFeeds.ANCIENT_ID]    # Go answering again: the release is only its own
     r = go(tool, host, fake, ["--detail"])
     assert r.rc == 0 and "no feed for the OS of: old" in r and "Not answered" not in r

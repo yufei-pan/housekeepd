@@ -551,7 +551,9 @@ it doesn't know:
   socket, and a crafted name can add a pid, never take the real one away.
   A path with a control character is never passed to a package manager, and nor is an off-limits one: it stays unowned
   and gets a `binary` row, or none.
-- `mapped_files` leaves out `/dev/`, `/memfd:`, `/SYSV` and `/anon`: they have inodes and `(deleted)` but are not files.
+- `mapped_files` keeps, of what a process maps, only the files it is asked about (those a package hit by the list holds)
+  and the replaced code; a path longer than `PATH_MAX`, which no package lists, is passed over. It
+  leaves out `/dev/`, `/memfd:`, `/SYSV` and `/anon`: they have inodes and `(deleted)` but are not files.
   A file counts as deleted only when a segment of it mapped executable is: replaced code, which a library upgraded in
   place leaves. A deleted data mapping (a database's file, a native AIO ring, `ld.so.cache` after an update) is not.
   `open_files` leaves out the same. A folder held open is listed as a path (a plain open of one, Go's `os.Open`, carries
@@ -572,7 +574,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   running kernel also through Red Hat's record of each of the known-exploited list's kernel entries (below); a pacman
   host's running kernel through the same entries, by OSV's records (below); a kept running container's OS packages through OSV, read by
   `hkinv.container_packages`, once per image digest; running Go binaries with no package, their main module and
-  `stdlib`; uv, npm and cargo tools. All OSV questions go in one `osv_batch`, each once however many places hold it.
+  `stdlib`; uv, npm and cargo tools. Each OSV question is asked once however many places hold it: the host's
+  own first, in one `osv_batch`, then each container's in its own (below).
 - **No feed covers a pacman host's packages**, so none is asked: they count under Not asked by the system's name, as
   those of a Debian or Ubuntu release OSV has no records for do, and the summary says so in words (`Asked 0 of 812; no
   feed covers Arch Linux, so its packages are not asked`; `Facts.uncovered`), never "none known exploited" of packages
@@ -592,17 +595,23 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   with no split.
 - A canary that has no hits fails its own ecosystem and no other (`osv_batch` answers `None` for each of its queries).
   Every request also carries a control, `Go stdlib 1.20.0`, so "OSV is down" and "this release has nothing" are told
-  apart, and every request of a run carries the canaries of all the run's ecosystems. A request is no answer only when
-  every canary in it is silent, which is OSV not answering, and an answer its own canary vouches for always stands. The control silent leaves a silent release unexplained (a release gone, or Go's data changed), so while it is
-  silent any silent release is not answered, a kept container's included: exit 3, nothing closes on it, and what was
-  answered still counts and pushes. With no silent release and no Go question nothing reads differently, and a host's own
-  unpackaged Go binary is a Go question that was not answered, so that host exits 3 until Go answers. With the control
-  answering, a release silent is only that release, and one silent image filling a request is no outage. Ubuntu's canary
-  needs 2 hits (24.10 has 1). Then a kept container's release goes on the `no feed for the OS of:` line and the run goes
-  on, with an `unknown` line for the container's group key (**Groups**, below), so an open finding on it
-  holds: a CVE that was not asked about is not one that went. A kept container whose package list isn't there or can't be
-  read (`no package list: <name>`) gets the same line, on every run, for it is the tool's only way to say it
-  (it keeps no state). The host's own ecosystem silent is not answered. Not asked is `--detail`'s section, labels first, with every
+  apart, and every request of one question carries the canaries of all its ecosystems. A request is no answer only when
+  every canary in it is silent, and an answer its own canary vouches for always stands. An ecosystem of the host's own
+  silent is not answered: exit 3, nothing closes, and what was answered still counts and pushes (so a host with an
+  unpackaged Go binary exits 3 while Go is silent). Ubuntu's canary needs 2 hits (24.10 has 1).
+- **A container costs only itself** (`ask_osv`, `ask_containers`). What an image's package list holds is outside text, so
+  it shares no request with the host: the host's packages, programs and tools are asked first; then each kept container's
+  packages, less those the host or another container holds at the same version, go in a question of their own, with their
+  own bytes (`Feeds.part`: `BODY_MAX`, as much as one answer may be) and 4 minutes for all of them together
+  (`CONTAINERS_S`), the shortest list first. Its release silent beside a control that answers is `no feed for the OS of:
+  <name>`; anything else that fails there (its answer too big, the time up, OSV not answering, both canaries silent) is
+  `OSV did not answer about <name> (<why>)`, unless other containers' questions told all of it. Both are Not asked, and so
+  is a container whose package list isn't there or can't be read (`no package list: <name>`): the run goes on and stays
+  whole, with an `unknown` line for the container's group key (**Groups**, below) on every run, so an open finding on it
+  holds: a CVE that was not asked about is not one that went. When OSV didn't answer the host's own question no container
+  is asked: the run is incomplete already. An os-release's version goes into every question, so `hkinv.ecosystem` takes a
+  short one alone.
+- Not asked is `--detail`'s section, labels first, with every
   label and name, none cut; the card's capped line went with the card's info lines (2026-12-08). The summary counts
   it: `Asked N of M` the packages it leaves out, and `N more not asked` beside it every other thing it names (a label
   with a number counts that number, any other label one for each thing it names, a path one; `not_asked_lines` keeps

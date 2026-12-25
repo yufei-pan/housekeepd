@@ -9,8 +9,10 @@ request silent, a record the batch named and the detail lacks, a list under its 
 its length, an answer over its size or time, a run over its budget. A feed's words are data and are never shown as the why: a why is ours.
 docs/deps.md has each feed's quirks."""
 from collections import namedtuple
+import copy
 import http.client
 import json
+import math
 import re
 import time
 import urllib.parse
@@ -55,9 +57,8 @@ CANARY_MIN = {"Ubuntu": 2}    # hits a canary needs, by family; 1 for the rest
 # Every request also carries this family's canary, whatever it is asked: its ecosystem has no releases, so only OSV being
 # down or Go's data changing silences it. Every request of a run carries the canaries of all the run's ecosystems, so a
 # request is not answered only when every one of them is silent: OSV itself is not answering. An answer its own canary
-# vouches for always stands. The control silent, though, leaves a
-# silent release unexplained (Go's data changed, or the release is gone): `Feeds.control_silent` says so, and the caller
-# treats a release silent while it is set as not answered.
+# vouches for always stands. So in a request about one release, that release silent beside a control that answers is the
+# release's own silence, and both silent can't be told from OSV not answering.
 CONTROL = "Go"
 
 # Red Hat's words for a package in the base product its record lists no fix for (docs/deps.md, "Red Hat's CVE records"):
@@ -99,7 +100,7 @@ _RPM_VR = re.compile(r"(%s)-(%s)" % (_RPM_PART, _RPM_PART))
 _REDHAT_NAME = re.compile(r"(.+?)-[0-9]+:")    # a package's name, before `-<epoch>:`
 _REDHAT_BARE = re.compile(r"(.+)-[^-]+-[^-]+")    # with no epoch, name-version-release: the name is before the last two
 _DIST_TAG = re.compile(r"el[0-9]+(?:_[0-9]+)?")    # a RHEL build's stream in its release: `el9_7`; `el8` has no minor release
-_REDHAT_NEVR = re.compile(r".+?-([0-9]+):(%s-%s)" % (_RPM_PART, _RPM_PART))    # name-epoch:version-release
+_REDHAT_NEVR = re.compile(r".+?-([0-9]{1,9}):(%s-%s)" % (_RPM_PART, _RPM_PART))    # name-epoch:version-release
 _REDHAT_LISTS = ("affected_release", "package_state")
 
 # The running kernel by the known-exploited list, where the distribution's own record doesn't follow the kernel as it
@@ -112,9 +113,10 @@ KERNEL_PRODUCTS = ("Kernel", "Android Kernel")    # the list's own words for the
 KERNEL_ECOSYSTEM, KERNEL_NAME = "Linux", "Kernel"    # OSV's names for it in the kernel's own CVE authority's records
 KERNEL_CANARY = ("CVE-2026-31431", "6.19.11")    # a kernel entry on the list whose record must read open at this version:
 #   its spans run 6.19.0 to 6.19.12 (read 2026-11-20 and 2026-11-28). Not so, and the list's naming or OSV's record shape changed: the kernel was not asked
-_RELEASE = re.compile(r"([0-9]+\.[0-9]+\.[0-9]+)(?![0-9.])(?!-rc)")    # ASCII digits: `\d` takes other scripts' too
-_KERNEL_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+){0,3}")    # a 2.4 or 2.6 stable release has four numbers (OSV's
-#   record of CVE-2026-46303 has a first range from a four-number `2.6.32` release to `2.6.33`, read 2026-11-28); a release since 3.0 has three
+_RELEASE = re.compile(r"([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})(?![0-9.])(?!-rc)")    # ASCII digits: `\d` takes other scripts' too
+_KERNEL_VERSION = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}")    # nine digits at most: a longer number is no
+#   version's (nor one `int` takes at any length). A 2.4 or 2.6 stable release has four numbers (OSV's record of CVE-2026-46303
+#   has a first range from a four-number `2.6.32` release to `2.6.33`, read 2026-11-28); a release since 3.0 has three
 _KERNEL_EVENTS = ("introduced", "fixed", "last_affected")
 
 KernelVerdict = namedtuple("KernelVerdict", "open fixed")    # fixed: the versions that end the spans holding it
@@ -278,7 +280,7 @@ def _redhat_absent(answer):
 class Feeds:
     """The questions a CVE run asks. `pause` is called between tries, with the seconds to wait. `timeout` bounds each
     read and `deadline` the whole answer, so a feed that trickles can't hold a run. `budget` is the bytes this object
-    may read in all; `left` is what remains of it."""
+    may read in all; `left` is what remains of it. `part` gives a Feeds for one container's questions."""
 
     def __init__(self, osv=OSV_URL, kev=KEV_URL,
                  timeout=30,    # seconds urllib waits on one socket step (connect, first byte, a read). `deadline` is only
@@ -290,8 +292,14 @@ class Feeds:
         self.redhat_url = redhat.rstrip("/")
         self.timeout, self.tries, self.pause, self.deadline = timeout, tries, pause, deadline
         self.left = RUN_MAX if budget is None else budget
-        self.control_silent = False    # set once a request had the control canary silent beside some that answered
+        self.ends = math.inf    # when no question may begin any more, by time.monotonic (`part`)
         self._opener = urllib.request.build_opener(_AnyStatus)
+
+    def part(self, budget, ends):
+        """A Feeds of the same sources with a `budget` of its own, whose questions may begin until `ends`."""
+        part = copy.copy(self)
+        part.left, part.ends = budget, ends
+        return part
 
     def _read(self, reply, big=_Spent):
         """The body of `reply`, in small reads against the answer's deadline, counted against the run's budget. An answer
@@ -307,7 +315,7 @@ class Feeds:
             if len(body) > BODY_MAX:
                 raise big("an answer over %d bytes" % BODY_MAX)
             if not self.left:
-                raise _Spent("the run's byte budget is spent")
+                raise _Spent("the byte budget is spent")
             if time.monotonic() > ends:
                 raise NotAnswered("an answer that took too long")
         if reply.length:    # http.client's count of what a Content-Length promised and has not come
@@ -318,7 +326,9 @@ class Feeds:
         """The parsed JSON at `url`, posting `body` when there is one. With `absent`, a 404 whose answer it takes for the
         feed's own "no such record" is _ABSENT."""
         if not self.left:
-            raise _Spent("the run's byte budget is spent")
+            raise _Spent("the byte budget is spent")
+        if time.monotonic() > self.ends:
+            raise _Spent("no time was left for it")
         headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
         data = None
         if body is not None:
@@ -363,7 +373,7 @@ class Feeds:
         """[(IDs, token)] for `wires`, or None for each query of an ecosystem whose canary was silent: that ecosystem
         alone is not answered. One request with a canary for each ecosystem in `asked` (all the run's, so no request
         is silent on its own while another answers) after them, taken out here. Every canary silent is no answer at all
-        (OSV failing). The control silent beside any that answer only sets `control_silent`: what answered stands."""
+        (OSV failing). What answered beside a silent control stands."""
         queries = wires + [_canary(e) for e in asked]
         answer = self._fetch(self.osv_url + "/v1/querybatch", {"queries": queries})
         if not isinstance(answer, dict):
@@ -379,15 +389,13 @@ class Feeds:
                   if len(ids) < CANARY_MIN.get(e.split(":")[0], 1) and not token}
         if len(silent) == len(asked):
             raise NotAnswered("no canary had enough hits")
-        self.control_silent = self.control_silent or CONTROL in silent
         return [None if w["package"]["ecosystem"] in silent else r for w, r in zip(wires, read[:len(wires)])]
 
     def osv_batch(self, queries):
         """The IDs for each query, in order: every page read, in as many requests as it takes. A query is a dict of
         `ecosystem`, `name` and `version`. A later page carries canaries too, so no request goes unchecked. The answer for
         a query of an ecosystem whose canary had no hits (on any page) is None, never []: that ecosystem was not asked.
-        NotAnswered when a request has every canary silent (OSV itself is not answering). `control_silent` is set when the
-        control was silent beside canaries that answered."""
+        NotAnswered when a request has every canary silent (OSV itself is not answering)."""
         pending = [(i, _wire(q)) for i, q in enumerate(queries)]
         ecosystems = _ecosystems([wire for _, wire in pending])
         asked = ecosystems if CONTROL in ecosystems else ecosystems + [CONTROL]    # every request carries all of them

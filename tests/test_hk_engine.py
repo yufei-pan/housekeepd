@@ -2267,8 +2267,9 @@ def test_a_feed_down_closes_nothing_and_takes_no_baseline(watch):
 
 
 def test_a_half_outage_closes_no_kev_in_a_kept_container(watch, tmp_path, monkeypatch):
-    """The real tool on a made-up host, Go and a container's release silent while the host's own answers (shape 3):
-    exit 3, so a pushed known-exploited hole in that container stays open and never reads `the finding cleared`."""
+    """The real tool on a made-up host, Go and a container's release silent while the host's own answers: the container
+    was not asked about, so a pushed known-exploited hole in it stays open and never reads `the finding cleared`, beside
+    whole runs."""
     import hkinv
     from hk_testlib import FakeFeeds, load_run
     from test_hk_tool_cve import Host, hit, record, go, A
@@ -2297,7 +2298,7 @@ def test_a_half_outage_closes_no_kev_in_a_kept_container(watch, tmp_path, monkey
         fake.hits[("Go", "stdlib", "1.20.0")] = []
         fake.hits[("Debian:12", "openssl", "0.9.8")] = []
         for _ in range(3):
-            assert run().rc == 3
+            assert run().rc == 0
         assert level_of(watch, "hub", "cve:kev/container/webapp") == "warn" and watch.store.case(case["id"])["closed"] is None
         assert "the finding cleared" not in [l["text"] for l in watch.store.lines(case["id"], 0)]
         del fake.hits[("Go", "stdlib", "1.20.0")]    # Go answers again: the container's release is only its own
@@ -2306,13 +2307,10 @@ def test_a_half_outage_closes_no_kev_in_a_kept_container(watch, tmp_path, monkey
         assert watch.store.case(case["id"])["closed"] is None and kinds(watch) == ["security"]
 
 
-@pytest.mark.parametrize("fillers,image_packages", [(0, 0), (898, 299)], ids=["small", "at_batch_max"])
-def test_go_silent_beside_a_kept_images_silent_release_still_pushes_the_hosts_own_new_kev(watch, tmp_path, monkeypatch,
-                                                                                         fillers, image_packages):
+def test_go_silent_beside_a_kept_images_silent_release_still_pushes_the_hosts_own_new_kev(watch, tmp_path, monkeypatch):
     """The real tool on a made-up host: a kept image on a release OSV has nothing for, and Go's data changed. The host's own
-    release answers, so a known-exploited hole that lands on its running package is kept and pushed at once, with exit 3
-    (the image's release is not answered). Throwing the batch away would read `All good` and never push. At `at_batch_max`
-    the host asks 902 questions (the World seeds two packages) and the image 300, so the second holds the image's alone."""
+    release answers, so a known-exploited hole that lands on its running package is pushed at once, in a whole run: the
+    image's silence is its own."""
     import hkinv
     from hk_testlib import FakeFeeds, load_run
     from test_hk_tool_cve import Host, hit, record, go, A
@@ -2322,15 +2320,8 @@ def test_go_silent_beside_a_kept_images_silent_release_still_pushes_the_hosts_ow
     host.package("libssl3", "3.0-1", source="openssl")
     host.files["libssl3"] = ["/usr/lib/libssl.so.3", "/usr/share/doc/libssl3"]
     host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
-    for n in range(fillers):
-        host.package("filler%d" % n, "1.0")
     docker(host, [ctr("old", pid=70)])
-    root = host.container_root("c")
-    if image_packages:
-        with open(root / "var/lib/dpkg/status", "a") as status:
-            status.write("".join("Package: img%d\nStatus: install ok installed\nVersion: 1.0\n\n" % n
-                                 for n in range(image_packages)))
-    host.proc(70, "/usr/sbin/app", root=root)
+    host.proc(70, "/usr/sbin/app", root=host.container_root("c"))
 
     def run():
         out = go(tool, host, fake)
@@ -2342,18 +2333,13 @@ def test_go_silent_beside_a_kept_images_silent_release_still_pushes_the_hosts_ow
 
     with FakeFeeds() as fake:
         assert run().rc == 0    # the baseline: nothing known
-        if image_packages:    # the shape is what the test says it is: the last request asks only the image's release
-            first, last = fake.batches()
-            assert len(first) == 1000 and {q["package"]["name"] for q in first} >= {"filler0", "img0"}
-            assert {q["package"]["ecosystem"] for q in last[:-3]} == {"Debian:12"}
-        fake.requests.clear()
         fake.hits[("Go", "stdlib", "1.20.0")] = []
         fake.hits[("Debian:12", "openssl", "0.9.8")] = []    # the image's release, silent with Go
         hit(fake, record("DEBIAN-" + A))
         fake.add_kev(A, "OpenSSL", "OpenSSL")    # a new KEV on the host's own running package
         for _ in range(3):
             out = run()
-            assert out.rc == 3 and "Not answered" in out and "the finding cleared" not in out.text
+            assert out.rc == 0 and "Not answered" not in out
         wait(watch)
         assert kinds(watch) == ["security"] and level_of(watch, "hub", "cve:kev/openssl") == "warn"
         [case] = sec_cases(watch)

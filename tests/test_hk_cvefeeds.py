@@ -3,6 +3,7 @@ FakeFeeds on loopback; nothing reaches a real feed. The dnf fixtures are cuts of
 import json
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -165,16 +166,13 @@ def test_a_silent_control_beside_an_answering_canary_leaves_go_unasked(fake, fee
     assert feeds.osv_batch([CURL, STDLIB]) == [["DEBIAN-CVE-2023-0001"], None]    # a Go question reads as silent
 
 
-def test_the_control_silent_with_a_release_silent_keeps_what_answered_and_says_so(fake, feeds):
+def test_the_control_silent_with_a_release_silent_keeps_what_answered(fake, feeds):
     fake.hits[("Go", "stdlib", "1.20.0")] = []
-    fake.hits[("Debian:12", "openssl", "0.9.8")] = []    # a kept container's release, silent with Go
+    fake.hits[("Debian:12", "openssl", "0.9.8")] = []    # a release silent with Go
     fake.hits[key(NGINX)] = ["DEBIAN-CVE-2023-0002"]
-    assert feeds.control_silent is False
     assert feeds.osv_batch([CURL, NGINX]) == [None, ["DEBIAN-CVE-2023-0002"]]    # Debian:13 answers: its answer stands
-    assert feeds.control_silent is True    # and the caller is told the silent release can't be explained
     del fake.hits[("Go", "stdlib", "1.20.0")]    # the control answering: the same release is only its own
-    other = cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, pause=lambda s: None)
-    assert other.osv_batch([CURL, NGINX]) == [None, ["DEBIAN-CVE-2023-0002"]] and other.control_silent is False
+    assert feeds.osv_batch([CURL, NGINX]) == [None, ["DEBIAN-CVE-2023-0002"]]
 
 
 def test_the_control_silent_beside_a_go_question_and_an_answering_release_is_only_go(fake, feeds):
@@ -226,12 +224,10 @@ def _requests_answering(count_by_request, silent_in):
 
 
 @pytest.mark.parametrize("silent_in", [0, 1])
-def test_the_control_silent_in_any_one_request_of_several_is_told(fake, feeds, silent_in):
+def test_the_control_silent_in_any_one_request_of_several_leaves_what_answered(fake, feeds, silent_in):
     size = cvefeeds.BATCH_MAX - 2    # a request holds this many questions, with Debian:13's canary and Go's
     fake.replies["/v1/querybatch"] += _requests_answering([size, 1], silent_in)
-    assert feeds.control_silent is False
-    assert feeds.osv_batch(many(size + 1)) == [[]] * (size + 1)    # what answered stands
-    assert feeds.control_silent is True    # whichever request it was: the flag is the run's
+    assert feeds.osv_batch(many(size + 1)) == [[]] * (size + 1)
     assert len(fake.batches()) == 2
 
 
@@ -557,6 +553,20 @@ def test_a_new_feeds_has_a_whole_budget(fake, pauses):
     size = len(json.dumps(fake.kev_doc))
     feeds_of(fake, pauses, budget=size + 10).kev()
     feeds_of(fake, pauses, budget=size + 10).kev()
+
+
+def test_a_part_has_its_own_budget_and_end_and_costs_the_rest_nothing(fake, pauses):
+    """One container's questions: what they read, or that their time is up, is theirs alone."""
+    feeds = feeds_of(fake, pauses, budget=10 ** 7)
+    assert feeds.part(10 ** 6, time.monotonic() + 60).osv_batch([CURL]) == [[]] and feeds.left == 10 ** 7
+    fake.requests.clear()
+    with pytest.raises(NotAnswered, match="budget"):
+        feeds.part(10, time.monotonic() + 60).osv_batch([CURL])
+    assert len(fake.requests) == 1 and pauses == []    # spent is spent: no try again
+    with pytest.raises(NotAnswered, match="no time was left"):
+        feeds.part(10 ** 6, time.monotonic() - 1).osv_batch([CURL])
+    assert len(fake.requests) == 1    # nothing begins after its end
+    assert feeds.left == 10 ** 7 and feeds.osv_batch([CURL]) == [[]]
 
 
 def test_a_budget_is_left_for_the_next_question_after_a_small_one(fake, pauses):
@@ -1000,6 +1010,19 @@ def test_a_cve_id_is_ascii_digits_only(feeds, fake, digits):
 ])
 def test_the_upstream_version_of_a_kernel_release(release, version):
     assert cvefeeds.upstream_version(release) == version
+
+
+LONG = "9" * 5000    # int refuses a text this long (ValueError): a number of nine digits is the longest a version is read with
+
+
+def test_a_version_number_of_any_length_is_no_version_and_no_crash():
+    assert cvefeeds.upstream_version("6.%s.1-x" % LONG) is None and cvefeeds.upstream_version("6.1.%s" % LONG) is None
+    record = {"id": "CVE-2026-1001", "affected": [{"package": {"ecosystem": "Linux", "name": "Kernel"}, "ranges": [
+        {"type": "ECOSYSTEM", "events": [{"introduced": "6.1.0"}, {"fixed": "6.1." + LONG}]}]}]}
+    assert cvefeeds.kernel_verdict(record, "6.1.5") is None    # not judged
+    product = "Red Hat Enterprise Linux 9"
+    with pytest.raises(NotAnswered, match=cvefeeds.REDHAT_VERSION):
+        cvefeeds.redhat_kernel({"affected_release": [{"product_name": product, "package": "kernel-%s:5.14.0-1.el9" % LONG}]}, product)
 
 
 def kernel_record(cve):
