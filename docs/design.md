@@ -3897,7 +3897,9 @@ Its exit codes are part of its interface: 0 ok, 1 something needs you or an erro
 that name's options. `term.py` draws the dashboard; it replaces every control character in tool output before
 drawing, so planted escape sequences never reach the terminal. A table costs the cells its rows have: no more of them are
 read than the terminal has columns (the last one read holds the rest of its row), and a column that would start past the
-terminal's width isn't lined up, so one wide cell widens no other row. A wrapped finding, case or fold continues four
+terminal's width isn't lined up, so one wide cell widens no other row. A finding's line starts with a dot in its level's
+colour; without colour (a pipe, an agent's `hk`, `NO_COLOR`) the level's word follows the dot (`● warn: ...`), in the
+cards, the dashboard, `hk status` and a run's output. A wrapped finding, case or fold continues four
 spaces in, deeper than a button's `  → ` line, so words from outside never read as one. A chart whose numbers can't be
 scaled says `(no data)`. A history chart asks for at most 8 metrics, in the terminal as on the page, and says how many it
 left out: each is a request to the daemon (`term.MAX_METRICS`, `web/chart.js`; the most a shipped chart asks for is 3).

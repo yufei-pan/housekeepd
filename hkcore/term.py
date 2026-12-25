@@ -381,6 +381,11 @@ def _table(out, rows, width, wrap_to):
                   "clip", ready=True)
 
 
+def _dot(level, color):
+    """What leads a finding's line: a dot in its level's colour or, without colour, a dot and the level's word."""
+    return "● " if color else "● %s: " % level
+
+
 def _code(out, body, wrap_to):
     for line in body.split("\n"):
         _emit(out, line, None, wrap_to, "clip")
@@ -436,7 +441,7 @@ def _chart(out, spec, width, history, wrap_to):
 
 
 def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, host=None, card=False, box=None,
-                 inside=False):
+                 color=True, inside=False):
     """The markdown stream as (plain text, style) lines: what the page draws of the same text (web/md.js renderMarkdown; a
     test holds the two together, block kind by block kind). `host` is the one the text came from: a button's `hk run`
     line names it, as a tap runs it there, and a chart that names none asks for its history. With `wrap_to`, lines are
@@ -445,7 +450,8 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, h
     drawn in place; a `detail` inside one (`inside`) is text, as code is.
     `card`: a card's section, which has no metrics, no button and no detail, as on the page. `box` is a card in one of the
     dashboard's boxes, where rows are few: one line a finding, and the last LOG_TAIL lines of a log under a line that
-    counts the others; it is the command that prints them all."""
+    counts the others; it is the command that prints them all.
+    `color`: whether the lines are painted; without it a finding's line says its level in a word."""
     out, card = [], card or box is not None
     for seg in segments(text, keep_blank=keep_blank):
         kind = seg.kind
@@ -471,8 +477,8 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, h
         elif kind == "status":
             p = parse(_fenced("status", seg.body))
             for f in p.findings:
-                _emit(out, "● " + f.text, LEVEL_STYLE[f.level], wrap_to, "wrap" if box is None else "clip",
-                      indent=FINDING_INDENT)
+                _emit(out, _dot(f.level, color) + f.text, LEVEL_STYLE[f.level], wrap_to,
+                      "wrap" if box is None else "clip", indent=FINDING_INDENT)
             for line in p.bad_lines:
                 _emit(out, line, None, wrap_to)
         elif kind == "log":
@@ -502,7 +508,7 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, h
                 _emit(out, line, None, wrap_to)
         elif kind == "detail" and not inside:
             out.extend(stream_lines(seg.body, width, history, wrap_to=wrap_to, keep_blank=keep_blank, host=host,
-                                    inside=True))
+                                    color=color, inside=True))
         else:    # code, and a detail inside a detail
             _code(out, seg.body, wrap_to)
     return out
@@ -511,7 +517,8 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, h
 def render_stream(text, width, color, history=None, host=None):
     """A tool's markdown for a terminal, as a run on `host` printed it. `history(metric, spec)` returns the numbers a
     chart block plots (or None); without it charts say "(no data)"."""
-    return "".join(paint(t, s, color) + "\n" for t, s in stream_lines(text, width, history, keep_blank=True, host=host))
+    return "".join(paint(t, s, color) + "\n"
+                   for t, s in stream_lines(text, width, history, keep_blank=True, host=host, color=color))
 
 
 def _table_tail(text):
@@ -582,8 +589,8 @@ FINDING_NOTE_HINT = ("hk dismiss --finding N: the note of finding N goes until i
                      "another level, or stops, as Dismiss on the page.")
 
 
-def _finding_text(f):
-    return "● " + (f["host"] + ": " if f.get("host") else "") + f["text"]
+def _finding_text(f, color=True):
+    return _dot(f.get("level"), color) + (f["host"] + ": " if f.get("host") else "") + f["text"]
 
 
 def _ids(f):
@@ -604,13 +611,13 @@ def _bare_note(f):
     return f.get("dismiss") is True and not _ids(f)
 
 
-def _tagged(f, width, compact):
+def _tagged(f, width, compact, color=True):
     """The finding's line, its case tag kept whole after a clipped text in `compact` (the dashboard). In full (hk status)
     one the server says can be looked into, or dismissed with no case to name, has its number instead, for `hk ask
     --finding` and `hk dismiss --finding`."""
     tag = _case_tag(f) or (" [finding %s]" % f.get("id") if (f.get("look") is True or _bare_note(f)) and not compact
                            else "")
-    text = safe(_finding_text(f))
+    text = safe(_finding_text(f, color))
     if compact and tag and vwidth(text) + len(tag) > width:
         return clip(text, max(1, width - len(tag))) + tag
     return text + tag
@@ -663,28 +670,30 @@ def fold_command(f):
     return "hk case %s dismiss" % case_ranges(ids).replace(" ", "")
 
 
-def _note_lines(notes, width):
+def _note_lines(notes, width, color=True):
     """The notes packed onto as few lines as they fit (whole notes, ` · ` between them), each line led by a blue dot
-    and dim, as (text, style). Each is a row as the server sent it: a fold of repeats is the server's (its ` ×N` text and
+    (_dot) and dim, as (text, style). Each is a row as the server sent it: a fold of repeats is the server's (its ` ×N` text and
     its `cases`), never one of hk's own. A note too long for a line is cut, as findings are (`_tagged`): its text, never
     its case tag, so the case stays readable; a fold is wrapped instead, its other lines indented (FINDING_INDENT), as a
     cut case list would lose case numbers. One without a case is cut at the line's end."""
-    dot = chr(_MARK_OPEN + SPAN_LEVELS.index("note")) + "●" + chr(_MARK_CLOSE + SPAN_LEVELS.index("note")) + " "
+    mark = SPAN_LEVELS.index("note")
+    dot = _dot("note", color).replace("●", chr(_MARK_OPEN + mark) + "●" + chr(_MARK_CLOSE + mark))
+    room = width - vwidth(dot)
     lines, cur = [], ""
     for f in notes:
         label, tag, many = safe((f["host"] + ": " if f.get("host") else "") + f["text"]), _case_tag(f), len(set(_ids(f))) > 1
         item = label + tag
-        if tag and vwidth(item) + 2 > width:    # too long for a line of its own: the case goes first
+        if tag and vwidth(item) > room:    # too long for a line of its own: the case goes first
             if cur:
                 lines.append(dot + cur)
                 cur = ""
             if many:
                 lines.extend(wrap(dot + item, width, FINDING_INDENT))
             else:
-                lines.append(dot + clip(label, max(1, width - 2 - vwidth(tag))) + tag)
+                lines.append(dot + clip(label, max(1, room - vwidth(tag))) + tag)
             continue
         joined = cur + " · " + item if cur else item
-        if cur and vwidth(joined) + 2 > width:
+        if cur and vwidth(joined) > room:
             lines.append(dot + cur)
             joined = item
         cur = joined
@@ -834,7 +843,7 @@ def _compact_prompt(p, width):
     return clip(clip(text, max(1, width - len(short))) + short, width)
 
 
-def _head(status, host, width, compact=False, room=None):
+def _head(status, host, width, compact=False, room=None, color=True):
     """The verdict line, the need-you findings with their actions, then the notes, as (plain, style) lines. In full
     (hk status) every finding is wrapped whole, a blank line between the groups. `compact` (the dashboard): one line
     per finding cut to the width, at most NEED_SHOWN of them, then the notes packed into dim lines (the same note on
@@ -881,7 +890,7 @@ def _head(status, host, width, compact=False, room=None):
         lines.extend((clip(line, width), "dim") for line in _limit_lines(status))
         need_lines, bare = [], []    # each finding's line then its buttons; the findings' lines alone
         for f in need[:NEED_SHOWN]:
-            _emit(bare, _tagged(f, width, True), LEVEL_STYLE[f["level"]], width, "clip", ready=True)
+            _emit(bare, _tagged(f, width, True, color), LEVEL_STYLE[f["level"]], width, "clip", ready=True)
             need_lines.append(bare[-1])
             for a in f.get("actions") or []:
                 _emit(need_lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}, a.get("label")),
@@ -889,7 +898,7 @@ def _head(status, host, width, compact=False, room=None):
         more_need = []
         if len(need) > NEED_SHOWN:
             _emit(more_need, "+%d more (hk status)" % (len(need) - NEED_SHOWN), "dim", width, "clip")
-        note_lines = _note_lines(notes, width)
+        note_lines = _note_lines(notes, width, color)
         ideas_line = []
         ideas = (status.get("verdict") or {}).get("suggestions") if host is None else 0
         if ideas:
@@ -924,7 +933,8 @@ def _head(status, host, width, compact=False, room=None):
         if group:
             lines.append(("", None))
         for f in group:
-            _emit(lines, _tagged(f, width, False), LEVEL_STYLE[f["level"]], width, indent=FINDING_INDENT, ready=True)
+            _emit(lines, _tagged(f, width, False, color), LEVEL_STYLE[f["level"]], width, indent=FINDING_INDENT,
+                  ready=True)
             # a command is one line, never wrapped, so a copy pastes whole (the terminal folds it on screen)
             for a in f.get("actions") or []:
                 _emit(lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}, a.get("label")),
@@ -948,7 +958,7 @@ def _head(status, host, width, compact=False, room=None):
 
 def render_status(status, width, color, *, host=None):
     """Just the verdict and the findings (what `hk status` prints)."""
-    return "".join(paint(t, s, color) + "\n" for t, s in _head(status, host, max(MIN_WIDTH, width)))
+    return "".join(paint(t, s, color) + "\n" for t, s in _head(status, host, max(MIN_WIDTH, width), color=color))
 
 
 def _box(title, dot, edge, right, body, width, color):
@@ -966,7 +976,7 @@ def _box(title, dot, edge, right, body, width, color):
     return [top] + rows + [e("╰" + "─" * (width - 2) + "╯")]
 
 
-def _card_body(card, sections, inner, now, history):
+def _card_body(card, sections, inner, now, history, color):
     """(body lines, header age) of a card's box: each section's grey reason and markdown, without blank lines; with
     several sections, a line naming the host and the age of each."""
     body = []
@@ -979,7 +989,7 @@ def _card_body(card, sections, inner, now, history):
             _emit(body, "○ " + str(sec["grey"]), "grey", inner, indent="  ")
         if sec.get("markdown"):
             body.extend(line for line in stream_lines(sec["markdown"], inner, history, wrap_to=inner, host=sec["host"],
-                                                      box="hk read %s %s" % (card.get("tool"), sec["host"]))
+                                                      box="hk read %s %s" % (card.get("tool"), sec["host"]), color=color)
                         if unmark(line[0]).strip())
         elif not sec.get("grey"):
             body.append(("(no data yet)", "dim"))
@@ -1067,7 +1077,7 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
         sections = [s for s in card.get("sections") or [] if name is None or s.get("host") == name]
         if not sections:
             continue
-        body, age = _card_body(card, sections, box_w - 4, now, history)
+        body, age = _card_body(card, sections, box_w - 4, now, history, color)
         color_name = card.get("color")
         edge = CARD_STYLE.get(color_name) if color_name in ("red", "amber") else "dim"
         boxes.append((card.get("title") or card.get("id") or "?", CARD_STYLE.get(color_name), edge, age, body))
@@ -1079,7 +1089,7 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
         # the head gives way to the cards by what they need, but keeps half the rows: the cards are the live part a
         # watch view exists for, and the verdict and what needs you are the part it must not lose
         room = max(limit // 2, limit - cards)
-    head = _head(status, name, width, compact=True, room=room)
+    head = _head(status, name, width, compact=True, room=room, color=color)
     out = [paint(t, s, color) for t, s in head]
     if boxes:
         out.append("")

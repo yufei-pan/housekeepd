@@ -164,7 +164,7 @@ def test_list_numbers_the_rows_marks_the_cursor_and_fits_the_screen():
     assert lines[0] == "2 things need you · 1 note"
     assert "Needs you:" in lines and "Notes:" in lines and "housekeepd's agent:" in lines and "Other open cases:" in lines
     assert "  1 prompt 31: Claude wants to run on hub · case 24 on gpu1: why is gpu1 slow" in lines
-    assert "> 3 ● gpu1: daily update failed [case 21]" in lines    # the cursor's row
+    assert "> 3 ● warn: gpu1: daily update failed [case 21]" in lines    # the cursor's row
     assert "  4 case 23 hub: disk sectors" in lines
     assert "  7 case 26 working: a turn at work" in lines and "  8 case 24 waiting for you: why is gpu1 slow" in lines
     assert "  9 case 25 hub: an idea from the scout · idea" in lines
@@ -219,7 +219,7 @@ def test_a_list_of_ten_numbers_its_rows_to_the_width_of_the_last():
     st["findings"] += [dict(st["findings"][3], key="event:%d" % i, id=100 + i, case=None, cases=[], dismiss=False)
                        for i in range(100, 200)]    # 110 rows: the numbers take three columns, as the last takes
     lines = _list(st, 0, 100, 60)
-    assert any(t.startswith(">   1 prompt 31:") for t in lines) and any(t.startswith("   10 ● hub") for t in lines)
+    assert any(t.startswith(">   1 prompt 31:") for t in lines) and any(t.startswith("   10 ● note: hub") for t in lines)
 
 
 def test_a_cut_body_says_how_many_lines_it_hides():
@@ -288,7 +288,7 @@ def test_the_cursor_follows_the_item_across_a_refresh_that_reorders_the_list():
     st2["agent"]["prompts"] = []    # and the prompt row goes
     app.status = st2
     lines = texts(view.frame(app, 100, 30))
-    assert view.rows[view.index].key == "f:updates|gpu1|k1" and "> 1 ● gpu1: daily update failed [case 21]" in lines
+    assert view.rows[view.index].key == "f:updates|gpu1|k1" and "> 1 ● warn: gpu1: daily update failed [case 21]" in lines
 
 
 # -- an item ---------------------------------------------------------------------------------------------
@@ -1662,7 +1662,7 @@ def test_a_refresh_that_reorders_the_list_keeps_the_key_on_its_item(api, screen)
     t = screen()
     t.until("2 things need you")
     t.press("down")    # the fail finding, second
-    t.until("> 2 ● hub: smbd.service failed")
+    t.until("> 2 ● fail: hub: smbd.service failed")
     st = status()
     other = {"id": 15, "tool": "host", "host": "gpu1", "key": "k9", "level": "fail", "text": "nfsd.service failed",
              "since": NOW - 5, "actions": [{"label": "Restart nfsd", "tool": "unit-restart", "host": "gpu1",
@@ -1671,8 +1671,8 @@ def test_a_refresh_that_reorders_the_list_keeps_the_key_on_its_item(api, screen)
     st["findings"].insert(0, other)    # a new fail goes first: the old second row is now third
     with api.lock:
         api.status = st
-    t.until(">  3 ● hub: smbd.service failed")    # the refresh moved the cursor with its item
-    assert "   2 ● gpu1: nfsd.service failed" in t.frame()
+    t.until(">  3 ● fail: hub: smbd.service failed")    # the refresh moved the cursor with its item
+    assert "   2 ● fail: gpu1: nfsd.service failed" in t.frame()
     t.press("enter")
     t.until("[1] Restart smbd")
     t.tap(1)

@@ -24,6 +24,12 @@ def vwidth(text):
     return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in plain(text))
 
 
+def drawn(text):
+    """`text` less what only colour changes: its escapes, or the level's word a finding's line has without it (_dot),
+    and the padding that word takes in a box."""
+    return re.sub(r"[ ]+", " ", re.sub("● (ok|note|warn|fail): ", "● ", plain(text)))
+
+
 def test_sparkline():
     assert sparkline([0, 1, 2, 3, 4, 5, 6, 7], 8) == "▁▂▃▄▅▆▇█" and sparkline([], 5) == ""
     assert len(sparkline(list(range(100)), 20)) == 20
@@ -40,12 +46,12 @@ def test_render_stream_status_metrics_and_log():
             "```metrics\npack_v 51.2\nsoc 88\n```\n"
             "```log pack.service, last 31 journal lines\n" + "\n".join("line%d" % i for i in range(30)) + "\nerror: boom\n```\n")
     out = render_stream(text, 80, False)
-    assert out == plain(render_stream(text, 80, True))             # colour only adds escapes
+    coloured = render_stream(text, 80, True)
+    assert drawn(out) == drawn(coloured) and "● warn: pack low\n● ok: all fine\n" in out
     assert "## Pack\n" in out and "some *markdown* text" in out    # markdown passes through
-    assert "● pack low\n" in out and "● all fine\n" in out and "warn" not in out
     assert "pack_v 51.2 · soc 88\n" in out                         # the metrics, as many on a line as fit
     assert out.endswith("pack.service, last 31 journal lines\n" + "".join("line%d\n" % i for i in range(30)) + "error: boom\n")
-    coloured = render_stream(text, 80, True)    # a run's output: every line of the log, under its title
+    # a run's output: every line of the log, under its title
     assert "\x1b[1m## Pack\x1b[0m" in coloured                     # headings bold
     assert "\x1b[33m● pack low\x1b[0m" in coloured and "\x1b[32m● all fine\x1b[0m" in coloured
     assert "\x1b[31merror: boom\x1b[0m" in coloured and "\x1b[31mline0" not in coloured
@@ -78,7 +84,7 @@ def test_render_stream_levels_synonyms_and_bad_lines():
 def test_render_stream_draws_nothing_for_an_unknown_line():
     """`unknown [<key>] <why>` is no finding and no bad line (blocks.Parsed.unknown): the terminal shows nothing of it."""
     out = render_stream("```status\nwarn [k] shown\nunknown [disk:/srv/a] /srv/a did not answer\n```\n", 80, False)
-    assert "● shown" in out and "unknown" not in out and "did not answer" not in out
+    assert "● warn: shown" in out and "unknown" not in out and "did not answer" not in out
 
 
 def test_a_history_chart_asks_for_the_pages_number_of_metrics_at_most_and_says_how_many_it_left_out():
@@ -228,11 +234,11 @@ def test_dashboard_layout_columns_and_head():
     st = host_status()
     wide = render_dashboard(st, 120, False, host=None, hide=set()).splitlines()
     assert wide[0] == "2 things need you · 1 note"
-    assert "● hub: smbd.service failed" in wide and "  → hk run unit-restart --host hub unit=smbd" in wide
-    order = [wide.index(l) for l in ("● hub: smbd.service failed", "● gpu1: daily update failed",
-                                     "● hub: reboot pending")]
+    assert "● fail: hub: smbd.service failed" in wide and "  → hk run unit-restart --host hub unit=smbd" in wide
+    order = [wide.index(l) for l in ("● fail: hub: smbd.service failed", "● warn: gpu1: daily update failed",
+                                     "● note: hub: reboot pending")]
     assert order == sorted(order)    # as the daemon sorted them: fail, warn, then the notes
-    assert wide[1] == "● hub: smbd.service failed" and "" not in wide[:order[2] + 1]    # no blank lines in the head
+    assert wide[1] == "● fail: hub: smbd.service failed" and "" not in wide[:order[2] + 1]    # no blank lines in the head
     assert any(l.count("╭") == 2 for l in wide) and not any(l.count("╭") > 2 for l in wide)
     narrow = render_dashboard(st, 60, False, host=None, hide=set()).splitlines()
     assert not any(l.count("╭") > 1 for l in narrow)
@@ -240,7 +246,7 @@ def test_dashboard_layout_columns_and_head():
     # a grey card says why; a multi-host card names each host and its age
     text = "\n".join(narrow)
     assert "○ timed out after 45 s" in text and "vm1 · 2m ago" in text and "gpu1 · 2m ago" in text
-    assert "● pack fine" in text and "2m ago" in text    # single section: the age sits in the header
+    assert "● ok: pack fine" in text and "2m ago" in text    # single section: the age sits in the header
 
 
 def _columns(lines, box_w, columns):
@@ -293,13 +299,13 @@ def test_the_head_is_one_line_per_finding_and_the_notes_are_packed():
     lines = render_dashboard(st, 80, False, host=None, hide=set()).splitlines()
     head = lines[:lines.index("")]
     assert head[9] == "+3 more (hk status)" and all(vwidth(l) <= 80 for l in head) and head[1].endswith("…")
-    assert head[10:] == ["● h0: reboot pending · h1: reboot pending · h2: reboot pending",
-                         "● h3: reboot pending · h4: reboot pending"]    # whole notes, as few lines as they fit
+    assert head[10:] == ["● note: h0: reboot pending · h1: reboot pending · h2: reboot pending",
+                         "● note: h3: reboot pending · h4: reboot pending"]    # whole notes, as few lines as they fit
     on = render_dashboard(st, 80, True, host=None, hide=set())
     note_line = next(l for l in on.splitlines() if "h0: reboot pending" in l)
     assert note_line.startswith("\x1b[2;34m●\x1b[0m\x1b[2m")    # a blue dot, the notes dim
     full = render_status(st, 80, False)    # hk status still lists every finding whole
-    assert full.count("● hub: service") == 11 and "+3 more" not in full
+    assert full.count("● warn: hub: service") == 11 and "+3 more" not in full
 
 
 def test_a_wide_table_wraps_its_last_column_then_lets_it_go():
@@ -422,6 +428,24 @@ def test_dashboard_host_filter_and_hide():
         render_dashboard(st, 80, False, host="nope", hide=set())
 
 
+def test_without_colour_a_findings_line_says_its_level_in_a_word():
+    """A pipe, an agent's hk and NO_COLOR: a warn and a fail, and an ok line in a card, read alike by the dot alone. The
+    cards' findings, the dashboard's, hk status's and a run's all say it; with colour the dot does."""
+    st = host_status()
+    st["cards"][0]["sections"][0]["markdown"] = "```status\nok pack fine\nfail [p] pack low\ninfo a note\ncrit worse\n```\n"
+    lines = ["● ok: pack fine", "● fail: pack low", "● note: a note", "● fail: worse"]
+    for width in (80, 160):
+        out = render_dashboard(st, width, False)
+        assert all(line in out for line in lines) and "● fail: hub: smbd.service failed\n" in out
+        on = plain(render_dashboard(st, width, True))
+        assert "● pack fine" in on and "● hub: smbd.service failed\n" in on and not re.search("● (ok|note|warn|fail):", on)
+    status = render_status(st, 80, False).splitlines()
+    assert [l for l in status if "●" in l] == ["● fail: hub: smbd.service failed", "● warn: gpu1: daily update failed",
+                                               "● note: hub: reboot pending"]
+    assert "● note: hub: reboot pending" in render_dashboard(st, 80, False)    # the notes' packed line too
+    assert render_stream(st["cards"][0]["sections"][0]["markdown"], 80, False).splitlines() == lines
+
+
 def test_dashboard_all_good_has_no_findings_section():
     st = host_status()
     st.update(findings=[], verdict={"text": "All good", "need_you": 0, "notes": 0})
@@ -433,7 +457,7 @@ def test_dashboard_colour_rules():
     st = host_status()
     off = render_dashboard(st, 100, False, host=None, hide=set())
     on = render_dashboard(st, 100, True, host=None, hide=set())
-    assert "\x1b" not in off and plain(on) == off
+    assert "\x1b" not in off and drawn(on) == drawn(off)
     assert "\x1b[31m" in on and "\x1b[33m" in on and "\x1b[2;34m●" in on    # red, amber, a blue dot (notes)
 
 
@@ -497,9 +521,9 @@ def test_a_card_and_a_finding_draw_bidi_characters_written_out_and_a_separator_e
     for color in (False, True):
         out = render_dashboard(st, 160, color, host=None, hide=set())
         assert not re.search("[%s]" % BIDI, out) and unmark(out).count(ODD_SHOWN) >= 3, out
-        assert "\u25cf two" in unmark(out), out
+        assert ("\u25cf two" if color else "\u25cf warn: two") in unmark(out), out
     assert render_stream("x " + ODD + " y", 80, False) == "x " + ODD_SHOWN + " y\n"
-    assert render_stream("```status\nwarn" + ls + "[k] two\n```\n", 80, False) == "\u25cf two\n"
+    assert render_stream("```status\nwarn" + ls + "[k] two\n```\n", 80, False) == "\u25cf warn: two\n"
 
 def test_wide_characters_are_counted_by_columns():
     st = host_status()
@@ -555,7 +579,7 @@ def test_live_render_of_a_long_log_fence_is_fast():
     for i in range(10_000):
         out += live.feed("2026-11-01T08:00:00 kernel: some ordinary journal line number %05d here\n" % i)
     out += live.feed("```\n") + live.finish()
-    assert time.monotonic() - start < 2 and len(out.splitlines()) == 20
+    assert time.monotonic() - start < 2 and len(out.splitlines()) == 10_000
 
 
 BACKUP_TABLE = ("**Backups** on __hub__: restic and the rest\n"
@@ -715,24 +739,24 @@ def test_dashboard_shows_case_links(width):
     lines = render_dashboard(st, width, False, host=None, hide=set()).splitlines()
     head = lines[:lines.index("")]
     assert all(vwidth(l) <= width for l in lines)
-    assert head[1] == "● hub: smbd.service failed [case 12]"
-    assert any(l.startswith("● hub: reboot pending [case 14]") for l in head)
+    assert head[1] == "● fail: hub: smbd.service failed [case 12]"
+    assert any(l.startswith("● note: hub: reboot pending [case 14]") for l in head)
     shown = [l for l in head if l.startswith("case ")]
     assert [l.split(":")[0] for l in shown] == ["case 20 hub", "case 21 gpu1", "case 22 gpu1"]
     assert shown[1] == "case 21 gpu1: Security review: gpu1" and shown[0].endswith("…") == (width < 340)
-    assert head.index(shown[0]) > head.index("● gpu1: daily update failed")    # under the findings
+    assert head.index(shown[0]) > head.index("● warn: gpu1: daily update failed")    # under the findings
     one = render_dashboard(st, width, False, host="gpu1", hide=set()).splitlines()
     assert [l for l in one if l.startswith("case ")] == ["case 21 gpu1: Security review: gpu1",
                                                           "case 22 gpu1: nginx restarts every hour"]
     status = render_status(st, width, False)    # hk status shows the same links
-    assert "● hub: smbd.service failed [case 12]" in status and "case 22 gpu1: nginx restarts every hour" in status
+    assert "● fail: hub: smbd.service failed [case 12]" in status and "case 22 gpu1: nginx restarts every hour" in status
 
 
 def test_a_long_finding_keeps_its_case_link_when_clipped():
     st = host_status()
     st["findings"][1].update(text="daily update failed " + "y" * 200, case=7)
     lines = render_dashboard(st, 80, False, host=None, hide=set()).splitlines()
-    line = next(l for l in lines if l.startswith("● gpu1: daily"))
+    line = next(l for l in lines if l.startswith("● warn: gpu1: daily"))
     assert line.endswith("… [case 7]") and vwidth(line) <= 80
 
 
@@ -1177,8 +1201,9 @@ def test_a_tiny_terminal_cuts_the_frame_bottom():
         out = render_dashboard(st, 80, color, rows=8).splitlines()
         assert len(out) == 7
         # the verdict and the findings stay (their button is gone); the one note is not folded to a count
-        assert [ANSI.sub("", l) for l in out[:4]] == ["2 things need you · 1 note", "● hub: smbd.service failed",
-                                                      "● gpu1: daily update failed", "● hub: reboot pending"]
+        assert [ANSI.sub("", l) for l in out[:4]] == ["2 things need you · 1 note"] + [
+            "● " + ("" if color else level + ": ") + text for level, text in (
+                ("fail", "hub: smbd.service failed"), ("warn", "gpu1: daily update failed"), ("note", "hub: reboot pending"))]
         last = ANSI.sub("", out[-1])
         n = int(re.match(r"… (\d+) more lines: run without -n, or a taller window$", last).group(1))
         assert n > 0 and vwidth(last) <= 80
@@ -1189,7 +1214,7 @@ def test_the_cut_line_has_no_blank_line_above_it_and_the_rows_are_all_used():
     st = tall_status()
     out = [ANSI.sub("", l) for l in render_dashboard(st, 80, False, rows=7).splitlines()]
     # the head is 4 lines, then the blank: it would be the line above the cut line, so the first box's top takes its place
-    assert len(out) == 6 and out[3] == "● hub: reboot pending" and out[4].startswith("╭─ ● CVE watch")
+    assert len(out) == 6 and out[3] == "● note: hub: reboot pending" and out[4].startswith("╭─ ● CVE watch")
     assert "or a taller window" in out[-1] and "" not in out
     cuts = 0
     for rows in range(2, 40):
@@ -1246,9 +1271,9 @@ def test_a_folded_note_wraps_so_no_case_number_is_lost():
         lines = render_dashboard(st, 80, False, rows=rows).splitlines()
         head = lines[:lines.index("")]
         assert "…" not in "".join(head) and all(vwidth(l) <= 80 for l in head)
-        assert head[1].startswith("● hub: " + shown)
-        assert " ".join(l.strip() for l in head[1:3]) == "● hub: %s [cases 12-13, 15-21, 25, 31]" % shown
-        assert head[3] == "● hub: reboot pending"    # the next note starts a line of its own
+        assert head[1].startswith("● note: hub: " + shown)
+        assert " ".join(l.strip() for l in head[1:3]) == "● note: hub: %s [cases 12-13, 15-21, 25, 31]" % shown
+        assert head[3] == "● note: hub: reboot pending"    # the next note starts a line of its own
     assert render_dashboard(st, 200, False).splitlines()[1].endswith("[cases 12-13, 15-21, 25, 31] · hub: reboot pending")
 
 
@@ -1260,15 +1285,15 @@ def test_a_long_note_keeps_its_case_tag_whole():
     st.update(findings=[_note("hub", text, 25)], verdict={"text": "1 note", "need_you": 0, "notes": 1})
     for rows in (None, 30):    # one-shot and watch alike
         head = render_dashboard(st, 80, False, rows=rows).splitlines()[1]
-        assert head.startswith("● hub: Call Trace in the display driver") and head.endswith("… [case 25]")
+        assert head.startswith("● note: hub: Call Trace in the display driver") and head.endswith("… [case 25]")
         assert vwidth(head) <= 80
     wide = render_dashboard(st, 200, False).splitlines()[1]
-    assert wide == "● hub: %s [case 25]" % text    # it fits: as it was
+    assert wide == "● note: hub: %s [case 25]" % text    # it fits: as it was
     # a long one without a case is cut at the end of the line, as before, and one that fits next to others still packs
     st.update(findings=[_note("hub", text), _note("hub", "reboot pending", 5), _note("gpu1", "disk 90% full", 6)])
     lines = render_dashboard(st, 80, False).splitlines()
     assert lines[1].endswith("…") and "[case" not in lines[1]
-    assert lines[2] == "● hub: reboot pending [case 5] · gpu1: disk 90% full [case 6]"
+    assert lines[2] == "● note: hub: reboot pending [case 5] · gpu1: disk 90% full [case 6]"
 
 
 def busy_status():
@@ -1346,7 +1371,7 @@ def test_the_buttons_go_before_a_finding_or_a_card(rows):
     assert sum("→" in l for l in render_dashboard(st, 120, False).splitlines()) == 16    # one-shot: all of them
     out = render_dashboard(st, 120, False, rows=rows).splitlines()
     assert len(out) <= rows - 1
-    assert [l for l in out if l.startswith("● ")] == ["● hub: unit svc%d failed" % i for i in range(8)]    # all 8
+    assert [l for l in out if l.startswith("● ")] == ["● warn: hub: unit svc%d failed" % i for i in range(8)]    # all 8
     assert not any("→" in l for l in out)
     assert "CVE watch" in "\n".join(out)    # and the cards the buttons took the room of
 
@@ -1436,10 +1461,10 @@ def test_a_command_under_a_row_is_one_line_however_long():
 def test_notes_that_fit_one_line_are_never_folded_to_a_count():
     st = tall_status()    # one short note
     out = render_dashboard(st, 80, False, rows=8).splitlines()    # a head over its room of 3
-    assert "● hub: reboot pending" in out and not any("note: hk status" in l for l in out)
+    assert "● note: hub: reboot pending" in out and not any("note: hk status" in l for l in out)
     st["findings"] += [_note("hub", "kernel 7.2.1 -> 7.2.2 pending"), _note("gpu1", "disk 90% full")]
-    out = render_dashboard(st, 80, False, rows=14).splitlines()    # three notes still pack into one line
-    assert "● hub: reboot pending · hub: kernel 7.2.1 -> 7.2.2 pending · gpu1: disk 90% full" in out
+    out = render_dashboard(st, 90, False, rows=14).splitlines()    # three notes still pack into one line
+    assert "● note: hub: reboot pending · hub: kernel 7.2.1 -> 7.2.2 pending · gpu1: disk 90% full" in out
     st["findings"] += [_note("hub", "a longer note that does not fit the line %d" % i) for i in range(3)]
     out = render_dashboard(st, 80, False, rows=14).splitlines()    # now they take more than one line: a count
     assert "6 notes: hk status" in out
@@ -1507,7 +1532,7 @@ SIX_LINE = "Claude: 6 open · 4 working · 1 waiting for you (shop) · 1 idle ·
 def test_the_claude_line_sits_right_under_the_verdict_with_the_counts():
     out = render_dashboard(claude_status(SIX, _agent([123])), 200, False).splitlines()
     assert out[0] == "2 things need you · 1 note" and out[1] == SIX_LINE
-    assert out[2] == "● hub: smbd.service failed"
+    assert out[2] == "● fail: hub: smbd.service failed"
 
 
 def test_waiting_names_and_a_waiting_agent_are_amber():

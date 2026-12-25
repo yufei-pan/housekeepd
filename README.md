@@ -923,7 +923,8 @@ marked seeded and not reviewed.
                              another terminal works if it happens to (docs/limitations.md)
     hk -h                    the rest
 
-`hwstat` is the same program as `hk`. Run under that name, it is the dashboard with its own options. The dashboard is
+`hwstat` is the same program as `hk`. Run under that name, it is the dashboard with its own options. A finding's dot has
+its level's colour; where there is no colour (a pipe, `NO_COLOR`) its line says the level: `● warn: hub: ...`. The dashboard is
 fitted to the terminal's width; with `--watch` or `-n` it fits the height too, so the verdict and what needs you stay at
 the top. When it doesn't fit, the head gives way to the cards, but is not shortened below half the rows: the `→` button
 lines go first, then the notes become a count (only when they take more than one line), then the cases list is cut to

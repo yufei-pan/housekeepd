@@ -145,11 +145,11 @@ def _case_meta(c):
     return str(c.get("claude_label") or c.get("kind") or "case")
 
 
-def row_line(row, width):
+def row_line(row, width, color=True):
     """(safe text, style) of one row, cut to `width`: a finding's case tag is kept whole, as the dashboard keeps it."""
     it = row.item
     if row.kind == "finding":
-        return term.clip(term._tagged(it, width, True), width), term.LEVEL_STYLE.get(it.get("level"), None)
+        return term.clip(term._tagged(it, width, True, color), width), term.LEVEL_STYLE.get(it.get("level"), None)
     if row.kind == "prompt":
         text = "prompt %s: %s · case %s on %s: %s" % (it.get("id"), it.get("say") or "", it.get("case"), it.get("host"),
                                                       it.get("title") or "")
@@ -170,7 +170,7 @@ def list_head(status):
     return head
 
 
-def list_body(rows, index, width):
+def list_body(rows, index, width, color=True):
     """The list's body: each group under its heading with its rows numbered, the row at `index` marked; and that
     row's place in the body, which the window scrolls to."""
     digits = len(str(len(rows))) if rows else 1
@@ -181,7 +181,7 @@ def list_body(rows, index, width):
             body.append(("", None))
             body.append((group + ":", "bold"))
         lead = "%s%*d " % ("> " if i == index else "  ", digits, i + 1)
-        text, style = row_line(row, max(1, width - len(lead)))
+        text, style = row_line(row, max(1, width - len(lead)), color)
         if i == index:
             at = len(body)
             style = " ".join(s for s in ("reverse", style) if s)
@@ -281,7 +281,7 @@ def finding_lines(f, status, width):
     return hard_wrap(out, width)
 
 
-def card_lines(f, status, width, history=None):
+def card_lines(f, status, width, history=None, color=True):
     """The text of the card that shows a finding: its heading with the host and the section's age, then the section."""
     card = card_of(status, f.get("tool"), f.get("host"))
     if not card:
@@ -294,7 +294,7 @@ def card_lines(f, status, width, history=None):
         out += hard_wrap([(term.safe("○ " + str(sec["grey"])), "grey")], width)
     if sec.get("markdown"):
         out += [line for line in term.stream_lines(sec["markdown"], width, history, wrap_to=width, host=sec.get("host"),
-                                                   card=True) if term.unmark(line[0]).strip()]
+                                                   card=True, color=color) if term.unmark(line[0]).strip()]
     return out
 
 
@@ -730,7 +730,7 @@ class ListView(View):
         self.rows, self.index = rows, max(0, index)    # what the next key acts on: this frame's rows
         self.at = rows[self.index].key if rows else None
         head = list_head(app.status)
-        body, at = list_body(rows, self.index, width)
+        body, at = list_body(rows, self.index, width, app.color)
         over = [line for t, s in head if term.vwidth(t) > width for line in titled(t, width, s)[1]]
         if over:
             body, at = over + body, None if at is None else at + len(over)
@@ -846,7 +846,7 @@ class FindingView(ItemView):
             own = finding_lines(self.f, app.status, width)
             if self.gone:
                 own = [("This finding is no longer listed: it closed, or was dismissed.", "yellow")] + own
-            self._cache = (at, (own, card_lines(self.f, app.status, width, app.history)))
+            self._cache = (at, (own, card_lines(self.f, app.status, width, app.history, app.color)))
         own, card = self._cache[1]
         head = [(term.safe("finding · %s · %s" % (self.f.get("host"), self.f.get("tool"))), "bold")]
         taps = [] if self.gone else finding_taps(self.f)
@@ -1021,7 +1021,7 @@ class RunView(View):
         width = app.screen.size()[0]
         self.title, self.lines, self.done, self.failed = title, [], None, None
         self.live = term.LiveStream(width, app.color, render=lambda text: term.stream_lines(
-            text, width, app.history, keep_blank=True, host=request.get("host")))
+            text, width, app.history, keep_blank=True, host=request.get("host"), color=app.color))
 
         def work(emit):
             for event in app.client.stream_run(request):

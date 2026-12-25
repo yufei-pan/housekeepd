@@ -326,7 +326,7 @@ def test_watch_survives_a_daemon_blip_once_it_has_drawn(srv, tmp_path):
 def test_status_exit_codes(srv):
     code, out, _ = run_hk(["status"], srv, env={"COLUMNS": "100"})
     assert code == 1 and out.splitlines()[0] == "2 things need you · 1 note" and "╭" not in out
-    assert "● gpu1: daily update failed" in out
+    assert "● warn: gpu1: daily update failed" in out
     st = host_status()
     st["findings"] = [f for f in st["findings"] if f["level"] == "note"]
     st["verdict"] = {"text": "All good · 1 note", "need_you": 0, "notes": 1}
@@ -638,7 +638,7 @@ def test_a_cut_stream_still_draws_what_arrived(monkeypatch):
     monkeypatch.setenv("TERM", "dumb")
     with pytest.raises(cli.Fail):
         cli.cmd_run(Cut(), ["t"])
-    assert tty.text == "## Half\n● still open\n"    # the line that was settled, then the unfinished block
+    assert tty.text == "## Half\n● warn: still open\n"    # the line that was settled, then the unfinished block
 
 
 def test_list_widths_ignore_a_broken_tools_error(srv):

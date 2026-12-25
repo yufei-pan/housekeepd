@@ -162,10 +162,10 @@ def test_the_terminal_draws_a_detail_block_in_place():
             "```action\n{\"label\": \"Look again\", \"tool\": \"cve\", \"args\": {}}\n```\n`````\n")
     assert [s.kind for s in blocks.segments(text)] == ["markdown", "detail"]    # five backticks round four
     assert blocks.parse(text).findings == [] and blocks.parse(text).actions == []    # none of it is the card's
-    lines = [t for t, _ in term.stream_lines(text, 80)]
+    lines = [t for t, _ in term.stream_lines(text, 80, host="hub")]
     assert lines[:2] == ["card", "By package"] and "kev: 1412 entries" in lines
     # drawn as a live detail run shows them: status lines, the action's hk line; one inside another is text
-    assert "● a finding inside the detail" in lines and "[Look again] hk run cve" in lines
+    assert "● a finding inside the detail" in lines and "[Look again] hk run cve --host hub" in lines
     assert "warn [in] inner one" in lines and "● inner one" not in lines
     assert not any("detail" in t for t in lines if t != "● a finding inside the detail")    # no detail's fence line shows
 

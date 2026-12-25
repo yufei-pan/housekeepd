@@ -393,9 +393,9 @@ process.stdout.write(JSON.stringify(JSON.parse(input).map((t) =>
 
 
 class _PageWords(HTMLParser):
-    """What the page's markup draws, as the words a terminal writes for the same thing: a finding behind its dot, a button as
-    its `hk run` line on the host it runs on, a chart as its title and series (`asked`: the history it asks for), code in
-    its backticks; the fold over a log's earlier lines is only the page's."""
+    """What the page's markup draws, as the words a terminal writes for the same thing: a finding behind its dot and level,
+    a button as its `hk run` line on the host it runs on, a chart as its title and series (`asked`: the history it asks
+    for), code in its backticks; the fold over a log's earlier lines is only the page's."""
 
     def __init__(self, html):
         super().__init__(convert_charrefs=True)
@@ -409,7 +409,7 @@ class _PageWords(HTMLParser):
         if tag in ("button", "figure", "summary"):
             self.skip += 1
         if tag == "li" and (a.get("class") or "").startswith("lvl-"):
-            put("\n● ")
+            put("\n● %s: " % a["class"][len("lvl-"):])
         elif tag == "li":
             put("\n" if "class" in a else "\n%s " % (a["value"] + "." if "value" in a else "-"))
         elif tag == "button":
@@ -464,7 +464,7 @@ def test_the_page_and_the_terminal_draw_the_same_of_every_block_kind():
         for card, html in zip((False, True), drawn):
             page, asked = _PageWords(html), []
             history = lambda metric, spec: asked.append((metric, spec["host"])) or [1, 2, 3]
-            lines = term.stream_lines(text, 200, history, host="vps", card=card)
+            lines = term.stream_lines(text, 200, history, host="vps", card=card, color=False)
             # a sparkline is the terminal's own picture, behind its series' name
             words = _words(re.sub(r": [▁▂▃▄▅▆▇█]+$", "", "\n".join(term.unmark(t) for t, _ in lines), flags=re.M))
             assert words == _words("".join(page.text)), (name, card)

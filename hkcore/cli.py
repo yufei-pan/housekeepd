@@ -362,6 +362,7 @@ Options:
   --no-bak                Hide the Backups card.
   --color=auto|always|never, --no-color
                           Colour is on for a terminal, or when the parent is watch(1); NO_COLOR turns it off.
+                          Without it a finding's line says its level: "● warn: ..."
   [user@]host             Only that host's findings and cards.
 
 Exit: 0 shown, 2 wrong options, 3 housekeepd not answering."""
