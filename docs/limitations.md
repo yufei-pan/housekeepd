@@ -1045,11 +1045,11 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: a container store in a folder of its own (`podman --root`, dockerd's `--data-root`) is one
   finding of the `setuid` check, which pushes once. A setuid file that turns up in one of its layers later opens no case
-  and pushes nothing: only the store's count changes, in `hk read setuid <host>` (`--detail` lists every file). Docker's
-  and Podman's storage in its usual place is skipped whole, as before.
-- Why: every image brings its own setuid files, about ten a layer, so a finding per file made one test's store 139
-  security cases in one run, and each pulled image would bring more. Only root can put a file there that runs with
-  root's rights.
+  and pushes nothing: only the store's count changes, in `hk read setuid <host>` (`--detail` lists every file). `/var/lib/docker`
+  and `/var/lib/containers` are skipped whole, as before.
+- Why: every image brings its own setuid files, about ten each, so a finding per file made one test's store 139
+  security cases in one run, and each pulled image would bring more. Only root, on the host or inside one of the store's
+  containers, can put a file there that runs with root's rights.
 - Revisit when: a real one is missed.
 - Approved: 2026-12-25, by accepting the suggestion that proposed it, whose risk part said: "A new setuid file inside a
   store that is already reported would no longer get its own case, but the count would change."

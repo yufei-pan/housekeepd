@@ -7,13 +7,14 @@ files of the first complete scan known (hidden: known=hide) and pushes a file th
 
 What is scanned: the root filesystem, plus each separate mount at the top of / (/var, /root, /home, /boot, ...) that
 is a local disk filesystem (LOCAL_FS) not mounted nosuid, read from /proc/self/mounts (never stat()ed). Never /mnt or
-/media (the data pools) and never proc, sys, dev or run. Docker's and podman's storage in its usual place (PRUNE) is
-skipped: their image layers hold every image's own setuid files. The first complete scan takes the baseline over all
-of them together; a filesystem mounted at the top of / later is scanned from then on, and its files push as new.
+/media (the data pools) and never proc, sys, dev or run. /var/lib/docker and /var/lib/containers (PRUNE) are skipped:
+Docker's and Podman's image layers hold every image's own setuid files. The first complete scan takes the baseline over
+all of them together; a filesystem mounted at the top of / later is scanned from then on, and its files push as new.
 
-A container store in any other folder (`podman --root`, dockerd's `--data-root`) is known by its layers' paths (LAYER)
-and is one finding: the store's folder and how many such files its layers hold. It is never skipped in silence, since a
-folder can be made to look like a store. A file added to a store already found changes the count and is no new finding.
+A container store in any other folder (`podman --root`, dockerd's `--data-root`, /var/lib/containerd) is known by its
+layers' paths (LAYER) and is one finding: the store's folder and how many such files its layers hold. It is never
+skipped in silence, since a folder can be made to look like a store. A file added to a store already found changes the
+count and is no new finding.
 
 Never touched: the paths in off-limits.txt (globs; housekeepd writes the host's list next to the run). `find / -xdev`
 with a -prune still lstat()s a pruned mount point, so the scan does not start at /: it starts at each entry of / that
@@ -39,10 +40,13 @@ LOCAL_FS = ("ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs")
 NEVER = ("mnt", "media", "proc", "sys", "dev", "run")    # top-level names never added as a filesystem
 PRUNE = ("/var/lib/docker", "/var/lib/containers")
 # A file in an image layer, by its path in real stores (2026-12-25: Podman, and Docker 29 with each of its stores): the
-# overlay driver (Podman's overlay; Docker's overlay2, whose BuildKit layers have 25-character names), the vfs driver,
-# and containerd's snapshots, Docker's default since 29. What comes before the match is the store.
-LAYER = re.compile(r"/(?:overlay2?/(?:[0-9a-f]{64}|[0-9a-z]{25})/diff|vfs/dir/[0-9a-f]{64}"
-                   r"|io\.containerd\.snapshotter\.v1\.[a-z]+/snapshots/[0-9]+/fs)/")
+# overlay driver (Podman's overlay, Docker's overlay2), the vfs driver, containerd's snapshots (Docker's default since
+# 29) and those of BuildKit's own store (a buildx builder's). A layer of the first two is named by 64 hex digits, with
+# -init for the copy Docker makes beside a container's own, or by 25 characters when BuildKit made it. What comes before
+# the match is the store. A store of another shape keeps a finding per file.
+_ID = "(?:[0-9a-f]{64}(?:-init)?|[0-9a-z]{25})"
+LAYER = re.compile(r"/(?:overlay2?/" + _ID + "/diff|vfs/dir/" + _ID
+                   + r"|(?:io\.containerd\.snapshotter\.v1\.[^/]+|runc-[^/]+/snapshots)/snapshots/[0-9]+)/")
 MATCH = ["-type", "f", "-perm", "/6000", "-printf", "%m\\t%u\\t%g\\t%s\\t%T@\\t%p\\0"]
 
 File = namedtuple("File", "mode user group size mtime path")

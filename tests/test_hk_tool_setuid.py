@@ -230,14 +230,19 @@ def test_docker_storage_is_pruned_below_any_start_point():
     assert argv[i + 1:i + 3] == ["-o", "-type"]
 
 
-# Where real container stores in a folder of their own keep an image's setuid files, one line per layout (2026-12-25:
-# Podman's overlay and vfs; Docker 29's overlay2, a pulled and a BuildKit layer, its vfs, and its containerd store)
+# Where real container stores in a folder of their own keep an image's setuid files, by layout (2026-12-25: Podman's
+# overlay and vfs; Docker 29's overlay2, a pulled and a BuildKit layer; its vfs, those two and a container's -init copy;
+# its containerd store, with the overlayfs and the native snapshotter; BuildKit's own, with the same two)
 PULLED = "d094a419c4a73d631929b2d1ada00f9eff26a5d2ff8ec458ab8dacfe45f8e179"
 STORES = {"/odd/some place/overlay-store": ["overlay/%s/diff" % PULLED],
           "/odd/some place/vfs-store": ["vfs/dir/%s" % PULLED],
           "/odd/dk-overlay2": ["overlay2/%s/diff" % PULLED, "overlay2/ia20qdq84d7713r5waqkgmvpo/diff"],
-          "/odd/dk-vfs": ["vfs/dir/%s" % PULLED],
-          "/odd/dk-new/containerd/daemon": ["io.containerd.snapshotter.v1.overlayfs/snapshots/1/fs"]}
+          "/odd/dk-vfs": ["vfs/dir/%s" % PULLED, "vfs/dir/%s-init" % PULLED, "vfs/dir/wovt60jcvqq150a9uzhxwa1ff"],
+          "/odd/dk-new/containerd/daemon": ["io.containerd.snapshotter.v1.overlayfs/snapshots/1/fs"],
+          "/odd/dk-native/containerd/daemon": ["io.containerd.snapshotter.v1.native/snapshots/1"],
+          "/odd/k": ["io.containerd.snapshotter.v1.fuse-overlayfs/snapshots/12/fs"],
+          "/odd/dk/volumes/buildx_buildkit_b0_state/_data": ["runc-overlayfs/snapshots/snapshots/3/fs"],
+          "/odd/bk": ["runc-native/snapshots/snapshots/3"]}
 
 
 def test_a_container_store_anywhere_is_one_finding_with_its_count():
@@ -254,8 +259,8 @@ def test_a_container_store_anywhere_is_one_finding_with_its_count():
     assert f.text == "new container store /odd/some place/overlay-store (setuid or setgid files in its image layers: 2)"
     assert by_key["setuid-store:/odd/dk-overlay2"].text.endswith("image layers: 4)")
     # the count and the detail table still hold every file, a store's too
-    assert text.startswith("13 setuid or setgid files on /\n") and p.metrics == {"files": 13.0}
-    assert text.count("| 4755 |") == 7 and text.count("| 2755 |") == 6
+    assert text.startswith("25 setuid or setgid files on /\n") and p.metrics == {"files": 25.0}
+    assert text.count("| 4755 |") == 13 and text.count("| 2755 |") == 12
 
 
 def test_a_store_inside_a_stores_layer_counts_with_the_outer_one():
