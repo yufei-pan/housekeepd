@@ -128,10 +128,12 @@ def test_health_needs_nothing_and_reveals_nothing(srv):
     assert tcp_request(srv, "GET", "/api/health") == (200, ANY, b'{"ok": true}')
 
 
-def test_health_is_503_when_the_scheduler_stopped_ticking(srv):
-    srv.engine.last_tick = time.time() - 121
-    assert unix_request(srv.sock, "GET", "/api/health") == (503, ANY, b'{"ok": false}')
-    srv.engine.last_tick = time.time() - 100
+def test_health_is_503_and_says_why_when_housekeepd_cant_do_its_work(srv):
+    srv.engine.health_result = "pushes failing since Sun 12:25"
+    for ask in (lambda: unix_request(srv.sock, "GET", "/api/health"), lambda: tcp_request(srv, "GET", "/api/health")):
+        code, _, body = ask()
+        assert code == 503 and json.loads(body) == {"ok": False, "why": "pushes failing since Sun 12:25"}
+    srv.engine.health_result = ""
     assert status_of(srv, "GET", "/api/health") == 200
 
 
@@ -357,6 +359,26 @@ def test_event_with_lone_surrogates_is_stored_with_replacement_chars(real_srv):
     event = real_srv.store.events(0)[0]
     assert event["title"] == "a�b" and event["body"] == "x�y" and event["client"] == "vps-firewatcher"
     assert json.loads(event["payload"])["extra"] == {"k�": ["�"]}
+
+
+def test_a_client_past_the_days_events_is_refused(real_srv, monkeypatch):
+    monkeypatch.setattr("hkcore.engine.EVENTS_DAY_MAX", 3)
+    send = lambda headers=VPS: unix_request(real_srv.sock, "POST", "/api/events", body=EV, headers=headers)
+    real_srv.store.add_event(time.time() - 86500, "vps-firewatcher", "s", "vps", "yesterday's", "", False, None)
+    assert [send()[0] for _ in range(3)] == [202] * 3
+    code, _, answer = send()
+    assert code == 429 and json.loads(answer)["error"] == "vps-firewatcher has sent 3 events in 24 h: this one is not taken"
+    assert send({"Authorization": "Bearer t-hub", **JSON})[0] == 202    # each client has its own
+    assert len(real_srv.store.events(time.time() - 3600)) == 4
+    assert real_srv.engine.self_stats(time.time())["events_refused"] == ["vps-firewatcher"]    # the card names it
+    assert real_srv.engine.self_stats(time.time() + 86401)["events_refused"] == []
+
+
+def test_a_busy_day_of_one_client_is_all_taken(real_srv):
+    """Far more than the busiest day measured (145 events): the bound is for the disk, and past it events are lost."""
+    for _ in range(1000):
+        real_srv.store.add_event(time.time() - 60, "vps-firewatcher", "s", "vps", "t", "", False, None)
+    assert unix_request(real_srv.sock, "POST", "/api/events", body=EV, headers=VPS)[0] == 202
 
 
 def test_an_event_whose_case_cannot_be_opened_is_500(real_srv, capfd):    # I7: firewatcher then pushes it itself
@@ -935,9 +957,19 @@ def test_cli_and_event_tokens_do_not_need_a_listed_device(srv):
     srv.config.page_devices = ()
     stranger = {"Tailscale-User-Login": OWNER, "X-Forwarded-For": "100.64.0.103"}
     for headers in ({}, {"X-Forwarded-For": "100.64.0.103"}, stranger):
-        assert status_of(srv, "GET", "/api/status", {**user(srv), **headers}) == 200, headers
         assert status_of(srv, "POST", "/api/events", {**VPS, **headers}, body=EV) == 202, headers
     assert [c[1] for c in srv.engine.calls if c[0] == "on_event"] == ["vps-firewatcher"] * 3
+    assert status_of(srv, "GET", "/api/status", user(srv)) == 200
+
+
+@pytest.mark.parametrize("headers", [
+    {"X-Forwarded-For": "100.64.0.103"}, {"X-Forwarded-For": ""}, {"Tailscale-User-Login": OWNER},
+    {"Tailscale-User-Login": ""}, {"tailscale-user-login": "other@example.com", "x-forwarded-for": "100.64.0.9"}])
+def test_the_cli_token_counts_only_on_the_socket_itself(srv, headers):
+    """`hk` asks on the socket; what the proxy forwards carries one of the two headers, whatever is in them."""
+    assert status_of(srv, "GET", "/api/status", {**user(srv), **headers}) == 403
+    assert status_of(srv, "GET", "/api/status", {**user(srv), **PHONE}) == 200    # the page's own identity needs no token
+    assert [c[0] for c in srv.engine.calls] == ["status"]
 
 
 def test_two_forwarded_for_headers_use_the_last_entry(srv):
@@ -968,7 +1000,7 @@ def test_only_a_refused_or_failed_request_is_logged(srv, capfd):
     assert unix_request(srv.sock, "GET", "/api/tools", headers=user(srv))[0] == 200    # `hk`'s dashboard, each frame
     assert unix_request(srv.sock, "POST", "/api/events", body=EV, headers=VPS)[0] == 202
     assert unix_request(srv.sock, "GET", "/api/inventory?kind=nothing", headers=user(srv))[0] == 400
-    srv.engine.last_tick = time.time() - 500
+    srv.engine.health_result = "no check started since Sun 12:25"
     assert unix_request(srv.sock, "GET", "/api/health")[0] == 503
     lines = capfd.readouterr().err.splitlines()
     assert [line.split('"')[1] for line in lines] == [
@@ -978,10 +1010,30 @@ def test_only_a_refused_or_failed_request_is_logged(srv, capfd):
 
 
 def test_http_server_errors_are_logged_once(srv, capfd):
-    raw_exchange(srv.sock, b"GARBAGE\r\n\r\n")
-    raw_exchange(srv.sock, b"BREW /api/status HTTP/1.1\r\n\r\n")
+    said = [raw_exchange(srv.sock, line + b"\r\n\r\n")[0].split(b"\r\n\r\n")[-1]
+            for line in (b"GARBAGE", b"BREW /api/status HTTP/1.1")]
     err = capfd.readouterr().err
     assert len(err.splitlines()) == 2 and " 400 " in err and " 501 " in err, err
+    assert said == [b'{"error": "Bad Request"}', b'{"error": "Not Implemented"}']    # the phrase: no word of the request
+
+
+def test_a_long_request_line_is_cut_in_the_journal(srv, capfd):
+    for path in ("/api/status?" + "q" * 60000, "/" + "a b" * 20000):    # a refused one, and one http.server can't read
+        got, _ = raw_exchange(srv.sock, b"GET %s HTTP/1.1\r\nHost: x\r\n\r\n" % path.encode())
+        assert got.startswith((b"HTTP/1.1 403 ", b"HTTP/1.1 400 ")) and len(got) < 1000
+        [line] = capfd.readouterr().err.splitlines()
+        assert line.startswith('housekeepd: web unix "GET /') and ' ..." 40' in line and len(line) < web.LOG_LINE_MAX + 60
+
+
+@pytest.mark.parametrize("before", range(web.LOG_LINE_MAX - len("GET /api/status?a=&t=") - 20,
+                                         web.LOG_LINE_MAX - len("GET /api/status?a=&t=") + 1))
+def test_a_cut_request_line_never_ends_in_half_a_value(srv, capfd, before):
+    """The journal's redaction reads the line after the cut, so a value the cut falls in goes whole."""
+    value = "Pq4Ws8Ed2Rf6Tg0YhUj3"
+    raw_exchange(srv.sock, b"GET /api/status?a=%s&t=%s HTTP/1.1\r\nHost: x\r\n\r\n" % (b"x" * before, value.encode()))
+    [line] = capfd.readouterr().err.splitlines()
+    assert '"GET /api/status?a=' in line and ' ..." 403' in line
+    assert value in line or value[:1] not in line.split("&t=")[-1].split(" ")[0]
 
 
 def test_a_second_server_does_not_take_a_live_socket(srv):
@@ -1013,16 +1065,143 @@ def test_a_socket_folder_that_is_not_private_is_refused():
         shutil.rmtree(base, ignore_errors=True)
 
 
-def test_loopback_listener_serves_many_connections_at_once(srv):
-    """No cap on connections at once (the old 16 is gone, 2026-11-07): 40 held open, and a request still answers."""
+def answer_of(c, n=65536):
+    """What the server sends on a connection until it closes it."""
+    got = b""
+    try:
+        while chunk := c.recv(n):
+            got += chunk
+    except ConnectionResetError:    # it closed with part of the request unread, after its answer
+        pass
+    return got
+
+
+@pytest.mark.parametrize("listener", ["unix", "tcp"])
+def test_a_full_listener_answers_at_once_and_the_other_goes_on(srv, listener):
+    """Each listener holds CONNECTIONS_MAX connections; one more is told so at once, and room comes back as they go."""
+    def connect():
+        if listener == "tcp":
+            return socket.create_connection(srv.tcp, timeout=5)
+        c = socket.socket(socket.AF_UNIX)
+        c.settimeout(5)
+        c.connect(str(srv.sock))
+        return c
+
+    ask = {"unix": lambda: unix_request(srv.sock, "GET", "/api/health"), "tcp": lambda: tcp_request(srv, "GET", "/api/health")}
+
+    def kept():
+        """A connection the listener holds, or None: one it has no room for is told so as soon as it is accepted."""
+        c = connect()
+        c.settimeout(1)    # an accept and a 503 take milliseconds; a held connection says nothing until asked
+        try:
+            c.recv(1)
+        except TimeoutError:
+            return c
+        c.close()
+
+    def answered():
+        try:
+            return ask[listener]()[0] == 200
+        except OSError:    # refused as full, and closed before the request was all written
+            return False
+
     held = []
     try:
-        for _ in range(40):
-            held.append(socket.create_connection(srv.tcp, timeout=5))
-        assert tcp_request(srv, "GET", "/api/health")[0] == 200
+        for _ in range(web.CONNECTIONS_MAX - 1):
+            held.append(connect())
+        assert ask[listener]()[0] == 200    # the last slot
+        held.append(wait_until(kept))    # which that request gives back, a moment after its answer
+        with connect() as extra:
+            got = answer_of(extra)
+        assert got.startswith(b"HTTP/1.1 503 ") and got.endswith(web.FULL)
+        assert ask["tcp" if listener == "unix" else "unix"]()[0] == 200
+        held.pop().close()
+        wait_until(answered)
     finally:
         for c in held:
             c.close()
+
+
+STRANGERS = [("/api/run", {"Tailscale-User-Login": OWNER, "X-Forwarded-For": "100.64.0.103"}, b"403"),
+             ("/api/status", {}, b"403"), ("/api/events", {"Authorization": "Bearer wrong"}, b"401"),
+             ("/api/run", {"Origin": "https://elsewhere.example"}, b"403")]
+
+
+@pytest.mark.parametrize("path, headers, status", STRANGERS)
+def test_a_refused_caller_is_answered_without_its_body(srv, path, headers, status):
+    """A refusal is judged on the head: the answer is all the caller gets, and the connection gives its slot back by
+    itself."""
+    head = b"POST %s HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 50000\r\n" % path.encode()
+    head += b"".join(b"%s: %s\r\n" % (k.encode(), v.encode()) for k, v in headers.items()) + b"\r\n"
+    for part in (b"", b"x" * 1000):
+        with socket.socket(socket.AF_UNIX) as c:
+            c.settimeout(5)    # IDLE_S is 120: a server that waits for the body times this out
+            c.connect(str(srv.sock))
+            c.sendall(head + part)
+            got = answer_of(c)
+            wait_until(lambda: srv.servers[0]._slots._value == web.CONNECTIONS_MAX, timeout=20)
+        assert got.startswith(b"HTTP/1.1 " + status) and b"Connection: close" in got
+    assert srv.engine.calls == []
+
+
+def test_a_refused_caller_that_sends_its_body_late_reads_the_answer(srv):
+    """A client that writes its head, then its body, and only then reads: no broken pipe in between."""
+    with socket.socket(socket.AF_UNIX) as c:
+        c.settimeout(5)
+        c.connect(str(srv.sock))
+        c.sendall(b"POST /api/run HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n")
+        time.sleep(0.2)    # the answer is out by now
+        c.sendall(b"{}")
+        assert answer_of(c).startswith(b"HTTP/1.1 403 ")
+
+
+def test_a_known_callers_body_is_read_before_an_error_answer(srv):
+    body = b"x" * 300000    # past the socket's buffers: written whole only while the server reads
+    code, _, said = unix_request(srv.sock, "POST", "/api/no-such-route", body=body, headers={**user(srv), **JSON})
+    assert code == 405 or code == 404, said
+
+
+def test_a_connection_closes_after_a_chunked_body(srv):
+    """Only our own parser says where a chunked body ends, so nothing after it is read as a request."""
+    srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True)
+    body = json.dumps(EV).encode()
+    request = (b"POST /api/events HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer t-vps\r\nContent-Type: application/json\r\n"
+               b"Transfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n0\r\n\r\n" % (len(body), body))
+    with socket.socket(socket.AF_UNIX) as c:
+        c.settimeout(5)
+        c.connect(str(srv.sock))
+        c.sendall(request + SMUGGLED)
+        got = answer_of(c)
+    assert got.startswith(b"HTTP/1.1 202") and b"Connection: close" in got and got.count(b"HTTP/1.1 ") == 1
+    assert [c[0] for c in srv.engine.calls] == ["on_event"]
+
+
+def test_a_run_asked_for_in_chunks_streams_whole_and_closes(srv):
+    srv.engine.runs["echo"] = FakeRun(lines=["line 1\n", "line 2\n"], exit=0)
+    conn = UnixHTTPConnection(srv.sock)
+    try:
+        conn.request("POST", "/api/run", body=iter([b'{"tool": ', b'"echo"}']), encode_chunked=True,
+                     headers={**user(srv), **JSON, "Transfer-Encoding": "chunked"})
+        r = conn.getresponse()
+        assert r.status == 200 and r.getheader("Connection") == "close"
+        assert [x.get("out") for x in read_stream(r)] == ["line 1\n", "line 2\n", None]
+    finally:
+        conn.close()
+
+
+def test_the_page_goes_on_without_a_loopback_listener_whose_port_is_taken():
+    base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
+    engine = FakeEngine()
+    try:
+        with socket.socket() as taken:
+            taken.bind(("127.0.0.1", 0))
+            taken.listen()
+            port = taken.getsockname()[1]
+            servers = web.make_servers(engine, Config(socket=base / "run" / "web.sock", events_listen=("127.0.0.1", port)))
+        assert len(servers) == 1 and engine.events_error == "127.0.0.1:%d: Address already in use" % port
+        servers[0].server_close()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
 
 
 @pytest.mark.parametrize("path", ["unix", "tcp"])
@@ -1581,7 +1760,7 @@ def test_the_daemons_stderr_and_http_servers_own_errors_go_through_the_door(srv,
     srv.config.tokens["stream"] = STREAM_KEY
     monkeypatch.setattr(sys, "stderr", scrub.StderrDoor(sys.stderr, srv.config.secrets))
     status, _, body = unix_request(srv.sock, STREAM_KEY, "/")    # an unsupported method: http.server's send_error
-    assert status == 501 and STREAM_KEY.encode() not in body and b"[redacted]" in body
+    assert status == 501 and body == b'{"error": "Not Implemented"}'    # the status's phrase: it quotes no request
     unix_request(srv.sock, "GET", "/api/inventory?kind=" + STREAM_KEY, headers=user(srv))
     try:
         raise ValueError("unexpected value %s in a reply" % STREAM_KEY)

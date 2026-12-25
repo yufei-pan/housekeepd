@@ -10,11 +10,11 @@ import zoneinfo
 
 import pytest
 
-from hk_testlib import HOSTS_TOML, make_tool, wait_until
+from hk_testlib import HOSTS_TOML, FakeNtfy, make_tool, wait_until
 from hkcore.cases import HOG_AGAIN_S, WAIT_S
 from hkcore.config import AgentConfig, Config, find_host, load_hosts
-from hkcore.engine import (DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, METRICS_MAX, UNREACHABLE, UNREACHABLE_AFTER_S, Engine,
-                           fold_notes)
+from hkcore.engine import (DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, HEALTH_STALE_S, METRICS_MAX, UNREACHABLE,
+                           UNREACHABLE_AFTER_S, Engine, fold_notes)
 from hkcore.notify import digest_text
 from hkcore.runner import RunResult
 from hkcore.store import Store
@@ -453,6 +453,54 @@ def test_a_queued_fail_push_is_cancelled_when_its_finding_clears(tmp_path):    #
     finally:
         engine.close()
         engine.store.close()
+
+
+def cleared(engine, host="vps"):
+    feed(engine, "host", host, [])
+    feed(engine, "host", host, [])
+
+
+@pytest.mark.parametrize("then_clears", [False, True], ids=["still failing", "cleared again"])
+def test_after_an_outage_the_phones_last_word_is_true(tmp_path, then_clears):
+    """A fail is told; ntfy goes away; the thing clears, and later fails again; ntfy comes back. The "Resolved" has
+    waited longest, so it retries last: sent after the new fail's push it would read as its end. But a second failure
+    that clears before its push gets out is never told, and then that "Resolved" is what the phone still needs."""
+    from hkcore.notify import Notifier, RETRY_DELAYS
+
+    ntfy = FakeNtfy().start()
+    engine = make_engine(tmp_path)
+    notifier = engine.notifier = engine.cases.notifier = Notifier(engine.store, engine.config, clock=engine.clock)
+
+    def pump(seconds=0):
+        for _ in range(seconds // 60 + 1):
+            notifier.pump(engine.clock.t)
+            engine.clock.t += 60 if seconds else 0
+
+    def titles():
+        return [p[1]["Title"] for p in ntfy.posts]
+
+    try:
+        engine.config.ntfy_url = ntfy.url
+        fail_twice(engine, "vps", FRPS)
+        pump()
+        assert titles() == ["vps: frps.service failed"]
+        engine.config.ntfy_url = "http://127.0.0.1:1/hk-topic"    # port 1: nothing listens, every connect is refused
+        cleared(engine)
+        pump(2880)    # the "Resolved" has failed often: it now waits RETRY_DELAYS[-1] between tries
+        fail_twice(engine, "vps", FRPS)
+        if then_clears:
+            cleared(engine)
+        engine.config.ntfy_url = ntfy.url
+        [resolved] = engine.store._dicts("SELECT next_try FROM pushes WHERE kind='resolved'")
+        assert resolved["next_try"] > engine.clock.t    # so a new fail's push gets out before it
+        pump(2 * RETRY_DELAYS[-1])
+        assert titles() == ["vps: frps.service failed",
+                            "Resolved: vps: frps.service failed" if then_clears else "vps: frps.service failed"]
+        assert bool(open_rows(engine)) is not then_clears
+    finally:
+        engine.close()
+        engine.store.close()
+        ntfy.stop()
 
 
 def test_warn_and_note_never_push(engine):
@@ -1769,18 +1817,111 @@ def test_self_stats_shape(engine):
     (engine.config.out_dir / "7" / "a.png").write_bytes(b"x" * 100)
     s = engine.self_stats(engine.clock.t)
     assert set(s) == {"pid", "uptime_s", "rss_kb", "cpu_s", "cpu_s_1h", "threads", "db_bytes", "out_bytes", "pushes", "tools",
-                      "tools_loaded", "tools_off", "tools_ran", "secret_paths", "broken_tools"}
+                      "tools_loaded", "tools_off", "tools_ran", "secret_paths", "broken_tools", "events_error",
+                      "events_refused"}
+    assert s["events_error"] == ""
     assert s["tools_loaded"] == len(engine.tools) and s["tools_off"] == sum(1 for t in engine.tools.values() if t.off)
     assert s["tools_ran"] == len({t["tool"] for t in s["tools"]} & set(engine.tools)) >= 1
     assert s["secret_paths"] == []
     assert s["pid"] == os.getpid() and s["rss_kb"] > 1000 and s["threads"] >= 1 and s["uptime_s"] >= 0
     assert s["cpu_s"] > 0 and s["db_bytes"] > 0 and s["out_bytes"] == 100
-    assert s["pushes"] == {"sent_24h": 1, "failed_24h": 0, "refused_24h": 0, "held_24h": 0, "queued": 1,
+    assert s["pushes"] == {"sent_24h": 1, "failed_24h": 0, "refused_24h": 0, "held_24h": 0, "queued": 1, "failing": "",
                            "sent_today": 1, "daily_cap": 100, "ntfy_url_set": True}
     assert s["tools"] == [{"tool": "host", "host": "router", "runs_1h": 3, "failures_1h": 1, "timeouts_1h": 0,
                            "unreachable_1h": 1, "mean_wall_s": 1.0, "max_wall_s": 1.0, "timeout_s": 30.0,
                            "cpu_s_1h": pytest.approx(0.3), "max_rss_kb": 1000, "last_reason": NO_ROUTE, "scheduled": True}]
     assert s["broken_tools"] == [{"name": "bad", "error": "run is not executable"}]
+
+
+def at(t):
+    return datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime("%a %H:%M")
+
+
+def test_health_is_empty_while_housekeepd_does_its_work(engine):
+    assert engine.health(NOW) == ""    # the start counts as a sign of life
+    for _ in range(12):    # one host answers, whatever the others do
+        feed(engine, "host", "hub", [])
+        feed(engine, "host", "router", [], exit=255, unreachable=True, reason=NO_ROUTE, step=0)
+        engine.last_tick = engine.clock.t
+        assert engine.health(engine.clock.t) == ""
+
+
+def test_health_says_that_the_scheduler_stopped(engine):
+    assert engine.health(NOW + HEALTH_STALE_S) == ""
+    assert engine.health(NOW + HEALTH_STALE_S + 1) == "no check started since " + at(NOW)
+    assert engine.health(NOW + 5000) == "no check started since " + at(NOW)    # and nothing that only follows from it
+
+
+def test_health_says_that_no_run_reaches_a_host(engine):
+    """Every run ends "cannot start" (no file left to open, say): the clock ticks on, and nothing is watched."""
+    feed(engine, "host", "hub", [])
+    last = engine.clock.t
+    for _ in range(10):
+        feed(engine, "host", "hub", [], exit=None, reason="cannot start: Too many open files")
+        feed(engine, "host", "router", [], exit=255, unreachable=True, reason=NO_ROUTE, step=0)
+    engine.last_tick = engine.clock.t
+    assert engine.clock.t - last == GREY_WARN_S and engine.health(engine.clock.t) == ""
+    engine.last_tick = engine.clock.t + 1
+    assert engine.health(engine.clock.t + 1) == "no host reached since " + at(last)
+    feed(engine, "host", "hub", [], exit=1, reason="exit 1")    # it answered, whatever its tool did
+    engine.last_tick = engine.clock.t
+    assert engine.health(engine.clock.t) == ""
+
+
+def test_an_old_refusal_is_no_failing_push_once_no_push_is_sent_at_all(engine):
+    engine.store.update_push(engine.store.queue_push("fail", "t", "b", 4, NOW), status="refused", next_try=NOW,
+                             error="ntfy answered 403")
+    engine.last_tick = NOW + GREY_WARN_S
+    assert engine.health(NOW + GREY_WARN_S) != "" and engine.self_stats(NOW)["pushes"]["failing"]
+    engine.config.ntfy_url = ""
+    assert engine.health(NOW + GREY_WARN_S) == "" and engine.self_stats(NOW)["pushes"]["failing"] == ""
+
+
+def test_health_says_that_no_run_reaches_a_host_when_the_clock_is_set_back(engine):
+    feed(engine, "host", "hub", [])
+    last = engine.clock.t
+    engine.last_tick = last - 3600    # the scheduler goes on ticking; what it schedules waits for the old time
+    assert engine.health(last - 3600) == "no host reached since " + at(last)
+
+
+@pytest.mark.parametrize("fleet", ["every host may be off", "every check runs on the hub"])
+def test_health_asks_for_no_host_where_none_has_to_answer(tmp_path, fleet):
+    if fleet == "every host may be off":    # and the hub is not one of its own hosts: all asleep, nothing is wrong
+        e = make_engine(tmp_path, hosts=[h for h in HOSTS if h.may_be_off])
+    else:
+        e = make_engine(tmp_path, tools=run_on_tools(tmp_path))
+    try:
+        assert e.instances()
+        e.last_tick = NOW + 5000
+        assert e.health(NOW + 5000) == ""
+    finally:
+        e.close()
+        e.store.close()
+
+
+def test_health_asks_no_more_of_a_slow_schedule_than_it_runs(engine):
+    for name, tool in engine.tools.items():
+        if tool.every is not None and tool.every <= GREY_WARN_S / 2:
+            engine.tools[name].off = "too often"
+    engine.last_tick = NOW + 5000
+    assert engine.health(NOW + 5000) == ""
+
+
+def test_health_and_the_card_say_that_pushes_fail(engine):
+    pid = engine.store.queue_push("fail", "t", "b", 4, NOW)
+    engine.store.update_push(pid, attempts=3, next_try=NOW + 420 + 240, error="ntfy unreachable: <urlopen error x>")
+    assert engine.self_stats(NOW + 60)["pushes"]["failing"] == (    # the card at once
+        "pushes failing since %s (ntfy unreachable: <urlopen error x>)" % at(NOW))
+    engine.last_tick = NOW + GREY_WARN_S - 1    # an outage of a minute or two is over at a retry
+    assert engine.health(NOW + GREY_WARN_S - 1) == ""
+    engine.last_tick = NOW + GREY_WARN_S
+    assert engine.health(NOW + GREY_WARN_S) == "pushes failing since " + at(NOW)    # no word of the error: anyone may read
+    engine.last_tick = NOW + 700
+    assert engine.health(NOW + 700) == "no host reached since %s; pushes failing since %s" % (at(NOW), at(NOW))
+    engine.store.update_push(pid, status="sent", sent=NOW + 710)
+    feed(engine, "host", "hub", [], step=720)
+    engine.last_tick = engine.clock.t
+    assert engine.health(engine.clock.t) == ""
 
 
 def test_own_cpu_over_the_last_hour(engine, monkeypatch):

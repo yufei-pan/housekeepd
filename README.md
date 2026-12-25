@@ -277,11 +277,12 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   container store that holds some, once for the whole store) or login address. What is there at the first run is the
   baseline and never pushes.
 - An **event** and a **hog** push when the model says so. An event sent with `always_notify` always pushes. With no
-  verdict in time they go to the digest, and a late "push" verdict still pushes them once.
+  verdict in time they go to the digest, and a late "push" verdict still pushes them once. A pushed event's title is the
+  first sentence of the model's why, and its body holds the whole why.
 - An **urgent note** (`hk tell --urgent`) pushes unless the model says no. A `--security` note always pushes.
 - With **triage off**: rule fails, security alerts and urgent notes push after the wait, without a why. An event
   pushes only with `always_notify`. A hog goes to the digest.
-- The **digest** goes out every day at `digest_at`. It lists the open warnings, what cleared since the last one, the
+- The **digest** goes out every day at `digest_at`. It lists what Claude asked in the night, the open warnings, what cleared since the last one, the
   daily look, inbox answers, what the scout filed (`Suggestions:`, and how many more wait), what is new on the hosts
   (`New on hosts:`: a unit, a kept container or a service, at most 8; never a package, and nothing from a host's first
   run), what was fixed automatically (not also listed as cleared), every paused auto-fix (in each digest until it is
@@ -289,9 +290,15 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   it is still running, waiting for the usage limit, failed, or has stopped filing because the list is full) and, on a
   Monday, `Tasks: n waiting`. Nothing kept quiet is hidden: it stays on its case and on the page.
 - At most 4 pushes in 10 minutes; the rest merge into one summary. At most 100 a day; the rest are held back and
-  counted in the digest. A security alert is never held back.
+  counted in the digest, and the first one held back in a day sends one line that says so. A security alert and the
+  digest are never held back.
 - A **prompt from Claude** still unanswered after 20 s pushes, and is never held back either. Its push carries the whole
-  command through the ntfy topic, where anyone with the topic can read it (see Known limits).
+  command through the ntfy topic, where anyone with the topic can read it (see Known limits). Between 01:00 and
+  `digest_at`, one from a turn you neither typed nor tapped waits for the digest instead (an urgent or security note's
+  still pushes); the page has it at once.
+- A push that ntfy didn't take is tried again until it goes out or its problem clears, at the latest every 16 minutes.
+  While pushes fail, the housekeepd card says since when and why, and once that has lasted 10 minutes the watchdog
+  (below) tells you from another host.
 
 Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns copied from claude-scrub). It also
 takes out the exact contents of the files under `secret_paths` (your key folder, say; not what is positively public: an
@@ -690,7 +697,7 @@ settled capture's note) leaves a turn there, or an Ask waiting there, alone. A t
 finding clears, and the case stays closed. `GET /api/cases/<id>?after=<line id>` returns only the newer lines, with the open prompts cut as the
 status's are and no `evidence`.
 
-A prompt unanswered for 20 s pushes. Its push ends with why Claude Code asked, the line the page shows, redacted again
+A prompt unanswered for 20 s pushes (at night the digest may carry it instead: see Cases and what pushes). Its push ends with why Claude Code asked, the line the page shows, redacted again
 with today's secrets and cut to 300 characters with its lead-in (the path, which comes last, is what a cut takes).
 Allow and Deny are on the push only when it is a Bash command the push shows exactly as it would run: nothing hidden by
 the scrubber or the colour spans (the body is checked whole, the why line included), plain ASCII with no control or bidi
@@ -954,7 +961,10 @@ the token is one of `[tokens]` in `housekeepd.toml` and its key names the client
 Only `title` is required. `host` defaults to the client's name, and `always_notify` to true. A `host` you send
 should be a configured host, your own client name (kept as it is), or a plain name (letters, digits, `.`, `_`, `-`,
 up to 64 characters); anything else is stored under the host `unknown`, with the text you sent in the case's evidence, and the event is still accepted.
-firewatcher (a journal watcher) speaks this.
+firewatcher (a journal watcher) speaks this. Any answer but a 2xx means the event was not taken, so its sender should tell
+you by itself (firewatcher does for an `always_notify` capture, and keeps the others in its folder and journal). A client
+that sent 5000 events in 24 hours gets a 429, and the housekeepd card names it. When another program holds
+`events_listen`'s port, housekeepd runs without that listener, tries it again every minute, and the card warns.
 
 ## Writing a tool
 
@@ -1366,18 +1376,22 @@ now that worked is offered as "Do this automatically next time": a rule for it w
 
 ## The watchdog
 
-housekeepd can't tell you it is down. `watchdog/hk-watchdog` runs on another host, once a minute from
-`hk-watchdog.timer`. It pushes when housekeepd stops answering, and again when it is back. It also tells "the host
-is down" from "its network is offline" from "housekeepd is stuck".
+housekeepd can't tell you it is down, or that it can't push. `watchdog/hk-watchdog` runs on another host, once a minute
+from `hk-watchdog.timer`, with its own way to ntfy. It pushes once when housekeepd stops answering, or answers that it
+can't do its work (its checks stopped, no host reached since 12:25, pushes failing since 12:25), once more if that then
+turns from the one into the other, and once when it works again. When there is no answer it tells "the host is down" from
+"its network is offline".
 
 It reads two files, the later one winning key by key:
 
 - `/etc/hk-watchdog.site.conf`: what to watch;
 - `/etc/hk-watchdog.conf`: your own, holding at least the topic. A file with only `ntfy_url = …` needs no section
-  line.
+  line. Make it root's and mode 0600 (`chmod 600 /etc/hk-watchdog.conf`): whoever reads the topic reads every push and
+  can send their own.
 
 The required keys are `health_url`, `host`, `internet`, `name` and `ntfy_url`. Without one the unit fails (exit 2)
-and names the key. With `console_url` (the watched host's console, a KVM over IP) every push but "back" also carries
+and names the key. When it can't save its state (`/var/lib/hk-watchdog`, a full disk) the unit fails too (exit 1), so
+watch that host's failed units. With `console_url` (the watched host's console, a KVM over IP) every push but "works again" also carries
 an **Open console** button, for when the host doesn't come back. `watchdog/hk-watchdog.conf.example` shows every key. To install it on the other host, copy
 `hk-watchdog` to `/usr/local/sbin/`, the two units to `/etc/systemd/system/`, and run
 `systemctl enable --now hk-watchdog.timer`. It needs Python 3.9 and nothing else.

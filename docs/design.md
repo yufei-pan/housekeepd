@@ -1466,6 +1466,15 @@ daemon gives that thread 2 s and exits without closing the store if it is still 
 `KillMode=control-group` ends any tool it left. A run's
 markdown goes through `blocks.parse()`, and its findings are matched against the open ones by (tool, host, key).
 
+**Is it doing its work?** `Engine.health(now)` is the one answer, "" while it is: no check started for `HEALTH_STALE_S`
+(120 s; then it says only that), no scheduled run reached any host for `GREY_WARN_S` (10 minutes: a run that ended
+"cannot start", or on an unreachable host, reached none; judged only while some tool asks a host that is not
+`may_be_off` at least twice in that time, and either way round, so a clock set back is said too), or pushes have failed
+for `GREY_WARN_S` (`notify.failing`, under Pushes: a shorter outage is over at a retry). Each reads
+`<what> since <day> <time>` and names no host and no error, since anyone who reaches `/api/health` may read it. The
+housekeepd card, in `/api/self`'s `pushes.failing`, says that pushes fail from the first failed try, with the last
+error.
+
 - **The debounce.** A `fail` counts after two runs in a row. A security finding from a tool that runs an hour
   apart or slower counts at once.
 - **Opening.** A counted `fail`, a new security item, a hog past its hold and a detector finding each open a case.
@@ -2427,6 +2436,11 @@ keeps the deadline and puts a running triage back in the queue.
 - with triage off, urgent notes push after the wait, captures push only with `always_notify`, hogs go to the digest;
 - a late "push" verdict on a capture or hog that went to the digest still pushes once, within 30 minutes.
 
+A capture's push is titled `<host>: <the first sentence of its why>` (`cases._first_sentence`: to the line's end, or to a
+full stop, `?` or `!` before a capital), and its body holds the whole why, since a phone shows some forty characters of a
+title, then `Matched: <the log pattern>` and the event's text. With no why the title is the pattern. The case's own title
+stays the pattern, which groups captures on the page.
+
 **One-tap fixes.** A case's fix is its finding's own `action`, or one the model proposed. A model fix must name an
 installed `changes = true` tool, the case's own host, and arguments the tool's params accept; anything else is
 dropped, a restart of a unit that stops or isolates the host too.
@@ -2557,7 +2571,7 @@ records the user's own word (an answer to a question waiting for them), where an
 could otherwise write that word for them. The web layer knows who asks (`_user`): `page` is the configured login on a
 `page_devices` device, `cli` the CLI token, which every `hk` on the host sends. The login is checked first: a request
 with the page's login from a listed device is the page's even if it carries the token too, and one whose login is
-refused falls through to the token check (`cli` with a valid token). `hk` sends no login header.
+refused is refused, token or not. `hk` sends no login header.
 - **At load** (`toolspec`): it needs `changes = true` or `needs_confirm = true`. Neither is ever scheduled (a scheduled
   run never passes the door), and a page run of either takes the page's one confirm and carries the run code
   (`Engine.tool_needs_code`). `auto` beside it makes a broken tool, as for `person_only`.
@@ -2873,12 +2887,31 @@ it; the scout reviews it, through `listeners:<host>`.
   `listed`, so a tool's return pushes only what the case never told, whatever its words now say. A case dismissed while
   its tool was off is gone, so what comes back is a new case with its own list, and one push.
 - A group has one row, so the digest has one line for it, and one Cleared line when it clears.
-- At most 100 pushes a day. The rest are held and counted in the digest. A security push is never held.
-- A failed send is retried after 1, 2, 4, 8 and 16 minutes. A 401 or 403 is never retried; a 429 is.
+- At most 100 pushes a day. The rest are held and counted in the digest. A security push is never held, nor is the
+  digest. The first one held in a local day queues one line (kind `held`, sent as `security`) that says alerts now wait
+  on the page and names it (`Notifier._hold`): a unit that keeps failing and coming back can use up a day's pushes, and
+  another host's fail would then wait unseen.
+- A failed send is tried again after 1, 2, 4, 8 and 16 minutes, then every 16 minutes until it goes out or is withdrawn
+  (its finding cleared, its prompt answered): an outage of three hours makes a push late, never lost. A waiting push that
+  would no longer be true is cancelled instead (`Notifier._stale`): a "Resolved" whose thing failed again and whose new
+  fail's push got out first (each push retries on a clock of its own, so it would read as that one's end), and the day's
+  "alerts now wait" line once its midnight has passed. Only
+  ntfy's own word ends one: a 401 or 403 at once (`refused`), another 4xx but a 429 when the delays have run out
+  (`failed`), and the digest's `failed` counts those. A redirect is no sent push (`llm._NoRedirect`: it isn't followed),
+  and a URL that no request can go to is a failed try whose words don't quote it, since its path is the topic.
+- **Pushes fail** (`notify.failing`) while some push's last try failed and none has gone out since: read from the rows,
+  so it holds across a restart, and a withdrawn push says nothing. With no `ntfy_url` nothing fails. Once it has lasted
+  `GREY_WARN_S` it is part of `Engine.health`, and so of what the watchdog on another host tells the phone.
+- A title, a why, a description or a body that is cut ends at a word with `…` (`cut_words`, `cut_marked`). A header value
+  that holds `=?` is encoded like one that isn't ASCII, so ntfy decodes no word a text brought.
 - Every title and body goes through `scrub.redact()`, with the config's own secrets as known values, and is cut
   to ntfy's limits (see Secrets below). `notify.shown_body()` is the one transform of a body, for the send and for the check below.
 - **A prompt's push** (`agent.prompt_push`, kind `prompt`) is queued by the runner's tick once a prompt has been open
-  `PROMPT_PUSH_S`, so someone at the page isn't pinged. Its `push_id` goes on the prompt's row. It is `security` for the
+  `PROMPT_PUSH_S`, so someone at the page isn't pinged. One asked between 01:00 (`NIGHT_FROM`) and `digest_at`, by a turn
+  nobody typed or tapped (an Approve or a Reject that the turn is told of, and an answer to one of its prompts, are taps:
+  `_Process.tapped`; an Approve a restart finishes is none) and whose result nobody waits for (`agent_push_result`, below: an urgent or security note's
+  prompt pushes at any hour), has no push: the digest carries it (`AgentRunner.digest_parts`), and the page has it at
+  once. The hour it was asked at decides, so it isn't pushed as well after the digest. Its `push_id` goes on the prompt's row. It is `security` for the
   notifier's purposes: never held by the cap. It never waits for the window, so it is never in a summary. Allow and Deny (`POST api/prompt/<code>/allow|deny`) need all of: kind `tool`, tool `Bash`, no
   `requires_user_interaction`, a page URL, a command of at most 240 characters with no run of three spaces (a
   collapsed notification could hide a tail), a tool input holding only `command`, `description`, `timeout` and
@@ -2902,8 +2935,8 @@ it; the scout reviews it, through `listeners:<host>`.
   included, and on a fix's result push that isn't `worked`, when the agent is on and the page has a URL. Its `kind="ask"`
   code is minted per push and is no fix code: `case_fix_code` and `expire_fix_codes` don't see it, so it never reaches
   `detail` and outlives its case, for `ASK_CODE_TTL_S`.
-- **A turn's result** pushes (kind `agent`, body `agent_why` or "open the case", title `Claude finished` or `Claude
-  failed`, `security` for a security note) at the turn's end when the case's `agent_push_result` says to. A failed
+- **A turn's result** pushes (kind `agent`, body `agent_why` or "open the case", title `Claude finished: <the case's
+  title>` or `Claude failed: <...>`, `security` for a security note) at the turn's end when the case's `agent_push_result` says to. A failed
   turn's body is always "open the case", since `agent_why` may still hold an older turn's. The column is 1 when someone
   asked (`look(push_result=True)`, also on a turn already running or waiting; the tick sets it for a process whose
   typed words are `TYPED_PUSH_S` old) and 2 for a pick-up of an urgent or security note, which pushes only while the
@@ -2913,7 +2946,8 @@ it; the scout reviews it, through `listeners:<host>`.
   isn't over. A Stop or a second restart clears it with no result push: the first was asked for, and the second has a
   push of its own. There is no digest line per turn.
 - With `fix_buttons = "view"` every button, Allow, Deny and Ask Claude included, is a VIEW link to `#case/<id>`.
-- The digest goes once a day at `digest_at`: open warnings, what cleared since the last digest, the daily look,
+- The digest goes once a day at `digest_at`: first `Claude waits for your answer:`, one line per prompt that had no push
+  (above), never dropped for size; then open warnings, what cleared since the last digest, the daily look,
   inbox answers, the notes waiting for a person, and the counts of what the local model kept quiet. The daily look's lines
   (at most 8, then `… N more on the page`) are, in this order: `<host>: needs you: <title>` for each attention item
   opened since the last digest and still open (host order); then one line for the items the looks closed since then
@@ -2956,8 +2990,8 @@ it; the scout reviews it, through `listeners:<host>`.
 
 ### Secrets
 
-`Config.secrets()` is the one known set: the triage key, every event token, and every value in the files under
-`secret_paths`. Every redaction point takes it as `scrub.redact`'s `known` (pushes and the digest, stored case and
+`Config.secrets()` is the one known set: the triage key, every event token, the CLI token this start wrote
+(`Config.cli_secret`), and every value in the files under `secret_paths`. Every redaction point takes it as `scrub.redact`'s `known` (pushes and the digest, stored case and
 conversation lines, the triage model's door and its tool arguments, the first message of a Claude Code session and
 the scout's, and the API's door), so a value added there needs no new call site. `scrub.redact` and the notes view
 are one pipeline (`scrub._hidden`): every rule (the three private-key rules, the known values, the pieces a cut left, the
@@ -3203,12 +3237,26 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
 only a socket is ever removed (a dead one of an earlier run, replaced at start): anything else there stops the start
 with its path named, and is kept. `tailscale serve` proxies to it. A connection silent for `IDLE_S` (120 s) is closed:
 longer than the proxy's 90 s idle keep-alive, so the proxy, not this server, closes the connections it keeps spare. An
-optional loopback TCP listener serves only `/api/health` and `/api/events`, with no cap on connections at once (its one
-client sends about ten events a day; `IDLE_S` frees a silent one).
+optional loopback TCP listener serves only `/api/health` and `/api/events`. When its address can't be had (another
+program holds the port), the daemon runs without it, logs that, tries again every minute (`EVENTS_RETRY_S`), and the
+housekeepd card warns (`events`, from `/api/self`'s `events_error`). Meanwhile a post fails, and what happens to the
+event is its sender's rule: firewatcher pushes an `always_notify` capture itself and keeps the others in its folder and
+journal.
+
+Each listener holds at most 128 connections (`CONNECTIONS_MAX`); one more is answered 503 at once. The unit's
+`LimitNOFILE` covers both and every run (its reason is beside it), so callers never take the files a run needs. A caller
+who isn't let in is answered before its body is read, and its connection ends within a second (`LINGER_S`: time for a
+body already on its way, so it reads the answer and no broken pipe); only a known one's body is waited for (`_let_in`).
+After a chunked body the connection closes whatever the answer. A refused request's journal line holds at most 200
+characters of its request line (`LOG_LINE_MAX`, cut after a whole piece: the redaction reads it after the cut), and
+`send_error` answers the status's phrase alone.
+
+`/api/health` answers 200 `{"ok": true}` while `Engine.health` is "", else 503 `{"ok": false, "why": "<its words>"}`.
 
 **Who may act as the user:**
 
-- a request with the CLI token, a file only root can read, which `hk` sends; or
+- a request with the CLI token, a file only root can read, which `hk` sends, on the socket itself: one that carries
+  `Tailscale-User-Login` or `X-Forwarded-For` came through the proxy, where the token counts for nothing; or
 - one whose `Tailscale-User-Login` is `user_login` and whose last `X-Forwarded-For` entry (the device serve saw) is
   in `page_devices`.
 
@@ -3472,7 +3520,10 @@ Dismiss of a note whose capture had settled leaves a Claude turn on it running, 
 Claude on a closed capture is what the button is for), and so does a Dismiss of any case closed already.
 
 **Events.** `POST /api/events` takes a bearer token from `[tokens]`; the token's key names the client. The event is
-stored and opens a capture case. If it cannot be stored the sender gets an error and can push on its own. A `host`
+stored and opens a capture case. If it cannot be stored the sender gets an error and can push on its own. Past
+`EVENTS_DAY_MAX` (5000) events of one client in 24 hours the next are refused (429), so a sender gone wrong doesn't fill
+the store, and the housekeepd card names the client for a day after the last one (`events-refused`, from `/api/self`'s
+`events_refused`), since firewatcher pushes only an `always_notify` capture itself. A `host`
 the payload itself sends must be a configured host or a plain name (letters, digits, `.`, `_`, `-`, up to 64);
 anything else is stored under the host `unknown` with the sent text in the case's evidence, so no header ever prints
 free text. The client's own name, a key in the config's `[tokens]`, is trusted, and is the default host.
@@ -4093,12 +4144,17 @@ the tool list behind `/api/tools`, an older use of the word.
 
 `watchdog/hk-watchdog` runs on another host from a one-minute timer. It reads `/etc/hk-watchdog.site.conf`, then
 `/etc/hk-watchdog.conf`, with configparser; a later file wins key by key. Each run it checks `health_url`. When that
-fails `fail_after` times in a row it probes `internet` and `host` to tell the cases apart, and pushes one of:
-housekeepd is stuck (it answers, but its checks stopped), the host's network is offline, the host is down, or
-housekeepd is not answering. When the watchdog's own host has no network, the check is not counted. It pushes
-again when housekeepd is back. A missing required key, or a file it cannot parse, exits 2 so the unit fails where
-it can be seen; errors never quote the file, which holds the topic. Its state is one JSON file. An optional
-`console_url` puts an ntfy view action, "Open console", on every push but the back one (`BACK_PRIORITY`), beside its
+fails `fail_after` times in a row it pushes once: housekeepd can't do its work, with the `why` of its answer (made one
+printable line, at most 200 characters); or, when it doesn't answer, what probing `internet` and `host` tells: the host's
+network is offline, the host is down, or housekeepd is not answering. So a hub that can't push still reaches the phone,
+through this host. When the watchdog's own host has no network, the check is not counted. After that push, the other of
+the two (not answering after "can't do its work", or the reverse) pushes too once it holds for `fail_after` checks in a
+row, so a daemon that dies while it says its pushes fail is still told, and a deploy's restart says nothing. It pushes
+once more when housekeepd works again. A missing required key, or a file it cannot parse, exits 2 so the unit fails where
+it can be seen; errors never quote the file, which holds the topic. Its state is one JSON file, and a run that can't save
+it exits 1, for the same reason: without it no failed check is remembered, or one push goes out every minute. A redirect
+is no sent push. An optional
+`console_url` puts an ntfy view action, "Open console", on every push but that last one (`BACK_PRIORITY`), beside its
 Click; a value an ntfy button can't carry (not http(s), whitespace or a control character in it (`_http_url`), or a `,`
 `;` or quote, the simple Actions format's separators) is dropped with a log line that never quotes it, and the push goes
 without the button. A push that ntfy still refuses with a 4xx while it carries the button (a value it won't take after

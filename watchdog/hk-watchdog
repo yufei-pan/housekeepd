@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""hk-watchdog: runs on another host, once a minute (hk-watchdog.timer). Checks that housekeepd answers and
-pushes to the phone through ntfy when it stops answering, and again when it is back. Python 3.9, stdlib only.
+"""hk-watchdog: runs on another host, once a minute (hk-watchdog.timer). Checks that housekeepd answers and says it does
+its work (it reaches its hosts, its pushes go out), and pushes to the phone through ntfy when not, once more when it then
+turns from not working into not answering or back, and again when that is over. Python 3.9, stdlib only.
 
 Settings come from two conf files, read in order with the later one winning key by key: the site conf (the
 watched host's name and addresses, tracked with the site layer) and the hand-kept /etc/hk-watchdog.conf (the
-ntfy topic, which may stand alone with no section header). A missing file is skipped. A missing required key, or a file that cannot be read or parsed, exits 2
-so the unit fails where it can be seen; anything else exits 0 (the timer keeps going)."""
+ntfy topic, which may stand alone with no section header). A missing file is skipped. A missing required key, or a
+file that cannot be read or parsed, exits 2, and a state that cannot be saved exits 1 (without it no failed check is
+remembered, or the same push goes out every minute), so the unit fails where it can be seen; anything else exits 0.
+The timer keeps going either way."""
 import argparse
 import base64
 import configparser
@@ -27,13 +30,17 @@ DEFAULTS = {
     "state": "/var/lib/hk-watchdog/state.json",
     "fail_after": "3",
     "timeout": "10",
-    "console_url": "",    # the watched host's console (a KVM over IP): every push but "back" gets an Open console button
+    "console_url": "",    # the watched host's console (a KVM over IP): every push but "works again" gets an Open console button
 }
-BACK_PRIORITY = 3    # the "back" push's ntfy priority (the default); a down push is 5
+BACK_PRIORITY = 3    # the "works again" push's ntfy priority (the default); a down push is 5
+WHY_MAX = 200    # characters of housekeepd's own words in a push: they run to about 80
 # The ntfy simple Actions format's separators and quotes. ntfy allows quoted values, but this watchdog doesn't quote: a
 # URL with one gets no button (and a log line), and the push goes out without it.
 NOT_IN_A_BUTTON = ",;\"'"
 FRESH = {"fails": 0, "down_since": None, "pushed": False, "pending": None}
+# A state saved without these still loads. heard: what the last push the phone got says is wrong ("ailing" or "down"), or
+# None; other: the checks in a row that found the other of the two
+LATER = {"heard": None, "other": 0}
 
 
 class ConfigError(Exception):
@@ -145,7 +152,8 @@ def _int(v):
 
 def _valid(d):
     """True when `d` has the whole state shape: fails (int >= 0), down_since (number or null), pushed (bool),
-    pending (null or {title, body, priority, tries?})."""
+    pending (null or {title, body, priority, tries?, kind?}), and where they are there heard (null, "ailing" or "down")
+    and other (int >= 0)."""
     if not isinstance(d, dict) or not all(k in d for k in FRESH):
         return False
     if not (_int(d["fails"]) and d["fails"] >= 0):
@@ -153,6 +161,8 @@ def _valid(d):
     if not (d["down_since"] is None or (isinstance(d["down_since"], (int, float)) and not isinstance(d["down_since"], bool))):
         return False
     if not isinstance(d["pushed"], bool):
+        return False
+    if d.get("heard") not in (None, "ailing", "down") or not (_int(d.get("other", 0)) and d.get("other", 0) >= 0):
         return False
     p = d["pending"]
     if p is None:
@@ -169,11 +179,12 @@ def load_state(path):
             raise ValueError("unexpected content")
     except (OSError, ValueError) as e:
         log("no usable state at %s (%s); starting fresh" % (path, e))
-        return dict(FRESH)
-    return {k: data[k] for k in FRESH}
+        return dict(FRESH, **LATER)
+    return {k: data.get(k, v) for k, v in dict(FRESH, **LATER).items()}
 
 
 def save_state(path, state):
+    """True when it was saved."""
     tmp = None
     try:
         folder = os.path.dirname(path) or "."
@@ -189,6 +200,7 @@ def save_state(path, state):
             os.fsync(dir_fd)
         finally:
             os.close(dir_fd)
+        return True
     except OSError as e:
         log("cannot write state %s: %s" % (path, e))
         if tmp:
@@ -196,25 +208,34 @@ def save_state(path, state):
                 os.unlink(tmp)
             except OSError:
                 pass
+        return False
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None    # the 3xx then surfaces as an HTTPError: followed, it would be a GET that pushes nothing
 
 
 def check(url, timeout):
-    """"up" (200 with "ok": true), "stuck" (it answers, but its body says "ok": false, as the 503 of a daemon
-    whose checks stopped), or "down" (anything else)."""
+    """(kind, why): "up" (200 with "ok": true), "ailing" (it answers with "ok": false: `why` is what it says stops it
+    from its work, as one printable line, "its checks stopped" from an older housekeepd, which says nothing), or "down"
+    (anything else)."""
     try:
         try:
             with urllib.request.urlopen(url, timeout=timeout) as r:
                 status, body = r.status, r.read()
         except urllib.error.HTTPError as e:
             status, body = e.code, e.read()
-        ok = json.loads(body.decode("utf-8", "replace")).get("ok")
+        answer = json.loads(body.decode("utf-8", "replace"))
+        ok, why = answer.get("ok"), answer.get("why")
         if ok is True and status == 200:
-            return "up"
+            return "up", ""
         if ok is False:
-            return "stuck"
+            why = "".join(c if c.isprintable() else " " for c in why) if isinstance(why, str) else ""
+            return "ailing", " ".join(why.split())[:WHY_MAX] or "its checks stopped"
     except Exception:    # any failure to get a good answer is "down"
         pass
-    return "down"
+    return "down", ""
 
 
 def tcp_ok(address, timeout):
@@ -239,10 +260,10 @@ def offline_here(cfg, internet_ok):
     return not tcp_ok(ntfy_address(cfg["ntfy_url"]), cfg["timeout"])
 
 
-def reason(cfg, kind, internet_ok):
+def reason(cfg, why, internet_ok):
     name = cfg["name"]
-    if kind == "stuck":
-        return "housekeepd is stuck (its checks stopped; %s is up)" % name
+    if why:
+        return "housekeepd can't do its work: %s" % why
     if not internet_ok:
         return "%s's network is offline (%s does not answer)" % (name, cfg["internet"])
     if not tcp_ok(cfg["host"], cfg["timeout"]):
@@ -250,19 +271,19 @@ def reason(cfg, kind, internet_ok):
     return "housekeepd is not answering (%s is up)" % name
 
 
-def _header(text):
+def _header(text):    # `=?` starts an encoded word, which ntfy would decode
     text = " ".join(str(text).split())
-    return text if text.isascii() else "=?UTF-8?B?%s?=" % base64.b64encode(text.encode()).decode()
+    return text if text.isascii() and "=?" not in text else "=?UTF-8?B?%s?=" % base64.b64encode(text.encode()).decode()
 
 
 def has_console_button(cfg, pending):
-    """The push carries the Open console button: every one but "back" (for when the host doesn't come back)."""
+    """The push carries the Open console button: every one but "works again" (for when the host doesn't come back)."""
     return bool(cfg["console_url"]) and int(pending["priority"]) != BACK_PRIORITY
 
 
 def push(cfg, pending, button=True):
     """POST the pending push to ntfy, anonymously, with its Open console button unless `button` is False. Returns None
-    when ntfy took it, else the error."""
+    when ntfy took it, else the error; a redirect is one."""
     headers = {"Title": _header(pending["title"]), "Priority": str(int(pending["priority"])),
                "Content-Type": "text/plain; charset=utf-8"}
     if cfg["page_url"]:
@@ -272,7 +293,7 @@ def push(cfg, pending, button=True):
     request = urllib.request.Request(cfg["ntfy_url"], data=str(pending["body"]).encode(), headers=headers,
                                      method="POST")
     try:
-        with urllib.request.urlopen(request, timeout=cfg["timeout"]) as r:
+        with urllib.request.build_opener(_NoRedirect).open(request, timeout=cfg["timeout"]) as r:
             r.read()
         return None
     except Exception as e:
@@ -297,6 +318,7 @@ def flush(cfg, state):
     if error is None:
         log("pushed: %s" % pending["title"] if tries == 1 else "pushed after %d tries: %s" % (tries, pending["title"]))
         state["pending"] = None
+        state["heard"] = pending.get("kind")    # None for "works again": nothing is wrong, as far as the phone knows
         return True
     pending["tries"] = tries
     if tries == 1:    # the first failure only; the retries stay quiet
@@ -311,18 +333,22 @@ def duration(seconds):
 
 
 def run(cfg, now):
+    """One check; True when its state was saved."""
     state = load_state(cfg["state"])
     first = state["pending"]
     first_result = flush(cfg, state)    # a push that failed last time gets its retry first
-    kind = check(cfg["health_url"], cfg["timeout"])
+    kind, ailing = check(cfg["health_url"], cfg["timeout"])
     if kind == "up":
         if state["fails"] or state["down_since"] is not None:
             took = duration(now - state["down_since"]) if state["down_since"] is not None else duration(0)
-            if state["pushed"] and state["pending"] is None:
-                state["pending"] = {"title": "%s: housekeepd is back (down %s)" % (cfg["name"], took),
-                                    "body": "housekeepd answers again after %s." % took, "priority": BACK_PRIORITY}
-            log("housekeepd is back (down %s)" % took)
-            state.update(fails=0, down_since=None, pushed=False)
+            # `heard`: a push told the phone of something wrong and none has ended it, so a later one that still waits is
+            # no reason to leave that as the phone's last word
+            if state["pushed"] and (state["pending"] is None or state["heard"]):
+                state["pending"] = {"title": "%s: housekeepd works again (after %s)" % (cfg["name"], took),
+                                    "body": "housekeepd answers and reports nothing wrong.",
+                                    "priority": BACK_PRIORITY}
+            log("housekeepd works again (after %s)" % took)
+            state.update(fails=0, down_since=None, pushed=False, other=0)
             if state["pending"] and state["pending"]["priority"] != BACK_PRIORITY:
                 state["pending"] = None    # the down push never got out; nobody needs to hear both
     else:
@@ -332,23 +358,35 @@ def run(cfg, now):
         else:
             if state["fails"] == 0:
                 state["down_since"] = now
-                log("housekeepd does not answer")
+                log("housekeepd can't do its work: %s" % ailing if ailing else "housekeepd does not answer")
             state["fails"] += 1
-            if state["fails"] >= cfg["fail_after"] and not state["pushed"]:
-                why = reason(cfg, kind, internet_ok)
-                state["pushed"] = True
-                if state["pending"] and state["pending"]["priority"] == BACK_PRIORITY:
-                    # a back push is still waiting: the last message the phone got says "down" already
+            if state["pushed"]:
+                # After that push the other of the two is news too, once it holds: the hub stops answering while the last
+                # word was that it can't work, or comes back and still can't. A deploy's restart is a check or two
+                said = state["pending"].get("kind") if state["pending"] else state["heard"]
+                if said is None and state["pending"] is None:    # saved without it: the phone has heard of this outage
+                    state["heard"] = said = kind
+                state["other"] = state["other"] + 1 if said not in (None, kind) else 0
+                news = state["other"] >= cfg["fail_after"]
+            else:
+                news = state["fails"] >= cfg["fail_after"]
+            if news:
+                why = reason(cfg, ailing, internet_ok)
+                waiting = state["pending"]
+                if (not state["pushed"] and waiting and waiting["priority"] == BACK_PRIORITY
+                        and state["heard"] in (None, kind)):
+                    # a "works again" push still waits: the last message the phone got says this already
                     state["pending"] = None
-                    log("down again before the back push got out: " + why)
+                    log("down again before the \"works again\" push got out: " + why)
                 else:
-                    state["pending"] = {"title": "%s: %s" % (cfg["name"], why), "priority": 5,
+                    state["pending"] = {"title": "%s: %s" % (cfg["name"], why), "priority": 5, "kind": kind,
                                         "body": "%s. %d checks in a row failed (one a minute)."
                                                 % (why, state["fails"])}
                     log("down: " + why)
+                state.update(pushed=True, other=0)
     if not (first_result is False and state["pending"] is first):    # not twice for the same failed push
         flush(cfg, state)
-    save_state(cfg["state"], state)
+    return save_state(cfg["state"], state)
 
 
 def main(argv=None):
@@ -362,7 +400,7 @@ def main(argv=None):
         log(str(e))
         return 2
     try:
-        run(cfg, time.time())
+        return 0 if run(cfg, time.time()) else 1
     except Exception as e:    # fail working: the next tick tries again
         log("run failed: %r" % (e,))
     return 0

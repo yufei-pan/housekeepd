@@ -356,6 +356,16 @@ def _dismiss_refused(case, orphan=False, zone=None, verb="dismissed", note=False
     return None
 
 
+# The end of a line, or of a sentence before a capital: "e.g. a disk" or "No. 5" ends none. An abbreviation before a
+# capital does ("cf. SMART"), and the title is then half a sentence; the push's body holds the why whole
+_SENTENCE_END = re.compile(r"\n+|(?<=[.!?]) +(?=[A-Z])")
+
+
+def _first_sentence(why):
+    """The first sentence of `why`, without its full stop."""
+    return _SENTENCE_END.split(why, maxsplit=1)[0].rstrip(". ")
+
+
 def _reason(text, secrets):
     """A person's reason for a Dismiss or a Resolve as it is kept: one line, redacted before the cut, so no part of a
     secret survives it."""
@@ -1123,6 +1133,10 @@ class CaseBook:
             lines.append("%s · since %s" % (case.get("card") or (f or {}).get("tool") or "", since))
         else:
             text = case["title"]
+            first = _first_sentence(lines[why_at]) if case["kind"] == "capture" and why_at is not None else ""
+            if first:    # titled by what the verdict says, and the body keeps the whole why, since a phone cuts a title
+                lines.append("Matched: %s" % text)    # short; the log pattern that matched goes under it
+                text = first
             event = self.store.event(case["event_id"]) if case.get("event_id") is not None else None
             lines.append((event or {}).get("body") or "")
         kind = PUSH_KIND.get(case["kind"], case["kind"])

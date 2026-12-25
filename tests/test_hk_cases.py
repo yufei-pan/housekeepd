@@ -162,14 +162,30 @@ def test_capture_push_follows_the_verdict_and_always_notify(store, book, notifie
     assert case["decided"] == decided and [c[0] for c in notifier.calls] == (["capture"] if decided == "push" else [])
     assert store.finding(fid)["text"] == "coturn crashed" + suffix
     if decided == "push":
-        assert notifier.calls[0][1:] == ("vps: coturn crashed", ("a loop test\n" if push is not None else "") +
-                                         "the body", 4)
+        assert notifier.calls[0][1:] == (("vps: a loop test", "a loop test\nMatched: coturn crashed\nthe body", 4)
+                                         if push is not None else ("vps: coturn crashed", "the body", 4))
     # closed once it has a verdict and a decision; with no verdict it waits for the triage still queued
     assert (case["closed"] is not None) == (push is not None)
     if push is None:
         book.verdict(cid, Verdict(["late"], push=True), None, NOW + 400)    # a late push still pushes
         assert store.case(cid)["closed"] == NOW + 400 and store.case(cid)["decided"] == "push"
         assert len(notifier.calls) == 1
+
+
+@pytest.mark.parametrize("why, title", [
+    (["The disk sdb had no errors. It is web1's own cache. Nothing to do."], "The disk sdb had no errors"),
+    (["A short stall, over in 2 s.", "Plan a new disk."], "A short stall, over in 2 s"),
+    (["Is it the cable? Look at port 3 e.g. with a tester"], "Is it the cable?"),
+    (["web1.example.com lost its link, e.g. for a minute, v2.1 on no. 5"],
+     "web1.example.com lost its link, e.g. for a minute, v2.1 on no. 5"),
+    (["The disk " + "stalled " * 40 + "again. Replace it."], "The disk " + "stalled " * 40 + "again")])
+def test_a_captures_push_is_titled_by_its_verdicts_first_sentence(store, book, notifier, why, title):
+    """The body keeps the why whole: a phone shows some forty characters of a title."""
+    cid, fid = capture(store, book, title="*I/O error*")
+    book.verdict(cid, Verdict(why, push=True), None, NOW + 30)
+    [(_, said, body, _)] = notifier.calls
+    assert said == "vps: " + title and body == "\n".join(why) + "\nMatched: *I/O error*\nthe body"
+    assert store.case(cid)["title"] == "*I/O error*" and store.finding(fid)["text"] == "*I/O error* (pushed)"    # the page's
 
 
 def test_capture_with_triage_off_or_given_up_closes_at_its_decision(store, notifier):
@@ -363,7 +379,7 @@ def test_a_verdict_whose_push_failed_pushes_at_the_next_tick(store, book, notifi
     assert notifier.calls == [] and store.case(cid)["decided"] is None
     book.tick(NOW + 35)    # long before the deadline
     case = store.case(cid)
-    assert [c[2] for c in notifier.calls] == ["a real stall on sdw\nthe body"] and case["decided"] == "push"
+    assert [c[1] for c in notifier.calls] == ["vps: a real stall on sdw"] and case["decided"] == "push"
     assert "no verdict" not in [ln["kind"] for ln in store.lines(cid)] and case["closed"] == NOW + 35
     book.tick(NOW + WAIT_S)
     assert len(notifier.calls) == 1
@@ -379,7 +395,7 @@ def test_a_late_push_verdict_pushes_once_after_the_digest(store, book, notifier,
     book.tick(NOW + WAIT_S)
     assert store.case(cid)["decided"] == "digest" and notifier.calls == []
     book.verdict(cid, Verdict(["a real problem"], push=True), None, NOW + 400)
-    assert len(notifier.calls) == 1 and notifier.calls[0][2].startswith("a real problem")
+    assert len(notifier.calls) == 1 and "a real problem" in notifier.calls[0][1 if kind == "capture" else 2]
     assert store.case(cid)["decided"] == "push"
     if kind == "capture":
         assert store.finding(fid)["text"] == "coturn crashed (pushed)" and store.case(cid)["closed"] == NOW + 400

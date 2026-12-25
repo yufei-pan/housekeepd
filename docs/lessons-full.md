@@ -2783,3 +2783,42 @@ entries go last, in the same commit as the change:
   it was not kept. Where a cut or silent source closes nothing (2026-11-01, "a tool's exit 3 means incomplete"), a limit
   on each run alone adds up without end: count what is already open toward it. This is 2026-11-07
   "A number has a reason, and a cap waits for a problem", for a cap whose problem has come.
+
+## 2026-12-24 A health answer speaks for the work, and says what is wrong
+- Changed: `/api/health` answers 200 `{"ok": true}` only while housekeepd does its work: its scheduler ticks, a run has
+  reached some host within 10 minutes, and its pushes have not been failing for 10 minutes. Otherwise it is a 503 with `{"ok": false, "why": "<words>"}`,
+  the words computed at the server (`Engine.health`), and `/api/self` gives the housekeepd card the same words and the
+  last error (`pushes.failing`). hk-watchdog, on another host with its own way to ntfy, pushes that `why` once, once
+  more when it then turns into not answering (or not answering turns into a `why`), and the end once ("housekeepd works
+  again"; it was "is back"). Its state file has two keys more, both optional on reading (`heard`, `other`). A failed push is tried again every 16 minutes until it goes out
+  or is withdrawn; `failed` is left for a push ntfy itself keeps answering 4xx for. A redirect is no sent push, in the
+  notifier and in the watchdog. The watchdog exits 1 when it can't save its state, and the day's first held push sends
+  one line that says alerts now wait on the page.
+- Why we had to change: on 2026-12-13 every push of the hub failed for three hours. The retries ended after 31 minutes,
+  so the four alerts of that time were dropped, and nothing said so: `/api/health` read only the scheduler's clock, which
+  ticked on, and the digest that counts failed pushes is itself a push. A probe found the same silence with every run
+  ending "cannot start".
+- Original design was wrong because: health was taken to mean "the process is alive", which is what is easy to read from
+  inside, and the thing that watches it from outside could tell only that much. The one channel that tells the user of
+  trouble was also the only one that could tell of its own failure. A retry limit was written for a short outage, with
+  nothing for a long one but a count.
+- Lesson: a health answer is true only while the program does what it is for, judged by its results (something was
+  reached, something was delivered), never by a loop that still turns; and it names what is wrong, in words a stranger
+  may read, so whoever watches it can pass them on. A channel that carries alerts needs a second one, elsewhere, that
+  says when it is broken. An alert waits out an outage however long, and ends only when it is delivered or no longer true.
+
+## 2026-12-24 A caller who isn't let in costs one answer
+- Changed: a caller is judged by the head of its request; a refusal is its answer, and the connection ends within a
+  second. A body is waited for only from a caller we know. A listener that holds 128 connections answers one more with a
+  503, and the unit sets `LimitNOFILE`. After a chunked body the connection closes. The CLI token counts only on the
+  socket itself: a request that carries `Tailscale-User-Login` or `X-Forwarded-For` is never `cli`, and the token is a
+  value the redaction knows. The journal holds at most 200 characters of a refused request's line, and http.server's own
+  errors answer the status's phrase only. A client's events are bounded at 5000 in 24 hours (429), and the housekeepd card
+  names a client past it. When the loopback listener's port is taken, the daemon runs without it and says so.
+- Why we had to change: the page, the pushes and the tool runs share one process, its threads and its files, with everyone
+  who can reach its doors.
+- Original design was wrong because: it was about who may act. What a caller may cost is a question of its own, answered
+  from what the known callers need.
+- Lesson: know who is asking before spending anything on the request, and give a refusal its answer only. Size what a door
+  holds at once by what its known callers need, apart from the files and threads the main work runs on. An optional part
+  that can't start is reported and tried again, never a reason for the whole not to start.

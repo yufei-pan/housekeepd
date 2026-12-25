@@ -33,7 +33,7 @@ from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, F
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.inventory import InventoryFilter
-from hkcore.notify import DAILY_CAP, PRIORITY, clean_text
+from hkcore.notify import DAILY_CAP, PRIORITY, clean_text, failing
 from hkcore.proposals import Proposals
 from hkcore.runner import RunResult, run_tool
 from hkcore.safelist import SafeList
@@ -42,6 +42,7 @@ from hkcore.triage import button_note, refused_restart
 
 GREY_WARN_S = 600
 #   ten 60 s runs: nothing stayed grey that long in the measured week, so it never misfired
+HEALTH_STALE_S = 120    # the tick is "stale" past this: its longest ordinary gap in a week was 70.4 s
 DEBOUNCE_RUNS = 2
 #   one missed run of a 60 s tool is a blip: unreachable streaks of one run were seen in the week
 UNREACHABLE_AFTER_S = 180
@@ -51,6 +52,9 @@ METRICS_MAX = 500    # metrics one run stores. The most a real run stored is 101
 #   leaves room for a bigger host
 FINDINGS_MAX = 1000    # findings a tool has open on one host, and security findings as many again: a run opens none past
 #   it. The most a real run of one tool on one host printed is 172 (2026-12-25), so this is nearly six times that
+EVENTS_DAY_MAX = 5000    # events one client may bring in 24 h, then TooManyEvents. It is there for the disk: the largest
+# event takes 194 KB of the store, so a sender gone wrong stops at about 1 GB a day, and 5000 is 34 times the busiest
+# real day (145 in 24 h)
 EVENT_HOST = re.compile(r"[A-Za-z0-9._-]{1,64}")    # a host name an event may bring that nobody configured
 
 GREY = "hk:grey"
@@ -205,6 +209,11 @@ class HoldRefused(ValueError):
     def __init__(self, code, words):
         super().__init__(words)
         self.code = code
+
+
+class TooManyEvents(Exception):
+    """A client past EVENTS_DAY_MAX (429): its event is not taken. What the sender does with it then is its own rule, so
+    the housekeepd card names the client (`events_refused`)."""
 
 
 class Stopping(Exception):
@@ -448,6 +457,8 @@ class Engine:
         self._closed = False    # close() found no worker left: start_worker starts none from then on
         self.started = clock()
         self.last_tick = self.started
+        self.events_error = ""    # why the loopback listener isn't there (web.make_events_server), "" when it is
+        self.events_refused = {}    # client -> when one of its events was last refused (EVENTS_DAY_MAX)
         self.stopping = False
         self._apply_tool_states()
         self._close_departed()
@@ -1736,8 +1747,9 @@ class Engine:
     def on_event(self, client, payload, now):
         """An event (a firewatcher capture): stored, shown as a note for EVENT_KEEP_S, and a capture case opened,
         which triage judges and which pushes within WAIT_S by the rules (cases.py); nothing is pushed here. When it
-        cannot be stored this raises, so the sender is told and pushes it itself. `always_notify` (older senders:
-        `push`) says the capture always pushes; `excerpt` is the capture's text, cut at EXCERPT_MAX bytes."""
+        cannot be stored this raises, so the sender is told and can push it itself. `always_notify` (older senders:
+        `push`) says the capture always pushes; `excerpt` is the capture's text, cut at EXCERPT_MAX bytes. A client past
+        EVENTS_DAY_MAX is refused too (TooManyEvents), so a sender gone wrong doesn't fill the store."""
         if not isinstance(payload, dict):
             raise ValueError("an event is a JSON object")
         title = payload.get("title")
@@ -1776,6 +1788,9 @@ class Engine:
         excerpt = scrub.cut(fields["excerpt"], EXCERPT_MAX, self.config.secrets())
         stored = {k: v for k, v in payload.items() if k != "excerpt"}    # the excerpt is kept on the case
         with self._lock:
+            if self.store.events_of(client, now - 86400) >= EVENTS_DAY_MAX:
+                self.events_refused[client] = now
+                raise TooManyEvents("%s has sent %d events in 24 h: this one is not taken" % (client, EVENTS_DAY_MAX))
             eid = self.store.add_event(now, client, source, host, title, fields["body"], always, stored)
             fid = self.store.upsert_finding(source, host, "event:%d" % eid, key="event:%d" % eid, level="note",
                                             text=title, now=now, seen_streak=1, missing_streak=0,
@@ -2236,6 +2251,34 @@ class Engine:
         """The hosts that have history for `metric` (the API's host is optional when there is one)."""
         return self.store.metric_hosts(metric)
 
+    def _pushes_failing(self):
+        """notify.failing, or None with no `ntfy_url`: nothing is pushed then, and an old refusal is no news."""
+        return failing(self.store) if self.config.ntfy_url else None
+
+    def health(self, now):
+        """"" while housekeepd does its work, else what stops it, for /api/health: its scheduler stopped (which says it
+        all), no run has reached any host, or its pushes have not gone out for GREY_WARN_S. Anyone who reaches the route
+        may read the words, so they are only these and a time: no host, no error's text. Takes no lock of the engine's."""
+        if now - self.last_tick > HEALTH_STALE_S:
+            return "no check started since %s" % self._at(self.last_tick)
+        out = []
+        reached = max([self.started, *list(self._last_ok.values())])
+        # Judged only while some tool asks a host that should be up at least twice in that time: with every such card
+        # turned off, or every such host one that may be off, a gap this long says nothing. Either way round: a clock
+        # set back leaves the schedule waiting for a time far ahead, with the scheduler still ticking
+        if abs(now - reached) > GREY_WARN_S and any(
+                t.run_on != "local" and t.every <= GREY_WARN_S / 2 and not h.may_be_off for t, h in self.instances()):
+            out.append("no host reached since %s" % self._at(reached))
+        stuck = self._pushes_failing()
+        # not at the first failed try: an outage of a minute or two is over at a retry (at 1 and 3 minutes), and whoever
+        # watches this route speaks after a few checks
+        if stuck and now - stuck[0] >= GREY_WARN_S:
+            out.append("pushes failing since %s" % self._at(stuck[0]))
+        return "; ".join(out)
+
+    def _at(self, ts):
+        return datetime.datetime.fromtimestamp(ts, self.zone).strftime("%a %H:%M")
+
     def _own_cpu_1h(self, cpu_s):
         """The daemon's own CPU seconds over the last hour, scaled to an hour when the samples cover less than that
         but at least 10 minutes; None before that. Samples are kept at most one a minute, back to an hour ago."""
@@ -2260,6 +2303,7 @@ class Engine:
         boot = float(Path("/proc/uptime").read_text().split()[0])
         rss_pages = int(Path("/proc/self/statm").read_text().split()[1])
         counts = self.store.push_counts(now - 86400)
+        stuck = self._pushes_failing()
         day = datetime.datetime.fromtimestamp(now, self.zone).date()
         midnight = datetime.datetime.combine(day, datetime.time(0), tzinfo=self.zone).timestamp()
         tools = []
@@ -2278,6 +2322,8 @@ class Engine:
                 "threads": threads, "db_bytes": self.store.size_bytes(), "out_bytes": tree_bytes(self.config.out_dir),
                 "pushes": {"sent_24h": counts.get("sent", 0), "failed_24h": counts.get("failed", 0),
                            "refused_24h": counts.get("refused", 0), "held_24h": counts.get("held", 0),
+                           # health's words, at once, and for the user's own card the reason
+                           "failing": "pushes failing since %s (%s)" % (self._at(stuck[0]), stuck[1]) if stuck else "",
                            "queued": self.store.push_counts(0).get("queued", 0),
                            "sent_today": self.store.sent_since(midnight), "daily_cap": DAILY_CAP,
                            "ntfy_url_set": bool(self.config.ntfy_url)},
@@ -2285,6 +2331,9 @@ class Engine:
                 # those ran in the hour (a tool since removed has runs but is not held), and how many are off
                 "tools_loaded": len(self.tools), "tools_off": sum(1 for t in self.tools.values() if t.off),
                 "tools_ran": len({s["tool"] for s in tools} & set(self.tools)),
+                "events_error": self.events_error,
+                # listed for a day after the last refusal: what was refused is gone unless its sender kept it
+                "events_refused": sorted(c for c, t in list(self.events_refused.items()) if now - t < 86400),
                 "tools": tools, "secret_paths": self.config.secret_problems(),
                 "broken_tools": [{"name": t.name, "error": t.error} for _, t in sorted(self.tools.items())
                                  if t.error and not t.off]}

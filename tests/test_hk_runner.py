@@ -1,9 +1,11 @@
 import io
 import os
 import re
+import resource
 import shutil
 import signal
 import tarfile
+import threading
 import time
 
 import pytest
@@ -492,3 +494,22 @@ def test_kvm_ssh_argv():
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "HostKeyAlias=kvm",
         "-o", "StrictHostKeyChecking=yes", "-l", "root", "100.64.0.7", "true"]
     assert ssh_argv(VPS, "u", ["echo", "a b", "$x"], ssh="/f/ssh")[-1] == "echo 'a b' '$x'"
+
+
+def test_output_is_read_from_a_file_number_past_1024():
+    """The daemon's unit lets it hold more than 1,024 files, which select() can't watch."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < 3000:
+        pytest.skip("needs a hard limit of 3,000 open files")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 3000), hard))
+    try:
+        r, w = os.pipe()
+        os.dup2(r, 2500)
+        os.close(r)
+        os.write(w, b"one\ntwo\n")
+        os.close(w)
+        out = runner._Output(None)
+        runner._pump(os.fdopen(2500, "rb"), out, threading.Event())
+        assert "".join(out.parts) == "one\ntwo\n"
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))

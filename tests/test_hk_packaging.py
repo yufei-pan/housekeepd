@@ -86,6 +86,7 @@ def test_unit_file_keys():
     assert s["StateDirectory"] == "housekeepd"
     assert s["StateDirectoryMode"] == "0700"    # the history database and run outputs are root's alone
     assert s["Environment"] == "HOME=/root" and s["Nice"] == "5"
+    assert s["LimitNOFILE"] == "4096:524288"    # one number alone would lower the hard limit of all it starts
     assert cp["Install"]["WantedBy"] == "multi-user.target"
     assert cp["Unit"]["After"] == "network-online.target tailscaled.service"
 
