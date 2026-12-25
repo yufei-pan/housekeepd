@@ -2889,9 +2889,10 @@ entries go last, in the same commit as the change:
 - Changed: every spawn of the CLI passes `agentrules.DECLARED` (`--strict-mcp-config`, `--setting-sources user`,
   `--system-prompt-snapshot off`), and the settings it gets say `autoMemoryEnabled` false. A turn has no MCP server; a
   site gives one back in the script its `[agent] command` names. Claude Code 2.1.267 is the oldest that knows the flags.
-  And every user line says what it is: `client_composed`, then `origin` human for what a person typed or tapped, or
-  `isSynthetic` for housekeepd's own text and what it quotes; a spawn with both sends two lines. A person's `/name` or
-  `@file` reaches Claude as text.
+  And every user line says what it is: `origin` human for what a person typed or tapped, or `isSynthetic` for
+  housekeepd's own text and what it quotes; a spawn with both sends two lines. `client_composed` is on housekeepd's own,
+  and on a person's only where they hold a `/name` or an `@file`, which then reach Claude as text (2026-12-25; it was on
+  every line at first, and Claude Code's own description of it says content the user did not type).
 - Why we had to change: a turn runs unattended and carries words that others wrote, so what it starts from, and whose
   words each message holds, are for housekeepd to say and not for the program to find. Nothing in use is lost: general
   turns had made 10 MCP calls in about 10,000, and none of the 93 messages typed so far used `/` or `@/`.

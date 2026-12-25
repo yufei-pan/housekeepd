@@ -372,15 +372,21 @@ def _questions_view(stored):
             for q in json.loads(stored)] if stored else []
 
 
+# What Claude Code acts on in a message's text: a leading `/` (a command) and an `@` that begins a word (a file it attaches);
+# the one in an address (`root@hub`) is neither.
+_ACTED_ON = re.compile(r"\A\s*/|(?<![\w.+-])@")
+
+
 def _user_line(text, session, stamp, *, person):
     """One message for the CLI; `stamp` is its uuid (`_stamp`), by which an interrupt's answer names it. Each says what it
-    is, in the fields the Agent SDK reference has for it (SDKUserMessage, read 2026-12-24). `client_composed` on every one:
-    the text is delivered as written, with no `@path` in it expanded and no leading `/` run, since any of them can hold
-    words copied from a log, a person's too. Then whose it is: `person`, what they typed or tapped (`origin`), or
-    housekeepd's own text and what it quotes (`isSynthetic`). Claude Code's classifier takes a user's words for their
-    approvals and limits (its permission-modes page); what it makes of the two marks is not known."""
+    is, in the fields the Agent SDK reference has for it (SDKUserMessage, read 2026-12-24): whose it is, `person`, what they
+    typed or tapped (`origin`), or housekeepd's own text and what it quotes (`isSynthetic`); and `client_composed`, which
+    delivers the text as written, with nothing in it acted on (_ACTED_ON). That one is on every line of housekeepd's, but on
+    a person's only where their words (a pasted log line, say) hold something that would be: Claude Code's own description
+    of the field calls such a message content the user did not type (read in 2.1.358), which `origin` human denies."""
     return {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None,
-            "session_id": session, "uuid": stamp, "client_composed": True,
+            "session_id": session, "uuid": stamp,
+            **({"client_composed": True} if not person or _ACTED_ON.search(text) else {}),
             **({"origin": {"kind": "human"}} if person else {"isSynthetic": True})}
 
 

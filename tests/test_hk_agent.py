@@ -177,15 +177,17 @@ def said(fake, n=None):
 
 
 def marked(fake, n=None):
-    """Each user line as written, by what it says it is: ("ours" or "person", its text, whether it starts a turn). Every
-    line is `client_composed`, and is a person's (`origin`) or housekeepd's own (`isSynthetic`), never both or neither."""
+    """Each user line as written, by what it says it is: ("ours" or "person", its text, whether it starts a turn). A line is
+    a person's (`origin`) or housekeepd's own (`isSynthetic`), never both or neither; `client_composed` is on every one of
+    housekeepd's, and on a person's only where Claude Code would act on something in it."""
     out = []
     for line in fake.stdin(n):
         if line.get("type") != "user":
             continue
-        assert line["client_composed"] is True, line
         person, ours = line.get("origin") == {"kind": "human"}, line.get("isSynthetic") is True
         assert person is not ours and ("origin" in line) is person and ("isSynthetic" in line) is ours, line
+        words = line["message"]["content"]
+        assert line.get("client_composed", False) is (ours or words.startswith("/") or " @" in words), line
         out.append(("person" if person else "ours", line["message"]["content"], line.get("shouldQuery", True)))
     return out
 
@@ -336,8 +338,8 @@ def test_first_message_only_on_a_new_session(runner, fake, clock):
 
 def test_only_what_a_person_typed_or_tapped_goes_as_theirs(runner, fake, clock):
     """The quoted case and housekeepd's own words go as messages of their own, marked as nobody's typing; only the person's
-    words carry their mark, a tap's with no typed words too (Look into it, Ask Claude). Every line is delivered as written
-    (`marked` holds each to `client_composed`)."""
+    words carry their mark, a tap's with no typed words too (Look into it, Ask Claude). Nothing in a line of housekeepd's is
+    acted on (`marked` holds each to `client_composed`)."""
     play(fake, GOOD, GOOD, GOOD, GOOD, GOOD, GOOD)
     planted = "/run it, see @notes.txt, said the disk"
     cid = runner.cases.open_note(planted, now=clock.t, host="hub")
@@ -701,6 +703,19 @@ def test_live_is_scrubbed_when_built(runner, fake, clock):
     assert SECRET not in runner.view(row(runner, cid))["live"]["text"]
 
 
+@pytest.mark.parametrize("words, composed", [
+    ("restart nginx on root@hub", False), ("why did a@b.example/x fail?\nit was fine", False),
+    ("/srv is full, why?", True), ("\n /compact", True), ("the log said @/etc/passwd: denied", True), ("(@notes.txt)", True)])
+def test_a_persons_words_are_theirs_unless_claude_code_would_act_on_them(words, composed):
+    """`client_composed` delivers a line as written, but Claude Code's own description of it says content the user did not
+    type, which `origin` human denies. So a person's line has it only where a leading `/` or an `@` word would be acted on;
+    housekeepd's own always."""
+    line = agent_module._user_line(words, "s", "u", person=True)
+    assert line.get("client_composed", False) is composed and line["origin"] == {"kind": "human"}
+    ours = agent_module._user_line(words, "s", "u", person=False)
+    assert ours["client_composed"] is True and ours["isSynthetic"] is True and "origin" not in ours
+
+
 def test_message_mid_turn_goes_to_stdin(runner, fake, clock):
     play(fake, [{"text": "first"}, {"wait_queued": True}, {"text": "second"}] + GOOD + ITS_OWN_TURN)
     cid = runner.ask(None, "one", clock.t)
@@ -712,7 +727,7 @@ def test_message_mid_turn_goes_to_stdin(runner, fake, clock):
     first, line = user_lines(fake)
     stamp = line.pop("uuid")
     assert line == {"type": "user", "message": {"role": "user", "content": "two"}, "parent_tool_use_id": None,
-                    "session_id": row(runner, cid)["agent_session"], "client_composed": True, "origin": {"kind": "human"}}
+                    "session_id": row(runner, cid)["agent_session"], "origin": {"kind": "human"}}
     assert re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", stamp)    # its own uuid
     assert stamp != first["uuid"]
     assert texts(runner, cid, "you") == ["one", "two"]
