@@ -232,7 +232,8 @@ function inlineText(s, ctx) {
   return bidiEscaped(emphasis(markupText(s), ctx));
 }
 
-// A link that loses nothing when only its label is drawn: words to press, an http(s) target, and no title.
+// A link text-only may draw as one: words to press, no title, and an http(s) target, which stays behind the words (a
+// hover shows it, and on a phone a long press).
 function showsWhole(written, bang, label, target) {
   return !bang && pyStrip(label) !== "" && /^https?:/i.test(target) && safeHref(target) !== null &&
     written.slice(written.indexOf("](") + 2).replace(/\s+/g, "") === `${target})`;
