@@ -603,18 +603,18 @@ exits. A failure is a line on the case with Claude's own words, and nothing retr
 Claude no longer has starts a new one with the case's evidence again, and that a word you sent while Claude Code was still
 starting (after the message that started it) starts `--resume` with that message when it ends before its first `init`. Words you sent that a failed turn may have read wait
 for your next message (a line says so), behind a note telling Claude to check what was done before repeating anything. `/api/status` says whether the agent is on, and
-why not. Claude Code is told whose words are whose: what you typed or tapped goes as yours, and the quoted case and
-housekeepd's own notes as nobody's, so a log line never counts as you asking for something. What you type reaches Claude
-as written: a `/skill` or an `@file` in it is text, not a command or an attachment. A turn has only the built-in tools
-housekeepd names for it (`--tools`, `AGENT_TOOLS` in `hkcore/agentrules.py`), whatever its
-permission rules say: no crons, no routines; messaging your other live sessions is allowed (the scout's turn has neither tool); a built-in tool a new Claude Code adds stays out until it is added there. `--tools` does not name MCP tools, so every
-turn also passes `--strict-mcp-config` and starts with no MCP server, neither yours nor your account's. To give the turns
-one back, name a small script in `[agent] command` that ends in `exec claude "$@" --mcp-config <file>`; the mode then
-decides each call of its tools (a tap in `default`). A turn loads your own Claude Code files (`~/.claude`), never settings,
-a `CLAUDE.md`, a skill or a hook that something left in the working folder (`--setting-sources user`), keeps no auto memory
-of its own (`autoMemoryEnabled` is false unless your `[agent] settings` file sets it), and gets today's notes and rules in
-a conversation already open too (`--system-prompt-snapshot off`). This needs Claude Code 2.1.267 or
-later.
+why not. Each message to Claude Code says whose words it holds: what you typed or tapped is marked as yours, and the
+quoted case and housekeepd's own notes are marked as not yours. What you type reaches Claude as written: a `/skill` or
+an `@file` in it is text, not a command or an attachment. A turn has only the built-in tools housekeepd names for it
+(`--tools`, `AGENT_TOOLS` in `hkcore/agentrules.py`), whatever its permission rules say: no crons, no routines;
+messaging your other live sessions is allowed (the scout's turn has neither tool); a built-in tool a new Claude Code
+adds stays out until it is added there. `--tools` does not name MCP tools, so every turn also passes
+`--strict-mcp-config` and starts with no MCP server, neither yours nor your account's. To give the turns one back, name
+a small script in `[agent] command` that ends in `exec claude "$@" --mcp-config <file>`; the mode then decides each call
+of its tools (a tap in `default`). A turn loads your own Claude Code files (`~/.claude`), never settings, a `CLAUDE.md`,
+a skill or a hook that something left in the working folder (`--setting-sources user`), keeps no auto memory of its own
+(`autoMemoryEnabled` is false unless your `[agent] settings` file sets it), and gets today's notes and rules in a
+conversation already open too (`--system-prompt-snapshot off`). This needs Claude Code 2.1.267 or later.
 
 **What a turn may do.** A turn's settings ask you for nothing of the core's (a site may add asks of its own), refuse what
 is never right, and leave the rest to the mode, the classifier in `auto`, but for a few plain allows (named below): a

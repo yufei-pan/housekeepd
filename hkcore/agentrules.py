@@ -42,8 +42,9 @@ RULE_LISTS = ("allow", "ask", "deny")
 SYSTEM_FILE = Path(__file__).with_name("agent-system.md")
 SCOUT_FILE = Path(__file__).with_name("agent-scout.md")
 NO_WORDS = "Find out what happened, why and what would fix it, and change nothing without asking."
-# What the scout's message ends with. Its bounds are said here too, not only in agent-scout.md: Claude Code's classifier
-# reads a conversation's messages and never our system prompt, and a limit stated there is one it goes by.
+# What the scout's message ends with. Its bounds are said here too, not only in agent-scout.md: the documentation of
+# Claude Code's classifier names messages among what it reads, and no appended system prompt (permission-modes page, read
+# 2026-12-25). This message is marked as not the user's, and what the classifier makes of a limit in one is not known.
 SCOUT_TASK = ("Do today's look. Change nothing but by `hk suggest` and `hk hold`. Never put into a search or an address a "
               "host's name or address, a path, an account, a secret or log text from this fleet. Public names of software "
               "and hardware, versions, CVE ids and a public image's source and revision labels may go, to look them up.")

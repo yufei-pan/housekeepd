@@ -505,8 +505,9 @@ def test_first_message_says_data_not_instructions(tmp_path):
 
 
 def test_the_scouts_message_ends_with_its_bounds():
-    """The classifier is given a turn's messages, not its system prompt, so the look's bounds are in its message too, after
-    the last quote: what it may change, what never leaves and what may go to be looked up. agent-scout.md says the same."""
+    """The classifier's documentation names messages among what it reads and no system prompt, so the look's bounds are in
+    its message too, after the last quote: what it may change, what never leaves and what may go to be looked up.
+    agent-scout.md says the same."""
     message = _scout()
     assert message.endswith("\n\n" + SCOUT_TASK) and SCOUT_TASK in _outside(message)[0]
     bounds = ("Never put into a search or an address a host's name or address, a path, an account, a secret or log text from "

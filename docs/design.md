@@ -1900,17 +1900,19 @@ and a public image's `source` and `revision` labels, which also name the public 
 `CaseBook.scout_brief(now)` computes what the scout is told, and `scout_message` only words it: a pure function, with a
 header of ours and everything else quoted under one marker, redacted line by line. What it may not repeat is never cut,
 since it is no use in part; what changed is, host by host (`cap_output`, 16 KB each, which says how many bytes it left
-out, and the header names the command that lists them), so the message stays short enough for a look at every host however much one of them changed.
-It ends with the look's bounds (`SCOUT_TASK`): the classifier reads a turn's messages and never our system prompt, so the
-limits agent-scout.md sets are said where it sees them. `may_file` is what both limits leave, so the header can't promise a filing the server would
-refuse; `held_by` says which limit stopped it. Ideas come in three lists from `Store.suggestions`: `dismissed` (with
-`done: <words>`, a person's reason too; `done: idle for 7 days` is not, and stays with the rest), `current`, and
-`closed_recent`, the last 90 days, with `closed_older` counting what that leaves out. A dismissal is listed whatever its
-age. `first_run` means no scout has closed `looked`, and `changes` start from the last one that did, a failed turn
-having vouched for nothing; a first run goes back one day. So a row in the baseline is never in the message: finding it
-is the scout's work. `listeners` holds each host with no key `listeners:<host>`, through `seeded_entries`. The scout owns
-that list: the Security review of a first baseline reads only the known items. A host with no seeded entry left has nothing to report and isn't held; one whose list can't be read
-is held, saying so, and filing that key is how the scout tells the user.
+out, and the header names the command that lists them), so the message stays short enough for a look at every host
+however much one of them changed. It ends with the look's bounds (`SCOUT_TASK`), in the words agent-scout.md has them:
+the classifier's documentation names messages among what it reads and no appended system prompt. The message is marked
+as not the user's, and what the classifier makes of a limit in one is not known. `may_file` is what both limits leave,
+so the header can't promise a filing the server would refuse; `held_by` says which limit stopped it. Ideas come in three
+lists from `Store.suggestions`: `dismissed` (with `done: <words>`, a person's reason too; `done: idle for 7 days` is
+not, and stays with the rest), `current`, and `closed_recent`, the last 90 days, with `closed_older` counting what that
+leaves out. A dismissal is listed whatever its age. `first_run` means no scout has closed `looked`, and `changes` start
+from the last one that did, a failed turn having vouched for nothing; a first run goes back one day. So a row in the
+baseline is never in the message: finding it is the scout's work. `listeners` holds each host with no key
+`listeners:<host>`, through `seeded_entries`. The scout owns that list: the Security review of a first baseline reads
+only the known items. A host with no seeded entry left has nothing to report and isn't held; one whose list can't be
+read is held, saying so, and filing that key is how the scout tells the user.
 
 **The scout's turn** (`agent.py`). `maybe_scout`, on the daemon's 60 s loop beside `maybe_look`, does nothing with no
 `[scout] at` or the agent off, so a look the agent missed comes when it is back that day. At or after `at` it writes meta

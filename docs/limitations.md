@@ -101,8 +101,7 @@ change takes it. Reviewers read this first and don't raise these again.
   judged like any other. A turn that reads a planted log line has only the model's judgment and the classifier in the way
   (a probe of 2026-11-04 saw the classifier pass `curl … | sh`; Claude Code's page now lists that first among what it
   blocks by default; not probed again): the text could steer it to run something, or to send what it read out in a
-  search or an address. What housekeepd quotes goes to Claude Code marked as nobody's typing (since 2026-12-24), so none
-  of it counts as a request of the user's. A plain `ssh host systemctl restart x` takes no tap, and since 2026-12-13 neither does an `hk` command that changes something: the
+  search or an address. What housekeepd quotes goes to Claude Code marked as not the user's. A plain `ssh host systemctl restart x` takes no tap, and since 2026-12-13 neither does an `hk` command that changes something: the
   classifier judges it (but for `hk settle`, which closes the turn's own note, and the scout's `hk suggest` and `hk
   hold`, which the server checks: Claude Code's allow rules run those), given housekeepd's own `autoMode` entry, which
   tells it to block these unless the user's message asked for them: approving, pausing, resuming or removing an
