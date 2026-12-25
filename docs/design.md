@@ -1301,7 +1301,8 @@ its own copy in `web/md.js`, held to Python's by the parity test (`tests/test_hk
   over its code, an image, or a link with a title, no label or a target that isn't http(s), is drawn as it is written,
   and `**` is the only emphasis drawn, since a glob or a name holds a single `*` or `_`, or `__`. An http(s) link stays a
   link (`safeHref`), whose address shows on a hover, and on a phone only on a long press. In every reading a numbered
-  item keeps the number it was written with (`<li value>`).
+  item keeps the number it was written with (`<li value>`); a number a browser would not draw as written, over 9 digits
+  or with a leading zero, starts no list.
 - `{runId, noButtons: true}`, for a timeline fold, whatever the line's kind: an `action` fence is plain code and
   draws no button, even when a planted one sits in triage's tool output. Markdown, images and the other blocks stay, and a
   `chart` fence is drawn (`foldEl` fills it, as a card's is). A button comes only from a tool run's own output and from
