@@ -251,6 +251,11 @@ or has no smartctl to ask it: for every SSD that reads neither ok nor fail the r
 `smart:` fail that is open holds until the disk reads ok, and nothing is drawn for a healthy one. A disk that was pulled
 gets no line, so its fail closes.
 
+**A watched container.** The host card asks docker about all of a host's watched containers in one `docker inspect
+--type container`, so a docker that hangs costs it one 10 s timeout and not one a name. A container is up only where its
+`.State.Status` is `running`: one in a restart loop reads `restarting`, though its `.State.Running` is true. A name
+docker has no container of is not running; no answer (a dead daemon, a timeout) is unknown, and the run exits 3.
+
 **An NVMe drive's lifetime writes.** The host card writes `nvme_written_bytes.<name>` for each NVMe controller whose
 SMART log (`nvme smart-log`, read every run for the health columns) holds a Data Units Written count that reads as a
 whole number of 0 or more (a JSON number, or a string of ASCII digits), times 512,000 (one data unit is 1,000 units of

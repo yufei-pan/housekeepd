@@ -2485,11 +2485,25 @@ def test_collect_units_makes_one_show_call(tmp_path):
     assert shows[0][4:] == ["a.service", "tailscaled.service", "update.service"]
 
 
+def test_containers_are_asked_in_one_inspect_and_only_a_running_one_is_up():
+    """docker's real shape for a list with a name it has no container of: a line a container on stdout, an error line a
+    missing name on stderr, exit 1. A container in a restart loop is `restarting` (its State.Running is true)."""
+    calls = []
+    answer = (1, "/a running\n/b restarting\n/c exited\n/d paused\n", "Error response from daemon: No such container: e\n")
+    got = host.collect_containers(["a", "b", "c", "d", "e"], fake_run({("docker",): answer}, calls))
+    assert got == {"a": True, "b": False, "c": False, "d": False, "e": False}
+    assert calls == [["docker", "inspect", "--type", "container", "-f", "{{.Name}} {{.State.Status}}",
+                      "a", "b", "c", "d", "e"]]
+    assert host.collect_containers([], fake_run({}, calls)) == {} and len(calls) == 1    # none watched: nothing asked
+
+
 def test_container_only_a_real_answer_counts():
     def one(rc, out="", err=""):
         return host.collect_containers(["c"], fake_run({("docker",): (rc, out, err)}))["c"]
-    assert one(0, "true\n") is True and one(0, "false\n") is False
-    assert one(1, "", "Error response from daemon: No such object: c") is False
+    assert one(0, "/c running\n") is True and one(0, "/c exited\n") is False
+    assert one(1, "", "Error response from daemon: No such container: c") is False
+    assert one(1, "", "error: no such object: c") is False
+    assert one(1, "", "Error response from daemon: No such container: c-old") is None    # another name's line
     assert one(1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock") is None
     assert one(126) is None and one(124) is None and one(127) is None
 
@@ -3054,7 +3068,7 @@ def test_docker_not_answering_is_an_incomplete_run(tmp_path, monkeypatch):
     monkeypatch.setenv("HK_HOST", "web1")
     table = {("systemctl", "list-units"): (0, "", ""), ("systemctl", "show"): (0, "", "")}
     for rc, err, want in ((1, "Cannot connect to the Docker daemon", 3), (124, "", 3),
-                          (1, "Error: No such object: nextcloud-aio-nextcloud", 0)):
+                          (1, "Error response from daemon: No such container: web-app", 0)):
         out = io.StringIO()
         got = host.main([], root=tmp_path, run=fake_run({**table, ("docker",): (rc, "", err)}), interval=0, out=out)
         assert got == want, err

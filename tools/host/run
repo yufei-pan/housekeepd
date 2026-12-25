@@ -1220,19 +1220,24 @@ def collect_units(core, run):
     return failed, (parse_show(out, units) if rc == 0 else None)
 
 
+NO_CONTAINER = re.compile(r'no such (?:container|object):? *"?([^"\s]+)', re.IGNORECASE)    # docker's words for a name
+
+
 def collect_containers(names, run):
-    """{name: True/False, or None when docker did not answer}. Only a successful inspect, or "No such object", is an
-    answer; a dead daemon (exit 1), a missing CLI (127) or a timeout (124) is not."""
-    out = {}
-    for name in names:
-        rc, text, err = run(["docker", "inspect", "-f", "{{.State.Running}}", name], timeout=10)
-        if rc == 0:
-            out[name] = text.strip() == "true"
-        elif "no such object" in (text + err).lower():
-            out[name] = False
-        else:
-            out[name] = None
-    return out
+    """{name: True where its `.State.Status` is `running`, False where it is anything else (one in a restart loop reads
+    `restarting`) or docker has no container of that name, None when docker did not answer}. One inspect for all the
+    names, so a docker that hangs costs the card one timeout, not one a name. Only a printed status, or "No such
+    container" for that name, is an answer; a dead daemon (exit 1), a missing CLI (127) or a timeout (124) is not."""
+    if not names:
+        return {}
+    _, out, err = run(["docker", "inspect", "--type", "container", "-f", "{{.Name}} {{.State.Status}}"] + list(names),
+                      timeout=10)
+    status = {}
+    for line in out.splitlines():    # `/name status`, a line a container found
+        name, _, word = line.partition(" ")
+        status[name.lstrip("/")] = word.strip()
+    missing = set(NO_CONTAINER.findall(err))    # an error line a name with no container
+    return {n: status[n] == "running" if n in status else False if n in missing else None for n in names}
 
 
 # -- judges -------------------------------------------------------------------------------------------
