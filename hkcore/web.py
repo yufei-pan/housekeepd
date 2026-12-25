@@ -652,7 +652,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _case_routes(self, method, path, query, who):
         """The cases, a note's Dismiss by its finding, the one-tap fix, host notes, Expected by item, and what a turn says
-        through hk (tell, settle, the scout's suggest and hold); None when `path` is none of them."""
+        through hk (tell, settle, the scout's suggest, its withdrawal and hold); None when `path` is none of them."""
         srv, now = self.server, self.server.clock()
         if m := _FIX.fullmatch(path):
             self._method(method, "POST")
@@ -782,6 +782,13 @@ class _Handler(BaseHTTPRequestHandler):
             if who == "page":    # the scout's filing: nothing on the page says this
                 raise _Reply(403, "only hk suggest files a suggestion", code="cli_only")
             self._json(201, {"case": self._suggest(req, now)})
+            return True
+        if path == "/api/suggest/withdraw":
+            self._method(method, "POST")
+            req = self._object()
+            if who == "page":    # a person has Dismiss: nothing on the page says this
+                raise _Reply(403, "only hk suggest --withdraw withdraws a suggestion", code="cli_only")
+            self._json(200, {"case": self._withdraw(req, now)})
             return True
         if path == "/api/hold":
             self._method(method, "POST")
@@ -1263,6 +1270,24 @@ class _Handler(BaseHTTPRequestHandler):
                                                     again=again, security=security, now=now)
         except SuggestRefused as e:
             raise _Reply(e.status, str(e), code=e.code)
+
+    def _withdraw(self, req, now):
+        """{case, withdraw, why}: the running scout turn on `case` takes back the suggestion `withdraw`; returns its case.
+        The book decides, as for `_suggest`."""
+        if not isinstance(req.get("why"), str):
+            raise _Reply(400, "why: required text", code="bad_why")
+        named = self._case_of(req.get("withdraw"))
+        if named is None:
+            raise _Reply(400, "withdraw: the suggestion's case is required", code="bad_case")
+        try:
+            scout = self._case_of(req.get("case"))
+        except _Reply:    # no case at all can be a scout's: the book says so, with its code
+            scout = None
+        try:
+            self.server.engine.cases.withdraw(scout, named, req["why"], now)
+        except SuggestRefused as e:
+            raise _Reply(e.status, str(e), code=e.code)
+        return named
 
     def _hold(self, req):
         """{case, host, container, reason}: the scout's hold of one container for tonight (Engine.hold), run on an engine

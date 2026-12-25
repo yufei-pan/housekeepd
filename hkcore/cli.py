@@ -11,6 +11,7 @@ of the home page. The same program: `hwstat` is `hk dashboard` with hwstat's own
     hk case <id> resolve|dismiss|noise|should-push|expected|accept|task [reason...]    hk expected HOST TOOL KEY [--undo]
     hk resolve <id> [--json] [reason...]    hk dismiss --finding N [--json] [reason...]
     hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] [--json] BODY... | -
+    hk suggest --withdraw CASE [--json] WHY... | -
     hk hold [--json] HOST CONTAINER REASON... | -
     hk safe [--json]              hk safe pause|resume|remove ENTRY    hk safe approve OFFER
     hk ask [--case N] [--no-wait] [--json] TEXT... | -    hk ask --case N [--look]    hk ask --finding N    hk stop <case>
@@ -64,7 +65,7 @@ RESOLVE_USAGE = "Usage: hk resolve <id> [--json] [reason...]"
 DISMISS_USAGE = "Usage: hk dismiss --finding N [--json] [reason...]   (a case: hk case <id> dismiss)"
 SHOW_USAGE = "Usage: hk show [<id>] [--open] [--detail] [--json]   |   hk show --suggestions [--json]"
 SUGGEST_USAGE = ("Usage: hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] [--json] "
-                 "BODY... | -   (with HK_CASE set)")
+                 "BODY... | -   |   hk suggest --withdraw CASE [--json] WHY... | -   (with HK_CASE set)")
 SETTLE_USAGE = "Usage: hk settle [--json] [--] <answer>...   |   hk settle -   (with HK_CASE set)"
 HOLD_USAGE = "Usage: hk hold [--json] HOST CONTAINER REASON... | -   (with HK_CASE set)"
 HOLD_TIMEOUT_S = 180
@@ -140,6 +141,8 @@ Commands:
                 hk settle [--json] [--] <answer>...    (hk settle - reads stdin)
   suggest     the scout's filing of one idea (HK_CASE; hk suggest -h says it all):
                 hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] [--json] BODY... | -
+              or its taking back one that is done, moot or replaced, which closes with the reason:
+                hk suggest --withdraw CASE [--json] WHY... | -
   hold        the scout's hold of one container out of tonight's update (HK_CASE; hk hold -h says it all):
                 hk hold [--json] HOST CONTAINER REASON... | -
   scout       start the scout's look now, beside its daily one; one runs at a time:
@@ -1652,18 +1655,34 @@ which is how a body keeps its quotes, backticks and rule words:
   What it found, and why it matters.
   EOF
 
-Exit: 0 filed, 2 refused with the reason or a wrong command line, 3 housekeepd not answering."""
+hk suggest --withdraw CASE WHY takes back a suggestion that is done, moot or replaced by another. It closes with the
+reason, which the scout's next runs read. Only one still waiting as it was filed: the user has not tapped it, nor
+talked to Claude about it, and a security matter is never withdrawn.
+
+Exit: 0 filed or withdrawn, 2 refused with the reason or a wrong command line, 3 housekeepd not answering."""
 
 
 def cmd_suggest(client, argv):
     found, words = split_options(argv, SUGGEST_USAGE, flags=("--security", "--json"),
-                                 valued=("--key", "--title", "--again"), repeated=("--host",), words_from=0)
+                                 valued=("--key", "--title", "--again", "--withdraw"), repeated=("--host",), words_from=0)
     if found.get("--help"):
         say(SUGGEST_HELP % SUGGEST_USAGE + "\n")
         return 0
     case = os.environ.get("HK_CASE", "").strip()
     if not case.isascii() or not case.isdigit():
         raise UsageError("HK_CASE must name the case: only a running scout turn files a suggestion", SUGGEST_USAGE)
+    if "--withdraw" in found:
+        extra = sorted(set(found) - {"--withdraw", "--json"})
+        if extra:
+            raise UsageError("--withdraw takes a suggestion back: it goes with its reason, not with %s" % ", ".join(extra),
+                             SUGGEST_USAGE)
+        why = _stdin_text() if words == ["-"] else _utf8(" ".join(words))
+        if not why.strip():
+            raise UsageError("the reason is needed (the words, or - to read stdin)", SUGGEST_USAGE)
+        answer = client.post_json("/api/suggest/withdraw", {"case": case, "why": why, "withdraw": _case_id(
+            found["--withdraw"], SUGGEST_USAGE)})
+        say(json.dumps(answer) + "\n" if "--json" in found else "case %s: withdrawn\n" % answer.get("case"))
+        return 0
     for name in ("--key", "--title"):
         if name not in found:
             raise UsageError("%s is needed" % name, SUGGEST_USAGE)
@@ -2428,9 +2447,9 @@ def cmd_prompt(client, argv):
 FREE_TEXT_OPTIONS = {"ask": ("--no-wait", "--json", "--look", "--case", "--finding", "-h", "--help"),
                      "dismiss": ("--finding", "--json", "-h", "--help"),
                      "settle": ("--json", "-h", "--help"),    # what may stand before the words of these verbs
-                     "suggest": ("--key", "--title", "--host", "--again", "--security", "--json", "-h", "--help"),
+                     "suggest": ("--key", "--title", "--host", "--again", "--withdraw", "--security", "--json", "-h", "--help"),
                      "hold": ("--json", "-h", "--help")}
-SUGGEST_VALUED = ("--key", "--title", "--host", "--again")
+SUGGEST_VALUED = ("--key", "--title", "--host", "--again", "--withdraw")
 
 
 def take_globals(argv):

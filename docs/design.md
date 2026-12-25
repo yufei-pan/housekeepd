@@ -1676,7 +1676,7 @@ first host named, or the home host, and `card` holds them all when there are sev
 memory: `Store.suggestion_by_key` looks by ident alone, so a key is global, and `thin` keeps `idea:` rows past the year,
 dropping only their timelines. An open key is refused, naming its case; a closed one is refused with its date and reason,
 unless `again` says what changed, which goes on top of the body. A closed row's `close_reason` is `dismissed`, `dismissed:
-<reason>`, `expired`, `done`, `done: <reason>` (Dismiss on an accepted one) or `done: idle for 7 days`. `[scout] max_new`, when set, counts what was filed on the local day, however it ended
+<reason>`, `expired`, `done`, `done: <reason>` (Dismiss on an accepted one), `done: idle for 7 days` or `withdrawn: <why>` (the scout's own). `[scout] max_new`, when set, counts what was filed on the local day, however it ended
 and `again` included; `max_waiting`, when set, counts the waiting ones: open, with `idea` `new`. Neither is set by
 default, and nothing caps a filing (2026-11-07, the user: "no cap"): the push window folds a flood of pushes. A title is
 one line, and a body has no size of its own beyond the route's 64 KiB: a push cuts what is long.
@@ -1690,6 +1690,12 @@ that counts a problem that comes back (above). Until
 2026-12-24 it closed `expired` after the 7 days, and four accepted fixes that a restart had cut off went that way, one of
 them built and tested. `verdict.suggestions` counts the waiting ones and joins `verdict.text`; `need_you` and `hk
 status`'s exit never see any other suggestion.
+
+`CaseBook.withdraw` is the scout taking one back that is done, moot or replaced (`hk suggest --withdraw`): for a scout case
+with a turn at work, and only a suggestion as it was filed (`idea` `new`, nothing at work on it or ever said there, no repeat
+counted), so nothing the user touched and no security matter. It closes `withdrawn: <why>`, `hk suggest`'s key memory
+tells the next runs of it under `closed_recent`, and a `withdrew` line on the scout's case and the digest's `Scout:` line say
+so. Before, three nights' summaries asked the user not to accept a suggestion that still offered Accept.
 
 `open_scout_security` is `suggest`'s security branch: a `security` case under the same key memory, with no count per
 turn and outside both limits: the push window folds a flood of them into one summary. It has no verdict and its `deadline` is
@@ -2891,7 +2897,8 @@ it; the scout reviews it, through `listeners:<host>`.
   `still running`, `failed: <reason>` (the reason being its last `agent` line but `started`), or the person's own
   words for a Stop or Dismiss (`stopped`, `dismissed: <reason>`), which is no failure. `status.scout.last_line` is the
   same answer, computed once (`_scout_said`). With
-  `max_waiting` set and reached it starts `it has stopped filing: n are waiting`, whether or not there was a look. On a local
+  `max_waiting` set and reached it starts `it has stopped filing: n are waiting`, whether or not there was a look; then
+`withdrew n suggestions`, those closed `withdrawn` since the last digest. On a local
   Monday, `Tasks: n waiting`. A CVE has no line of its own here: it shows as an open finding. Over the size limit,
   cleared lines go first, then the look's, the fixed ones, the host lines, the suggestions, the inbox's, then the open
   findings; a paused line, the `Off:` lines and the `Scout:` and `Tasks:` lines are never dropped. No line is cut by a
@@ -3758,7 +3765,10 @@ allow"). It needs `HK_CASE` and posts
 to `POST /api/suggest` `{case, key, title, body, hosts?, again?, security?}`, CLI token only (a page caller gets 403, code
 `cli_only`), as `/api/settle`. The answer is 201 `{case}`, or `SuggestRefused`'s status, words and `code`. A field of the
 wrong type is refused under the code of what it fills, and a `case` no row can have is `no_scout_turn`. `-` reads the body
-from stdin, which is how it keeps backticks, quotes and words a deny rule would match in an argument.
+from stdin, which is how it keeps backticks, quotes and words a deny rule would match in an argument. `hk suggest --withdraw
+CASE [--json] (- | WHY...)` posts `{case, withdraw, why}` to `POST /api/suggest/withdraw`, CLI token only too, and answers 200
+`{case}`; its refusals are `no_scout_turn`, `no_case` (404), `bad_case`, `bad_why` and `not_waiting` (409: the user's now, closed, or no
+plain suggestion). It takes none of the filing's options (exit 2), and is under the same allow rule, `hk suggest`.
 
 `hk hold [--json] HOST CONTAINER (- | REASON...)` needs `HK_CASE` and posts `{case, host, container, reason}` to `POST
 /api/hold`, CLI token only (`cli_only` for a page caller), with a 180 s timeout (`HOLD_TIMEOUT_S`: the most one run of

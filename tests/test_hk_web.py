@@ -3121,6 +3121,23 @@ def test_suggest_on_a_closed_scout_case_is_400(agent_srv):
     assert agent_srv.store.suggestion_by_key("old-cron") is None
 
 
+def test_withdraw_closes_the_suggestion_and_refuses_with_its_codes(agent_srv):
+    scout = running_scout(agent_srv)
+    cid = filed_idea(agent_srv, scout)
+    said = {"case": scout, "withdraw": cid, "why": "the job is gone"}
+    status, answer = page_post(agent_srv, "/api/suggest/withdraw", said)
+    assert (status, answer["code"]) == (403, "cli_only")
+    for fields, want in (({"why": None}, (400, "bad_why")), ({"why": " "}, (400, "bad_why")), ({"withdraw": None}, (400, "bad_case")),
+                         ({"withdraw": 999999}, (404, "no_case")), ({"case": "x"}, (400, "no_scout_turn")),
+                         ({"withdraw": scout}, (409, "not_waiting"))):
+        status, answer = call(agent_srv, "POST", "/api/suggest/withdraw", {**said, **fields})
+        assert (status, answer["code"]) == want and answer["error"]
+    assert agent_srv.store.case(cid)["closed"] is None
+    assert call(agent_srv, "POST", "/api/suggest/withdraw", {**said, "withdraw": str(cid)}) == (200, {"case": cid})
+    assert agent_srv.store.case(cid)["close_reason"] == "withdrawn: the job is gone"
+    assert call(agent_srv, "POST", "/api/suggest/withdraw", said)[1]["code"] == "not_waiting"    # once
+
+
 def test_accept_and_task_need_the_run_code_from_a_page(agent_srv):
     agent_srv.play([GOOD_END])
     scout = running_scout(agent_srv)

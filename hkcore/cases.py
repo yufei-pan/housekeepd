@@ -114,6 +114,7 @@ NO_RESOLVE = {    # kinds that never take Resolve, and why: each has its own wor
 IDEA_TAPS = {"new": ("accept", "task", "dismiss"), "task": ("accept", "dismiss"), "accepted": ("dismiss",)}
 RETRY_TAPS = ("accept", "dismiss")    # an accepted idea whose turn failed (_cut_off): Accept starts it again
 ACCEPT_WORDS = "The user accepted this suggestion. Work out the steps and carry them out."
+WITHDRAWN = "withdrawn: "    # the start of the close reason of an idea the scout took back
 IDEA_DONE_IDLE = "done: idle for 7 days"    # an accepted idea nobody closed: no person's reason
 IDEA_RECENT_S = 90 * 86400    # how far back the scout is told of closed ideas one by one
 #   three months, the user kept it (2026-11-14): the oldest idea is 8 days old, so none has aged past it yet; older
@@ -824,6 +825,25 @@ class CaseBook:
                                                          "the best for when the list has room" % counts["waiting"])
             return self._file(filing, now, kind="suggestion", idea="new", decided="none", decided_at=now)
 
+    def withdraw(self, scout_case, case_id, why, now):
+        """The scout takes back a suggestion that is done, moot or replaced: it closes `withdrawn: <why>`, which the key's
+        memory keeps as any close reason. Only for the live turn of `scout_case`, and only a suggestion as it was filed:
+        waiting, with no tap, no word to Claude on it and no repeat counted (_yours). SuggestRefused says why not."""
+        with self._locked():
+            if not scout_turn_on(self.store.case(scout_case) if isinstance(scout_case, int) else None):
+                raise SuggestRefused(400, "no_scout_turn", "only a running scout turn can withdraw a suggestion")
+            case = self.store.case(case_id)
+            if case is None:
+                raise SuggestRefused(404, "no_case", "no case %d" % case_id)
+            why = _reason(why, self.config.secrets())
+            if not why:
+                raise SuggestRefused(400, "bad_why", "withdrawing needs its reason: what made it done, moot or replaced")
+            if not _idea_waiting(case) or case["agent_state"] or case["agent_session"] or self._yours(case):
+                raise SuggestRefused(409, "not_waiting", "case %d is not a suggestion still waiting as it was filed: only "
+                                                         "the user ends it" % case_id)
+            self._close(case, WITHDRAWN + why, now)
+            self.store.add_line(scout_case, now, "withdrew", "case %d (%s): %s" % (case_id, case["title"], why))
+
     def open_scout_security(self, scout_case, *, key, title, body, hosts=(), again="", now):
         """A security matter of the scout's: a security case under the key's memory, whatever the limits on suggestions.
         No count per run: the push window folds a flood of them into one summary push. It has no verdict and is due at
@@ -1055,14 +1075,17 @@ class CaseBook:
 
     def _scout_line(self, cases, since, waiting):
         """`Scout: <what it said>`, of the newest scout opened since the last digest. One still on from before that
-        counts: while it is, no other opens. So does one that closed `looked` since, though it opened before. With the list full it says so first, whether or not there was a look."""
+        counts: while it is, no other opens. So does one that closed `looked` since, though it opened before. With the list
+        full it says so first, whether or not there was a look, then how many of its suggestions it withdrew since."""
         scouts = [c for c in cases if c["kind"] == "scout" and (c["opened"] >= since or (c["closed"] is None and look_on(c)) or (
             c["close_reason"] == "looked" and c["closed"] >= since))]
-        said = self._scout_said(max(scouts, key=lambda c: (c["opened"], c["id"]))) if scouts else ""
+        said = [self._scout_said(max(scouts, key=lambda c: (c["opened"], c["id"])))] if scouts else []
+        gone = sum((c["close_reason"] or "").startswith(WITHDRAWN) and c["closed"] >= since for c in cases)
+        if gone:
+            said.insert(0, "withdrew %d suggestion%s" % (gone, "" if gone == 1 else "s"))
         if _full(self.config.scout.max_waiting, waiting):
-            full = "it has stopped filing: %d are waiting" % waiting
-            said = "%s; %s" % (full, said) if said else full
-        return "Scout: " + said if said else ""
+            said.insert(0, "it has stopped filing: %d are waiting" % waiting)
+        return "Scout: " + "; ".join(said) if said else ""
 
     def _tasks_line(self, tasks, now):
         if not tasks or datetime.datetime.fromtimestamp(now, self.zone).weekday() != 0:

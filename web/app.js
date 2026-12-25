@@ -1165,7 +1165,7 @@ function hhmm(ts, now) {
   return now - ts > DAY_S * 0.9 ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${t}` : t;
 }
 
-const LINE_PREFIX = new Set(["opened", "closed", "resolved", "attention", "opened case", "no verdict", "fix dropped", "settled", "suggestions", "joined", "again"]);
+const LINE_PREFIX = new Set(["opened", "closed", "resolved", "attention", "opened case", "no verdict", "fix dropped", "settled", "suggestions", "joined", "again", "withdrew"]);
 
 function lineText(ln, name) {
   if (ln.kind === "verdict") return `${name} triaged`;

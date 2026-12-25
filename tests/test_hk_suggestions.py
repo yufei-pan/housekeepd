@@ -526,6 +526,47 @@ def test_a_look_that_finds_the_scouts_hole_too_names_its_case_and_pushes_nothing
     assert [c[1] for c in notifier.calls] == ["hub: A real hole"]
 
 
+def test_the_scout_takes_back_a_suggestion_that_still_waits(store, book, notifier, scout):
+    cid = filed(book, scout, key="old-cron", title="An old cron job")
+    book.withdraw(scout, cid, "the job was\nremoved on 10-31, key %s" % SECRET, NOW)
+    assert store.case(cid)["close_reason"] == "withdrawn: the job was removed on 10-31, key [redacted]"
+    assert store.lines(scout)[-1]["text"] == "case %d (An old cron job): the job was removed on 10-31, key [redacted]" % cid
+    assert book.suggestion_counts(NOW)["waiting"] == 0 and notifier.calls == []
+    [row] = book.scout_brief(NOW)["closed_recent"]    # the next runs read it, and the key needs --again as any closed one
+    assert (row["key"], row["state"]) == ("old-cron", "withdrawn") and row["reason"].startswith("the job was removed")
+    refused("closed", filed, book, scout, key="old-cron")
+    parts = book.digest_parts(NOW - DAY, NOW)
+    assert parts["scout_line"] == "Scout: withdrew 1 suggestion; still running" and parts["suggestion_lines"] == []
+
+
+@pytest.mark.parametrize("touch", ["accept", "task", "dismiss", "talk", "running", "repeat", "security", "ask"])
+def test_what_the_user_touched_and_a_security_matter_are_not_the_scouts_to_withdraw(store, book, scout, touch):
+    cid = filed(book, scout, security=touch == "security")
+    if touch in ("accept", "dismiss"):
+        getattr(book, touch)(cid, NOW)
+    elif touch == "task":
+        book.make_task(cid, NOW)
+    elif touch == "ask":
+        cid = book.open_ask("why?", NOW)
+    elif touch == "repeat":
+        store.add_line(cid, NOW, "again", "case 9: it did it again")
+    elif touch != "security":
+        store.update_case(cid, **({"agent_state": "running"} if touch == "running" else {"agent_session": "s", "agent_state": "idle"}))
+    before = store.case(cid)
+    refused("not_waiting", book.withdraw, scout, cid, "done", NOW)
+    assert store.case(cid) == before
+
+
+def test_withdraw_needs_a_running_scout_a_case_and_a_reason(store, book, scout):
+    cid = filed(book, scout)
+    refused("bad_why", book.withdraw, scout, cid, " \n ", NOW)
+    refused("no_case", book.withdraw, scout, 999, "done", NOW)
+    turn_over(book, scout)
+    for turn in (scout, cid, None):
+        refused("no_scout_turn", book.withdraw, turn, cid, "done", NOW)
+    assert store.case(cid)["closed"] is None
+
+
 def test_taps_by_idea(store, book, scout):
     cid = filed(book, scout)
     assert book.taps(store.case(cid)) == ["accept", "task", "dismiss"]

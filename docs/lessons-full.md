@@ -2651,3 +2651,16 @@ entries go last, in the same commit as the change:
   its own lines, not in a number beside them. A record that counts something still going on ends only by a person's word: no idle
   close, no later read that finds nothing at the moment. The 2026-11-16 and 2026-11-26 lessons (a model names a record by a
   number it was shown), for repeats.
+
+## 2026-12-24 Who files a record can take it back while nobody has touched it
+- Changed: `hk suggest --withdraw CASE WHY` and its route, `POST /api/suggest/withdraw` `{case, withdraw, why}` (200 `{case}`; CLI
+  token only; codes `no_scout_turn`, `no_case`, `bad_case`, `bad_why`, `not_waiting`). The scout closes a suggestion of its own that is
+  done, moot or replaced, `withdrawn: <why>`, only while it waits as it was filed.
+- Why we had to change: `hk suggest` could only file. A suggestion that had become wrong kept its Accept button, which starts
+  an agent on it, and the scout could only write "Please don't accept" into its nightly summary, whose first line alone reaches
+  the digest: three nights running for one. About one filing in seven was done or moot when the user reached it.
+- Original design was wrong because: filing was seen as one act, and what waits as frozen until the user came. The one who
+  knows it has gone stale had no way to say so where the button is.
+- Lesson: a queue that waits for a person and is filled by a program gives that program a way to take back its own entries
+  from the first version, as its own API and not a flag that turns filing round, bounded by one test: nobody has touched it since.
+  What a person has tapped, answered or talked about is theirs.

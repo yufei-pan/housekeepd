@@ -284,8 +284,8 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   daily look, inbox answers, what the scout filed (`Suggestions:`, and how many more wait), what is new on the hosts
   (`New on hosts:`: a unit, a kept container or a service, at most 8; never a package, and nothing from a host's first
   run), what was fixed automatically (not also listed as cleared), every paused auto-fix (in each digest until it is
-  resumed or removed), how many events and hogs the model kept quiet, one `Scout:` line on what it looked at (or that
-  it is still running, waiting for the usage limit, failed, or has stopped filing because the list is full) and, on a
+  resumed or removed), how many events and hogs the model kept quiet, one `Scout:` line on what it looked at (how many
+  of its suggestions it withdrew, or that it is still running, waiting for the usage limit, failed, or has stopped filing because the list is full) and, on a
   Monday, `Tasks: n waiting`. Nothing kept quiet is hidden: it stays on its case and on the page.
 - At most 4 pushes in 10 minutes; the rest merge into one summary. At most 100 a day; the rest are held back and
   counted in the digest. A security alert is never held back.
@@ -793,7 +793,7 @@ hosts and age, the tasks folded under it, then the scout's last line and **Look 
 It never pushes, and it doesn't count in "needs you" or in `hk status`'s exit, but for work you accepted that was cut off. The verdict only adds the count, as in
 `All good · 3 suggestions`, and `hk`'s dashboard has one dim line pointing at them. Its taps are **Accept**, **Make it a
 task** (it leaves the list and stays, with no expiry, until you Accept or Dismiss it) and **Dismiss**, with an optional
-reason, which the scout reads. A suggestion's page shows its body as plain words and code: nothing in it can draw a button, a colour or an image. **Accept** starts Claude at once, whatever the limit on background turns. Its turns
+reason, which the scout reads. The scout reads again each night what still waits, and withdraws what is done, moot or replaced. A suggestion's page shows its body as plain words and code: nothing in it can draw a button, a colour or an image. **Accept** starts Claude at once, whatever the limit on background turns. Its turns
 run in `turn_mode`, as every turn does (in `default`, a tap for each change); Accept during a turn tells that turn.
 If Accept's turn fails, Accept is offered again. Its title and body reach Claude quoted as data, so what a suggestion says to run comes to you as
 the exact command, with Deny beside it. With the agent off Accept is refused and the idea stays as it was. An accepted one closes `done` by **Done** on its page (`hk case <id> dismiss` is the same verb; your reason is kept: `done: <reason>`), or after 7 days idle; one whose last turn failed or was cut off stays under Needs you, with Accept, until you tap one of the two. One left waiting
@@ -918,6 +918,9 @@ It is refused for a security note, for anything but a note, and when Claude isn'
 `hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] (- | BODY...)` is how a scout turn files one
 idea (`HK_CASE` names its case; `-` reads stdin, so a heredoc keeps the body whole). Only the scout's rules allow it: in any
 other turn it goes to the mode (a tap in `default`), and the server then refuses it. Exit 2 prints the server's words.
+`hk suggest --withdraw CASE (- | WHY...)` is how it takes one back that is done, moot or replaced: only a suggestion still
+waiting as it was filed (no tap, no word to Claude on it), never a security matter. It closes `withdrawn: <why>`, which
+its next runs read, and the digest's `Scout:` line counts it.
 `hk hold [--json] HOST CONTAINER (- | REASON...)` is how a scout turn holds one container out of tonight's update (see
 "Holding a container back"), the same way: `HK_CASE` names its case, `-` reads the reason from stdin, only the scout's
 rules allow it, and the server decides the rest. It posts `{case, host, container, reason}` to `POST /api/hold` (CLI

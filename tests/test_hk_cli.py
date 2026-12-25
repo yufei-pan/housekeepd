@@ -3495,6 +3495,26 @@ def test_a_send_cut_with_no_answer_is_down(tmp_path):
     assert e.value.code == 3 and "not answering" in str(e.value)
 
 
+def test_hk_suggest_withdraw_takes_one_back_with_its_reason(srv, book):
+    scout = _scout(srv)
+    cid, other = (srv.engine.cases.suggest(scout, key=key, title="t", body="b", now=time.time()) for key in ("a", "c"))
+    assert _suggest(srv, ["--withdraw", str(cid), "it", "was", "--done", "today"], scout) == (0, "case %d: withdrawn\n" % cid, "")
+    assert book.case(cid)["close_reason"] == "withdrawn: it was --done today"
+    code, out, _ = _suggest(srv, ["--json", "--withdraw=#%d" % other, "-"], scout, input="moot: `x` is gone\n")
+    assert (code, json.loads(out)) == (0, {"case": other})
+    assert book.case(other)["close_reason"] == "withdrawn: moot: `x` is gone"
+    code, out, err = _suggest(srv, ["--withdraw", str(cid), "again"], scout)
+    assert code == 2 and out == "" and "still waiting as it was filed" in err and "Usage" not in err
+
+
+@pytest.mark.parametrize("argv, word", [(["--withdraw", "5"], "reason"), (["--withdraw", "x", "why"], "case id"),
+                                        (["--withdraw", "5", "--key", "a", "why"], "not with --key"),
+                                        (["--security", "--withdraw", "5", "why"], "not with --security")])
+def test_hk_suggest_withdraw_says_what_is_wrong(srv, argv, word):
+    code, out, err = _suggest(srv, argv)
+    assert code == 2 and out == "" and word in err and "Usage: hk suggest" in err
+
+
 def test_hk_suggest_help_needs_no_case(srv):
     code, out, _ = run_hk(["suggest", "-h"], srv)
     assert code == 0 and "hk suggest --key KEY --title TITLE" in out
