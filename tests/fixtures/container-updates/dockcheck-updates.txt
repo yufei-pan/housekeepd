@@ -1,0 +1,12 @@
+New version available! [0;33mv0.8.4[0m ⇒ [0;32mv0.8.9[0m 
+ Change Notes: made-up notes. 
+[############--------------------------------------] 1/4 [#########################-------------------------] 2/4 [#####################################-------------] 3/4 [[0;36m##################################################[0m] 4/4 
+
+[0;32mContainers on latest version:[0m
+app-db
+
+[0;33mContainers with updates available:[0m
+app-web
+chat-bot
+
+No updates installed.

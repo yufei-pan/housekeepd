@@ -1,0 +1,13 @@
+
+[0;34mExcluding container(s) completely:[0m
+app-aio
+old-bridge
+
+[################----------------------------------] 1/3 [#################################-----------------] 2/3 [[0;36m##################################################[0m] 3/3
+
+[0;32mContainers on latest version:[0m
+!app-sidecar - not checked, no compose file
+app-db
+app-web
+
+No updates available.

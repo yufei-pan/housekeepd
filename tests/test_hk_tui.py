@@ -24,8 +24,9 @@ import pytest
 
 from hk_testlib import HK
 from hkcore import cli, sessions, term, tui
+from hkcore.blocks import BIDI
 from hkcore.tui import App    # by name: the private leak gate reads the module's name and this one as a domain
-from test_hk_term import NOW, host_status
+from test_hk_term import NOW, ODD, ODD_SHOWN, host_status, written_out
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 TOKEN = "tui-test-token"
@@ -39,7 +40,7 @@ def _case(cid, host, kind, title, **kw):
     return {"id": cid, "host": host, "kind": kind, "source": kw.pop("source", "finding"), "title": title,
             "opened": NOW - 3600, "closed": None, "decided": "", "quiet": False, "quiet_text": "", "needs_claude": False,
             "claude_label": "", "agent_state": "", "why": "", "triage": "done", "level": "warn", "idea": "",
-            "hosts": [host], "needs_you": False, **kw}
+            "yours": False, "hosts": [host], "needs_you": False, **kw}
 
 
 PROMPT = {"id": 31, "case": 24, "host": "gpu1", "title": "why is gpu1 slow", "kind": "tool", "tool": "Bash",
@@ -47,7 +48,8 @@ PROMPT = {"id": 31, "case": 24, "host": "gpu1", "title": "why is gpu1 slow", "ki
           "allow_why": "", "description": "Read the GPU's state", "subagent": "", "questions": [], "opened": NOW - 30,
           "mark": ""}
 QUESTION = dict(PROMPT, id=33, kind="question", tool="AskUserQuestion", say="Claude asks", shown="", questions=[
-    {"question": "Which disk?", "options": [{"label": "sda"}, {"label": "sdb", "description": "the new one"}]}])
+    {"question": "Which disk?", "shown": "Which disk?",
+     "options": [{"label": "sda", "shown": "sda"}, {"label": "sdb", "shown": "sdb", "description": "the new one"}]}])
 CHANGES = {"name": "unit-restart", "title": "Restart a unit", "order": 2, "changes": True, "hosts": ["hub"],
            "description": "Restarts a unit.",
            "params": {"unit": {"type": "text", "default": None, "choices": [], "description": "a unit"}}}
@@ -299,6 +301,21 @@ def test_a_findings_taps_are_its_rows_on_the_page():
         ("Dismiss", "dismiss-note", [22]), ("Open case 22", "open-case", 22)]
     fold = dict(capture, cases=[22, 27, 28])
     assert [(t.label, t.data) for t in tui.finding_taps(fold)] == [("Dismiss", [22, 27, 28])]    # one tap for the fold
+    bare = dict(note, dismiss=True)    # a tool's note with no case: its Dismiss names the finding, after Look into it
+    assert [(t.label, t.kind, t.data) for t in tui.finding_taps(bare)] == [
+        ("Look into it", "look", 13), ("Dismiss", "dismiss-finding", 13)]
+
+
+def test_a_tools_notes_dismiss_posts_its_finding_and_says_so():
+    st = status()
+    st["findings"][2]["dismiss"] = True
+    client = _Client(st)
+    app = _drive(client, [tui.FindingView(st["findings"][2])], [["2"], ["enter"]])    # [1] Look into it, [2] Dismiss
+    assert client.posts == [("/api/findings/13/dismiss", {})]
+    assert "finding 13 on hub: dismissed (case 23): reboot pending" in texts(app.stack[-1].frame(app, 100, 30))
+    del client.st["findings"][2]    # the next status: the note has left it, though it is still open
+    app.status = client.st
+    assert "This finding is no longer listed: it closed, or was dismissed." in texts(app.stack[-1].frame(app, 100, 30))
 
 
 def test_a_button_of_a_tool_only_the_page_runs_is_drawn_so_and_is_no_tap(monkeypatch):
@@ -324,6 +341,70 @@ def test_a_fix_button_posts_what_the_page_posts():
     assert tui.confirm_words(dict(a, fix_label=None), tools) == "Run unit-restart on hub with unit=smbd?"
     assert tui.confirm_words({"tool": "reboot", "host": "hub", "args": {}}) == "Run reboot on hub?"
 
+
+
+def test_a_fix_confirm_makes_a_control_or_separator_a_space_first_then_writes_out_the_rest_as_the_page_does():
+    ls, rlo, tag = chr(0x2028), chr(0x202E), chr(0xE0041)
+    a = {"tool": "t" + ls + rlo + "x", "host": "h" + tag, "args": {"k\x07": "v" + ls + ls + " w" + chr(0x2066)}}
+    assert tui.confirm_words(a) == "Run t %sx on h%s with k=v w%s?" % (written_out(rlo), written_out(tag),
+                                                                       written_out(chr(0x2066)))
+    tools = [{"name": "t" + ls + rlo + "x", "description": "does" + tag + "\nthis"}]
+    assert tui.confirm_words(dict(a, fix_label="Restart" + ls + rlo + "it"), tools) == (
+        "Restart %sit on h%s?\ndoes%s this" % (written_out(rlo), written_out(tag), written_out(tag)))
+
+
+def test_a_case_draws_bidi_characters_written_out_in_hk_show_and_its_row_and_a_separator_ends_no_line():
+    c = case_detail(23, title="t " + ODD, evidence="first " + ODD + "\nsecond",
+                    lines=[{"id": 1, "ts": NOW, "kind": "tool", "text": "ran " + ODD + "\nmore", "detail": "out " + ODD + "\nend"}])
+    whole = cli.case_text(c, detail=True)
+    assert not re.search("[%s]" % BIDI, whole)
+    assert "\nt %s\n" % ODD_SHOWN in whole and "\nEvidence:\n  first %s\n  second\n" % ODD_SHOWN in whole
+    assert "ran %s\n" % ODD_SHOWN in whole and " more\n" in whole and " out %s\n" % ODD_SHOWN in whole
+    assert "\u25b8 2 lines of output folded" in cli.case_text(c)    # the separator in the output ends no line
+    st = status()
+    next(x for x in st["open_cases"] if x["id"] == 25)["title"] = ODD
+    line = tui.row_line(next(r for r in tui.rows_of(st) if r.key == "c:25"), 200)[0]
+    assert ODD_SHOWN in line and not re.search("[%s]" % BIDI, line)
+
+def test_every_place_hk_and_the_tui_split_a_text_into_lines_ends_a_line_at_a_newline_only(capsys):
+    """term.lines, not str.splitlines: a line separator is drawn as its escape on its line, never a line break. One row
+    for each place that splits a text: the notes view, a timeline line and its output count in `hk ask`, the running
+    line of `hk ask` (and its --json value), the TUI's note rows, the words over a typed line, running line and tool
+    description; and the prompt and turn rows, which write a separator out with term.safe. The three splits of `hk
+    show` (cli._indented, and case_text's timeline text and its count of folded output lines) have no row: the test
+    above, of `hk show` and the case's row, covers them."""
+    ls = chr(0x2028)
+    odd, esc = "a" + ls + "b", chr(92) + "u2028"
+    shown = "a" + esc + "b"
+
+    class Client:
+        def get_json(self, path):
+            return {"lines": [], "agent": {"state": "running", "live": {"tool": {"id": 1, "text": odd}}}}
+
+    def follow(as_json):
+        cli._follow(Client(), 7, 0, False, as_json, True)
+        return capsys.readouterr().out
+
+    form = tui.FormView({"name": "t", "description": odd, "params": {}}, ["hub"])
+    prompt = tui.Row("p:31", "prompt", tui.NEED, dict(PROMPT, say="wants " + odd, title="t" + odd))
+    turn = tui.Row("t:24", "turn", tui.TURNS, {"case": 24, "words": "waits" + odd, "title": "t" + odd})
+    live = {"agent": {"state": "running", "live": {"tool": {"text": odd}}}}
+    table = [
+        ("hk notes", cli._shown("n" + ls + "m\n"), "n" + esc + "m\n"),
+        ("hk ask: a timeline line", cli._line_text({"kind": "tool", "text": odd, "detail": odd}, 7),
+         "tool: %s\n    \u25b8 1 line of output (hk case 7 --detail)\n" % shown),
+        ("hk ask: running", follow(False), "running: %s\n" % shown),
+        ("hk ask --json: running", json.loads(follow(True).split("\n")[0])["running"], odd),
+        ("tui: a note", tui.note_rows(odd, 80, 10), [(shown, "yellow")]),
+        ("tui: the words over a typed line", texts(tui.AskView(odd, lambda app, t: None).frame(_app(), 80, 20))[0], shown),
+        ("tui: running", [t for t, _ in tui.agent_lines(live) if t.startswith("running")], ["running: " + shown]),
+        ("tui: a tool's description", texts(form.frame(_app(), 80, 20))[1], shown),
+        ("tui: a prompt row", ls in tui.row_line(prompt, 300)[0], False),
+        ("tui: a turn row", ls in tui.row_line(turn, 300)[0], False),
+    ]
+    for name, got, want in table:
+        assert got == want, (name, got)
+    assert shown in tui.row_line(prompt, 300)[0] and shown in tui.row_line(turn, 300)[0]
 
 def test_the_tools_form_posts_what_the_page_posts():
     t = {"name": "journal", "params": {"unit": {"type": "text", "default": "all"}, "grep": {"type": "text", "default": ""},
@@ -384,6 +465,7 @@ STILL = "disk on hub still shows it: warn 2 sectors reallocated"    # the words 
 NOTE = {"ok": True, "note": "smbd restarts are noise\x1b[2J"}
 FOLD = {"ok": True, "host": "hub", "title": "Call Trace"}
 HOW = "case 7: closed already (how isn't known)"
+STAYS = "; the finding stays on its card until disk stops reporting it"    # a person's own look closed after its check
 
 
 @pytest.mark.parametrize("call,answer,code,out,err", [
@@ -405,6 +487,8 @@ HOW = "case 7: closed already (how isn't known)"
     ("resolve", {"ok": True, "check": "fixed", "words": "gone", "closed": "fixed"}, 0,
      "case 7: fixed: gone (closed: fixed)", ""),
     ("resolve", {"ok": True, "check": "still", "words": STILL}, 1, "case 7: still there: " + STILL, ""),
+    ("resolve", {"ok": True, "check": "still", "words": STILL + STAYS, "closed": "resolved by the user"}, 1,
+     "case 7: still there: " + STILL + STAYS + " (closed: resolved by the user)", ""),    # a person's own look
     ("resolve", {"ok": True, "check": "unknown", "words": ""}, 1, "case 7: not known: ", ""),
     ("fold", dict(FOLD, dismissed=[4, 5], closed_already=[]), 0, "2 notes dismissed: hub: Call Trace", ""),
     ("fold", dict(FOLD, dismissed=[4], closed_already=[5, 7]), 0,
@@ -461,6 +545,17 @@ def test_the_conversation_lines_say_what_runs_the_limit_and_why_the_agent_is_off
     off = case_detail(24, agent={"enabled": False, "why": "switched off in the config", "state": "", "session": "s"})
     assert texts(tui.agent_lines(off)) == ["Claude Code: idle", "switched off in the config"]
     assert tui.agent_lines(case_detail(23, agent={"state": "", "session": ""})) == []    # nothing to say: no lines
+
+
+def test_a_waiting_prompt_says_why_claude_code_asked_in_its_case_and_on_the_dashboard():
+    why = "Why Claude Code asked: Path is outside allowed working directories"
+    c = case_detail(24, agent={"state": "waiting", "prompts": [dict(PROMPT, why=why)]})
+    view = tui.CaseView(24)
+    view.c = c
+    assert "  " + why in texts(view.frame(_app(), 100, 40))    # the server's line, as it came
+    st = status()
+    st["agent"]["prompts"][0]["why"] = "Claude Code gave no reason"
+    assert "  Claude Code gave no reason" in texts(tui.DashView().frame(_app(st), 120, 30))
 
 
 def test_a_question_waiting_shows_its_text_and_how_to_answer_it_and_has_no_taps():
@@ -813,6 +908,8 @@ class _Client:
     def post_json(self, path, body, timeout=None):
         with self.lock:
             self.posts.append((path, body))
+        if path.startswith("/api/findings/"):    # a note's Dismiss answers with the note it set aside
+            return {"ok": True, "case": 23, "host": "hub", "text": "reboot pending"}
         return {"ok": True, "case": 23}
 
     def stream_run(self, request):
@@ -1666,6 +1763,24 @@ def test_a_finding_cards_heading_is_wrapped_with_the_rest_and_keeps_the_host_and
     assert all(term.vwidth(t) <= 30 for t, _ in lines)
     text = "".join(t for t, _ in lines)
     assert "Disk usage and free space by filesystem · hub · 2m ago" in text    # the section's age: NOW - 120 s
+
+
+RESTART_BUTTON = '```action\n{"label": "Restart x", "tool": "unit-restart", "args": {"unit": "x"}}\n```\n'
+
+
+def test_a_buttons_line_in_a_card_names_the_host_of_its_section():
+    st = status()
+    next(c for c in st["cards"] if c["id"] == "host@hub")["sections"][0]["markdown"] = RESTART_BUTTON
+    text = "\n".join(t for t, _ in tui.card_lines(st["findings"][0], st, 80))
+    assert "[Restart x] hk run unit-restart --host hub unit=x" in text
+
+
+def test_a_buttons_line_in_a_runs_output_names_the_host_of_the_run():
+    app = _RunApp()
+    view = tui.RunView(app, "pack on vps", {"tool": "pack", "host": "vps"})
+    view.feed(app, ("out", RESTART_BUTTON))
+    view.feed(app, ("done", {"exit": 0}))
+    assert "[Restart x] hk run unit-restart --host vps unit=x" in "\n".join(t for t, _ in view.lines)
 
 
 @pytest.mark.parametrize("kw,says", [(dict(differs=True, allow_why="what would run differs from what you read"),

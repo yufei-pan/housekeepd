@@ -1,7 +1,10 @@
 import base64
+import contextlib
+import fcntl
 import io
 import json
 import os
+import random
 import signal
 import subprocess
 import sys
@@ -30,7 +33,7 @@ def test_report_emits_blocks_in_order():
     r.status("ok", "inverter fine")
     r.chart({"metric": "power.pack_v", "since": "24h"})
     r.metric("cell_v", 3.5)
-    r.action("Restart smbd", "unit-restart", {"host": "hub", "unit": "smbd"}, for_key="pack")
+    r.action("Restart smbd", "unit-restart", {"unit": "smbd"}, for_key="pack")
     r.action("Other", "t", {})
     text = emit(r)
     assert [s.kind for s in segments(text)] == ["markdown", "log", "chart", "status", "metrics", "action", "action"]
@@ -38,7 +41,7 @@ def test_report_emits_blocks_in_order():
     assert [(f.level, f.key, f.text) for f in p.findings] == [("warn", "pack", "pack low"), ("ok", None, "inverter fine")]
     assert p.metrics == {"pack_v": 52.1, "cell_v": 3.5}
     assert p.charts == [{"metric": "power.pack_v", "since": "24h"}]
-    assert p.actions == [Action("Restart smbd", "unit-restart", "hub", {"unit": "smbd"}, "pack"), Action("Other", "t", None, {}, None)]
+    assert p.actions == [Action("Restart smbd", "unit-restart", {"unit": "smbd"}, "pack"), Action("Other", "t", {}, None)]
     assert p.bad_lines == []
 
 
@@ -242,30 +245,36 @@ def test_fmt_age_floors_hours_like_days():
     assert fmt_age(23.96 * 3600) == "23.9 h" and fmt_age(3 * 3600 + 59) == "3.0 h"
 
 
-def test_run_cmd_returns_even_if_an_escaped_descendant_holds_the_pipe():
-    unique = "441.%d" % os.getpid()
+def kill_recorded(pidfile):
+    """SIGKILL the PID the test's own script wrote to pidfile (`echo $! > pidfile`), and nothing found by its argv:
+    procs_running("sleep " + unique) matches a substring, so another run whose PID begins with ours (1234, 12345), or
+    another session's `sleep` of the same length, would match too."""
+    with contextlib.suppress(OSError, ValueError):    # never written (the test failed early), or already gone
+        os.kill(int(pidfile.read_text()), signal.SIGKILL)
+
+
+def test_run_cmd_returns_even_if_an_escaped_descendant_holds_the_pipe(tmp_path):
+    unique, pidfile = "441.%d" % os.getpid(), tmp_path / "pid"
     t0 = time.time()
     try:
-        rc, out, err = run_cmd(["sh", "-c", "echo printed-before; (setsid sleep %s &); sleep 30" % unique],
-                               timeout=0.5)
+        rc, out, err = run_cmd(["sh", "-c", "echo printed-before; (setsid sleep %s & echo $! > %s); sleep 30"
+                                % (unique, pidfile)], timeout=0.5)
         assert rc == 124 and time.time() - t0 < 8
         assert "printed-before" in out
     finally:
-        for pid in procs_running("sleep " + unique):
-            os.kill(pid, signal.SIGKILL)
+        kill_recorded(pidfile)
 
 
-def test_run_cmd_returns_124_when_a_detached_child_holds_the_pipe():
+def test_run_cmd_returns_124_when_a_detached_child_holds_the_pipe(tmp_path):
     # a child whose parent already exited is re-parented to init and escapes run_cmd's own kill (the runner's
     # wrapper kills the tool's whole process group after the run); run_cmd only guarantees it returns
-    unique = "495.%d" % os.getpid()
+    unique, pidfile = "495.%d" % os.getpid(), tmp_path / "pid"
     t0 = time.time()
     try:
-        assert run_cmd(["sh", "-c", "sleep %s &" % unique], timeout=0.5)[0] == 124
+        assert run_cmd(["sh", "-c", "sleep %s & echo $! > %s" % (unique, pidfile)], timeout=0.5)[0] == 124
         assert time.time() - t0 < 6
     finally:
-        for pid in procs_running("sleep " + unique):
-            os.kill(pid, signal.SIGKILL)
+        kill_recorded(pidfile)
 
 
 def test_cell_is_one_line_and_escapes_only_the_pipe():
@@ -302,6 +311,13 @@ def test_cell_neutralises_braces_so_a_name_cannot_forge_a_span():
     assert strip_spans(cell("{{fail:planted}}")) == cell("{{fail:planted}}")
     assert hktool.color("warn", cell("{{ok:x}}")) == "{{warn:{ {ok:x} } }}"
     assert strip_spans(hktool.color("warn", cell("{{ok:x}}"))) == "{ {ok:x} } "    # hkcore's own reading
+
+
+def test_cell_leaves_no_link_or_image():
+    assert cell("[Log in](https://example.net/)") == "[Log in] (https://example.net/)"
+    assert cell("![x](a.png) [y](//example.net)") == "![x] (a.png) [y] (//example.net)"
+    assert cell("a[0]\x00(b) c](d](e") == "a[0] (b) c] (d] (e"
+    assert cell("a[0] = f(x)") == "a[0] = f(x)"
 
 
 def test_only_color_is_public_and_status_reads_spans_as_hkcore_does():
@@ -408,6 +424,8 @@ def test_mask_cmdline_user_password_and_nested_assignments():
     assert mask_cmdline(["curl", "--data=password=pw", "-e", "SECRET=s"]) == "curl --data=password=*** -e SECRET=***"
     assert mask_cmdline(["app", "--password", "--api-key", "sk-1"]) == "app --password --api-key ***"
     assert mask_cmdline(["curl", "https://u:p@ss@h/x", "ftp://a:b@c"]) == "curl https://u:***@h/x ftp://a:***@c"
+    assert mask_cmdline(["x", "--db=postgresql+psycopg2://u:p@h/d", "coap+tcp://a:b@c/d://e:f@g", "a://b", "://a:b@c"]) == \
+        "x --db=postgresql+psycopg2://u:***@h/d coap+tcp://a:***@c/d://e:***@g a://b ://a:b@c"
 
 
 def test_mask_cmdline_sees_through_quotes_and_keeps_them():
@@ -444,6 +462,42 @@ def test_mask_cmdline_is_one_cell_and_cut():
     long = mask_cmdline(["x" * 200])
     assert len(long) == 120 and long.endswith("…")
     assert len(mask_cmdline(["x" * 200], limit=40)) == 40
+
+
+def cpu(f):
+    """The least CPU time of three runs of f: this process's own, so a busy host doesn't count, only a slower clock."""
+    best = []
+    for _ in range(3):
+        t0 = time.process_time()
+        f()
+        best.append(time.process_time() - t0)
+    return min(best)
+
+
+@pytest.mark.parametrize("piece", ["a.", "a://", "a://b:", "a ", ":", "'", "--a=", "{", "](", "\x01 "], ids=repr)
+def test_masking_a_long_argument_costs_no_more_than_its_length(piece):
+    # four times the text: linear is 4 times the time, and a pattern that costs the square 16; 8 is halfway
+    n = 16384 // len(piece)    # 64 KiB at the larger size, the most read_cmdline gives
+    assert cpu(lambda: mask_cmdline(["x", piece * n * 4])) < 8 * cpu(lambda: mask_cmdline(["x", piece * n])) + 0.002
+    # the 2 ms: a clock's own steps on the shortest ones, which take well under one
+
+
+def test_mask_cmdline_reads_no_word_past_its_cut(monkeypatch):
+    seen, real = [], hktool._mask_word
+    monkeypatch.setattr(hktool, "_mask_word", lambda raw, pending: seen.append(raw) or real(raw, pending))
+    assert mask_cmdline(["x"] + ["-a"] * 20000, 60) == ("x" + " -a" * 20000)[:59] + "…"
+    assert len(seen) <= 61    # a word shows a character at least
+    seen.clear()
+    assert mask_cmdline(["x", "\x01 " * 20000, "y"], 60) == "x" and len(seen) <= 61    # one that shows none counts too
+
+
+def test_mask_cmdline_cuts_as_the_whole_line_would_be_cut():
+    rng = random.Random(1)
+    words = ["--password", "Bearer", "a", "x" * 30, "TOKEN=t", "https://u:p@h/", "-u", "a:b", "'q r'", "|", "{{", "\ta\nb", "é"]
+    for _ in range(2000):
+        argv = [rng.choice(words) for _ in range(rng.randrange(40))]
+        limit = rng.choice((5, 40, 160))
+        assert mask_cmdline(argv, limit) == cell(" ".join(hktool._masked_words(argv)), limit)
 
 
 def test_block_cleans_control_characters(capsys):    # a newline or a tab in a field: one row, five fields
@@ -682,3 +736,122 @@ def test_unknown_cleans_its_key_as_status_does_and_needs_one():
     for key in (None, "", "  \n"):
         with pytest.raises(ValueError):
             Report().unknown(key, "x")
+
+
+# -- the hold file (README "Holding a container back") -----------------------------------------------------------------
+
+def hold_line(name="bot-core", end=2000000000, night="2031-06-10", first="2031-06-08", reason="copy the settings out"):
+    return "%d\t%s\t%s\t%s\t%s" % (end, night, first, name, reason)
+
+
+@pytest.mark.parametrize("line, why", [
+    ("2000000000\t2031-06-10\t2031-06-10\tbot-core", "a missing field"),
+    ("20000000ab\t2031-06-10\t2031-06-10\tbot-core\tr", "letters in the end"),
+    ("1234567890123\t2031-06-10\t2031-06-10\tbot-core\tr", "13 digits"),
+    ("2000000000\t2031-06-10\t2031-06-10\tbot,core\tr", "a comma in the name"),
+    ("2000000000\t2031-06-10\t2031-06-10\tbot core\tr", "a space in the name"),
+    ("2000000000\t2031-06-10\t2031-06-10\t-bot\tr", "a name that starts with a dash"),
+    ("2000000000\t2031-06-10\t2031-06-10\tb\tr", "a one-letter name, which Docker refuses"),
+    ("", "a blank line"),
+])
+def test_a_hold_line_the_script_would_not_read_is_none(line, why):
+    assert hktool.parse_hold(line) is None, why
+
+
+def test_a_hold_line_reads_its_fields_and_keeps_a_tab_in_the_reason():
+    h = hktool.parse_hold(hold_line(reason="a\tb"))
+    assert h == hktool.Hold(2000000000, "2031-06-10", "2031-06-08", "bot-core", "a\tb")
+    assert hktool.nights(h.first, h.night) == 3 and hktool.nights("x", h.night) is None
+
+
+def test_a_hold_is_live_before_its_end_and_at_most_24_hours_ahead():
+    h = hktool.parse_hold(hold_line(end=1000000))
+    assert hktool.live_hold(h, 1000000 - 1) and hktool.live_hold(h, 1000000 - 86400)
+    assert not hktool.live_hold(h, 1000000) and not hktool.live_hold(h, 1000000 - 86401)
+
+
+def test_rewrite_keeps_what_it_does_not_understand_and_writes_whole_lines(tmp_path):
+    path = str(tmp_path / "hold")
+    (tmp_path / "hold").write_text("an odd line\n\n" + hold_line("bot-db") + "\n" + hold_line() + "\n")
+    with hktool.hold_lock(str(tmp_path / "lock")):
+        hktool.rewrite_holds(path, lambda h: h.name != "bot-core",
+                             hktool.Hold(5, "2031-06-11", "2031-06-11", "web", "one\ttwo\nthree"))
+    assert (tmp_path / "hold").read_text() == ("an odd line\n" + hold_line("bot-db") + "\n"
+                                               "5\t2031-06-11\t2031-06-11\tweb\tone two three\n")
+    assert oct(os.stat(path).st_mode & 0o777) == "0o600"
+    assert [h.name for h in hktool.read_holds(path)] == ["bot-db", "web"]
+
+
+def test_release_removes_only_that_containers_lines_and_the_file_with_the_last(tmp_path):
+    path, lock = str(tmp_path / "hold"), str(tmp_path / "lock")
+    (tmp_path / "hold").write_text(hold_line() + "\n" + hold_line("web") + "\n" + hold_line() + "\n")
+    assert hktool.release_hold("bot-core", path, lock) is True
+    assert (tmp_path / "hold").read_text() == hold_line("web") + "\n"
+    assert hktool.release_hold("bot-core", path, lock) is False
+    assert hktool.release_hold("web", path, lock) is True and not os.path.exists(path)    # never an empty file
+    assert hktool.release_hold("web", path, lock) is False and hktool.read_holds(path) == []
+
+
+def test_release_reads_and_rewrites_the_hold_file_under_one_hold_of_the_writers_lock(tmp_path, monkeypatch):
+    """The Upgrade now button's release and `update-hold` are the file's two writers: a release that read under one hold
+    of the lock and rewrote under another (or read outside it) would let a hold written in between be undone, as the
+    update-hold test for its own side (`..._both_happen_under_one_hold_of_the_writers_lock`) does for a hold."""
+    path, lock = str(tmp_path / "hold"), str(tmp_path / "lock")
+    (tmp_path / "hold").write_text(hold_line() + "\n" + hold_line("web") + "\n")
+    events = []
+
+    def under_lock(real, what):
+        def wrapped(*a, **kw):
+            fd = os.open(lock, os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)    # taken by another open file: the lock is held
+                events.append((what, False))
+            except BlockingIOError:
+                events.append((what, True))
+            finally:
+                os.close(fd)
+            return real(*a, **kw)
+        return wrapped
+
+    real_lock = hktool.hold_lock
+
+    @contextlib.contextmanager
+    def marked_lock(where):
+        with real_lock(where):
+            events.append("lock")
+            try:
+                yield
+            finally:
+                events.append("unlock")
+
+    monkeypatch.setattr(hktool, "hold_lock", marked_lock)
+    monkeypatch.setattr(hktool, "read_holds", under_lock(hktool.read_holds, "read"))
+    monkeypatch.setattr(hktool, "rewrite_holds", under_lock(hktool.rewrite_holds, "rewrite"))
+    assert hktool.release_hold("bot-core", path, lock) is True
+    assert events == ["lock", ("read", True), ("rewrite", True), "unlock"]
+    assert (tmp_path / "hold").read_text() == hold_line("web") + "\n"
+
+
+def test_an_unreadable_hold_file_raises(tmp_path):
+    (tmp_path / "hold").mkdir()
+    with pytest.raises(OSError):
+        hktool.read_holds(str(tmp_path / "hold"))
+
+
+def test_held_reads_the_scripts_lines_each_name_once():
+    journal = ("\x1b[1;34m==> docker containers\x1b[0m\n== held: bot-core (docker containers)\r\n"
+               "== hold ignored (ended: web)\n== held: bot-db (frp (all hosts))\n== held: bot-core (other)\n"
+               "  == held: indented (x)\n== held: bad,name (x)\n== held: no-step\n")
+    assert hktool.held(journal) == [("bot-core", "docker containers"), ("bot-db", "frp (all hosts)")]
+    assert hktool.held("") == [] and hktool.held(None) == []
+
+
+def test_a_held_line_and_an_ignored_one_are_no_failed_step():
+    assert hktool.update_steps("== held: bot-core (docker containers)\n== hold ignored (a missing field)\n"
+                               "== hold ignored (ends over 24 hours ahead: x)\n") == []
+
+
+@pytest.mark.parametrize("text, name", [("bot-core", "bot-core"), (" web.1 ", "web.1"), ("a,b", None), ("a b", None),
+                                        ("-a", None), ("x", None), ("", None), ("a\tb", None), ("ünï", None)])
+def test_container_name_is_dockers_own_rule(text, name):
+    assert hktool.container_name(text) == name

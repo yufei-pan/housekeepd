@@ -1,0 +1,12 @@
+[##########----------------------------------------] 1/5 [####################------------------------------] 2/5 [##############################--------------------] 3/5 [########################################----------] 4/5 [[0;36m##################################################[0m] 5/5 
+
+[0;32mContainers on latest version:[0m
+!app-sidecar - not checked, no compose file
+app-db
+app-web
+
+[0;31mContainers with errors, won't get updated:[0m
+old-bridge - failed to request manifest head registry.example.org/old-bridge:2026-01-01: unauthorized
+[0;34minfo:[0m 'unauthorized' often means not found in a public registry.
+
+No updates available.

@@ -6,7 +6,8 @@ import sys
 
 import pytest
 
-from hk_testlib import FEED_FIXTURES, HK, FakeFeeds, feed_fixture, padded_kev, padded_tracker, py39
+from hk_testlib import (FEED_FIXTURES, HK, KERNEL_CANARY, FakeFeeds, feed_fixture, kernel_entries, kernel_records,
+                        padded_kev, padded_tracker, py39, redhat_entries, redhat_records, rpm_vercmp)
 
 sys.path.insert(0, str(HK / "tools" / "cve"))
 import cvefeeds    # noqa: E402
@@ -36,7 +37,8 @@ def feeds(fake, pauses):
 
 def feeds_of(fake, pauses=None, **options):
     pauses = [] if pauses is None else pauses
-    return cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, tracker=fake.tracker, ubuntu=fake.ubuntu, pause=pauses.append, **options)
+    return cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, tracker=fake.tracker, ubuntu=fake.ubuntu, redhat=fake.redhat,
+                          pause=pauses.append, **options)
 
 
 def key(query):
@@ -1260,3 +1262,658 @@ def test_ubuntu_status_agreeing_rows_and_notes_beside_a_word_are_one():
 def test_is_version_is_dpkgs_shape():
     assert all(map(cvefeeds.is_version, ["1.0", "1:9.6p1-3ubuntu13.3", "2.42-4ubuntu2.10", "1.0~rc1+dfsg-1"]))
     assert not any(map(cvefeeds.is_version, ["", "-1", "v1.0", "1.0 1", "a1", None, "1.0\n"]))
+
+
+# -- The running kernel by the known-exploited list (pacman), on the real records of 2026-11-28 ---------------------------
+
+@pytest.mark.parametrize("release, version", [
+    ("7.2.14-arch1-1", "7.2.14"), ("6.12.116-1-rpi", "6.12.116"), ("6.12.50-1-lts", "6.12.50"),
+    ("7.1.2-zen1-1-zen", "7.1.2"), ("6.18.3-1-aarch64", "6.18.3"), ("6.12.47+rpt-rpi-v8", "6.12.47"),
+    ("7.0.14-28-pve", "7.0.14"), ("6.19.10", "6.19.10"),
+    ("7.3.0-rc4-1-mainline", None),    # a release candidate's numbers name a release it is older than
+    ("4.19", None), ("6.1.2.300-x", None), ("", None), ("garbage", None), (None, None),
+    ("\u0667.\u0662.\u0661\u0664-arch1-1", None),    # digits of another script
+])
+def test_the_upstream_version_of_a_kernel_release(release, version):
+    assert cvefeeds.upstream_version(release) == version
+
+
+def kernel_record(cve):
+    return kernel_records()[cve]
+
+
+def verdict(cve, version):
+    return cvefeeds.kernel_verdict(kernel_record(cve), version)
+
+
+@pytest.mark.parametrize("version, fixed", [
+    ("4.14.0", "5.10.254"), ("5.10.253", "5.10.254"), ("5.11.0", "5.15.204"), ("6.12.84", "6.12.85"),
+    ("6.19.0", "6.19.12"), ("6.19.11", "6.19.12")])
+def test_the_canarys_real_record_is_open_within_each_span_with_that_spans_fix(version, fixed):
+    assert verdict("CVE-2026-31431", version) == (True, (fixed,))
+
+
+@pytest.mark.parametrize("version", ["4.13.9", "5.10.254", "6.12.85", "6.12.100", "6.19.12", "7.0.0", "7.2.14"])
+def test_the_canarys_real_record_is_not_open_at_a_fix_or_outside_every_span(version):
+    assert verdict("CVE-2026-31431", version) == (False, ())
+
+
+def test_two_part_versions_in_a_real_record_read_as_x_y_0():
+    # CVE-2026-53266 holds `5.4.73..5.5` and `5.9.2..5.10`, and a span from 5.10.0 on
+    assert verdict("CVE-2026-53266", "5.4.80") == (True, ("5.5",))
+    assert verdict("CVE-2026-53266", "5.9.2") == (True, ("5.10",))
+    assert verdict("CVE-2026-53266", "5.5.0").open is False and verdict("CVE-2026-53266", "5.9.1").open is False
+    assert verdict("CVE-2026-53266", "5.10.0") == (True, ("5.10.259",))
+
+
+def test_versions_compare_as_numbers_not_text():
+    assert verdict("CVE-2026-31431", "6.12.100").open is False    # above 6.12.85, though "1" sorts before "8"
+    assert verdict("CVE-2026-31431", "6.12.9") == (True, ("6.12.85",))
+
+
+@pytest.mark.parametrize("cve, version", [
+    ("CVE-2024-1086", "6.1.0"),    # git commits only, and mainline tags in `versions`
+    ("CVE-2014-0196", "3.14.0"),    # no `affected` at all
+    ("CVE-2021-22555", "5.11.5"),    # inside its `unresolved_ranges` (NVD's), still never read
+    ("CVE-2016-5195", "7.0.9"),    # inside another product's `unresolved_ranges`: never open
+])
+def test_a_real_record_with_no_version_data_is_not_judged(cve, version):
+    assert verdict(cve, version) is None
+
+
+def test_the_real_records_of_the_37_kernel_entries():
+    """C1's numbers as of 2026-11-28, and the forced outcome at 6.19.10: the four NVD names too (design check)."""
+    records = kernel_records()
+    entries = [cve for cve, e in kernel_entries().items() if cvefeeds.is_kernel_entry(e)]
+    assert sorted(entries) == sorted(records) and len(records) == 37
+    judged = {cve for cve, r in records.items() if r and cvefeeds.kernel_verdict(r, "7.2.14") is not None}
+    assert len(judged) == 12 and [cve for cve, r in records.items() if r is None] == ["CVE-2010-3904"]
+    assert all(cvefeeds._good_record(r) for r in records.values() if r)
+    hits = {cve: cvefeeds.kernel_verdict(r, "6.19.10").fixed for cve, r in records.items() if cve in judged
+            and cvefeeds.kernel_verdict(r, "6.19.10").open}
+    assert hits == {"CVE-2026-31431": ("6.19.12",), "CVE-2026-46300": ("7.0.10",), "CVE-2026-53266": ("7.0.13",),
+                    "CVE-2026-53362": ("7.1.3",)}
+    assert not [cve for cve in judged if cvefeeds.kernel_verdict(records[cve], "7.2.14").open]
+
+
+def kernel_entry_of(*ranges, package=None, events=None):
+    """A record of one `Linux`/`Kernel` entry holding `ranges` ([(introduced, fixed)], fixed None for none), beside a
+    GIT entry as the real ones have."""
+    git = {"ranges": [{"type": "GIT", "repo": "https://git.kernel.org/x", "events": [{"introduced": "0"}, {"fixed": "abc"}]}]}
+    made = [{"type": "ECOSYSTEM", "events": [{"introduced": a}] + ([{"fixed": b}] if b else [])} for a, b in ranges]
+    own = {"package": package or {"name": "Kernel", "ecosystem": "Linux"}, "ranges": made}
+    if events is not None:
+        own["ranges"] = [{"type": "ECOSYSTEM", "events": events}]
+    return {"id": "CVE-2026-9999", "affected": [git, own]}
+
+
+@pytest.mark.parametrize("record", [
+    kernel_entry_of(events=[{"introduced": "6.1.0"}, {"limit": "6.2.0"}]),    # an event key the rule doesn't know
+    kernel_entry_of(events=[{"introduced": "6.1.0", "fixed": "6.1.5"}]),    # two keys in one event
+    kernel_entry_of(events=[{"introduced": "6.1.0"}, {"fixed": "6.19-rc3"}]),    # a version of another shape
+    kernel_entry_of(events=[{"introduced": "6.1.0"}, {"fixed": "6.1.0.300.1"}]),    # five numbers
+    kernel_entry_of(events=[{"introduced": 6}, {"fixed": "6.1.5"}]),    # a number, not a version
+    kernel_entry_of(events=[]),    # a range with nothing in it
+    kernel_entry_of(),    # an entry with no range
+    {"id": "CVE-2026-9999", "affected": [{"package": {"name": "Kernel", "ecosystem": "Linux"},
+                                         "ranges": [{"type": "SEMVER", "events": [{"introduced": "0"}]}]}]},
+    kernel_entry_of(("6.1.0", "6.1.5"), package={"name": "kernel", "ecosystem": "Linux"}),    # not its spelling
+    kernel_entry_of(("6.1.0", "6.1.5"), package={"name": "Kernel", "ecosystem": "Linux:6"}),
+])
+def test_a_shape_the_rule_does_not_know_leaves_the_record_not_judged(record):
+    assert cvefeeds.kernel_verdict(record, "6.1.2") is None
+
+
+def test_a_version_of_four_numbers_in_a_record_is_judged_against_a_running_kernels_three():
+    """OSV's record of CVE-2026-46303 (not in the fixtures) has a first range from a four-number `2.6.32` release
+    to `2.6.33` (read 2026-11-28); the fourth numbers here are made up, over 255, so the leak gate reads them as versions and not as addresses."""
+    record = kernel_entry_of(("6.1.0.300", "6.1.9"))    # an `introduced` of four numbers
+    assert cvefeeds.kernel_verdict(record, "6.1.0") == (False, ())    # 6.1.0 has a 0 for its fourth number, below 300
+    assert cvefeeds.kernel_verdict(record, "6.1.1") == (True, ("6.1.9",))
+    assert cvefeeds.kernel_verdict(record, "6.1.8") == (True, ("6.1.9",))
+    assert cvefeeds.kernel_verdict(record, "6.1.9") == (False, ())
+    record = kernel_entry_of(("6.1.0", "6.1.0.300"))    # a `fixed` of four numbers, named as the fix
+    assert cvefeeds.kernel_verdict(record, "6.1.0") == (True, ("6.1.0.300",))
+    assert cvefeeds.kernel_verdict(record, "6.1.1") == (False, ())
+
+
+def test_the_fourth_number_compares_as_a_number():
+    record = kernel_entry_of(("6.1.0.300", "6.1.0.1000"))
+    assert [cvefeeds.kernel_verdict(record, v).open for v in
+            ("6.1.0.299", "6.1.0.300", "6.1.0.999", "6.1.0.1000", "6.1.1")] == [False, True, True, False, False]
+
+
+def test_one_unknown_range_beside_good_ones_leaves_the_whole_record_not_judged():
+    record = kernel_entry_of(("6.1.0", "6.1.5"))
+    record["affected"][1]["ranges"].append({"type": "GIT", "events": [{"introduced": "0"}]})
+    assert cvefeeds.kernel_verdict(record, "6.1.2") is None
+
+
+def test_an_introduced_with_no_end_is_open_ever_after_and_names_no_fix():
+    record = kernel_entry_of(("6.1.0", "6.1.5"), ("6.6.0", None))
+    assert cvefeeds.kernel_verdict(record, "6.6.0") == (True, ())
+    assert cvefeeds.kernel_verdict(record, "9.0.0") == (True, ())
+    assert cvefeeds.kernel_verdict(record, "6.5.9") == (False, ())
+
+
+def test_last_affected_closes_above_itself_and_names_no_fix():
+    record = kernel_entry_of(events=[{"introduced": "6.1.0"}, {"last_affected": "6.1.7"}])
+    assert cvefeeds.kernel_verdict(record, "6.1.7") == (True, ())
+    assert cvefeeds.kernel_verdict(record, "6.1.8") == (False, ())
+
+
+def test_a_range_of_several_spans_and_events_out_of_order_read_by_osvs_rule():
+    record = kernel_entry_of(events=[{"fixed": "6.6.3"}, {"introduced": "6.1.0"}, {"fixed": "6.1.4"},
+                                     {"introduced": "6.6.0"}])
+    assert cvefeeds.kernel_verdict(record, "6.1.3") == (True, ("6.1.4",))
+    assert cvefeeds.kernel_verdict(record, "6.2.0") == (False, ())
+    assert cvefeeds.kernel_verdict(record, "6.6.1") == (True, ("6.6.3",))
+    assert cvefeeds.kernel_verdict(record, "6.6.3") == (False, ())
+
+
+def test_introduced_zero_opens_from_the_start():
+    assert cvefeeds.kernel_verdict(kernel_entry_of(("0", "5.0")), "2.6.0") == (True, ("5.0",))
+
+
+def test_a_verdict_asks_an_upstream_version():
+    with pytest.raises(ValueError):
+        cvefeeds.kernel_verdict(kernel_record("CVE-2026-31431"), "7.2.14-arch1-1")
+
+
+def test_the_kernel_entries_of_the_real_list():
+    entries = kernel_entries()
+    pairs = {(e["vendorProject"], e["product"]) for e in entries.values() if cvefeeds.is_kernel_entry(e)}
+    assert pairs == {("Linux", "Kernel"), ("Android", "Kernel"), ("Android", "Android Kernel")}
+    others = {(e["vendorProject"], e["product"]) for e in entries.values() if not cvefeeds.is_kernel_entry(e)}
+    assert others == {("Arm", "Mali GPU Kernel Driver"), ("Microsoft", "DirectX Graphics Kernel (DXGKRNL)"),
+                      ("F5", "BIG-IP Traffic Management Microkernel"), ("Android", "Framework")}
+    assert sum(e["vendorProject"] == "Linux" for e in entries.values() if cvefeeds.is_kernel_entry(e)) == 32
+    for vendor, product in (("linux", "kernel"), ("Linux", "kernel"), ("LINUX", "Kernel"), ("Linux", "Kernel ")):
+        assert not cvefeeds.is_kernel_entry({"vendorProject": vendor, "product": product})
+
+
+@pytest.mark.parametrize("cve", [
+    "CVE-2024-4610", "CVE-2023-4211",    # Arm's Mali GPU Kernel Driver
+    "CVE-2018-8406", "CVE-2018-8405",    # Microsoft's DirectX Graphics Kernel (DXGKRNL)
+    "CVE-2021-22991",    # F5's BIG-IP Traffic Management Microkernel
+    "CVE-2025-48595"])    # Android's Framework
+def test_the_lists_entries_that_only_have_kernel_in_a_name_are_not_kernel_entries(cve):
+    assert cvefeeds.is_kernel_entry(kernel_entries()[cve]) is False
+
+
+@pytest.mark.parametrize("cve", ["CVE-2024-36971", "CVE-2020-0041"])    # `Android | Kernel`, `Android | Android Kernel`
+def test_the_lists_android_kernel_entries_are_kernel_entries(cve):
+    assert cvefeeds.is_kernel_entry(kernel_entries()[cve]) is True
+
+
+def test_a_span_is_open_at_its_introduced_version_and_not_at_its_fixed_one():
+    record = kernel_entry_of(("6.1.4", "6.1.9"))
+    assert cvefeeds.kernel_verdict(record, "6.1.3") == (False, ())
+    assert cvefeeds.kernel_verdict(record, "6.1.4") == (True, ("6.1.9",))    # `introduced` opens at its version
+    assert cvefeeds.kernel_verdict(record, "6.1.8") == (True, ("6.1.9",))
+    assert cvefeeds.kernel_verdict(record, "6.1.9") == (False, ())    # `fixed` closes at its version
+
+
+def test_a_last_affected_version_is_open_and_the_next_one_is_not():
+    record = kernel_entry_of(events=[{"introduced": "6.1.4"}, {"last_affected": "6.1.9"}])
+    assert cvefeeds.kernel_verdict(record, "6.1.9") == (True, ())    # no fix is named, there is none to name
+    assert cvefeeds.kernel_verdict(record, "6.1.10") == (False, ())
+
+
+@pytest.mark.parametrize("events, version, is_open", [
+    ([{"introduced": "5.5"}, {"last_affected": "5.5"}], "5.5.0", True),    # `5.5` is 5.5.0, so that version is the last
+    ([{"introduced": "7"}, {"last_affected": "7"}], "7.0.0", True),    # one number is three, so is the version
+    ([{"introduced": "7"}, {"fixed": "7.0.1"}], "7", True),
+    ([{"introduced": "2.6.32.300"}, {"fixed": "2.6.33"}], "2.6.32", False),    # a fourth number is above none
+    ([{"introduced": "2.6.32.300"}, {"fixed": "2.6.33"}], "2.6.32.300", True),
+    ([{"introduced": "2.6.32"}, {"fixed": "2.6.32.300"}], "2.6.32", True),
+    ([{"introduced": "2.6.32"}, {"fixed": "2.6.32.300"}], "2.6.32.300", False),
+    ([{"introduced": "6.1.300.0"}, {"fixed": "6.1.301"}], "6.1.300", True)])    # three numbers are four with a 0
+def test_one_to_four_numbers_are_compared_as_numbers_with_zeros_added(events, version, is_open):
+    assert cvefeeds.kernel_verdict(kernel_entry_of(events=events), version).open is is_open
+
+
+def test_the_canary_is_a_kernel_entry_open_at_its_version_in_its_real_record():
+    cve, version = cvefeeds.KERNEL_CANARY
+    assert cve == KERNEL_CANARY and cvefeeds.is_kernel_entry(kernel_entries()[cve])
+    assert verdict(cve, version) == (True, ("6.19.12",))
+
+
+# -- Red Hat's record of a CVE, and the RHEL-family kernel rule ------------------------------------------------------
+
+RHEL9 = "Red Hat Enterprise Linux 9"
+
+
+def test_redhat_record_reads_the_captured_shape_and_asks_only_the_id(fake, feeds, pauses):
+    fake.redhat_records["CVE-2026-52910"] = redhat_records()["CVE-2026-52910"]
+    record = feeds.redhat_record("CVE-2026-52910")
+    assert record == redhat_records()["CVE-2026-52910"] and not pauses
+    assert cvefeeds.redhat_kernel(record, RHEL9) == (("5.14.0-741.35.1.el9_9",), ())    # the base product's fix alone: the
+    #   record also lists four minor releases' streams' (el9_2, el9_4, el9_6, el9_8), which neither Rocky nor Alma ships
+    assert {e["product_name"] for e in record["affected_release"]} >= {
+        RHEL9, "Red Hat Enterprise Linux 9.2 Update Services for SAP Solutions", "Red Hat Enterprise Linux 9.6 Extended Update Support"}
+    assert [r[:2] for r in fake.requests] == [("GET", "/redhat/CVE-2026-52910.json")] and fake.requests[0][3] == ""
+
+
+@pytest.mark.parametrize("body", ['{"message":"Not Found"}', {"message": "Not Found"}, '{"message":"No such CVE"}',
+                                  {"message": "No such CVE"}, {"message": ""}])
+def test_redhat_record_absent_is_either_of_red_hats_404s_whatever_its_text(fake, feeds, pauses, body):
+    """The JSON string (both 404s read on 2026-12-12: the list's CVE-2020-0041 and a CVE made up) and the object it
+    holds (not seen from Red Hat; Ubuntu's 404 is that shape) are both read as Red Hat's own no record, whatever the
+    message says: its words are never read."""
+    fake.replies["/redhat"] = [("status", 404, json.dumps(body))]
+    assert feeds.redhat_record("CVE-2020-0041") is cvefeeds.NO_RECORD and not pauses
+
+
+@pytest.mark.parametrize("reply, why", [
+    (("status", 404, '{"error": "gone"}'), "a 404 that isn't the feed's not found"),
+    (("status", 404, '"Not Found"'), "a 404 that isn't the feed's not found"),
+    (("status", 404, '"{\\"message\\": 5}"'), "a 404 that isn't the feed's not found"),
+    (("status", 404, '{"message": "Not Found", "code": 5}'), "a 404 that isn't the feed's not found"),    # an object of one
+    #   key, as the docstring says: a second key is another shape
+    (("status", 404, '"{\\"message\\": \\"Not Found\\", \\"code\\": 5}"'), "a 404 that isn't the feed's not found"),
+    (("status", 500), "HTTP 500"),
+    (("redirect", "https://elsewhere.example/x.json"), "HTTP 302"),
+    (("raw", b"<html>"), "an answer that isn't JSON"),
+    (("json", []), "a record of an unknown shape"),
+    (("json", {"name": "CVE-2026-1002"}), "a record of an unknown shape"),    # another CVE's
+    (("json", {"name": "CVE-2026-1001", "affected_release": {}}), "a record of an unknown shape"),
+    (("json", {"name": "CVE-2026-1001", "package_state": None}), "a record of an unknown shape"),
+])
+def test_redhat_record_not_answered(fake, feeds, pauses, reply, why):
+    fake.replies["/redhat"] = [reply] * 3
+    with pytest.raises(NotAnswered, match=why):
+        feeds.redhat_record("CVE-2026-1001")
+    assert len(pauses) == 2    # tried three times
+
+
+def test_redhat_record_with_neither_list_is_handed_on(fake, feeds):
+    """CVE-2013-6282's real record has neither list: what it says of a release is redhat_kernel's to judge."""
+    fake.redhat_records["CVE-2013-6282"] = redhat_records()["CVE-2013-6282"]
+    record = feeds.redhat_record("CVE-2013-6282")
+    assert "affected_release" not in record and "package_state" not in record
+    with pytest.raises(NotAnswered, match=cvefeeds.REDHAT_NO_ENTRY):
+        cvefeeds.redhat_kernel(record, RHEL9)
+
+
+def test_redhat_record_takes_only_a_cve_id(feeds):
+    for bad in ("../x", "CVE-2026-1", "RHSA-2026:1", None):
+        with pytest.raises(ValueError):
+            feeds.redhat_record(bad)
+
+
+def judged_for(product):
+    """{CVE: what redhat_kernel says of the real record for `product`, or the why it can't, or None for no record}."""
+    out = {}
+    for cve, record in redhat_records().items():
+        if not isinstance(record, dict):
+            out[cve] = None
+            continue
+        try:
+            out[cve] = cvefeeds.redhat_kernel(record, product)
+        except NotAnswered as e:
+            out[cve] = str(e)
+    return out
+
+
+def test_the_real_records_of_the_38_kernel_entries_for_rhel_9():
+    """As measured 2026-12-12: 16 list a `kernel` fix under the base product (CVE-2026-31431's one for each of two minor
+    releases' streams; most also list one for others' extended-support streams, under products never read), 10 say not
+    affected, 11 have no entry for RHEL 9 (bugs from 2010 to 2019), and Red Hat has no record of one."""
+    said = judged_for(RHEL9)
+    assert sorted(said) == sorted(c for c, e in redhat_entries().items() if cvefeeds.is_kernel_entry(e)) and len(said) == 38
+    fixed = {c: v.fixes for c, v in said.items() if isinstance(v, tuple) and v.fixes}
+    assert len(fixed) == 16 and all(v.states == () for c, v in said.items() if c in fixed)
+    assert fixed["CVE-2026-31431"] == ("5.14.0-611.54.1.el9_7", "5.14.0-687.5.3.el9_8")    # the base product's two, and not
+    #   the four extended-support streams' (el9_0, el9_2, el9_4, el9_6) its record also lists
+    assert fixed["CVE-2026-52910"][0] == "5.14.0-741.35.1.el9_9"
+    assert fixed["CVE-2022-2586"] == ("5.14.0-162.6.1.el9_1",)    # its kernel-rt fix beside it is another package
+    assert sorted(c for c, v in said.items() if isinstance(v, tuple) and v.states == ("Not affected",)) == [
+        "CVE-2021-0920", "CVE-2021-1048", "CVE-2021-22555", "CVE-2021-22600", "CVE-2021-3493", "CVE-2022-0185",
+        "CVE-2022-0492", "CVE-2022-0847", "CVE-2022-0995", "CVE-2026-53362"]
+    assert sorted(c for c, v in said.items() if v == cvefeeds.REDHAT_NO_ENTRY) == [
+        "CVE-2010-3904", "CVE-2013-2094", "CVE-2013-2596", "CVE-2013-6282", "CVE-2014-0196", "CVE-2014-3153",
+        "CVE-2016-5195", "CVE-2017-1000253", "CVE-2018-14634", "CVE-2019-13272", "CVE-2019-2215"]
+    assert [c for c, v in said.items() if v is None] == ["CVE-2020-0041"]
+
+
+def test_the_real_records_for_rhel_8_and_10():
+    said8, said10 = judged_for("Red Hat Enterprise Linux 8"), judged_for("Red Hat Enterprise Linux 10")
+    assert said8["CVE-2026-52910"].fixes[0] == "4.18.0-553.197.1.el8_10"
+    assert said8["CVE-2018-14634"] == ((), ("Not affected",))
+    assert said8["CVE-2022-2586"].fixes == ("4.18.0-425.3.1.el8",)    # a build with no minor tag; the el8_6 stream's fix, under
+    #   an extended-support product, is not read
+    assert said10["CVE-2026-52910"] == ((), ("Affected",))    # RHEL 10's word, no fix yet
+    assert said10["CVE-2026-31431"].fixes == ("6.12.0-124.55.1.el10_1", "6.12.0-211.7.3.el10_2")    # not 10.0 EUS's el10_0
+    assert sum(isinstance(v, tuple) and bool(v.fixes) for v in said8.values()) == 21
+    assert sum(isinstance(v, tuple) and bool(v.fixes) for v in said10.values()) == 8
+
+
+def test_a_minor_releases_product_is_never_read():
+    """CVE-2025-39964: the base product's fix for the el9_8 stream, and the el9_6 stream's and two older ones' under
+    the minor releases' products (`Red Hat Enterprise Linux 9.6 Extended Update Support` and the rest), which neither
+    Rocky nor Alma ships: only the first is a fix, and no state of theirs is a word."""
+    record = redhat_records()["CVE-2025-39964"]
+    eus = "Red Hat Enterprise Linux 9.6 Extended Update Support"
+    fixes = [e["package"] for e in record["affected_release"] if e["product_name"] == eus]
+    assert fixes == ["kernel-0:5.14.0-570.143.1.el9_6"]
+    assert cvefeeds.redhat_kernel(record, RHEL9) == (("5.14.0-687.50.1.el9_8",), ())
+    assert cvefeeds.redhat_kernel(record, "Red Hat Enterprise Linux 8").fixes[0] == "4.18.0-553.166.1.el8_10"
+    states = dict(record, package_state=[{"product_name": eus, "package_name": "kernel", "fix_state": "Affected"}])
+    assert cvefeeds.redhat_kernel(states, RHEL9).states == ()    # a state of a minor release's product is not the host's
+    with pytest.raises(NotAnswered, match=cvefeeds.REDHAT_NO_ENTRY):    # nothing of the base product's: no entry, whatever
+        cvefeeds.redhat_kernel(rhel9_record(minor=[(eus, "kernel-0:5.14.0-570.143.1.el9_6")]), RHEL9)    # the others list
+
+
+def rhel9_record(released=(), states=(), minor=(), other_states=()):
+    """A record in the real shape (CVE-2026-52910's) holding only these RHEL 9 entries: `released` package NEVRs,
+    `states` (package, word) pairs, `minor` (product, NEVR) pairs of other products' fixes (a minor release's, or one
+    that only starts like the base's) and `other_states` (product, package, word) triples of other products' states."""
+    real = redhat_records()["CVE-2026-52910"]
+    fix = next(e for e in real["affected_release"] if e["product_name"] == RHEL9)
+    state = dict(next(e for e in real["package_state"]), product_name=RHEL9)
+    return dict(real, affected_release=[e for e in real["affected_release"] if not e["product_name"].startswith(RHEL9)]
+                + [dict(fix, package=p) for p in released] + [dict(fix, product_name=n, package=p) for n, p in minor],
+                package_state=[e for e in real["package_state"] if e["product_name"] != RHEL9]
+                + [dict(state, package_name=n, fix_state=w) for n, w in states]
+                + [dict(state, product_name=o, package_name=n, fix_state=w) for o, n, w in other_states])
+
+
+@pytest.mark.parametrize("word", list(cvefeeds.REDHAT_STANDS) + ["Not affected"])
+def test_each_word_red_hat_uses_with_no_fix(word):
+    said = cvefeeds.redhat_kernel(rhel9_record(states=[("kernel", word), ("kernel-rt", "Affected")]), RHEL9)
+    assert said == ((), (word,))
+
+
+@pytest.mark.parametrize("released, states, said", [
+    (["kernel-0:5.14.0-1.el9"], [("kernel", "Affected")], (("5.14.0-1.el9",), ("Affected",))),    # no longer a disagreement
+    ([], [("kernel", "Not affected"), ("kernel", "Affected")], ((), ("Affected", "Not affected"))),
+    ([], [("kernel", "Fixed")], ((), ("Fixed",))),    # a word is read by redhat_verdict, not here
+    (["kernel-0:5.14.0-2.el9_2", "kernel-0:5.14.0-1.el9_1"], [], (("5.14.0-2.el9_2", "5.14.0-1.el9_1"), ())),
+])
+def test_a_records_fixes_and_words_as_it_lists_them(released, states, said):
+    assert cvefeeds.redhat_kernel(rhel9_record(released, states), RHEL9) == said
+
+
+@pytest.mark.parametrize("released, states, why", [
+    (["kernel"], [], cvefeeds.REDHAT_VERSION),
+    (["kernel-5.14.0-1.el9"], [], cvefeeds.REDHAT_VERSION),    # no epoch: dnf's own spelling is not known
+    (["kernel-1:5.14.0-1.el9"], [], cvefeeds.REDHAT_VERSION),    # dnf would spell it with its epoch: no one spelling
+    (["kernel-0:5.14.0-1-2.el9"], [], cvefeeds.REDHAT_VERSION),
+    (["kernel-0:5.14.0-1.el9\"x"], [], cvefeeds.REDHAT_VERSION),    # never a quote into rpm's question
+    (["kernel-rt-0:5.14.0-1.rt.el9", "kernel-rt-5.14.0-1.rt.el9", "kpatch-patch"], [("kernel-rt", "Affected")],
+     cvefeeds.REDHAT_NO_ENTRY),
+    ([], [], cvefeeds.REDHAT_NO_ENTRY),
+])
+def test_a_record_that_cannot_tell(released, states, why):
+    with pytest.raises(NotAnswered) as e:
+        cvefeeds.redhat_kernel(rhel9_record(released, states), RHEL9)
+    assert str(e.value) == why
+
+
+# Other products' names as Red Hat's records of 2026-12-12 spell them (the saved fixture keeps only RHEL's own): a
+# minor release's extended-support, update-services and long-life products, another major release's, a virtualization
+# product's, and an NVIDIA one's, which are all read by nobody
+OTHER_FIXES = [
+    ("Red Hat Enterprise Linux 9.8 Extended Update Support", "kernel-0:5.14.0-687.75.1.el9_8"),
+    ("Red Hat Enterprise Linux 9.0 Update Services for SAP Solutions", "kernel-0:5.14.0-70.178.1.el9_0"),
+    ("Red Hat Enterprise Linux 8.4 Advanced Mission Critical Update Support", "kernel-0:4.18.0-305.34.2.el8_4"),
+    ("Red Hat Enterprise Linux 8", "kernel-0:4.18.0-553.197.1.el8_10"),
+    ("Red Hat Enterprise Linux 10", "kernel-0:6.12.0-211.59.1.el10_2"),
+    ("Red Hat Enterprise Linux 10.0 Extended Update Support", "kernel-0:6.12.0-55.71.1.el10_0"),
+    ("Red Hat Virtualization 4 for Red Hat Enterprise Linux 8", "kernel-0:4.18.0-553.1.1.el8_10"),
+    ("Red Hat Enterprise Linux for NVIDIA 26", "kernel-0:6.12.0-1.el10")]
+OTHER_STATES = [("Red Hat Enterprise Linux for NVIDIA 26", "kernel", "Affected"),
+                ("Red Hat Virtualization 4", "kernel", "Affected"), ("Red Hat Enterprise Linux 10", "kernel", "Affected"),
+                ("Red Hat Enterprise Linux 9.2 Extended Update Support", "kernel", "Affected")]
+
+
+def test_other_products_are_never_read_so_a_record_of_only_those_has_no_entry():
+    with pytest.raises(NotAnswered) as e:
+        cvefeeds.redhat_kernel(rhel9_record(minor=OTHER_FIXES, other_states=OTHER_STATES), RHEL9)
+    assert str(e.value) == cvefeeds.REDHAT_NO_ENTRY
+
+
+@pytest.mark.parametrize("package", ["kernel-5.14.0-1.el9_4", 'kernel-0:5.14.0-1.el9_4"x', "kernel-1:5.14.0-1.el9_4", None])
+def test_an_odd_entry_of_another_product_costs_nothing(package):
+    """Not read, so not a shape or a version it can fail on: the base product's own answer stands."""
+    record = rhel9_record(["kernel-0:5.14.0-741.35.1.el9_9"], minor=OTHER_FIXES + [
+        ("Red Hat Enterprise Linux 9.4 Extended Update Support", package)], other_states=OTHER_STATES)
+    assert cvefeeds.redhat_kernel(record, RHEL9) == (("5.14.0-741.35.1.el9_9",), ())
+
+
+@pytest.mark.parametrize("change", [
+    lambda r: r.update(affected_release=[5]),
+    lambda r: r["affected_release"][0].pop("product_name"),
+    lambda r: r["package_state"][0].update(product_name=None),
+    lambda r: r["affected_release"].append({"product_name": RHEL9, "package": None}),
+    lambda r: r["package_state"].append({"product_name": RHEL9, "package_name": "kernel"}),
+])
+def test_an_entry_of_an_unknown_shape_costs_that_cve_alone(change):
+    record = json.loads(json.dumps(redhat_records()["CVE-2026-52910"]))
+    change(record)
+    with pytest.raises(NotAnswered, match=cvefeeds.REDHAT_SHAPE):
+        cvefeeds.redhat_kernel(record, RHEL9)
+
+
+def test_a_fix_listed_twice_is_one_and_the_records_order_is_kept():
+    """One product comes with several cpes, each its own entry with the same kernel."""
+    record = rhel9_record(["kernel-0:5.14.0-687.5.3.el9_8", "kernel-0:5.14.0-611.54.1.el9_7", "kernel-0:5.14.0-687.5.3.el9_8"],
+                          minor=[("Red Hat Enterprise Linux 9.8 Extended Update Support", "kernel-0:5.14.0-570.112.1.el9_6")])
+    assert cvefeeds.redhat_kernel(record, RHEL9).fixes == ("5.14.0-687.5.3.el9_8", "5.14.0-611.54.1.el9_7")
+
+
+def test_the_redhat_canaries_are_kernel_entries_whose_real_records_list_their_fixes():
+    entries = redhat_entries()
+    for major, (cve, fix) in cvefeeds.REDHAT_CANARIES.items():
+        assert cvefeeds.is_kernel_entry(entries[cve])
+        assert fix in cvefeeds.redhat_kernel(redhat_records()[cve], cvefeeds.REDHAT_PRODUCT % major).fixes
+
+
+@pytest.mark.parametrize("text, tag", [
+    ("5.14.0-741.33.1.el9_9", "el9_9"), ("5.14.0-611.54.1.el9_7", "el9_7"), ("4.18.0-553.5.1.el8_10", "el8_10"),
+    ("4.18.0-425.3.1.el8", "el8"), ("6.12.0-211.40.1.el10_2", "el10_2"), ("5.14.0-503.15.1.el9_5.alma.1", "el9_5"),
+    ("5.14.0-760.el9", "el9"),
+    ("5.14.0-1", None), ("5.14.0-1.el9.el9_1", None), ("5.14.0-1.fc40", None), ("5.14.0-1.elrepo", None),
+    ("5.14.0-1.el9_x", None), ("5.14.0-1.EL9", None), ("5.14.0-1.el", None), ("0:5.14.0-1.el9", None), ("", None), (None, None)])
+def test_a_builds_stream_is_the_one_dist_tag_of_its_release(text, tag):
+    assert cvefeeds.dist_tag(text) == tag
+
+
+def rpm_order(a, b):
+    """Two version-releases as the host's rpm orders them, as really read (rpm_vercmp); a pair nobody read is the
+    test's own mistake, so it fails it."""
+    said = rpm_vercmp()
+    assert (a, b) in said, "no real rpm answer for %s against %s: read it (tests/fixtures/cve/rpm-vercmp.json)" % (a, b)
+    return said[a, b]
+
+
+def judge(record, running, major="9"):
+    return cvefeeds.redhat_verdict(cvefeeds.redhat_kernel(record, cvefeeds.REDHAT_PRODUCT % major), running, rpm_order)
+
+
+OPEN, FIXED, CLEAR = cvefeeds.REDHAT_OPEN, cvefeeds.REDHAT_FIXED, cvefeeds.REDHAT_CLEAR
+
+
+@pytest.mark.parametrize("running, said", [
+    # CVE-2026-31431 lists `5.14.0-611.54.1.el9_7` and `5.14.0-687.5.3.el9_8` under RHEL 9's base product: a host is
+    # judged by its own stream's fix, and a build of that stream past it has it, whatever the other stream's number
+    ("5.14.0-611.55.1.el9_7", (FIXED, None, ())),
+    ("5.14.0-611.54.1.el9_7", (FIXED, None, ())),
+    ("5.14.0-611.54.0.el9_7", (OPEN, "5.14.0-611.54.1.el9_7", ())),
+    ("5.14.0-687.4.1.el9_8", (OPEN, "5.14.0-687.5.3.el9_8", ())),    # between the two fixes: its own is above it
+    ("5.14.0-687.5.3.el9_8", (FIXED, None, ())),
+    ("5.14.0-741.33.1.el9_9", (FIXED, None, ())),    # no fix of its own stream listed, and a newer one is not above it
+    ("5.14.0-362.8.1.el9_3", (OPEN, "5.14.0-687.5.3.el9_8", ())),    # no fix of its stream: below both others, and the newest
+    #   is named though it is listed second (the first listed is el9_7's)
+    # the extended-support el9_6 stream's own fix (`5.14.0-570.112.1.el9_6`, under `9.6 Extended Update Support`) is not
+    # read: this stream has none listed, and the newest other stream's fix is above both of its builds (the limitation
+    # "A RHEL host on an extended-support release may see a kernel flaw it already fixed shown as open")
+    ("5.14.0-570.100.1.el9_6", (OPEN, "5.14.0-687.5.3.el9_8", ())),
+    ("5.14.0-570.112.1.el9_6", (OPEN, "5.14.0-687.5.3.el9_8", ())),
+])
+def test_a_host_is_judged_by_its_own_streams_fix_in_a_real_record(running, said):
+    assert judge(redhat_records()["CVE-2026-31431"], running) == said
+
+
+def test_a_stream_with_no_fix_of_its_own_takes_the_newest_other_one_named():
+    """CVE-2024-1086 lists RHEL 9's base fix for el9_4 alone (the el9_0 and el9_2 streams' are extended-support's, not
+    read): an el9_3 host is below it, and its number is the one named."""
+    record = redhat_records()["CVE-2024-1086"]
+    assert judge(record, "5.14.0-362.8.1.el9_3") == (OPEN, "5.14.0-427.13.1.el9_4", ())
+    assert judge(record, "5.14.0-427.13.1.el9_4") == (FIXED, None, ())
+    assert judge(record, "5.14.0-503.15.1.el9_5") == (FIXED, None, ())
+    assert judge(record, "5.14.0-500.1.1.x") == (FIXED, None, ())    # no dist tag in its release: no stream of its own,
+    assert judge(record, "5.14.0-400.1.1.x") == (OPEN, "5.14.0-427.13.1.el9_4", ())    # judged by the newest fix alone
+
+
+def test_an_extended_support_host_reads_open_against_the_main_releases_fix():
+    """The known limitation, pinned (the user's pick, 2026-12-13, "Main product only (Recommended)"): CVE-2025-39964 lists
+    `5.14.0-570.143.1.el9_6` under `Red Hat Enterprise Linux 9.6 Extended Update Support` and `5.14.0-687.50.1.el9_8` under
+    the base product. Only the base product is read, so an el9_6 host at or past its own stream's fix reads open, naming
+    the main release's build, until it runs that build or newer."""
+    record = redhat_records()["CVE-2025-39964"]
+    assert judge(record, "5.14.0-570.142.1.el9_6") == (OPEN, "5.14.0-687.50.1.el9_8", ())
+    assert judge(record, "5.14.0-570.143.1.el9_6") == (OPEN, "5.14.0-687.50.1.el9_8", ())
+    assert judge(record, "5.14.0-570.150.1.el9_6") == (OPEN, "5.14.0-687.50.1.el9_8", ())
+    assert judge(record, "5.14.0-687.4.1.el9_8") == (OPEN, "5.14.0-687.50.1.el9_8", ())
+    assert judge(record, "5.14.0-687.50.1.el9_8") == (FIXED, None, ())
+
+
+def test_a_host_on_a_stream_the_main_release_has_left_is_named_the_main_releases_build():
+    """CVE-2026-52910's base product lists `5.14.0-741.35.1.el9_9`, the build Rocky ships, and its el9_8 stream's fix under
+    `Red Hat Enterprise Linux 9.8 Extended Update Support` (`5.14.0-687.75.1.el9_8`), a build Rocky never ships: the
+    el9_8 host is named the first, never the second."""
+    record = redhat_records()["CVE-2026-52910"]
+    assert any(e["product_name"].startswith(RHEL9 + ".8 ") and "687.75.1.el9_8" in e.get("package", "")
+               for e in record["affected_release"])
+    assert judge(record, "5.14.0-687.60.1.el9_8") == (OPEN, "5.14.0-741.35.1.el9_9", ())
+    assert judge(record, "5.14.0-741.33.1.el9_9") == (OPEN, "5.14.0-741.35.1.el9_9", ())
+    assert judge(record, "5.14.0-741.35.1.el9_9") == (FIXED, None, ())
+
+
+def test_a_base_product_with_no_fix_yet_beats_the_fixes_of_extended_support_products():
+    """Red Hat's word is `Fix deferred` for the base product while an extended-support product lists a fix (as the record
+    of CVE-2026-52910 could have): no fix yet, the user's "affected, no fix yet", never "fixed in" a build Rocky doesn't
+    ship."""
+    eus = [("Red Hat Enterprise Linux 9.8 Extended Update Support", "kernel-0:5.14.0-687.75.1.el9_8")]
+    record = rhel9_record(states=[("kernel", "Fix deferred")], minor=eus)
+    for running in ("5.14.0-687.60.1.el9_8", "5.14.0-741.33.1.el9_9"):
+        assert judge(record, running) == (OPEN, None, ("Fix deferred",))
+
+
+def test_a_word_that_says_it_stands_beats_another_streams_fix_above_the_host():
+    """Rule 2 before rule 3: an el9_7 host, with only el9_8's fix listed (above it) and the base product's `Affected`, is
+    open with Red Hat's word and no fix named, not open naming el9_8's build."""
+    record = rhel9_record(["kernel-0:5.14.0-687.5.3.el9_8"], [("kernel", "Affected")])
+    assert judge(record, "5.14.0-611.2.1.el9_7") == (OPEN, None, ("Affected",))
+
+
+def test_a_release_with_no_dist_tag_has_no_stream_of_its_own_beside_an_untagged_fix():
+    """An untagged running kernel and an untagged fix are not "the same stream" (None is not a tag): the word decides,
+    not the fix, which is below the host."""
+    record = rhel9_record(["kernel-0:5.14.0-2"], [("kernel", "Affected")])
+    assert cvefeeds.dist_tag("5.14.0-3") is None and cvefeeds.dist_tag("5.14.0-2") is None
+    assert rpm_order("5.14.0-3", "5.14.0-2") == 1    # rpm's own: the host is past the fix, so as "its own stream's" it is fixed
+    assert judge(record, "5.14.0-3") == (OPEN, None, ("Affected",))
+
+
+def test_a_build_with_no_minor_in_its_release_is_its_own_stream():
+    """RHEL 8's `4.18.0-425.3.1.el8` carries no minor release: CVE-2022-2586's base fix is that very build."""
+    record = redhat_records()["CVE-2022-2586"]
+    assert judge(record, "4.18.0-425.3.1.el8", "8") == (FIXED, None, ())
+    assert judge(record, "4.18.0-425.2.1.el8", "8") == (OPEN, "4.18.0-425.3.1.el8", ())
+
+
+@pytest.mark.parametrize("running, word", [
+    ("5.14.0-741.33.1.el9_9", "Affected"), ("5.14.0-741.33.1.el9_9", "Fix deferred"),
+    ("5.14.0-741.33.1.el9_9", "Under investigation"), ("5.14.0-741.33.1.el9_9", "Will not fix"),
+    ("5.14.0-741.33.1.el9_9", "Out of support scope")])
+def test_a_stream_with_no_fix_and_a_word_that_says_it_stands_is_open_with_the_word(running, word):
+    """Another stream's fix, below the host (el9_8's, for an el9_9 host), doesn't make it fixed: Red Hat said the base
+    product's flaw stands."""
+    record = rhel9_record(["kernel-0:5.14.0-687.5.3.el9_8"], [("kernel", word)])
+    assert judge(record, running) == (OPEN, None, (word,))
+
+
+def test_several_words_that_say_it_stands_are_all_named_sorted():
+    record = rhel9_record(states=[("kernel", "Will not fix"), ("kernel", "Affected"), ("kernel", "Not affected")])
+    assert judge(record, "5.14.0-741.33.1.el9_9") == (OPEN, None, ("Affected", "Will not fix"))
+
+
+def test_the_real_rhel_10_record_is_affected_with_no_fix_for_any_stream():
+    assert judge(redhat_records()["CVE-2026-52910"], "6.12.0-211.40.1.el10_2", "10") == (OPEN, None, ("Affected",))
+
+
+@pytest.mark.parametrize("running, said", [
+    ("6.12.0-211.40.1.el10_2", (FIXED, None, ())),    # past el10_2's own fix
+    ("6.12.0-211.7.3.el10_2", (FIXED, None, ())),
+    ("6.12.0-211.5.1.el10_2", (OPEN, "6.12.0-211.7.3.el10_2", ())),
+    ("6.12.0-124.60.1.el10_1", (FIXED, None, ())),    # RHEL 10 spans minor releases: el10_1's fix is its own
+    ("6.12.0-124.50.1.el10_1", (OPEN, "6.12.0-124.55.1.el10_1", ())),
+])
+def test_a_rhel_10_host_with_fixes_in_a_real_record(running, said):
+    assert judge(redhat_records()["CVE-2026-31431"], running, "10") == said
+
+
+def test_a_word_beside_the_hosts_own_streams_fix_never_decides():
+    """The fix is the stream's own answer: `Affected` beside it says nothing against a host past it, nor for one below."""
+    record = rhel9_record(["kernel-0:5.14.0-687.5.3.el9_8"], [("kernel", "Affected")])
+    assert judge(record, "5.14.0-687.50.1.el9_8") == (FIXED, None, ())
+    assert judge(record, "5.14.0-687.4.1.el9_8") == (OPEN, "5.14.0-687.5.3.el9_8", ())
+
+
+def test_not_affected_beside_a_fix_is_judged_by_the_fix():
+    record = rhel9_record(["kernel-0:5.14.0-687.5.3.el9_8"], [("kernel", "Not affected")])
+    assert judge(record, "5.14.0-741.33.1.el9_9") == (FIXED, None, ())    # not `not affected`: judged by the fix
+    assert judge(record, "5.14.0-687.50.1.el9_8") == (FIXED, None, ())
+    assert judge(record, "5.14.0-687.4.1.el9_8") == (OPEN, "5.14.0-687.5.3.el9_8", ())
+    assert judge(record, "5.14.0-611.2.1.el9_7") == (OPEN, "5.14.0-687.5.3.el9_8", ())    # another stream's, above it
+
+
+def test_a_stream_with_two_fixes_is_fixed_at_the_lowest():
+    """Within a stream builds are linear: the first fix build has the fix, so a later build is fixed even below another
+    fix of the same stream (a stream's two listings, one per product)."""
+    record = rhel9_record(["kernel-0:5.14.0-687.10.1.el9_8", "kernel-0:5.14.0-687.5.3.el9_8"])
+    assert judge(record, "5.14.0-687.7.1.el9_8") == (FIXED, None, ())
+    assert judge(record, "5.14.0-687.4.1.el9_8") == (OPEN, "5.14.0-687.5.3.el9_8", ())    # the lowest of them is named
+
+
+def test_not_affected_alone_is_clear_whatever_the_kernel():
+    record = redhat_records()["CVE-2022-0847"]    # RHEL 9: not affected
+    assert judge(record, "5.14.0-741.33.1.el9_9") == (CLEAR, None, ())
+    assert judge(record, "5.14.0-70.1.1.el9_0") == (CLEAR, None, ())
+
+
+def test_a_word_not_known_is_not_judged_unless_a_fix_above_the_host_says_open():
+    word = [("kernel", "Fixed")]    # a glossary word that no record gave as a state
+    assert judge(rhel9_record(states=word), "5.14.0-741.33.1.el9_9") is None
+    assert judge(rhel9_record(["kernel-0:5.14.0-687.5.3.el9_8"], word), "5.14.0-741.33.1.el9_9") is None    # at or above
+    assert judge(rhel9_record(["kernel-0:5.14.0-687.5.3.el9_8"], word), "5.14.0-687.50.1.el9_8") == (FIXED, None, ())
+    assert judge(rhel9_record(["kernel-0:5.14.0-687.5.3.el9_8"], word), "5.14.0-687.4.1.el9_8") == (
+        OPEN, "5.14.0-687.5.3.el9_8", ())
+    assert judge(rhel9_record(["kernel-0:5.14.0-687.5.3.el9_8"], word), "5.14.0-611.2.1.el9_7") == (
+        OPEN, "5.14.0-687.5.3.el9_8", ())
+    assert judge(rhel9_record(states=word + [("kernel", "Affected")]), "5.14.0-741.33.1.el9_9") == (OPEN, None, ("Affected",))
+
+
+@pytest.mark.parametrize("text, parts", [
+    ("5.14.0-741.33.1.el9_9", ("5.14.0", "741.33.1.el9_9")), ("1.0-2~rc1^git", ("1.0", "2~rc1^git")),
+    ("0:5.14.0-1", None), ("5.14.0", None), ("5.14.0-1-2", None), ('5.14.0-1"', None), ("5.14.0-1%{x}", None),
+    ("", None), (None, None)])
+def test_an_rpm_version_release_is_rpms_characters_alone(text, parts):
+    assert cvefeeds.rpm_vr(text) == parts
+
+
+def test_rpm_answers_alike_on_el8_el9_and_el10_with_version_and_release_apart():
+    """rpm 4.14 compares `1.0-2` with `1.0.1-1` as one text and calls it newer; 4.16 and 4.19 split it and call it
+    older. Asked apart, as the CVE tool asks, all three said -1. Every pair of the fixture was asked of all three
+    (tests/fixtures/cve/rpm-vercmp.json), and no pair was answered apart."""
+    answers = feed_fixture("rpm-vercmp.json")["answers"]
+    assert len(answers) == 3 and all(["1.0-2", "1.0.1-1", -1] in rows for rows in answers.values())
+    said = {}
+    for rows in answers.values():
+        for a, b, c in rows:
+            said.setdefault((a, b), []).append(c)
+    assert all(len(c) == 3 and len(set(c)) == 1 for c in said.values())    # read on all three, and answered alike
+    assert all(len(rows) == len(said) for rows in answers.values()) and len(rpm_vercmp()) == len(said)

@@ -1,0 +1,5836 @@
+{
+ "note": "OSV's record of each of KEV's 37 kernel entries (null: OSV's 404), read 2026-11-28 through GET /v1/vulns/<id>; summary, references and related left out, details cut to 60 characters, each affected entry's versions to its first 3, and from database_specific its source link and the events of four-number versions (other vendors' products)",
+ "records": {
+  "CVE-2010-3904": null,
+  "CVE-2013-2094": {
+   "id": "CVE-2013-2094",
+   "details": "The perf_swevent_init function in kernel/events/core.c in th",
+   "modified": "2026-04-10T03:42:48.040579Z",
+   "published": "2013-05-14T20:55:01Z",
+   "schema_version": "1.7.5"
+  },
+  "CVE-2013-2596": {
+   "id": "CVE-2013-2596",
+   "details": "Integer overflow in the fb_mmap function in drivers/video/fb",
+   "modified": "2026-04-10T03:44:27.104567Z",
+   "published": "2013-04-13T02:59:46Z",
+   "schema_version": "1.7.5",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2013-6282": {
+   "id": "CVE-2013-6282",
+   "details": "The (1) get_user and (2) put_user API functions in the Linux",
+   "modified": "2026-04-10T03:43:05.298548Z",
+   "published": "2013-11-20T13:19:43Z",
+   "schema_version": "1.7.5",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2014-0196": {
+   "id": "CVE-2014-0196",
+   "details": "The n_tty_write function in drivers/tty/n_tty.c in the Linux",
+   "modified": "2026-04-16T06:19:39.832589449Z",
+   "published": "2014-05-07T10:55:04Z",
+   "schema_version": "1.7.5"
+  },
+  "CVE-2014-3153": {
+   "id": "CVE-2014-3153",
+   "details": "The futex_requeue function in kernel/futex.c in the Linux ke",
+   "modified": "2026-04-16T06:16:04.018747195Z",
+   "published": "2014-06-07T14:55:27Z",
+   "schema_version": "1.7.5",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2016-5195": {
+   "id": "CVE-2016-5195",
+   "details": "Race condition in mm/gup.c in the Linux kernel 2.x through 4",
+   "modified": "2026-04-16T06:20:49.910909158Z",
+   "published": "2016-11-10T21:59:00.197Z",
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "19be0eaffa3ac7d8eb6784ad9bdbc7d67ed8e619"
+        }
+       ]
+      },
+      {
+       "type": "GIT",
+       "repo": "https://github.com/torvalds/linux",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "last_affected": "1c163f4c7b3f621efff9b28a47abb36f7378d783"
+        },
+        {
+         "introduced": "0"
+        },
+        {
+         "last_affected": "4fe89d07dcc2804c8b562f6c7896a45643d34b2f"
+        },
+        {
+         "introduced": "0"
+        },
+        {
+         "last_affected": "c9c3395d5e3dcc6daee66c6908354d47bf98cb0c"
+        },
+        {
+         "introduced": "0"
+        },
+        {
+         "last_affected": "6995e2de6891c724bfeb2db33d7b87775f913ad1"
+        },
+        {
+         "introduced": "0"
+        },
+        {
+         "last_affected": "2dde18cd1d8fac735875f2e4987f11817cc0bc2c"
+        },
+        {
+         "introduced": "0"
+        },
+        {
+         "last_affected": "ffc253263a1375a65fa6c9f62a893e9767fbebfa"
+        },
+        {
+         "introduced": "0"
+        },
+        {
+         "last_affected": "0dd3ee31125508cd67f7e7172247f05b7fd1753a"
+        },
+        {
+         "introduced": "0"
+        },
+        {
+         "last_affected": "7111951b8d4973bda27ff663f2cf18b663d15b48"
+        },
+        {
+         "introduced": "0"
+        },
+        {
+         "last_affected": "bbf5c979011a099af5dc76498918ed7df445635b"
+        },
+        {
+         "introduced": "0"
+        },
+        {
+         "last_affected": "2dde18cd1d8fac735875f2e4987f11817cc0bc2c"
+        },
+        {
+         "fixed": "19be0eaffa3ac7d8eb6784ad9bdbc7d67ed8e619"
+        }
+       ],
+       "database_specific": {
+        "versions": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "5"
+         },
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.0"
+         },
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.2"
+         },
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.4"
+         },
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.5"
+         },
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.6"
+         },
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.7"
+         },
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "5.6"
+         },
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "5.9"
+         },
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.5"
+         }
+        ]
+       }
+      }
+     ],
+     "database_specific": {
+      "unresolved_ranges": [
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "12.04"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "14.04"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "16.04"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "16.10"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "2.6.22"
+         },
+         {
+          "fixed": "3.2.83"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "3.3"
+         },
+         {
+          "fixed": "3.4.113"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "3.5"
+         },
+         {
+          "fixed": "3.10.104"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "3.11"
+         },
+         {
+          "fixed": "3.12.66"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "3.13"
+         },
+         {
+          "fixed": "3.16.38"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "3.17"
+         },
+         {
+          "fixed": "3.18.44"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "3.19"
+         },
+         {
+          "fixed": "4.1.35"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "4.2"
+         },
+         {
+          "fixed": "4.4.26"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "4.5"
+         },
+         {
+          "fixed": "4.7.9"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "4.8"
+         },
+         {
+          "fixed": "4.8.3"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.1"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "23"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "24"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "25"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "5.1"
+         },
+         {
+          "fixed": "7.0.14"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "7.1.0"
+         },
+         {
+          "fixed": "7.1.8"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "schema_version": "1.7.5",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2017-1000253": {
+   "id": "CVE-2017-1000253",
+   "details": "Linux distributions that have not patched their long-term ke",
+   "modified": "2026-03-15T22:13:28.547840Z",
+   "published": "2017-10-05T01:29:04.790Z",
+   "affected": [
+    {
+     "database_specific": {
+      "unresolved_ranges": [
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.1"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.2"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.3"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.5"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.6"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.7"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.8"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.9"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.1406"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.1503"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.1511"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.1611"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.1"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.2"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.3"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.5"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.6"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.7"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.8"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.9"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.1"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.2"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.3"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "2.6.25"
+         },
+         {
+          "fixed": "3.2.70"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "3.3"
+         },
+         {
+          "fixed": "3.4.109"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "3.5"
+         },
+         {
+          "fixed": "3.10.77"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "3.11"
+         },
+         {
+          "fixed": "3.12.43"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "3.13"
+         },
+         {
+          "fixed": "3.14.41"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "3.15"
+         },
+         {
+          "fixed": "3.16.35"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "3.17"
+         },
+         {
+          "fixed": "3.18.14"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "3.19"
+         },
+         {
+          "fixed": "3.19.7"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "4.0"
+         },
+         {
+          "fixed": "4.0.2"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "schema_version": "1.7.5",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2018-14634": {
+   "id": "CVE-2018-14634",
+   "details": "An integer overflow flaw was found in the Linux kernel's cre",
+   "modified": "2026-03-15T22:19:07.563828Z",
+   "published": "2018-09-25T21:29:00.390Z",
+   "affected": [
+    {
+     "database_specific": {
+      "unresolved_ranges": [
+       {
+        "events": [
+         {
+          "introduced": "7.1.0"
+         },
+         {
+          "fixed": "7.1.23"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "8.0.0"
+         },
+         {
+          "fixed": "8.0.16"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "8.1.0"
+         },
+         {
+          "fixed": "8.1.7"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "11.2.1"
+         },
+         {
+          "fixed": "11.6.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "12.1.0"
+         },
+         {
+          "fixed": "12.1.5"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "13.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.1.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "11.2.1"
+         },
+         {
+          "fixed": "11.6.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "12.1.0"
+         },
+         {
+          "fixed": "12.1.5"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "13.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.1.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "11.2.1"
+         },
+         {
+          "fixed": "11.6.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "12.1.0"
+         },
+         {
+          "fixed": "12.1.5"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "13.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.1.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "11.2.1"
+         },
+         {
+          "fixed": "11.6.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "12.1.0"
+         },
+         {
+          "fixed": "12.1.5"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "13.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.1.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "11.2.1"
+         },
+         {
+          "fixed": "11.6.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "12.1.0"
+         },
+         {
+          "fixed": "12.1.5"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "13.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.1.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "11.2.1"
+         },
+         {
+          "fixed": "11.6.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "12.1.0"
+         },
+         {
+          "fixed": "12.1.5"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "13.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.1.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "11.2.1"
+         },
+         {
+          "fixed": "11.6.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "12.1.0"
+         },
+         {
+          "fixed": "12.1.5"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "13.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.1.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "11.2.1"
+         },
+         {
+          "fixed": "11.6.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "12.1.0"
+         },
+         {
+          "fixed": "12.1.5"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "13.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.1.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "11.2.1"
+         },
+         {
+          "fixed": "11.6.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "12.1.0"
+         },
+         {
+          "fixed": "12.1.5"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "13.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.1.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "11.2.1"
+         },
+         {
+          "fixed": "11.6.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "12.1.0"
+         },
+         {
+          "fixed": "12.1.5"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "13.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.1.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "11.2.1"
+         },
+         {
+          "fixed": "11.6.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "12.1.0"
+         },
+         {
+          "fixed": "12.1.5"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "13.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.1.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "11.2.1"
+         },
+         {
+          "fixed": "11.6.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "12.1.0"
+         },
+         {
+          "fixed": "12.1.5"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "13.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.1.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "11.2.1"
+         },
+         {
+          "fixed": "11.6.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "12.1.0"
+         },
+         {
+          "fixed": "12.1.5"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "13.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "14.1.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "5.0.0"
+         },
+         {
+          "last_affected": "5.4.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "6.0.0"
+         },
+         {
+          "last_affected": "6.0.1"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "7.0.0"
+         },
+         {
+          "last_affected": "7.1.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "4.6.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "1.0.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "3.1.1"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "2.2.0"
+         },
+         {
+          "last_affected": "2.3.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "5.0.0"
+         },
+         {
+          "last_affected": "5.1.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "4.4.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "2.6.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "3.10"
+         },
+         {
+          "last_affected": "3.10.102"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "4.14"
+         },
+         {
+          "last_affected": "4.14.54"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.5"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.6"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.6"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.7"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.5"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.6"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.6"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.6"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "6.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "12.04"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "14.04"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "schema_version": "1.7.5",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.0/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2019-13272": {
+   "id": "CVE-2019-13272",
+   "details": "In the Linux kernel before 5.1.17, ptrace_link in kernel/ptr",
+   "modified": "2026-04-11T08:05:38.174257Z",
+   "published": "2019-07-17T13:15:10.687Z",
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://github.com/torvalds/linux",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "64291f7db5bd8150a74ad2036f1037e6a0428df2"
+        },
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "69973b830859bc6529a7a0468ba0d80ee5117826"
+        },
+        {
+         "fixed": "6994eefb0053799d2e07cd140df6c2ea106c41ee"
+        }
+       ],
+       "database_specific": {
+        "versions": [
+         {
+          "introduced": "4.1.39"
+         },
+         {
+          "fixed": "4.2"
+         },
+         {
+          "introduced": "4.8.16"
+         },
+         {
+          "fixed": "4.9"
+         }
+        ]
+       }
+      }
+     ],
+     "versions": [
+      "v2.6.12-rc2",
+      "v2.6.12-rc3",
+      "v2.6.12-rc4"
+     ],
+     "database_specific": {
+      "unresolved_ranges": [
+       {
+        "events": [
+         {
+          "introduced": "3.16.52"
+         },
+         {
+          "fixed": "3.16.71"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "4.4.40"
+         },
+         {
+          "fixed": "4.4.185"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "4.9.1"
+         },
+         {
+          "fixed": "4.9.185"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "4.10"
+         },
+         {
+          "fixed": "4.14.133"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "4.15"
+         },
+         {
+          "fixed": "4.19.58"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "4.20"
+         },
+         {
+          "fixed": "5.1.17"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "9.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "10.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "29"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "16.04"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "18.04"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "19.04"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.0_aarch64"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "7.0_s390x"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.2"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.6"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.8"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.2"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.6"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.8"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "11.0.0"
+         },
+         {
+          "last_affected": "11.60.3"
+         }
+        ]
+       }
+      ],
+      "vanir_signatures_modified": "2026-04-11T08:05:38Z",
+      "vanir_signatures": [
+       {
+        "target": {
+         "file": "kernel/ptrace.c",
+         "function": "ptrace_link"
+        },
+        "deprecated": false,
+        "digest": {
+         "function_hash": "99998485996578718793097978405192806275",
+         "length": 139
+        },
+        "id": "CVE-2019-13272-d8d21238",
+        "signature_type": "Function",
+        "signature_version": "v1",
+        "source": "https://github.com/torvalds/linux/commit/6994eefb0053799d2e07cd140df6c2ea106c41ee"
+       },
+       {
+        "deprecated": false,
+        "digest": {
+         "line_hashes": [
+          "26913659160089144023271183334299731944",
+          "267897109582351749036434203915707344829",
+          "31920921196100191837100119415394897960",
+          "145880967429936438507621350861356760219",
+          "334914623103324396839068184442899313075",
+          "216108277631963224586513787819566708543"
+         ],
+         "threshold": 0.9
+        },
+        "id": "CVE-2019-13272-f52817e3",
+        "signature_type": "Line",
+        "signature_version": "v1",
+        "source": "https://github.com/torvalds/linux/commit/6994eefb0053799d2e07cd140df6c2ea106c41ee",
+        "target": {
+         "file": "kernel/ptrace.c"
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "schema_version": "1.7.5",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2019-2215": {
+   "id": "CVE-2019-2215",
+   "details": "A use-after-free in binder.c allows an elevation of privileg",
+   "modified": "2026-03-15T22:28:13.909982Z",
+   "published": "2019-10-11T19:15:10.947Z",
+   "affected": [
+    {
+     "database_specific": {
+      "unresolved_ranges": [
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "16.04"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "schema_version": "1.7.5",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2020-0041": {
+   "id": "CVE-2020-0041",
+   "details": "In binder_transaction of binder.c, there is a possible out o",
+   "modified": "2026-04-10T04:21:04.256820Z",
+   "published": "2020-03-10T20:15:21Z",
+   "schema_version": "1.7.5",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2021-0920": {
+   "id": "CVE-2021-0920",
+   "details": "In unix_scm_to_skb of af_unix.c, there is a possible use aft",
+   "aliases": [
+    "A-196926917",
+    "ASB-A-196926917"
+   ],
+   "modified": "2026-03-23T05:08:13.239770Z",
+   "published": "2021-12-15T19:15:11.017Z",
+   "affected": [
+    {
+     "database_specific": {
+      "unresolved_ranges": [
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "5.13"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "5.14-rc1"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "5.14-rc2"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "5.14-rc3"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "9.0"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "schema_version": "1.7.5",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:H/PR:H/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2021-1048": {
+   "id": "CVE-2021-1048",
+   "details": "In ep_loop_check_proc of eventpoll.c, there is a possible wa",
+   "aliases": [
+    "A-204573007",
+    "ASB-A-204573007"
+   ],
+   "modified": "2026-04-10T04:28:59.213460Z",
+   "published": "2021-12-15T19:15:14Z",
+   "schema_version": "1.7.5",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2021-22555": {
+   "id": "CVE-2021-22555",
+   "details": "A heap out-of-bounds write affecting Linux since v2.6.19-rc1",
+   "aliases": [
+    "A-184847809",
+    "PUB-A-184847809"
+   ],
+   "modified": "2026-03-15T22:39:10.716531Z",
+   "published": "2021-07-07T12:15:08.453Z",
+   "affected": [
+    {
+     "database_specific": {
+      "unresolved_ranges": [
+       {
+        "events": [
+         {
+          "introduced": "2.6.19"
+         },
+         {
+          "fixed": "4.4.267"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "4.5"
+         },
+         {
+          "fixed": "4.9.267"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "4.10"
+         },
+         {
+          "fixed": "4.14.231"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "4.15"
+         },
+         {
+          "fixed": "4.19.188"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "4.20"
+         },
+         {
+          "fixed": "5.4.113"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "5.5"
+         },
+         {
+          "fixed": "5.10.31"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "5.11"
+         },
+         {
+          "fixed": "5.12"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "schema_version": "1.7.5",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2021-22600": {
+   "id": "CVE-2021-22600",
+   "details": "A double free bug in packet_set_ring() in net/packet/af_pack",
+   "aliases": [
+    "A-213464034",
+    "ASB-A-213464034",
+    "PUB-A-213464034"
+   ],
+   "modified": "2026-03-14T14:50:36.604360Z",
+   "published": "2022-01-26T14:15:08.123Z",
+   "affected": [
+    {
+     "database_specific": {
+      "unresolved_ranges": [
+       {
+        "events": [
+         {
+          "introduced": "4.14.175"
+         },
+         {
+          "fixed": "4.14.259"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "4.19.114"
+         },
+         {
+          "fixed": "4.19.222"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "5.4.29"
+         },
+         {
+          "fixed": "5.4.168"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "5.5.14"
+         },
+         {
+          "fixed": "5.10.88"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "5.11"
+         },
+         {
+          "fixed": "5.15.11"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "9.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "10.0"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "schema_version": "1.7.5",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2021-3493": {
+   "id": "CVE-2021-3493",
+   "details": "The overlayfs implementation in the linux kernel did not pro",
+   "modified": "2026-03-15T14:41:41.007927Z",
+   "published": "2021-04-17T05:15:14.630Z",
+   "affected": [
+    {
+     "database_specific": {
+      "unresolved_ranges": [
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "fixed": "18.04"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "18.04.1"
+         },
+         {
+          "fixed": "20.04"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "fixed": "20.10"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "schema_version": "1.7.5",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2022-0185": {
+   "id": "CVE-2022-0185",
+   "details": "A heap-based buffer overflow flaw was found in the way the l",
+   "aliases": [
+    "A-213172369",
+    "PUB-A-213172369"
+   ],
+   "modified": "2026-10-28T02:30:30.170630915Z",
+   "published": "2022-02-11T17:40:57Z",
+   "database_specific": {
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2022/0xxx/CVE-2022-0185.json",
+    "unresolved_ranges": [
+     {
+      "extracted_events": [
+       {
+        "strategy": "StandaloneSingleVersion",
+        "range": [
+         {
+          "introduced": "8.4"
+         },
+         {
+          "last_affected": "8.4"
+         }
+        ],
+        "source": "AFFECTED_FIELD"
+       }
+      ]
+     }
+    ],
+    "cna_assigner": "redhat",
+    "cwe_ids": [
+     "CWE-190"
+    ]
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "722d94847de29310e8aa03fcbdb41fc92c521756"
+        }
+       ],
+       "database_specific": {
+        "extracted_events": [
+         {
+          "range": [
+           {
+            "fixed": "722d94847de29310e8aa03fcbdb41fc92c521756"
+           }
+          ],
+          "source": "REFERENCES_COMMIT"
+         }
+        ]
+       }
+      }
+     ],
+     "versions": [
+      "v5.16",
+      "v5.16-rc1",
+      "v5.16-rc8"
+     ],
+     "database_specific": {}
+    }
+   ],
+   "schema_version": "1.9.2",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2022-0492": {
+   "id": "CVE-2022-0492",
+   "details": "A vulnerability was found in the Linux kernel\u2019s cgroup_relea",
+   "aliases": [
+    "A-224859358",
+    "PUB-A-224859358"
+   ],
+   "modified": "2026-10-28T02:30:24.379394286Z",
+   "published": "2022-03-03T00:00:00Z",
+   "database_specific": {
+    "cna_assigner": "redhat",
+    "cwe_ids": [
+     "CWE-287"
+    ],
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2022/0xxx/CVE-2022-0492.json"
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+       "events": [
+        {
+         "introduced": "dfd42facf1e4ada021b939b4e19c935dcdd55566"
+        },
+        {
+         "fixed": "24f6008564183aa120d07c03d9289519c2fe02af"
+        }
+       ],
+       "database_specific": {
+        "extracted_events": [
+         {
+          "range": [
+           {
+            "introduced": "kernel 5.17 rc3"
+           },
+           {
+            "last_affected": "kernel 5.17 rc3"
+           }
+          ],
+          "source": "AFFECTED_FIELD",
+          "strategy": "StandaloneSingleVersion"
+         },
+         {
+          "range": [
+           {
+            "fixed": "24f6008564183aa120d07c03d9289519c2fe02af"
+           }
+          ],
+          "source": "REFERENCES_COMMIT"
+         }
+        ]
+       }
+      }
+     ],
+     "versions": [
+      "kernel 5.17 rc3"
+     ],
+     "database_specific": {}
+    }
+   ],
+   "schema_version": "1.9.2",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2022-0847": {
+   "id": "CVE-2022-0847",
+   "details": "A flaw was found in the way the \"flags\" member of the new pi",
+   "aliases": [
+    "A-220741611",
+    "ASB-A-220741611"
+   ],
+   "modified": "2026-04-16T04:32:23.528920892Z",
+   "published": "2022-03-10T17:44:57.283Z",
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://github.com/ovirt/ovirt-engine",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "last_affected": "1ff7e3fdfe522d5068f65ee267d2711d3d7dae6a"
+        },
+        {
+         "introduced": "0"
+        },
+        {
+         "last_affected": "1aa653f531d6b1ef4851e2dec28247b38f626b64"
+        }
+       ],
+       "database_specific": {
+        "versions": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "4.0"
+         },
+         {
+          "introduced": "0"
+         }
+        ]
+       }
+      }
+     ],
+     "versions": [
+      "list",
+      "ovirt-engine-3.3-beta1",
+      "ovirt-engine-3.3_beta1"
+     ],
+     "database_specific": {
+      "unresolved_ranges": [
+       {
+        "events": [
+         {
+          "introduced": "5.8"
+         },
+         {
+          "fixed": "5.10.102"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "5.15"
+         },
+         {
+          "fixed": "5.15.25"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "5.16"
+         },
+         {
+          "fixed": "5.16.11"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "35"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.2"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.2"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.2"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.2"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.2"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.2"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.1"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.2"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.2"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.1"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.2"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "8.4"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "fixed": "2.0"
+         }
+        ]
+       },
+       {
+        "events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "last_affected": "12.4.2-02044"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ],
+   "schema_version": "1.7.5",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2022-0995": {
+   "id": "CVE-2022-0995",
+   "details": "An out-of-bounds (OOB) memory write flaw was found in the Li",
+   "aliases": [
+    "A-227638011",
+    "PUB-A-227638011"
+   ],
+   "modified": "2026-10-28T02:31:04.127484461Z",
+   "published": "2022-03-25T18:03:08Z",
+   "database_specific": {
+    "cwe_ids": [
+     "CWE-787"
+    ],
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2022/0xxx/CVE-2022-0995.json",
+    "cna_assigner": "redhat"
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+       "events": [
+        {
+         "introduced": "09688c0166e76ce2fb85e86b9d99be8b0084cdf9"
+        },
+        {
+         "fixed": "93ce93587d36493f2f86921fa79921b3cba63fbb"
+        }
+       ],
+       "database_specific": {
+        "extracted_events": [
+         {
+          "range": [
+           {
+            "introduced": "kernel 5.17 rc8"
+           },
+           {
+            "last_affected": "kernel 5.17 rc8"
+           }
+          ],
+          "source": "AFFECTED_FIELD",
+          "strategy": "StandaloneSingleVersion"
+         },
+         {
+          "source": "REFERENCES_COMMIT",
+          "range": [
+           {
+            "fixed": "93ce93587d36493f2f86921fa79921b3cba63fbb"
+           }
+          ]
+         }
+        ]
+       }
+      }
+     ],
+     "versions": [
+      "kernel 5.17 rc8"
+     ],
+     "database_specific": {}
+    }
+   ],
+   "schema_version": "1.9.2",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2022-2586": {
+   "id": "CVE-2022-2586",
+   "details": "It was discovered that a nft object or expression could refe",
+   "modified": "2026-08-15T11:31:03.690425734Z",
+   "published": "2024-01-08T17:46:06.110Z",
+   "database_specific": {
+    "cna_assigner": "canonical",
+    "cwe_ids": [
+     "CWE-416"
+    ],
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2022/2xxx/CVE-2022-2586.json"
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "568035b01cfb107af8d2e4bd2fb9aea22cf5b868"
+        }
+       ],
+       "database_specific": {
+        "extracted_events": [
+         {
+          "introduced": "0"
+         },
+         {
+          "fixed": "6.0~rc1"
+         }
+        ]
+       }
+      }
+     ],
+     "versions": [
+      "v5.19",
+      "v5.19-rc1",
+      "v5.19-rc5"
+     ],
+     "database_specific": {}
+    }
+   ],
+   "schema_version": "1.9.0",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:H/PR:L/UI:N/S:U/C:N/I:L/A:H"
+    }
+   ]
+  },
+  "CVE-2023-0266": {
+   "id": "CVE-2023-0266",
+   "details": "A use after free vulnerability exists in the ALSA PCM packag",
+   "aliases": [
+    "A-265303544",
+    "PUB-A-265303544"
+   ],
+   "modified": "2026-11-11T13:28:40.877194246Z",
+   "published": "2023-01-30T13:09:32.141Z",
+   "database_specific": {
+    "cwe_ids": [
+     "CWE-416"
+    ],
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2023/0xxx/CVE-2023-0266.json",
+    "unresolved_ranges": [
+     {
+      "extracted_events": [
+       {
+        "strategy": "StandardRange",
+        "range": [
+         {
+          "introduced": "4.14"
+         },
+         {
+          "fixed": "56b88b50565cd8b946a2d00b0c83927b7ebb055e"
+         }
+        ],
+        "source": "AFFECTED_FIELD"
+       }
+      ]
+     }
+    ],
+    "cna_assigner": "Google"
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://github.com/torvalds/linux",
+       "events": [
+        {
+         "introduced": "0"
+        },
+        {
+         "fixed": "becf9e5d553c2389d857a3c178ce80fdb34a02e1"
+        },
+        {
+         "fixed": "56b88b50565cd8b946a2d00b0c83927b7ebb055e"
+        }
+       ],
+       "database_specific": {
+        "extracted_events": [
+         {
+          "range": [
+           {
+            "fixed": "becf9e5d553c2389d857a3c178ce80fdb34a02e1"
+           }
+          ],
+          "source": "REFERENCES_COMMIT"
+         },
+         {
+          "range": [
+           {
+            "fixed": "56b88b50565cd8b946a2d00b0c83927b7ebb055e"
+           }
+          ],
+          "source": "REFERENCES_COMMIT"
+         }
+        ]
+       }
+      }
+     ],
+     "versions": [
+      "v6.2-rc1",
+      "v6.1-rc1",
+      "v6.1"
+     ],
+     "database_specific": {
+      "vanir_signatures": [
+       {
+        "digest": {
+         "line_hashes": [
+          "156634937079670184489074658391952990240",
+          "24071466279116215125589100774414880756",
+          "100799015562200835591597646196097126436",
+          "13435921150168243484887937522283145846",
+          "335980023798636723456021706383784736293",
+          "228791040248270060020151070651319047362",
+          "182220862444328941016572532509540638575",
+          "60679275231153631124551243132354775981",
+          "20026401852609680643636655955559753777",
+          "179841172599773739809645440717577150928",
+          "191133765329036181550971808943830952738",
+          "141095517382830223595745010460349969726",
+          "310441300408239134112109493625680946563",
+          "95170903033435577117532290686272671741",
+          "76195054091181634235096657890490650896",
+          "201207668660522857179237832035589441889",
+          "280050361625047526653651708809230623113",
+          "151552483023385573029358464787712820464",
+          "32695949438916432343089090594733895101",
+          "174429601523443515769781915574352439114",
+          "86142769658523359102787968408192496776",
+          "328923047635188042909823642190750273738",
+          "325574093222026934758824137894703989496",
+          "211318030683254941312054646821898312207",
+          "19267822293056547171400729529043497716",
+          "24071466279116215125589100774414880756",
+          "100799015562200835591597646196097126436",
+          "13435921150168243484887937522283145846",
+          "335980023798636723456021706383784736293",
+          "228791040248270060020151070651319047362",
+          "182220862444328941016572532509540638575",
+          "60679275231153631124551243132354775981",
+          "195740731491110906770915484379600899414",
+          "24998712980245828738150443883676216386",
+          "159875585019751745179998241126309392028",
+          "49013831848111826588226355625716768512",
+          "244612470298170832156923263059584540798",
+          "331109985328256851214551204800871052430",
+          "72743551818399806800414876409732158957",
+          "8397410724259158191143010096279120403",
+          "86968852153433818903734401328957297751",
+          "52173725876623069435417926615328570317",
+          "232136060390041875915544085798878079017",
+          "75664652500781986559710265283164873121",
+          "166873116501979541228010804573455344516",
+          "324825910827614426625161767617769306238",
+          "181001004250079566472162796644840933164",
+          "163073019437680511079427556535082852004",
+          "151552483023385573029358464787712820464",
+          "60500925855459028639425460475922083985",
+          "317656085911179422615048400681836666765",
+          "77579138216497709068211039640900105916",
+          "81351046887650165044348207412720343022",
+          "158839277123631745556653325650860797173",
+          "87313290586109998219799839705715566809",
+          "288551378298333823225775949159112327778"
+         ],
+         "threshold": 0.9
+        },
+        "id": "CVE-2023-0266-2a357343",
+        "signature_type": "Line",
+        "signature_version": "v1",
+        "source": "https://github.com/torvalds/linux/commit/becf9e5d553c2389d857a3c178ce80fdb34a02e1",
+        "target": {
+         "file": "sound/core/control.c"
+        },
+        "deprecated": false
+       },
+       {
+        "deprecated": false,
+        "digest": {
+         "threshold": 0.9,
+         "line_hashes": [
+          "186607239495494521708467879435343065615",
+          "212664839145390613949645046363591000271",
+          "149113412087965249285789999789759829250",
+          "38831955080342594281681030311705626136",
+          "2537851518482303166650449799008285652",
+          "229097576403856898208282461426400186192",
+          "40668920917381371557727796699509832693",
+          "269030988961068168477352165339310355473",
+          "264786439359970170846022048305017440099",
+          "12755027338158714618371434865007455202",
+          "294271495427283444300796166215170512256",
+          "181425378123470567080983780060214632848",
+          "20729971361921587414157959717294908533",
+          "193093375844389302646809722951735316713",
+          "300087900115591481794084679833867949444",
+          "307970832768720826231072904430866452061",
+          "82581469905076220839769012484966017757",
+          "323474068548694245121911692978069740543",
+          "87189583438830893185036350527740470068",
+          "218168557449617070597694659820908984599",
+          "217050888083783622938933330720759435266",
+          "172039338081040665959204736151636134986",
+          "4290970684720465065950032129580990899",
+          "61328621556464847727911229436532507196",
+          "143410256173377944969896050248475418633",
+          "85577603903434646525647638053671613602",
+          "256411198170490882597005897306046760777",
+          "150441140108143852574155293743550206083",
+          "219844924398793537918222388243334597605"
+         ]
+        },
+        "id": "CVE-2023-0266-475e1487",
+        "signature_type": "Line",
+        "signature_version": "v1",
+        "source": "https://github.com/torvalds/linux/commit/56b88b50565cd8b946a2d00b0c83927b7ebb055e",
+        "target": {
+         "file": "sound/core/control.c"
+        }
+       },
+       {
+        "signature_version": "v1",
+        "source": "https://github.com/torvalds/linux/commit/56b88b50565cd8b946a2d00b0c83927b7ebb055e",
+        "target": {
+         "function": "snd_ctl_elem_read_user",
+         "file": "sound/core/control.c"
+        },
+        "deprecated": false,
+        "digest": {
+         "function_hash": "110624146881422686246579966075625091336",
+         "length": 432
+        },
+        "id": "CVE-2023-0266-5e1a90d1",
+        "signature_type": "Function"
+       },
+       {
+        "digest": {
+         "function_hash": "216079839807218838924994109043477061309",
+         "length": 748
+        },
+        "id": "CVE-2023-0266-7809b95f",
+        "signature_type": "Function",
+        "signature_version": "v1",
+        "source": "https://github.com/torvalds/linux/commit/becf9e5d553c2389d857a3c178ce80fdb34a02e1",
+        "target": {
+         "function": "snd_ctl_elem_write",
+         "file": "sound/core/control.c"
+        },
+        "deprecated": false
+       },
+       {
+        "id": "CVE-2023-0266-81596c5b",
+        "signature_type": "Function",
+        "signature_version": "v1",
+        "source": "https://github.com/torvalds/linux/commit/becf9e5d553c2389d857a3c178ce80fdb34a02e1",
+        "target": {
+         "function": "snd_ctl_elem_read",
+         "file": "sound/core/control.c"
+        },
+        "deprecated": false,
+        "digest": {
+         "function_hash": "116718086477403317637027340179778597945",
+         "length": 554
+        }
+       },
+       {
+        "deprecated": false,
+        "digest": {
+         "function_hash": "308790795659577053211440109942634184017",
+         "length": 1115
+        },
+        "id": "CVE-2023-0266-affffb56",
+        "signature_type": "Function",
+        "signature_version": "v1",
+        "source": "https://github.com/torvalds/linux/commit/56b88b50565cd8b946a2d00b0c83927b7ebb055e",
+        "target": {
+         "file": "sound/core/control.c",
+         "function": "snd_ctl_elem_read"
+        }
+       },
+       {
+        "source": "https://github.com/torvalds/linux/commit/becf9e5d553c2389d857a3c178ce80fdb34a02e1",
+        "target": {
+         "file": "sound/core/control.c",
+         "function": "snd_ctl_elem_write_user"
+        },
+        "deprecated": false,
+        "digest": {
+         "function_hash": "16720538546553303864145564153559637265",
+         "length": 471
+        },
+        "id": "CVE-2023-0266-cf54f79a",
+        "signature_type": "Function",
+        "signature_version": "v1"
+       },
+       {
+        "target": {
+         "function": "snd_ctl_elem_read_user",
+         "file": "sound/core/control.c"
+        },
+        "deprecated": false,
+        "digest": {
+         "length": 436,
+         "function_hash": "3062672723884504777056302003585174085"
+        },
+        "id": "CVE-2023-0266-e071598a",
+        "signature_type": "Function",
+        "signature_version": "v1",
+        "source": "https://github.com/torvalds/linux/commit/becf9e5d553c2389d857a3c178ce80fdb34a02e1"
+       }
+      ],
+      "vanir_signatures_modified": "2026-11-11T13:28:40Z"
+     }
+    }
+   ],
+   "schema_version": "1.9.2",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:A/AC:H/PR:L/UI:N/S:C/C:L/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2023-0386": {
+   "id": "CVE-2023-0386",
+   "details": "A flaw was found in the Linux kernel, where unauthorized acc",
+   "modified": "2026-10-28T02:31:12.817918738Z",
+   "published": "2023-03-22T00:00:00Z",
+   "database_specific": {
+    "cwe_ids": [
+     "CWE-282"
+    ],
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2023/0xxx/CVE-2023-0386.json",
+    "cna_assigner": "redhat"
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+       "events": [
+        {
+         "introduced": "6d796c50f84ca79f1722bb131799e5a5710c4700"
+        },
+        {
+         "fixed": "4f11ada10d0ad3fd53e2bd67806351de63a4f9c3"
+        }
+       ],
+       "database_specific": {
+        "extracted_events": [
+         {
+          "range": [
+           {
+            "introduced": "Linux kernel 6.2-rc6"
+           },
+           {
+            "last_affected": "Linux kernel 6.2-rc6"
+           }
+          ],
+          "source": "AFFECTED_FIELD",
+          "strategy": "StandaloneSingleVersion"
+         },
+         {
+          "source": "REFERENCES_COMMIT",
+          "range": [
+           {
+            "fixed": "4f11ada10d0ad3fd53e2bd67806351de63a4f9c3"
+           }
+          ]
+         }
+        ]
+       }
+      }
+     ],
+     "versions": [
+      "Linux kernel 6.2-rc6"
+     ],
+     "database_specific": {}
+    }
+   ],
+   "schema_version": "1.9.2",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2024-1086": {
+   "id": "CVE-2024-1086",
+   "details": "A use-after-free vulnerability in the Linux kernel's netfilt",
+   "modified": "2026-10-28T02:30:55.176249776Z",
+   "published": "2024-01-31T12:14:34.073Z",
+   "database_specific": {
+    "cwe_ids": [
+     "CWE-416"
+    ],
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2024/1xxx/CVE-2024-1086.json",
+    "cna_assigner": "Google"
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+       "events": [
+        {
+         "introduced": "1860e379875dfe7271c649058aeddffe5afd9d0d"
+        },
+        {
+         "fixed": "e8f897f4afef0031fe618a8e94127a0934896aba"
+        },
+        {
+         "fixed": "f342de4e2f33e0e39165d8639387aa6c19dff660"
+        }
+       ],
+       "database_specific": {
+        "extracted_events": [
+         {
+          "strategy": "StandardRange",
+          "range": [
+           {
+            "introduced": "3.15"
+           },
+           {
+            "fixed": "6.8"
+           }
+          ],
+          "source": "AFFECTED_FIELD"
+         },
+         {
+          "range": [
+           {
+            "fixed": "f342de4e2f33e0e39165d8639387aa6c19dff660"
+           }
+          ],
+          "source": "REFERENCES_COMMIT"
+         }
+        ]
+       }
+      }
+     ],
+     "versions": [
+      "v6.8-rc1",
+      "v6.7-rc1",
+      "v6.8-rc7"
+     ],
+     "database_specific": {}
+    }
+   ],
+   "schema_version": "1.9.2",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2024-36971": {
+   "id": "CVE-2024-36971",
+   "details": "In the Linux kernel, the following vulnerability has been re",
+   "aliases": [
+    "A-343727534",
+    "ASB-A-343727534"
+   ],
+   "modified": "2026-10-29T11:12:06.963447432Z",
+   "published": "2024-06-10T09:03:23.878Z",
+   "database_specific": {
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2024/36xxx/CVE-2024-36971.json",
+    "cna_assigner": "Linux"
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "a87cb3e48ee86d29868d3f59cfb9ce1a8fa63314"
+        },
+        {
+         "fixed": "051c0bde9f0450a2ec3d62a86d2a0d2fad117f13"
+        },
+        {
+         "fixed": "db0082825037794c5dba9959c9de13ca34cc5e72"
+        },
+        {
+         "fixed": "2295a7ef5c8c49241bff769e7826ef2582e532a6"
+        },
+        {
+         "fixed": "eacb8b195579c174a6d3e12a9690b206eb7f28cf"
+        },
+        {
+         "fixed": "81dd3c82a456b0015461754be7cb2693991421b4"
+        },
+        {
+         "fixed": "5af198c387128a9d2ddd620b0f0803564a4d4508"
+        },
+        {
+         "fixed": "b8af8e6118a6605f0e495a58d591ca94a85a50fc"
+        },
+        {
+         "fixed": "92f1655aa2b2294d0b49925f3b875a634bd3b59e"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    },
+    {
+     "package": {
+      "name": "Kernel",
+      "ecosystem": "Linux"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "4.6.0"
+        },
+        {
+         "fixed": "4.19.316"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "4.20.0"
+        },
+        {
+         "fixed": "5.4.278"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.5.0"
+        },
+        {
+         "fixed": "5.10.219"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.11.0"
+        },
+        {
+         "fixed": "5.15.161"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.16.0"
+        },
+        {
+         "fixed": "6.1.94"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.2.0"
+        },
+        {
+         "fixed": "6.6.34"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.7.0"
+        },
+        {
+         "fixed": "6.9.4"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    }
+   ],
+   "schema_version": "1.9.2",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2024-50302": {
+   "id": "CVE-2024-50302",
+   "details": "In the Linux kernel, the following vulnerability has been re",
+   "aliases": [
+    "A-380395346",
+    "ASB-A-380395346"
+   ],
+   "modified": "2026-11-17T07:01:46.921694899Z",
+   "published": "2024-11-19T01:30:51.300Z",
+   "database_specific": {
+    "cna_assigner": "Linux",
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2024/50xxx/CVE-2024-50302.json"
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "27ce405039bfe6d3f4143415c638f56a3df77dca"
+        },
+        {
+         "fixed": "e7ea60184e1e88a3c9e437b3265cbb6439aa7e26"
+        },
+        {
+         "fixed": "3f9e88f2672c4635960570ee9741778d4135ecf5"
+        },
+        {
+         "fixed": "d7dc68d82ab3fcfc3f65322465da3d7031d4ab46"
+        },
+        {
+         "fixed": "05ade5d4337867929e7ef664e7ac8e0c734f1aaf"
+        },
+        {
+         "fixed": "1884ab3d22536a5c14b17c78c2ce76d1734e8b0b"
+        },
+        {
+         "fixed": "9d9f5c75c0c7f31766ec27d90f7a6ac673193191"
+        },
+        {
+         "fixed": "492015e6249fbcd42138b49de3c588d826dd9648"
+        },
+        {
+         "fixed": "177f25d1292c7e16e1199b39c85480f7f8815552"
+        }
+       ]
+      },
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "b2b6cadad699d44a8a5b2a60f3d960e00d6fb3b7"
+        }
+       ]
+      },
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "fe6c9b48ebc920ff21c10c50ab2729440c734254"
+        }
+       ]
+      }
+     ],
+     "versions": [
+      "v3.10.108",
+      "v3.10.107",
+      "v3.10.106"
+     ],
+     "database_specific": {}
+    },
+    {
+     "package": {
+      "name": "Kernel",
+      "ecosystem": "Linux"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "3.10.16"
+        },
+        {
+         "fixed": "3.11"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "3.11.5"
+        },
+        {
+         "fixed": "3.12"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "3.12.0"
+        },
+        {
+         "fixed": "4.19.324"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "4.20.0"
+        },
+        {
+         "fixed": "5.4.286"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.5.0"
+        },
+        {
+         "fixed": "5.10.230"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.11.0"
+        },
+        {
+         "fixed": "5.15.172"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.16.0"
+        },
+        {
+         "fixed": "6.1.117"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.2.0"
+        },
+        {
+         "fixed": "6.6.61"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.7.0"
+        },
+        {
+         "fixed": "6.11.8"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    }
+   ],
+   "schema_version": "1.9.2",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N"
+    }
+   ]
+  },
+  "CVE-2024-53104": {
+   "id": "CVE-2024-53104",
+   "details": "In the Linux kernel, the following vulnerability has been re",
+   "aliases": [
+    "A-378455392",
+    "ASB-A-378455392"
+   ],
+   "modified": "2026-10-28T02:30:54.298230062Z",
+   "published": "2024-12-02T07:29:27.261Z",
+   "database_specific": {
+    "cna_assigner": "Linux",
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2024/53xxx/CVE-2024-53104.json"
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "c0efd232929c2cd87238de2cccdaf4e845be5b0c"
+        },
+        {
+         "fixed": "95edf13a48e75dc2cc5b0bc57bf90d6948a22fe8"
+        },
+        {
+         "fixed": "684022f81f128338fe3587ec967459669a1204ae"
+        },
+        {
+         "fixed": "faff5bbb2762c44ec7426037b3000e77a11d6773"
+        },
+        {
+         "fixed": "467d84dc78c9abf6b217ada22b3fdba336262e29"
+        },
+        {
+         "fixed": "beced2cb09b58c1243733f374c560a55382003d6"
+        },
+        {
+         "fixed": "575a562f7a3ec2d54ff77ab6810e3fbceef2a91d"
+        },
+        {
+         "fixed": "622ad10aae5f5e03b7927ea95f7f32812f692bb5"
+        },
+        {
+         "fixed": "1ee9d9122801eb688783acd07791f2906b87cb4f"
+        },
+        {
+         "fixed": "ecf2b43018da9579842c774b7f35dbe11b5c38dd"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    },
+    {
+     "package": {
+      "name": "Kernel",
+      "ecosystem": "Linux"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "2.6.26"
+        },
+        {
+         "fixed": "4.19.324"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "4.20.0"
+        },
+        {
+         "fixed": "5.4.286"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.5.0"
+        },
+        {
+         "fixed": "5.10.230"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.11.0"
+        },
+        {
+         "fixed": "5.15.172"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.16.0"
+        },
+        {
+         "fixed": "6.1.117"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.2.0"
+        },
+        {
+         "fixed": "6.6.61"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.7.0"
+        },
+        {
+         "fixed": "6.11.8"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.12.0"
+        },
+        {
+         "fixed": "6.12.1"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    }
+   ],
+   "schema_version": "1.9.2",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2024-53150": {
+   "id": "CVE-2024-53150",
+   "details": "In the Linux kernel, the following vulnerability has been re",
+   "aliases": [
+    "A-382239029",
+    "ASB-A-382239029"
+   ],
+   "modified": "2026-11-17T07:00:34.962779041Z",
+   "published": "2024-12-24T11:28:50.175Z",
+   "database_specific": {
+    "cna_assigner": "Linux",
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2024/53xxx/CVE-2024-53150.json"
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "b8e4f1fdfa422398c2d6c47bfb7d1feb3046d70a"
+        },
+        {
+         "fixed": "a632bdcb359fd8145e86486ff8612da98e239acd"
+        },
+        {
+         "fixed": "45a92cbc88e4013bfed7fd2ccab3ade45f8e896b"
+        },
+        {
+         "fixed": "ab011f7439d9bbfd34fd3b9cef4b2d6d952c9bb9"
+        },
+        {
+         "fixed": "da13ade87a12dd58829278bc816a61bea06a56a9"
+        },
+        {
+         "fixed": "74cb86e1006c5437b1d90084d22018da30fddc77"
+        },
+        {
+         "fixed": "ea0fa76f61cf8e932d1d26e6193513230816e11d"
+        },
+        {
+         "fixed": "096bb5b43edf755bc4477e64004fa3a20539ec2f"
+        },
+        {
+         "fixed": "a3dd4d63eeb452cfb064a13862fb376ab108f6a6"
+        }
+       ]
+      },
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "9feeaa50e5b4b0b71259d918a36ecf9059e60796"
+        }
+       ]
+      },
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "3b17a13b687ae99939dc94a4ae01fbc34f68decc"
+        }
+       ]
+      }
+     ],
+     "versions": [
+      "v4.19.325",
+      "v4.19.324",
+      "v4.19.323"
+     ],
+     "database_specific": {}
+    },
+    {
+     "package": {
+      "name": "Kernel",
+      "ecosystem": "Linux"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "4.19.84"
+        },
+        {
+         "fixed": "4.20"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.3.11"
+        },
+        {
+         "fixed": "5.4"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.4.0"
+        },
+        {
+         "fixed": "5.4.287"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.5.0"
+        },
+        {
+         "fixed": "5.10.231"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.11.0"
+        },
+        {
+         "fixed": "5.15.174"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.16.0"
+        },
+        {
+         "fixed": "6.1.120"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.2.0"
+        },
+        {
+         "fixed": "6.6.64"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.7.0"
+        },
+        {
+         "fixed": "6.11.11"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.12.0"
+        },
+        {
+         "fixed": "6.12.2"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    }
+   ],
+   "schema_version": "1.9.2",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:H"
+    }
+   ]
+  },
+  "CVE-2024-53197": {
+   "id": "CVE-2024-53197",
+   "details": "In the Linux kernel, the following vulnerability has been re",
+   "aliases": [
+    "A-382243530",
+    "ASB-A-382243530"
+   ],
+   "modified": "2026-10-28T02:30:44.907687806Z",
+   "published": "2024-12-27T13:49:39.260Z",
+   "database_specific": {
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2024/53xxx/CVE-2024-53197.json",
+    "cna_assigner": "Linux"
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "1da177e4c3f41524e886b7f1b8a0c1fc7321cac2"
+        },
+        {
+         "fixed": "0b4ea4bfe16566b84645ded1403756a2dc4e0f19"
+        },
+        {
+         "fixed": "9b8460a2a7ce478e0b625af7c56d444dc24190f7"
+        },
+        {
+         "fixed": "62dc01c83fa71e10446ee4c31e0e3d5d1291e865"
+        },
+        {
+         "fixed": "9887d859cd60727432a01564e8f91302d361b72b"
+        },
+        {
+         "fixed": "920a369a9f014f10ec282fd298d0666129379f1b"
+        },
+        {
+         "fixed": "b8f8b81dabe52b413fe9e062e8a852c48dd0680d"
+        },
+        {
+         "fixed": "379d3b9799d9da953391e973b934764f01e03960"
+        },
+        {
+         "fixed": "b521b53ac6eb04e41c03f46f7fe452e4d8e9bcca"
+        },
+        {
+         "fixed": "b909df18ce2a998afef81d58bbd1a05dc0788c40"
+        }
+       ]
+      }
+     ],
+     "versions": [
+      "v6.12-rc1",
+      "v6.1.119",
+      "v5.15.173"
+     ],
+     "database_specific": {}
+    },
+    {
+     "package": {
+      "name": "Kernel",
+      "ecosystem": "Linux"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "2.6.12"
+        },
+        {
+         "fixed": "4.19.325"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "4.20.0"
+        },
+        {
+         "fixed": "5.4.287"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.5.0"
+        },
+        {
+         "fixed": "5.10.231"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.11.0"
+        },
+        {
+         "fixed": "5.15.174"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.16.0"
+        },
+        {
+         "fixed": "6.1.120"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.2.0"
+        },
+        {
+         "fixed": "6.6.64"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.7.0"
+        },
+        {
+         "fixed": "6.11.11"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.12.0"
+        },
+        {
+         "fixed": "6.12.2"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    }
+   ],
+   "schema_version": "1.9.2",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2025-38352": {
+   "id": "CVE-2025-38352",
+   "details": "In the Linux kernel, the following vulnerability has been re",
+   "aliases": [
+    "A-425282960",
+    "ASB-A-425282960"
+   ],
+   "modified": "2026-10-28T02:30:54.036788950Z",
+   "published": "2025-07-22T08:04:25.277Z",
+   "database_specific": {
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2025/38xxx/CVE-2025-38352.json",
+    "cna_assigner": "Linux"
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "0bdd2ed4138ec04e09b4f8165981efc99e439f55"
+        },
+        {
+         "fixed": "78a4b8e3795b31dae58762bc091bb0f4f74a2200"
+        },
+        {
+         "fixed": "c076635b3a42771ace7d276de8dc3bc76ee2ba1b"
+        },
+        {
+         "fixed": "2f3daa04a9328220de46f0d5c919a6c0073a9f0b"
+        },
+        {
+         "fixed": "764a7a5dfda23f69919441f2eac2a83e7db6e5bb"
+        },
+        {
+         "fixed": "2c72fe18cc5f9f1750f5bc148cf1c94c29e106ff"
+        },
+        {
+         "fixed": "c29d5318708e67ac13c1b6fc1007d179fb65b4d7"
+        },
+        {
+         "fixed": "460188bc042a3f40f72d34b9f7fc6ee66b0b757b"
+        },
+        {
+         "fixed": "f90fff1e152dedf52b932240ebbd670d83330eca"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    },
+    {
+     "package": {
+      "name": "Kernel",
+      "ecosystem": "Linux"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "2.6.36"
+        },
+        {
+         "fixed": "5.4.295"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.5.0"
+        },
+        {
+         "fixed": "5.10.239"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.11.0"
+        },
+        {
+         "fixed": "5.15.186"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.16.0"
+        },
+        {
+         "fixed": "6.1.142"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.2.0"
+        },
+        {
+         "fixed": "6.6.94"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.7.0"
+        },
+        {
+         "fixed": "6.12.34"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.13.0"
+        },
+        {
+         "fixed": "6.15.3"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    }
+   ],
+   "schema_version": "1.9.2",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2025-39682": {
+   "id": "CVE-2025-39682",
+   "details": "In the Linux kernel, the following vulnerability has been re",
+   "aliases": [
+    "A-440544511",
+    "ASB-A-440544511"
+   ],
+   "modified": "2026-10-28T02:31:01.520812255Z",
+   "published": "2025-09-05T17:20:48.657Z",
+   "database_specific": {
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2025/39xxx/CVE-2025-39682.json",
+    "cna_assigner": "Linux"
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "84c61fe1a75b4255df1e1e7c054c9e6d048da417"
+        },
+        {
+         "fixed": "2902c3ebcca52ca845c03182000e8d71d3a5196f"
+        },
+        {
+         "fixed": "c09dd3773b5950e9cfb6c9b9a5f6e36d06c62677"
+        },
+        {
+         "fixed": "3439c15ae91a517cf3c650ea15a8987699416ad9"
+        },
+        {
+         "fixed": "29c0ce3c8cdb6dc5d61139c937f34cb888a6f42e"
+        },
+        {
+         "fixed": "62708b9452f8eb77513115b17c4f8d1a22ebf843"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    },
+    {
+     "package": {
+      "name": "Kernel",
+      "ecosystem": "Linux"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.0.0"
+        },
+        {
+         "fixed": "6.1.149"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.2.0"
+        },
+        {
+         "fixed": "6.6.103"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.7.0"
+        },
+        {
+         "fixed": "6.12.44"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.13.0"
+        },
+        {
+         "fixed": "6.16.4"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    }
+   ],
+   "schema_version": "1.9.2",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2025-39964": {
+   "id": "CVE-2025-39964",
+   "details": "In the Linux kernel, the following vulnerability has been re",
+   "modified": "2026-11-12T02:31:04.930278440Z",
+   "published": "2025-10-13T13:48:30.334Z",
+   "database_specific": {
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2025/39xxx/CVE-2025-39964.json",
+    "cna_assigner": "Linux"
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "8ff590903d5fc7f5a0a988c38267a3d08e6393a2"
+        },
+        {
+         "fixed": "0f28c4adbc4a97437874c9b669fd7958a8c6d6ce"
+        },
+        {
+         "fixed": "e4c1ec11132ec466f7362a95f36a506ce4dc08c9"
+        },
+        {
+         "fixed": "1f323a48e9b5ebfe6dc7d130fdf5c3c0e92a07c8"
+        },
+        {
+         "fixed": "7c4491b5644e3a3708f3dbd7591be0a570135b84"
+        },
+        {
+         "fixed": "9aee87da5572b3a14075f501752e209801160d3d"
+        },
+        {
+         "fixed": "45bcf60fe49b37daab1acee57b27211ad1574042"
+        },
+        {
+         "fixed": "1b34cbbf4f011a121ef7b2d7d6e6920a036d5285"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    },
+    {
+     "package": {
+      "name": "Kernel",
+      "ecosystem": "Linux"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "2.6.38"
+        },
+        {
+         "fixed": "5.10.245"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.11.0"
+        },
+        {
+         "fixed": "5.15.194"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.16.0"
+        },
+        {
+         "fixed": "6.1.154"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.2.0"
+        },
+        {
+         "fixed": "6.6.108"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.7.0"
+        },
+        {
+         "fixed": "6.12.49"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.13.0"
+        },
+        {
+         "fixed": "6.16.9"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    }
+   ],
+   "schema_version": "1.9.2",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2026-31431": {
+   "id": "CVE-2026-31431",
+   "details": "In the Linux kernel, the following vulnerability has been re",
+   "modified": "2026-11-26T17:27:46.881229837Z",
+   "published": "2026-04-22T08:15:10.123Z",
+   "database_specific": {
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2026/31xxx/CVE-2026-31431.json",
+    "cna_assigner": "Linux"
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "72548b093ee38a6d4f2a19e6ef1948ae05c181f7"
+        },
+        {
+         "fixed": "893d22e0135fa394db81df88697fba6032747667"
+        },
+        {
+         "fixed": "19d43105a97be0810edbda875f2cd03f30dc130c"
+        },
+        {
+         "fixed": "961cfa271a918ad4ae452420e7c303149002875b"
+        },
+        {
+         "fixed": "3115af9644c342b356f3f07a4dd1c8905cd9a6fc"
+        },
+        {
+         "fixed": "8b88d99341f139e23bdeb1027a2a3ae10d341d82"
+        },
+        {
+         "fixed": "fafe0fa2995a0f7073c1c358d7d3145bcc9aedd8"
+        },
+        {
+         "fixed": "ce42ee423e58dffa5ec03524054c9d8bfd4f6237"
+        },
+        {
+         "fixed": "a664bf3d603dc3bdcf9ae47cc21e0daec706d7a5"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    },
+    {
+     "package": {
+      "name": "Kernel",
+      "ecosystem": "Linux"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "4.14.0"
+        },
+        {
+         "fixed": "5.10.254"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.11.0"
+        },
+        {
+         "fixed": "5.15.204"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.16.0"
+        },
+        {
+         "fixed": "6.1.170"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.2.0"
+        },
+        {
+         "fixed": "6.6.137"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.7.0"
+        },
+        {
+         "fixed": "6.12.85"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.13.0"
+        },
+        {
+         "fixed": "6.18.22"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.19.0"
+        },
+        {
+         "fixed": "6.19.12"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    }
+   ],
+   "schema_version": "1.9.2",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2026-46300": {
+   "id": "CVE-2026-46300",
+   "details": "In the Linux kernel, the following vulnerability has been re",
+   "modified": "2026-10-31T02:30:18.871430566Z",
+   "published": "2026-05-23T11:44:02.231Z",
+   "database_specific": {
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2026/46xxx/CVE-2026-46300.json",
+    "cna_assigner": "Linux"
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "cef401de7be8c4e155c6746bfccf721a4fa5fab9"
+        },
+        {
+         "fixed": "3599e6b3cc1ada96883d496a50a210d3afbb6987"
+        },
+        {
+         "fixed": "2f2b16022a2e10ca7bccfb98db5ed2ec0f72641c"
+        },
+        {
+         "fixed": "9d3e5fd19fe1063bf607219e8562fbd567b8e8d5"
+        },
+        {
+         "fixed": "78bf6b6bb19541d19fbda6242e7cfe2c682763c0"
+        },
+        {
+         "fixed": "760e1addc27ba1a7beb4a0a7e8b3e9ec49e7a34e"
+        },
+        {
+         "fixed": "3bd9e113d50034db99d7ef69fd8e5242d15e414a"
+        },
+        {
+         "fixed": "3884358a9286b17f389a72b1426fc4547c23c111"
+        },
+        {
+         "fixed": "f84eca5817390257cef78013d0112481c503b4a3"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    },
+    {
+     "package": {
+      "name": "Kernel",
+      "ecosystem": "Linux"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "3.9.0"
+        },
+        {
+         "fixed": "5.10.257"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.11.0"
+        },
+        {
+         "fixed": "5.15.208"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.16.0"
+        },
+        {
+         "fixed": "6.1.174"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.2.0"
+        },
+        {
+         "fixed": "6.6.141"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.7.0"
+        },
+        {
+         "fixed": "6.12.91"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.13.0"
+        },
+        {
+         "fixed": "6.18.33"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.19.0"
+        },
+        {
+         "fixed": "7.0.10"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    }
+   ],
+   "schema_version": "1.9.2",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2026-53266": {
+   "id": "CVE-2026-53266",
+   "details": "In the Linux kernel, the following vulnerability has been re",
+   "modified": "2026-11-17T07:03:35.857978679Z",
+   "published": "2026-06-25T08:39:53.190Z",
+   "database_specific": {
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2026/53xxx/CVE-2026-53266.json",
+    "cna_assigner": "Linux"
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "63137bc5882a1882c553d389fdeeeace86ee1741"
+        },
+        {
+         "fixed": "bf84ad7c7a9ede46e31afaa41a1ba06a159e8c87"
+        },
+        {
+         "fixed": "76280b78cc9f23bdc6438e10ad6dff148ef8375b"
+        },
+        {
+         "fixed": "b7e91939ba9be805a62a257fa4e227dffbb88fa0"
+        },
+        {
+         "fixed": "afd64b59c3de9bbbdd3759e834fdc55cda716e0b"
+        },
+        {
+         "fixed": "153ea96c806aea395daba907a4f88480b6ad5093"
+        },
+        {
+         "fixed": "b18675263db1147c8e1cab625400c13a0d87bd2d"
+        },
+        {
+         "fixed": "c9b5ff59feffb92a147a84a5aa28acd2cb8ff4c5"
+        },
+        {
+         "fixed": "67ba971ae02514d85818fe0c32549ab4bfa3bf49"
+        }
+       ]
+      },
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "2f3839075a5f8dcf116c1abe35b36b018ac62445"
+        }
+       ]
+      },
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "51ba2945a8ef65ae437c8f9ba05f0343aa82ae5b"
+        }
+       ]
+      },
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "b7d23c2c87584eb429f115c078ed511be8b18e29"
+        }
+       ]
+      }
+     ],
+     "versions": [
+      "v5.4.302",
+      "v5.4.301",
+      "v5.4.300"
+     ],
+     "database_specific": {}
+    },
+    {
+     "package": {
+      "name": "Kernel",
+      "ecosystem": "Linux"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.4.73"
+        },
+        {
+         "fixed": "5.5"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.8.17"
+        },
+        {
+         "fixed": "5.9"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.9.2"
+        },
+        {
+         "fixed": "5.10"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.10.0"
+        },
+        {
+         "fixed": "5.10.259"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.11.0"
+        },
+        {
+         "fixed": "5.15.210"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "5.16.0"
+        },
+        {
+         "fixed": "6.1.176"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.2.0"
+        },
+        {
+         "fixed": "6.6.143"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.7.0"
+        },
+        {
+         "fixed": "6.12.94"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.13.0"
+        },
+        {
+         "fixed": "6.18.36"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.19.0"
+        },
+        {
+         "fixed": "7.0.13"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    }
+   ],
+   "schema_version": "1.9.2",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H"
+    }
+   ]
+  },
+  "CVE-2026-53362": {
+   "id": "CVE-2026-53362",
+   "details": "In the Linux kernel, the following vulnerability has been re",
+   "modified": "2026-10-28T02:30:56.961753335Z",
+   "published": "2026-07-04T11:56:35.864Z",
+   "database_specific": {
+    "cna_assigner": "Linux",
+    "osv_generated_from": "https://github.com/CVEProject/cvelistV5/tree/main/cves/2026/53xxx/CVE-2026-53362.json"
+   },
+   "affected": [
+    {
+     "ranges": [
+      {
+       "type": "GIT",
+       "repo": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+       "events": [
+        {
+         "introduced": "773ba4fe9104a64a54d1c00f0fb6ffb95def2b03"
+        },
+        {
+         "fixed": "14200d435af9a9eeb444f529fc2f689a236b7962"
+        },
+        {
+         "fixed": "65fb14cbebb0cd0eff903a22d33537ddc8b95769"
+        },
+        {
+         "fixed": "46f201f8b4c39633a1fa3dc12459f506d470993d"
+        },
+        {
+         "fixed": "6374fb9edf72c67a118a2c214a0dddd04c921e0a"
+        },
+        {
+         "fixed": "e9eacf19281ea2498b36291b56c9606118c2d74e"
+        },
+        {
+         "fixed": "736b380e28d0480c7bc3e022f1950f31fe53a7c5"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    },
+    {
+     "package": {
+      "name": "Kernel",
+      "ecosystem": "Linux"
+     },
+     "ranges": [
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.0.0"
+        },
+        {
+         "fixed": "6.1.177"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.2.0"
+        },
+        {
+         "fixed": "6.6.144"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.7.0"
+        },
+        {
+         "fixed": "6.12.95"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.13.0"
+        },
+        {
+         "fixed": "6.18.38"
+        }
+       ]
+      },
+      {
+       "type": "ECOSYSTEM",
+       "events": [
+        {
+         "introduced": "6.19.0"
+        },
+        {
+         "fixed": "7.1.3"
+        }
+       ]
+      }
+     ],
+     "database_specific": {}
+    }
+   ],
+   "schema_version": "1.9.2",
+   "severity": [
+    {
+     "type": "CVSS_V3",
+     "score": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+    }
+   ]
+  }
+ }
+}

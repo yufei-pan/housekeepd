@@ -4,17 +4,34 @@ No state and no cache: every run asks again.
 
 Asked, each by its own rule: Debian and Ubuntu packages by source and source version through OSV; a host with `dnf`
 through its own answer from cache; a host with `pacman` through the tracker and the host's `vercmp`; running containers'
-OS packages, running Go binaries, and uv, npm and cargo tools through OSV. Only the running kernel is asked. A package
-from a repository no feed covers is not asked, and the card says so.
+OS packages, running Go binaries, and uv, npm and cargo tools through OSV. Of the kernel's packages only the running
+one is asked, on a dpkg host. On a pacman host the running kernel is judged by the known-exploited list's own kernel
+entries, each by OSV's record of it, against the upstream version `uname -r` starts with (the tracker asks of installed
+packages, the kernel's among them, like any other). On a host built from Red Hat Enterprise Linux (RHEL, Rocky, Alma:
+`rhel` in os-release's ID or ID_LIKE, and a VERSION_ID of a major and a minor release, `9.3`; CentOS Stream and the like
+have no minor release and their kernels are numbered apart) it is judged by the same entries, each by Red Hat's record of
+it for the main product of that major release alone (the one Rocky and Alma follow), against the version-release of the
+package that holds the running kernel, in the host's own rpm's order, by the host's own stream (the dist tag of its
+release, `el9_7`): open when below the lowest fix Red Hat lists for that stream, or, where it lists none for it, when
+Red Hat's word says the flaw stands, or when a newer stream's fix is above it. dnf's notices list only what the
+distribution has fixed and the host hasn't installed, so a flaw with no fix yet, or a fix installed and not yet booted,
+shows only so. A package from a repository no feed covers is not asked: the card's `Asked N of M` leaves it out and
+--detail names it. The running kernel of an rpm host these don't judge is Not asked.
+
+The card is one summary line, the findings, and two lines where they apply: `Not answered: ...` and `Known exploited,
+Debian rates it unimportant: ...`. Every other line goes first in --detail ("About this run", or a section that holds
+it whole: replaced files, Not asked), and the summary counts each thing the watch could not tell (the user's pick,
+2026-12-08, "One line per finding": the info lines move to the detail, the summary keeps a count). The tool keeps its
+detail, so a tap on the card shows them at once.
 
 What prints as a finding, `known=hide again=warn`, so the first whole run is a silent baseline and an item that closed
 and came back shows amber, with no new push, one per CVE and thing that carries it, the carrier: what you fix, a host
 package (by its source name; pacman's tracker names no source, so its package name), a host program no package owns (a
 Go binary, a uv, npm or cargo tool: `program/<name>`), or a kept container (`container/<name>`):
 - `cve:kev/<carrier>:<CVE>`: on CISA's known-exploited list, and a service or a kept running container's process runs,
-  maps or has open a file of it, or one of its files is setuid;
-- `cve:net/<carrier>:<CVE>`: remote, no login, high impact, on a program exposed beyond loopback and the tailnet, or by a
-  tunnel.
+  maps or has open a file of it, or one of its files is setuid or setgid;
+- `cve:net/<carrier>:<CVE>`: remote, no login, high impact, on a program exposed beyond loopback and the tailnet, by a
+  tunnel, or through a VPN interface in its container's network.
 Each tier prints one `group` block per carrier, `cve:kev/<carrier>` and `cve:net/<carrier>`, the start of its members'
 keys: a carrier's CVEs in a tier are one finding, one case and one push, and each keeps its own key. A carrier's group
 closes when it is fixed, whatever else carries its CVEs, and a new carrier of an old CVE is new. Everything else is a
@@ -22,17 +39,22 @@ count on the card and a line per package in --detail; `rows=all` prints every ID
 
 On an Ubuntu host, a hit that would print as one of those is asked of Ubuntu's own record for this release, so the IDs
 of those CVEs go from the host to ubuntu.com: Ubuntu saying `not-affected`, or `released` at or below the installed
-version (by the host's dpkg), takes it off both tiers; `needs-triage` takes it off `net` alone, and the card says it
+version (by the host's dpkg), takes it off both tiers; `needs-triage` takes it off `net` alone, and --detail says it
 waits on Ubuntu. Debian rating a hit `unimportant` (in OSV's record) takes it off `net`; a known-exploited one still
 pushes, and the card says Debian rates it unimportant. An Ubuntu answer that doesn't settle the hit (no such package or
 release entry, a word or shape we don't know, or a word that says the flaw stands: needed, pending, deferred, ignored)
-changes nothing, and the card says why. ubuntu.com not answering is a source
+changes nothing, and --detail says why (the summary counts a status not read). ubuntu.com not answering is a source
 not answered: the hits it was to be asked about print nothing that run.
+
+A kept container whose packages can't be asked about (its package list isn't there or can't be read, or no feed covers
+its OS) is Not asked, and prints `unknown` for its key on each tier: its CVEs are not known, not gone, so an open finding
+on it holds.
 
 Exit 3, with the note `cve:not-asked`, when anything didn't answer, ubuntu.com included: an absence counts only when it
 was asked and answered, so nothing closes and no baseline is taken. Only names and versions leave the host for OSV (a Go program's
-module path and a local Rust crate's name go too: docs/limitations.md), and on Ubuntu the IDs of the CVEs that would
-push go to ubuntu.com."""
+module path and a local Rust crate's name go too: docs/limitations.md), the IDs of the list's kernel entries (a public
+list) on a pacman host for OSV and on a RHEL-family host for access.redhat.com, and on Ubuntu the IDs of the CVEs that
+would push go to ubuntu.com."""
 from collections import Counter, namedtuple
 import dataclasses
 import datetime
@@ -61,10 +83,23 @@ DNF_STALE_S = 3 * 86400
 #   dnf's cache refreshes daily; three days old is a cache that stopped
 RECENT_DAYS = 14
 #   a fortnight of KEV entries, the scout design's line (a call)
-LINE_MAX = 8    # what one card line lists before it sums the rest
+LINE_MAX = 8    # what one line lists before it sums the rest
 NAME_MAX = 60
 ORIGINS_NOT_READ = "package origins not read"    # the split of packages by repository failed: every package went to the question
 UNCAPPED = 1 << 16    # a cell's limit when nothing is to be cut
+KERNEL = "linux"    # the carrier of the running kernel's known-exploited hits on a pacman host, whatever package it came
+#   from: the key holds when an upgrade replaces the package while the old kernel still runs
+KERNEL_RECORDS = "the kernel's known-exploited records"    # the source the kernel's canary vouches for
+OSV_NO_RANGES, OSV_NO_RECORD = "no version data the rule reads", "OSV has no record"    # why a pacman host's kernel
+#   entry is not judged
+REDHAT = "Red Hat"    # the source of a RHEL-family host's kernel records, as `Not answered:` names it
+REDHAT_RECORDS = "Red Hat's kernel records"    # the source a RHEL-family host's kernel canary vouches for
+REDHAT_WHYS = ("Red Hat has no record", cvefeeds.REDHAT_NO_ENTRY, cvefeeds.REDHAT_WORD, cvefeeds.REDHAT_VERSION,
+               cvefeeds.REDHAT_SHAPE)    # why its entry is not judged, in --detail's order
+_REDHAT_VERSION_ID = re.compile(r"([0-9]+)\.[0-9]+")    # a RHEL-family host's: major and minor release; ASCII digits, as `\d`
+#   takes other scripts' too
+_KERNEL_RELEASE = re.compile(r"[A-Za-z0-9_+~-][A-Za-z0-9._+~-]*")    # a release as a path's part: `uname -r` is outside
+#   text, and goes into rpm's question
 
 _KERNEL_BINARY = re.compile(r"linux-(image|modules|headers|tools|buildinfo|libc-dev)(-|$)")
 _SIGNED_CPU = re.compile(r"-(amd64|arm64|armhf|i386|ppc64el|riscv64|s390x)$")
@@ -83,7 +118,7 @@ UBUNTU_CLEARS = ("not-affected",)    # Ubuntu's word for "not in this release": 
 UBUNTU_NO_PACKAGE = "DNE"    # no such package in this release: a hit on one is a mismatch to see, so it pushes
 UBUNTU_WAITS = "needs-triage"    # Ubuntu hasn't looked: off the `net` tier, still on the known-exploited one
 UBUNTU_OPEN = ("needed", "pending", "deferred", "ignored")    # Ubuntu's words for a flaw in this release that stands: the hit
-#   pushes as it did, and the card names the word
+#   pushes as it did, and --detail names the word
 
 
 Finding = namedtuple("Finding", "level key text kind group", defaults=(None,))
@@ -108,6 +143,8 @@ class Vuln:
     fixed_here: bool = False    # `released` at or below the installed version
     ubuntu_unread: str = ""    # why Ubuntu answered and its status could not be read: the hit pushes
     waits: bool = False    # ubuntu.com was to be asked and didn't answer: the hit prints nothing until it does
+    stands: tuple = ()    # a vendor's word that the flaw stands with no fix listed, for its text: (`no fix yet`, `Red Hat:
+    #   fix deferred`)
 
     def cleared(self):
         """Off both tiers: Ubuntu says this release doesn't have it, or fixed it at or below the installed version."""
@@ -147,6 +184,28 @@ class Subject:
 
 
 @dataclasses.dataclass
+class Kernel:
+    """The running kernel by the known-exploited list, once every kernel entry was read and the canary held: its
+    release, the version its records judge, and each entry by what its record said. On a pacman host the version is the
+    upstream one the release starts with, by OSV's records (`product` ""); on a RHEL-family host the version-release of
+    `package`, which holds it, by Red Hat's records for `product`."""
+    release: str
+    version: str
+    package: str = ""
+    product: str = ""
+    open: dict = dataclasses.field(default_factory=dict)    # CVE: the fixes its records name above the version (on a
+    #   RHEL-family host the one that decided; none for an end not named, or a flaw Red Hat lists no fix of this stream for)
+    stands: dict = dataclasses.field(default_factory=dict)    # of `open`, CVE: Red Hat's words for a flaw it lists no fix of
+    #   this stream for, as Vuln.stands has them
+    not_open: list = dataclasses.field(default_factory=list)
+    not_affected: list = dataclasses.field(default_factory=list)    # Red Hat's own `Not affected`
+    not_judged: dict = dataclasses.field(default_factory=dict)    # why, in our words: [CVE], in --detail's order
+
+    def judged(self):
+        return len(self.open) + len(self.not_open) + len(self.not_affected)
+
+
+@dataclasses.dataclass
 class Facts:
     """What a run asked and heard: judge reads nothing else."""
     subjects: list = dataclasses.field(default_factory=list)
@@ -154,10 +213,12 @@ class Facts:
     packages: int = 0
     asked: int = 0
     no_repository: int = 0
-    not_asked: list = dataclasses.field(default_factory=list)    # the card's line, capped
-    not_asked_all: list = dataclasses.field(default_factory=list)    # every label and name, for --detail
+    not_asked: list = dataclasses.field(default_factory=list)    # every label and name, for --detail
+    not_asked_more: int = 0    # the summary's count of what Not asked names, except host packages (`Asked N of M`
+    #   counts those) and the kinds of thing never asked
     not_answered: list = dataclasses.field(default_factory=list)
-    unrated: dict = dataclasses.field(default_factory=dict)
+    unrated: dict = dataclasses.field(default_factory=dict)    # {exposing program: {(ecosystem, package, version, ID)}},
+    #   each record with no rating that the program exposes
     undecided: int = 0
     advisories: set = dataclasses.field(default_factory=set)    # IDs of records that name no CVE
     replaced: list = dataclasses.field(default_factory=list)    # programs running a deleted file
@@ -165,7 +226,11 @@ class Facts:
     tunnels_unknown: list = dataclasses.field(default_factory=list)    # [(tunnel program, why its targets aren't known)]
     tunnels_listed: bool = True    # False: no tunnel-programs list, so no tunnel was looked at and every listener counts as
     #   exposed through one (hkinv.TUNNEL_NO_LIST)
-    tunnels_changed: str = ""    # the card's line for a tunnel whose config changed since it started, or "" (hkinv.changed_line)
+    tunnels_changed: str = ""    # --detail's line for a tunnel whose config changed since it started, or ""
+    #   (hkinv.changed_line)
+    tunnels_changed_count: int = 0    # the tunnel programs that line names, for the summary
+    kernel: Optional[Kernel] = None    # set on a pacman or RHEL-family host whose kernel's records were all read
+    unasked: dict = dataclasses.field(default_factory=dict)    # {kept container whose packages weren't asked about: why}
     lists_unread: list = dataclasses.field(default_factory=list)    # kept containers counted as having all they hold live
     packages_unread: list = dataclasses.field(default_factory=list)    # host packages counted live: their file lists not read
     now: float = 0.0
@@ -187,17 +252,19 @@ class Run:
         self.proc = at(root, "/proc")
         self.subjects = {}
         self.records = {}    # OSV's records by ID, read one by one
-        self.counted = Counter()    # (one, many) of a label: how many weren't asked
-        self.named = []    # things not asked, by label
+        self.counted = Counter()    # (one, many) of a label: how many host packages weren't asked
+        self.others = Counter()    # the same, of what isn't a host package (Go builds, tools, snaps, flatpaks)
+        self.named = {}    # things not asked, by label: how many things beyond host packages the label names
         self.paths = []    # programs not asked, by path
+        self.no_list = []    # kept containers whose package list isn't there or can't be read
         self.no_feed = []    # kept containers on an OS OSV had nothing for
         self.members = {}    # a kept container's name: (its pid, its processes), or None when they can't be told
         self.lists_unread = []    # kept containers whose file lists didn't read whole: all they hold counts as live
         self.packages_unread = set()    # host packages whose file lists didn't read: each counts as live
         self.tails = []    # kinds of thing never asked, once any of the rest is
 
-    def count(self, one, many=None):
-        self.counted[(one, many or one)] += 1
+    def count(self, one, many=None, package=True):
+        (self.counted if package else self.others)[(one, many or one)] += 1
 
     def subject(self, ecosystem, name, version):
         key = (ecosystem, name, version)
@@ -281,11 +348,12 @@ def dpkg_subjects(r, pkgs, kernel):
             r.facts.asked += 1
 
 
-def tracker_subjects(r, pkgs, kernel="", running=""):
+def tracker_subjects(r, pkgs):
     """A host with pacman: the tracker's groups, compared by the host's own vercmp. It knows the distribution's own
-    repositories (`pacman -Sl` says which one each package came from); a package from any other is not asked. The
-    running kernel's package is asked at `running`, the running kernel's own version, where an upgrade replaced it
-    (`hkinv.replaced_kernel`), as dpkg asks the running kernel's: until the reboot the installed one doesn't run."""
+    repositories (`pacman -Sl` says which one each package came from); a package from any other is not asked. Every
+    package is asked at its installed version, a kernel's too, and none is marked as the running kernel: that is judged
+    by the known-exploited list's own kernel entries (`kernel_subject`), since an upgrade replaces the running kernel's
+    package before the reboot. So a tracker hit on a kernel package counts like any package's."""
     compared = {}
 
     def vercmp(a, b):
@@ -303,7 +371,7 @@ def tracker_subjects(r, pkgs, kernel="", running=""):
         return found
     repos = r.ask("pacman", repositories)
     if repos is None:
-        r.named.append(ORIGINS_NOT_READ)
+        r.named[ORIGINS_NOT_READ] = 0    # every package was asked: nothing more
     asked = []    # with no split, every package goes to the tracker: what it names is still true
     for p in pkgs:
         repo = "" if p.origin == "" or repos is None else repos.get(p.name)    # a package in no repository is the host's own to keep
@@ -315,8 +383,6 @@ def tracker_subjects(r, pkgs, kernel="", running=""):
             asked.append(p)
 
     version = {p.name: p.version for p in asked}
-    if running and kernel in version:
-        version[kernel] = running
 
     def question():
         return cvefeeds.vercmp_open(r.feeds.tracker_groups(), version, vercmp)
@@ -346,7 +412,7 @@ def dnf_subjects(r, pkgs):
     """A host with dnf: its own answer, from its cache alone. What it lists is what it has an update for, so each has a
     fix. A cache too old to trust is no answer: taken as one, the first run would be an empty baseline. Nor is a cache
     in which no repository holds an updateinfo file: that is dnf's canary. A package from a repository whose cache has
-    none can't have a notice, so it is not asked, and the card names the repository; one from a repository with no
+    none can't have a notice, so it is not asked, and --detail names the repository; one from a repository with no
     cache folder (the install media, a removed repository) is the distribution's, and `@commandline` is no repository."""
     keys = sum(p.name == "gpg-pubkey" for p in pkgs)    # a signing key rpm lists, not a package
     pkgs = [p for p in pkgs if p.name != "gpg-pubkey"]
@@ -382,7 +448,7 @@ def dnf_subjects(r, pkgs):
         return
     repos = r.ask("dnf", repositories)    # failing, the notices stand and every package is taken as asked
     if repos is None:
-        r.named.append(ORIGINS_NOT_READ)
+        r.named[ORIGINS_NOT_READ] = 0    # every package was asked: nothing more
     notices, cves = answer
     asked, orphans = [], set()
     for p in pkgs:
@@ -423,14 +489,207 @@ def dnf_subjects(r, pkgs):
                 v.fixed.add(fixed)
 
 
-def host_subjects(r, pkgs, kernel, running=""):
+def host_subjects(r, pkgs, kernel):
     manager = hkinv.package_manager(r.info)
     if manager == "dpkg":
         dpkg_subjects(r, pkgs, kernel)
     elif manager == "rpm":
         dnf_subjects(r, pkgs)
     else:
-        tracker_subjects(r, pkgs, kernel, running)
+        tracker_subjects(r, pkgs)
+
+
+def kernel_subject(r, kev, release):
+    """A pacman host's running kernel, by the known-exploited list's own kernel entries (`cvefeeds.is_kernel_entry`):
+    OSV's record of each, read once a run, judged against the upstream version `release` starts with
+    (`cvefeeds.upstream_version`, `cvefeeds.kernel_verdict`). Asked after the tracker and before the OSV batch, so a
+    budget the batch spends can't take them. The canary (`cvefeeds.KERNEL_CANARY`) is read first: not a kernel entry on
+    the list, or its record not open at its version, and the kernel's records did not answer, so no verdict is printed.
+    An open entry is a hit on one subject, `linux` at the upstream version, which runs (the running kernel always
+    does): its key is the same whatever package the kernel came from. A record with no version data, or OSV's own 404,
+    is not judged, counted on the card and named in --detail. A record read that fails stops the reading (`Run.ask`):
+    hits judged before it stand, and the card prints no count of the kernel's. A release that names no upstream version
+    (a release candidate, an odd string) is Not asked; with no list nothing is asked."""
+    version = cvefeeds.upstream_version(release)
+    if version is None:
+        r.named["the running kernel"] = 1
+        return
+    if not kev:
+        return
+    canary, at = cvefeeds.KERNEL_CANARY
+    entries = sorted(cve for cve, entry in kev.items() if cvefeeds.is_kernel_entry(entry))
+    if canary not in entries:
+        r.facts.miss(KERNEL_RECORDS, "%s is not a kernel entry on the list" % canary)
+        return
+    k = Kernel(release, version, not_judged={OSV_NO_RANGES: [], OSV_NO_RECORD: []})
+    for cve in [canary] + [c for c in entries if c != canary]:
+        record = r.ask("OSV", r.feeds.osv_record, cve)
+        if r.facts.missed("OSV"):
+            return
+        if cve == canary:
+            check = cvefeeds.kernel_verdict(record, at) if record else None
+            if not (check and check.open):
+                r.facts.miss(KERNEL_RECORDS, "%s's record does not read as open at %s" % (canary, at))
+                return
+        verdict = cvefeeds.kernel_verdict(record, version) if record else None
+        if record is None:
+            k.not_judged[OSV_NO_RECORD].append(cve)
+        elif verdict is None:
+            k.not_judged[OSV_NO_RANGES].append(cve)
+        elif not verdict.open:
+            k.not_open.append(cve)
+        else:
+            k.open[cve] = verdict.fixed
+            s = r.subject("", KERNEL, version)
+            s.runs = True
+            v = s.vuln(cve)
+            v.read, v.fix = True, v.fix or bool(verdict.fixed)
+            v.fixed.update(verdict.fixed)
+    r.facts.kernel = k
+
+
+def redhat_family(info):
+    """True for a host Red Hat's records judge: built from Red Hat Enterprise Linux (`rhel` in os-release's ID or ID_LIKE:
+    RHEL's is `ID=rhel`, `ID_LIKE=fedora`, from Red Hat's documentation; Rocky's `ID=rocky` and
+    Alma's `ID=almalinux`, with `rhel` in ID_LIKE, read in their images 2026-12-12) and with a VERSION_ID of a major and a
+    minor release (`9.3` on rockylinux:9, `8.9` on rockylinux:8, `10.2` on almalinux:10; RHEL's is `<major>.<minor>` too).
+    CentOS Stream (`VERSION_ID="9"`), AlmaLinux Kitten (`"10"`) and CentOS Linux 8 (`"8"`) have no minor release and their
+    kernels are numbered apart from RHEL's z-stream builds (`5.14.0-760.el9`), so RHEL's fixes say nothing true of them.
+    Fedora and the rest are not RHEL-family."""
+    return "rhel" in [info.id] + info.like.split() and bool(_REDHAT_VERSION_ID.fullmatch(info.version_id))
+
+
+def redhat_major(info):
+    """Its major release, VERSION_ID's first number (`9.8` is 9); redhat_family's hosts only."""
+    return _REDHAT_VERSION_ID.fullmatch(info.version_id).group(1)
+
+
+def rpm_compare(r):
+    """compare(a, b) of two version-releases, below zero when a is older, by the host's own rpm: `rpm.vercmp` in its
+    embedded Lua (rpm 4.14 on EL8, 4.16 on EL9, 4.19 on EL10), the versions first and then the releases, since rpm 4.14
+    compares a whole `version-release` as one text where 4.16 and later split it (`1.0-2` against `1.0.1-1` differs;
+    docs/deps.md). Each part is rpm's own characters alone (cvefeeds.rpm_vr), so it is safe in the command; each pair is
+    asked once a run. NotAnswered when rpm answers with no such number."""
+    compared = {}
+
+    def compare(a, b):
+        if (a, b) not in compared:
+            (va, ra), (vb, rb) = cvefeeds.rpm_vr(a), cvefeeds.rpm_vr(b)
+            lua = 'local c = rpm.vercmp("%s", "%s") if c == 0 then c = rpm.vercmp("%s", "%s") end print(c)' % (va, vb, ra, rb)
+            rc, out, _ = r.run(["rpm", "--eval", "%{lua: " + lua + "}"], hkinv.COMMAND_S)
+            if rc != 0 or not re.fullmatch(r"-?[01]\s*", out):
+                raise NotAnswered("its version compare failed")
+            compared[a, b] = int(out)
+        return compared[a, b]
+    return compare
+
+
+def redhat_stands(words):
+    """The finding's words for a flaw Red Hat says stands and lists no fix of the host's stream for: (`no fix yet`,
+    `Red Hat: fix deferred`). "Yet" promises a fix, which Red Hat's `Will not fix` and `Out of support scope` rule out,
+    so one of them among the words makes it `no fix`."""
+    ruled_out = any(w in cvefeeds.REDHAT_RULED_OUT for w in words)
+    return "no fix" if ruled_out else "no fix yet", "Red Hat: " + ", ".join(w.lower() for w in words)
+
+
+def name_the_running_version(r, package, version):
+    """dnf's subject of the running kernel's package, with other kernels installed beside it, names no version (a notice
+    is of the package, whatever its versions: `dnf_subjects`); the host runs one, so that is the version it names."""
+    unnamed = ("", package, "")
+    if unnamed in r.subjects and ("", package, version) not in r.subjects:
+        s = r.subjects.pop(unnamed)
+        s.version = version
+        r.subjects[("", package, version)] = s
+
+
+def redhat_kernel_subject(r, kev, release, package):
+    """A RHEL-family host's running kernel (`redhat_family`), held by `package` (hkinv.kernel_package: `kernel-core` on
+    EL8, EL9 and EL10), by the known-exploited list's own kernel entries (`cvefeeds.is_kernel_entry`): Red Hat's record
+    of each, read once a run, judged for its major release's main product and package `kernel`
+    (`cvefeeds.redhat_kernel`) against the version-release rpm's own record gives the package that owns the running
+    kernel's file, in the host's rpm's order (`rpm_compare`). Only the entries' IDs leave the host, to
+    access.redhat.com. Asked after dnf and before the OSV batch, so a budget the batch spends can't take them. The
+    canary of the major release (`cvefeeds.REDHAT_CANARIES`) is read first: not a kernel entry on the list, or its
+    record not listing its fix, and Red Hat's kernel records did not answer, so no verdict is printed.
+
+    An entry is judged by the host's own stream (`cvefeeds.redhat_verdict`, whose rule docs/deps.md has): open when
+    the running version-release is below the lowest fix Red Hat lists for the stream its release's dist tag names; else
+    when Red Hat's word says the flaw stands (cvefeeds.REDHAT_STANDS), kept for the finding's words; else when a newer
+    stream's fix is above it. An open entry is a hit on `package` at that version-release, which runs (the running
+    kernel always does), from source `kernel`: its key is the one dnf's own notice of the CVE gives it
+    (`cve:kev/kernel:<ID>`), so when the distribution ships the fix the two are one finding, and it stays until the
+    reboot onto it. dnf's subject of `package` (with no version when kernels sit side by side) is given the running
+    version first (`name_the_running_version`), so the hit lands on it and the finding names it once. `Not affected` is
+    not open. A record that can't tell (Red Hat has none, or redhat_kernel's whys, or a word not known with no fix
+    above) is not judged, counted on the card and named in --detail. A record read or an rpm compare that fails stops
+    the reading (`Run.ask`): hits judged before it stand, and the card prints no count of the kernel's. A release of a
+    major with no canary, one rpm's record names no version of, or a kernel built from another source than Red Hat's
+    `kernel` (another vendor's, or a source of its own), is Not asked; with no list nothing is asked."""
+    major = redhat_major(r.info)
+    canary = cvefeeds.REDHAT_CANARIES.get(major)
+    if not (canary and _KERNEL_RELEASE.fullmatch(release)):
+        r.named["the running kernel"] = 1
+        return
+    rc, out, _ = r.run(["rpm", "-qf", "--qf", hkinv.RPM_FORMAT, hkinv.KERNEL_FILE["rpm"] % release], hkinv.COMMAND_S)
+    if rc != 0:
+        r.facts.miss("the running kernel", "rpm's record of its package not read")
+        return
+    held = hkinv.rpm_rows(out)
+    version = held[0].version[2:] if len(held) == 1 and held[0].version.startswith("0:") else ""
+    if not (cvefeeds.rpm_vr(version) and held[0].name == package and held[0].source == cvefeeds.REDHAT_PACKAGE):
+        r.named["the running kernel"] = 1
+        return
+    name_the_running_version(r, package, version)
+    if not kev:
+        return
+    canary, fix = canary
+    entries = sorted(cve for cve, entry in kev.items() if cvefeeds.is_kernel_entry(entry))
+    if canary not in entries:
+        r.facts.miss(REDHAT_RECORDS, "%s is not a kernel entry on the list" % canary)
+        return
+    product = cvefeeds.REDHAT_PRODUCT % major
+    k = Kernel(release, version, package, product, not_judged={why: [] for why in REDHAT_WHYS})
+    compare = rpm_compare(r)
+    for cve in [canary] + [c for c in entries if c != canary]:
+        record = r.ask(REDHAT, r.feeds.redhat_record, cve)
+        if r.facts.missed(REDHAT):
+            return
+        said, why = None, REDHAT_WHYS[0]
+        if record is not cvefeeds.NO_RECORD:
+            try:
+                said = cvefeeds.redhat_kernel(record, product)
+            except NotAnswered as e:
+                why = str(e)
+        if cve == canary and not (said and fix in said.fixes):
+            r.facts.miss(REDHAT_RECORDS, "%s's record does not list the kernel fix %s for %s" % (canary, fix, product))
+            return
+        if said is None:
+            k.not_judged.setdefault(why, []).append(cve)
+            continue
+        try:
+            verdict = cvefeeds.redhat_verdict(said, version, compare)
+        except NotAnswered as e:
+            r.facts.miss("rpm", str(e))
+            return
+        if verdict is None:
+            k.not_judged.setdefault(cvefeeds.REDHAT_WORD, []).append(cve)
+        elif verdict.kind == cvefeeds.REDHAT_FIXED:
+            k.not_open.append(cve)
+        elif verdict.kind == cvefeeds.REDHAT_CLEAR:
+            k.not_affected.append(cve)
+        else:
+            k.open[cve] = (verdict.fix,) if verdict.fix else ()
+            s = r.subject("", package, version)    # dnf's, where its notices name the package (name_the_running_version)
+            s.packages.add(package)
+            s.source, s.runs = cvefeeds.REDHAT_PACKAGE, True
+            v = s.vuln(cve)
+            v.read = True
+            if verdict.fix:
+                v.fix = True
+                v.fixed.add(verdict.fix)
+            else:
+                k.stands[cve] = v.stands = redhat_stands(verdict.words)
+    r.facts.kernel = k
 
 
 # -- what runs -------------------------------------------------------------------------------------------------------
@@ -469,7 +728,7 @@ def go_subjects(r, info):
             s = r.subject("Go", name, version)
             found.append(s)
         elif name:
-            r.count("Go build with no release", "Go builds with no release")
+            r.count("Go build with no release", "Go builds with no release", package=False)
     return found
 
 
@@ -482,9 +741,9 @@ def tool_subjects(r, tools, host_procs, by_pid, serving):
             pids.setdefault(name, []).append(p.pid)
     for source, name, version in tools:
         if source in NO_FEED:
-            r.count(*NO_FEED[source])
+            r.count(*NO_FEED[source], package=False)
         elif not version:
-            r.count("tool with no version", "tools with no version")
+            r.count("tool with no version", "tools with no version", package=False)
         else:
             s = r.subject(LANGUAGES[source], name, version)
             s.programs.add(name)
@@ -514,29 +773,50 @@ def owned_exposure(r, host_procs, owned, by_pid, kernel, scripts):
 
 # -- containers ------------------------------------------------------------------------------------------------------
 
-def container_exposure(c, members, by_pid, targets, ips):
-    """What reaches container `c` from outside: on the host's network, its processes' listeners; on one of its own, its
-    published ports and a tunnel target at its own address (hkinv.container_flags, the inventory's words too)."""
+def container_exposure(c, members, by_pid, targets, ips, proc):
+    """(exposed, reached): the processes of container `c` that something outside reaches, each with how, and whether
+    anything outside reaches the container. A process that listens on nothing is not exposed, whatever runs beside it,
+    as on the host. On the host's network each process is reached through its own listeners. On one of its own, the
+    container is reached through its published ports, a tunnel target at its own address and a VPN interface in its
+    network (`hkinv.has_vpn`; hkinv.container_flags, the inventory's words too), and each of its processes through
+    those of them that lead to one of its listeners in the container's network namespace (`hkinv.listens`): a
+    published port's container port, a tunnel target's port, while a tunnel's targets aren't known every listener, and
+    a VPN every one not bound to loopback alone; where that can't be told, all of them (`hkinv._reaches`)."""
     if c.network.lower() == "host":
-        return {w for p in members for w in how_of(by_pid.get(p.pid, ()))}
-    return how_of(hkinv.container_flags(c, targets, ips))
+        exposed = [(p, how_of(by_pid.get(p.pid, ()))) for p in members]
+        exposed = [(p, how) for p, how in exposed if how]
+        return exposed, bool(exposed)
+    vpn = hkinv.has_vpn(c.pid, proc)
+    reached = hkinv.container_flags(c, targets, ips, vpn=vpn)
+    exposed = []
+    for p in members if reached else ():
+        socks = hkinv.listens(p.pid, proc)
+        how = how_of(hkinv.container_flags(c, targets, ips, socks, vpn)) if socks else None
+        if how:
+            exposed.append((p, how))
+    return exposed, bool(reached)
 
 
 def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
     """Each kept running container's OS packages, from its own database: one patched in place differs from its image.
     Containers holding the same package at the same version share its subject, so OSV is asked once. Those of the
     programs it exposes enter the `net` test; the rest of the image doesn't. Returns the running containers whose
-    exposure can't be told."""
+    exposure can't be told: also one reached from outside where no process on its network was found listening where a
+    way in leads (`container_exposure`), which tells nothing. Nothing may listen there (a service not up yet, a worker
+    reached only because a tunnel's targets aren't known), the kernel may hold the socket (WireGuard), the listener may
+    be a sandboxed child (none of its processes), or the reads failed. Its network is shared with the containers on it
+    (`Ctr.shares`), so a listener in one of them is found for all."""
     known = {p.pid: p for p in procs}
     throwaway = sum(c.throwaway for c in ctrs)
     stopped = sum(not c.throwaway and not c.pid for c in ctrs)
-    unknown, no_list, no_feed = [], [], []
+    unknown = []
+    quiet, heard = [], set()    # reached with no listener found; the networks (engine, owner) one was found on
     for c in ctrs:
         if not c.pid or c.throwaway:
             continue
         read = hkinv.container_packages(at(r.root, "/proc/%d/root" % c.pid))
         if read is None or not read[0]:
-            (no_list if read is None else no_feed).append(c.name)
+            (r.no_list if read is None else r.no_feed).append(c.name)
             continue
         ecosystem, packages = read
         if "language packages inside containers" not in r.tails:
@@ -548,35 +828,44 @@ def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
         twice = c.name in r.members    # docker's and podman's: the name can't say whose processes load what
         if main is None or main.root_key == host_key:
             r.members[c.name] = None
-            if c.network.lower() == "host" or c.ports or hkinv.container_flags(c, targets, ips):
+            if c.network.lower() == "host" or hkinv.container_flags(c, targets, ips, vpn=hkinv.has_vpn(c.pid, r.proc)):
                 unknown.append(c.name)
             continue
         members = [p for p in procs if p.root_key == main.root_key]
         r.members[c.name] = None if twice else (c.pid, members)
         if c.network.lower() == "host":
             taken.update(p.pid for p in members)
-        how = container_exposure(c, members, by_pid, targets, ips)
-        if how:
-            container_programs(r, c, ecosystem, members, how)
+        exposed, reached = container_exposure(c, members, by_pid, targets, ips, r.proc)
+        if exposed:
+            heard.add((c.engine, c.shares or c.name))
+            container_programs(r, c, ecosystem, exposed)
+        elif reached:
+            quiet.append(c)
+    unknown += [c.name for c in quiet if (c.engine, c.shares or c.name) not in heard]
     if throwaway:
-        r.named.append(plural(throwaway, "throwaway container"))
+        r.named[plural(throwaway, "throwaway container")] = throwaway
     if stopped:
-        r.named.append(plural(stopped, "stopped container"))
-    if no_list:
-        r.named.append("no package list: " + ", ".join(sorted(no_list)))
-    r.no_feed += no_feed
+        r.named[plural(stopped, "stopped container")] = stopped
+    if r.no_list:
+        r.named["no package list: " + ", ".join(sorted(r.no_list))] = len(r.no_list)
     return unknown
 
 
-def container_programs(r, c, ecosystem, members, how):
+def container_programs(r, c, ecosystem, exposed):
+    """Each exposed process's program (`container_exposure`) and, when that is an interpreter's script, the script too,
+    on the subject of the image's package that lists each: both owners are credited, as on the host (`owned_exposure`).
+    Both paths are as the container sees them (its exe link, its command line), so its own file lists are asked. A
+    program no package lists is named; a script none lists (the image's own code) isn't, as on the host."""
     root = at(r.root, "/proc/%d/root" % c.pid)
-    exes = sorted({p.exe for p in members})
-    owners, ok = hkinv.container_file_owners(root, exes)
-    if not ok or set(exes) - set(owners):    # a program no package of the image lists is as little asked
-        r.named.append("programs of " + c.name)
-    for exe, (source, version) in owners.items():
-        if source != "linux":
-            r.subject(ecosystem, source, version).expose(os.path.basename(exe), how, c.name)
+    paths = [(path, how) for p, how in exposed for path in (p.exe, hkinv.script_path(p.exe, p.argv)) if path]
+    exes = {p.exe for p, _ in exposed}
+    owners, ok = hkinv.container_file_owners(root, sorted({path for path, _ in paths}))
+    if not ok or exes - set(owners):    # a program no package of the image lists is as little asked
+        r.named["programs of " + c.name] = 1
+    for path, how in paths:
+        if path in owners and owners[path][0] != "linux":
+            source, version = owners[path]
+            r.subject(ecosystem, source, version).expose(os.path.basename(path), how, c.name)
 
 
 # -- OSV -------------------------------------------------------------------------------------------------------------
@@ -618,7 +907,7 @@ def read_hits(r, s, kev):
         try:
             records = r.ask("OSV", r.feeds.osv_detail, s.query(), s.ids)
         except cvefeeds.TooBig:    # this package's alone: its IDs go through the road below, and it is said
-            r.named.append("ratings of " + s.name)
+            r.named["ratings of " + s.name] = 1
         else:
             read_records(r, s, records or ())
             return
@@ -666,7 +955,7 @@ def ask_osv(r, kev, kernel):
         if ids:
             read_hits(r, s, kev)
         elif kernel and kernel in {base_name(p) for p in s.packages}:    # a running kernel has IDs: none is a wrong name
-            r.named.append("the running kernel")
+            r.named["the running kernel"] = 1
     return silent
 
 
@@ -684,7 +973,7 @@ def rate_exposed(r):
                 v.rating = ratings[v.key]
             if v.rating is None:
                 for program in {program for _, program in s.exposed}:
-                    r.facts.unrated[program] = r.facts.unrated.get(program, 0) + 1
+                    r.facts.unrated.setdefault(program, set()).add((s.ecosystem, s.name, s.version, v.key))
 
 
 def in_use(procs, maps, proc):
@@ -758,11 +1047,10 @@ def judge_running(r, kev, served, maps):
     """Whether a service runs something of each host package hit by the list: a file of it among what `served`
     processes run (exe or script), map or hold open, or a setuid or setgid one (`runs`); else whether every package of
     it is architecture-independent, or one of its files is script code (`hkinv.holds_script`), which counts held at all
-    (`held`), as in `container_runs`; else, when its file list
-    didn't read whole, it counts as live (`untold`, named on the card), as a kept container's does: no exit 3, since the
-    fallback pushes. The file test comes first, and reads what part of the list did come back, so what is seen running
-    is called running. Read only for those: it costs a question each, and the served processes' open files are read
-    only then."""
+    (`held`), as in `container_runs`; else, when its file list didn't read whole, it counts as live (`untold`, counted on
+    the card and named in --detail), as a kept container's does: no exit 3, since the fallback pushes. The file test
+    comes first, and reads what part of the list did come back, so what is seen running is called running. Read only for
+    those: it costs a question each, and the served processes' open files are read only then."""
     hits = [s for s in r.subjects.values() if s.packages and not s.runs and any(k in kev for k in s.vulns)]
     if not hits:
         return
@@ -866,21 +1154,18 @@ def replaced_programs(host_procs, maps):
 
 
 def not_asked_lines(r):
-    """(the card's list, every label and name): counted labels, most first, then labels, then programs by path. A cap on
-    the card cuts only the counted tail and the paths, so the labels all print."""
-    counted = [plural(n, one, many) for (one, many), n in r.counted.most_common()]
-    labels = sorted(set(r.named))
-    if r.no_feed:
-        labels.append("no feed for the OS of: " + ", ".join(sorted(set(r.no_feed))))
+    """(rows, count). The rows are --detail's Not asked, every label and name: counted labels, most first, then labels,
+    then programs by path, then the kinds of thing never asked. The count is the summary's `N more not asked`: all the
+    rows name except host packages (`Asked N of M` counts those) and the kinds never asked. A label with a number counts
+    that number, any other label one for each thing it names, and a path one."""
+    labels = sorted(r.named)
+    no_feed = sorted(set(r.no_feed))
+    if no_feed:
+        labels.append("no feed for the OS of: " + ", ".join(no_feed))
     paths = sorted(set(r.paths))
-    full = counted + labels + paths + r.tails
-    line = counted[:LINE_MAX]
-    if counted[LINE_MAX:]:
-        line.append("%d others" % sum(n for _, n in r.counted.most_common()[LINE_MAX:]))
-    line += labels + paths[:LINE_MAX]
-    if paths[LINE_MAX:]:
-        line.append("%d more" % len(paths[LINE_MAX:]))
-    return line + r.tails, full
+    counts = sorted([*r.counted.items(), *r.others.items()], key=lambda item: item[1], reverse=True)    # most first
+    rows = [plural(n, one, many) for (one, many), n in counts] + labels + paths + r.tails
+    return rows, sum(r.others.values()) + sum(r.named.values()) + len(no_feed) + len(paths)
 
 
 def gather(os_info, feeds, run, root="/", expected=()):
@@ -902,15 +1187,15 @@ def gather(os_info, feeds, run, root="/", expected=()):
 
     rc, out, _ = run(["uname", "-r"], hkinv.COMMAND_S)
     release = out.strip() if rc == 0 else ""
-    kernel, kernel_ok = hkinv.kernel_package(release, os_info, run) if release else ("", False)
-    running = ""    # the running kernel's own version, set only where pacman owns no file of it: an upgrade replaced
-    #   its package, which keeps one version installed (dpkg and rpm keep each kernel's package beside the others)
-    if kernel_ok and not kernel and hkinv.package_manager(os_info) == "pacman":
-        kernel, running = hkinv.replaced_kernel(release, os_info, run, at(root, "/usr/lib/modules"))
+    pacman = hkinv.package_manager(os_info) == "pacman"
+    if pacman:    # its running kernel is judged by its release alone (kernel_subject), never by a package
+        kernel, kernel_ok = "", bool(release)
+    else:
+        kernel, kernel_ok = hkinv.kernel_package(release, os_info, run) if release else ("", False)
     if not kernel_ok:
         silent.append("the running kernel")
-    elif not kernel:
-        r.named.append("the running kernel")
+    elif not kernel and not pacman:
+        r.named["the running kernel"] = 1
 
     procs, host_procs, host_key = hkinv.read_procs(r.proc, silent)
     host_pids = {p.pid for p in host_procs}
@@ -924,6 +1209,7 @@ def gather(os_info, feeds, run, root="/", expected=()):
     #   tunnel, and the run is whole (the user's pick, 2026-11-11, "One finding, whole runs")
     facts.tunnels_listed = tunnels.listed
     facts.tunnels_changed = hkinv.changed_line(tunnels)    # words only: the exposure above rests on the config it read
+    facts.tunnels_changed_count = len(tunnels.changed)
     silent += unseen
     by_pid = hkinv.exposed_flags(socks, targets, ips)
     listening = {pid for sock in socks for pid in sock.pids}
@@ -935,13 +1221,19 @@ def gather(os_info, feeds, run, root="/", expected=()):
     if not owners_ok:
         silent.append("package owners")
 
-    host_subjects(r, pkgs, kernel, running)
+    host_subjects(r, pkgs, kernel)
+    if pacman and release:
+        kernel_subject(r, facts.kev, release)
+    elif kernel and redhat_family(os_info):    # after dnf's notices: an open entry joins one of them (redhat_kernel_subject)
+        redhat_kernel_subject(r, facts.kev, release, kernel)
+    elif kernel and hkinv.package_manager(os_info) == "rpm":    # no minor release, or not RHEL-family (Stream, Kitten,
+        r.named["the running kernel"] = 1    #   Fedora): Red Hat's records don't judge it, so it must not read as checked
     if owners_ok:
         program_subjects(r, host_procs, owned, by_pid, serving)
     tools, tools_silent = hkinv.lang_tools(run, hkinv.homes(root), root)
     for source in tools_silent:
         if source in NO_FEED:    # only ever counted: its silence hides nothing
-            r.named.append(NO_FEED[source][1] + " not counted")
+            r.named[NO_FEED[source][1] + " not counted"] = 1
         else:
             silent.append(source)
     tool_subjects(r, tools, host_procs, by_pid, serving)
@@ -968,9 +1260,10 @@ def gather(os_info, feeds, run, root="/", expected=()):
     facts.replaced = replaced_programs(host_procs, maps)
     facts.exposure_unknown = sorted(set(unknown) | hkinv.unclaimed(socks, procs, taken, targets, ips))
     facts.subjects = list(r.subjects.values())
+    facts.unasked = {**dict.fromkeys(r.no_feed, "no feed for its OS"), **dict.fromkeys(r.no_list, "no package list")}
     facts.lists_unread = sorted(set(r.lists_unread))
     facts.packages_unread = sorted(r.packages_unread)
-    facts.not_asked, facts.not_asked_all = not_asked_lines(r)
+    facts.not_asked, facts.not_asked_more = not_asked_lines(r)
     for source in silent:
         facts.miss(source)
     return facts
@@ -999,8 +1292,11 @@ def where_of(subjects):
 
 
 def fix_text(v):
-    """`fixed in <version>` when the sources name one, `a fix exists` when they name none or several, or ""."""
-    return "fixed in " + cell(min(v.fixed), NAME_MAX) if len(v.fixed) == 1 else "a fix exists" if v.fix else ""
+    """`fixed in <version>` when the sources name one, `a fix exists` when they name none or several, `no fix yet
+    (<whose word>)` or `no fix (...)` when a vendor says the flaw stands and lists none (`Vuln.stands`), or ""."""
+    if len(v.fixed) == 1:
+        return "fixed in " + cell(min(v.fixed), NAME_MAX)
+    return "a fix exists" if v.fix else "%s (%s)" % v.stands if v.stands else ""
 
 
 def kev_where(subjects, key):
@@ -1065,9 +1361,14 @@ def carrier(name, head=""):
     return head + _GROUP_NAME.sub("_", name)[:GROUP_NAME_MAX]
 
 
+def group_key(tier, part):
+    """`cve:<tier>/<carrier>`: a carrier's finding on a tier."""
+    return "cve:%s/%s" % (tier, part)
+
+
 def member_key(tier, part, cve):
     """`cve:<tier>/<carrier>:<ID>`: an item's key, which starts with its group's (group_of)."""
-    return "cve:%s/%s:%s" % (tier, part, cve)
+    return "%s:%s" % (group_key(tier, part), cve)
 
 
 def group_of(key):
@@ -1169,22 +1470,36 @@ def ubuntu_rows(facts):
     return rows
 
 
-def ubuntu_lines(facts):
-    """The card's lines of what Ubuntu's own status did, each by CVE and package (a kept container on another release
-    may still push the same CVE): what it cleared, what waits on its triage, what it couldn't settle and why: a read that
-    failed, or a word that says the flaw stands (UBUNTU_OPEN)."""
-    cleared, waits, unread = set(), set(), {}
+def ubuntu_said(facts):
+    """(cleared, waits, unread, stands, silent): `CVE (package)` of each hit by what Ubuntu's own status did: cleared it,
+    holds an exposed hit rated high in its triage, couldn't be read ({why: names}), says the flaw stands ({word: names},
+    UBUNTU_OPEN), or wasn't heard: ubuntu.com didn't answer (`Vuln.waits`, a row of Ubuntu's own status in --detail). One
+    sorting for --detail's lines and the summary's counts."""
+    cleared, waits, unread, stands, silent = set(), set(), {}, {}, set()
     for s in facts.subjects:
         for key, v in s.vulns.items():
             name = "%s (%s)" % (key, s.name)
-            if v.ubuntu_unread:
+            if v.waits:
+                silent.add(name)
+            elif v.ubuntu_unread:
                 unread.setdefault(v.ubuntu_unread, set()).add(name)
             elif v.ubuntu in UBUNTU_CLEARS or v.fixed_here:
                 cleared.add(name)
             elif v.ubuntu == UBUNTU_WAITS and s.exposed and v.rating == "high" and not v.unimportant:
                 waits.add(name)
             elif v.ubuntu in UBUNTU_OPEN:
-                unread.setdefault("Ubuntu says %s" % v.ubuntu, set()).add(name)
+                stands.setdefault(v.ubuntu, set()).add(name)
+    return cleared, waits, unread, stands, silent
+
+
+def ubuntu_lines(facts):
+    """--detail's lines of what Ubuntu's own status did, each by CVE and package (a kept container on another release
+    may still push the same CVE): what it cleared, what waits on its triage, what it couldn't settle and why: a read that
+    failed, or a word that says the flaw stands (UBUNTU_OPEN)."""
+    cleared, waits, whys, stands, _ = ubuntu_said(facts)
+    unread = {why: set(names) for why, names in whys.items()}
+    for word, names in stands.items():
+        unread.setdefault("Ubuntu says %s" % word, set()).update(names)
     lines = []
     if cleared:
         lines.append("Ubuntu says not affected or fixed in this release: " + names_of(cleared))
@@ -1227,6 +1542,9 @@ def untold(subjects):
 
 def head_line(facts, kev, listed, live, net, tapped):
     words = ["Asked %d of %d" % (facts.asked, facts.packages)]
+    if facts.not_asked_more:    # beside the packages it counts: what else --detail's Not asked names, but the kinds of
+        #   thing never asked (a Go binary's dependencies, language packages inside containers), which it only names
+        words.append("%d more not asked" % facts.not_asked_more)
     if not kev:
         words.append("the known-exploited list not read")
     elif live:
@@ -1251,22 +1569,116 @@ def head_line(facts, kev, listed, live, net, tapped):
     words.append("%s, %d read, %d with a fix" % (plural(len(known), "known CVE"), len(read), len(fixes)))
     if tapped:
         words.append("%d expected" % tapped)
-    return "; ".join(words)
+    return "; ".join(words + could_not_tell(facts))
+
+
+def could_not_tell(facts):
+    """The summary's count of each thing the watch could not tell, only where there is one, each named in --detail's
+    About this run (a hit ubuntu.com didn't answer for, in Ubuntu's own status): the line for it moved there (the
+    user's pick, 2026-12-08, "the summary keeps a count wherever the watch could not tell"). `Asked N of M` and `N more
+    not asked` beside it count what Not asked names, but the kinds of thing never asked (a Go binary's dependencies,
+    language packages inside containers), which it only names; what the watch did tell (packages no repository has,
+    replaced files, what Ubuntu cleared or says stands) has no count. An exposed hit rated high in Ubuntu's triage
+    doesn't push for being exposed until Ubuntu decides (the user's pick of 2026-11-11 had it stay on the card): Ubuntu
+    could not tell yet, so it is counted. Any other hit in its triage is judged as before and isn't counted."""
+    k, words = facts.kernel, []
+    unjudged = sum(len(cves) for cves in k.not_judged.values()) if k else 0
+    if unjudged:
+        words.append(plural(unjudged, "kernel CVE") + " not judged")
+    unrated = set().union(*facts.unrated.values())    # a record two programs expose is one
+    if unrated:
+        words.append("%d unrated" % len(unrated))
+    if facts.undecided:
+        words.append("%d undecided" % facts.undecided)
+    if facts.advisories:
+        words.append("1 advisory names no CVE" if len(facts.advisories) == 1
+                     else "%d advisories name no CVE" % len(facts.advisories))
+    _, waits, unread, _, silent = ubuntu_said(facts)
+    if waits:
+        words.append("%d waiting on Ubuntu's triage" % len(waits))
+    unread = set().union(silent, *unread.values())
+    if unread:
+        words.append(plural(len(unread), "Ubuntu status", "Ubuntu statuses") + " not read")
+    lists = len(facts.lists_unread) + len(facts.packages_unread)
+    if lists:
+        words.append(plural(lists, "file list") + " not read whole")
+    tunnels = len({hkinv.clean_name(program) for program, _ in facts.tunnels_unknown})    # as unknown_text names them
+    if tunnels:
+        words.append(plural(tunnels, "tunnel") + " with targets not known")
+    if not facts.tunnels_listed:
+        words.append("no tunnel list")
+    if facts.tunnels_changed_count:
+        words.append(plural(facts.tunnels_changed_count, "tunnel") + " whose config changed since start")
+    if facts.exposure_unknown:
+        words.append("%d with exposure not known" % len(facts.exposure_unknown))    # each entry the line names: a
+        #   container, a listener (`name:port`, one a port), a socket the kernel holds (`kernel:<port>`)
+    return words
+
+
+def kernel_line(k):
+    """The running kernel's line, true by itself: of the list's kernel entries, how many its records judge and how many
+    of those are open at the kernel's version, and how many are not judged. A pacman host's records judge by their
+    version data, so those it doesn't judge have none; a RHEL-family host's are Red Hat's for its release."""
+    judged = plural(k.judged(), "known-exploited kernel CVE")
+    basis = "Red Hat judges for this release" if k.product else "with version data"
+    if k.open:
+        said = "%d of the %s %s %s open" % (len(k.open), judged, basis, "is" if len(k.open) == 1 else "are")
+    else:
+        said = "none of the %s %s is open" % (judged, basis)
+    unjudged = sum(len(cves) for cves in k.not_judged.values())
+    if unjudged:
+        verbs = ("is", "are") if k.product else ("has none and is", "have none and are")
+        said += "; %d more %s not judged" % (unjudged, verbs[unjudged != 1])
+    return "Running kernel %s: %s" % (k.version, said)
+
+
+def kernel_rows(k):
+    """--detail's rows of the running kernel by the list: its version and where it was read, then the entries by what
+    their records said (an open one with its fixes, or Red Hat's word when it lists none), and each not judged by why,
+    so the scout's daily reading has what no match covers."""
+    if k.product:
+        rows = ["%s %s holds the release %s, judged by Red Hat's records for %s" % (
+            cell(k.package, NAME_MAX), k.version, cell(k.release, NAME_MAX), k.product)]
+    else:
+        rows = ["Upstream version %s, read off the release %s" % (k.version, cell(k.release, NAME_MAX))]
+
+    def said(cve, fixed):
+        if fixed:
+            return "fixed in " + ", ".join(fixed)
+        return "%s, %s" % k.stands[cve] if cve in k.stands else "no fix named"
+    if k.open:
+        rows.append("Open: " + ", ".join("%s (%s)" % (cve, said(cve, fixed)) for cve, fixed in sorted(k.open.items())))
+    for title, cves in [("Not open", k.not_open), ("Red Hat says not affected", k.not_affected)] + \
+            [("Not judged, " + why, cves) for why, cves in k.not_judged.items()]:
+        if cves:
+            rows.append("%s: %s" % (title, ", ".join(sorted(cves))))
+    return rows
 
 
 def card_lines(facts, kev, listed, live, net, tapped, unimportant):
+    """The card: `Not answered:` when a source didn't answer, the summary, and the known-exploited pushes Debian rates
+    unimportant, beside them. Everything else is first in --detail (about_lines)."""
     lines = []
     if facts.not_answered:
         lines.append("Not answered: " + "; ".join(facts.not_answered))
     lines.append(("So far: " if facts.not_answered else "") + head_line(facts, kev, listed, live, net, len(tapped)))
+    if unimportant:
+        lines.append("Known exploited, Debian rates it unimportant: " + names_of(unimportant))
+    return lines
+
+
+def about_lines(facts):
+    """--detail's first section, About this run: the lines the card printed beside its summary until the user's pick of
+    2026-12-08, in their words and order, each where it applies; the summary counts what in them the watch could not
+    tell (could_not_tell). Replaced files and Not asked have sections of their own, which hold them whole."""
+    lines = []
+    if facts.kernel:
+        lines.append(kernel_line(facts.kernel))
     if facts.no_repository:
         known = {k for s in facts.subjects if s.orphans for k in s.vulns}
         lines.append("%s no repository has%s" % (plural(facts.no_repository, "package"),
                                                  ", with %s" % plural(len(known), "known CVE") if known else ""))
-    if facts.replaced:
-        lines.append("%s replaced files" % ("1 program runs" if len(facts.replaced) == 1
-                                            else "%d programs run" % len(facts.replaced)))
-    counts = ["%s: %d unrated" % (cell(p, NAME_MAX), n) for p, n in sorted(facts.unrated.items())]
+    counts = ["%s: %d unrated" % (cell(p, NAME_MAX), len(n)) for p, n in sorted(facts.unrated.items())]
     if facts.undecided:
         counts.append("%d undecided" % facts.undecided)
     if facts.advisories:
@@ -1274,8 +1686,6 @@ def card_lines(facts, kev, listed, live, net, tapped, unimportant):
                                      else "%d advisories name" % len(facts.advisories)))
     if counts:
         lines.append(", ".join(counts))
-    if unimportant:
-        lines.append("Known exploited, Debian rates it unimportant: " + names_of(unimportant))
     lines += ubuntu_lines(facts)
     unread = ([containers_of(facts.lists_unread)] if facts.lists_unread else []) + \
         (["host packages " + names_of(facts.packages_unread)] if facts.packages_unread else [])
@@ -1290,8 +1700,6 @@ def card_lines(facts, kev, listed, live, net, tapped, unimportant):
         lines.append(facts.tunnels_changed)
     if facts.exposure_unknown:
         lines.append("Exposure not known: " + names_of(facts.exposure_unknown))
-    if facts.not_asked:
-        lines.append("Not asked: " + ", ".join(cell(n, NAME_MAX * 2) for n in facts.not_asked))
     return lines
 
 
@@ -1302,6 +1710,7 @@ def detail_lines(facts, kev, listed, live, net, tapped_keys, unimportant, all_ro
         if rows:
             lines.extend(["", "**%s**" % title, ""] + ["- " + row for row in rows])
 
+    section("About this run", about_lines(facts))
     section("Known exploited, something runs", [kev_text(k, kev[k], listed[k]) for k in sorted(live) if running(listed[k])])
     section("Known exploited, counted live: what runs it couldn't be read",
             [kev_text(k, kev[k], listed[k]) for k in sorted(live) if untold(listed[k])])
@@ -1312,14 +1721,17 @@ def detail_lines(facts, kev, listed, live, net, tapped_keys, unimportant, all_ro
             ["%s (%s): %s" % (k, cell("%s %s" % (kev[k]["vendorProject"], kev[k]["product"]), NAME_MAX),
                               held_of(listed[k])) for k in sorted(set(listed) - set(live))])
     section("Expected", sorted(tapped_keys))
+    if facts.kernel:
+        section("The running kernel, by the known-exploited list", kernel_rows(facts.kernel))
     section("Ubuntu's own status", ["%s (%s): %s" % (k, cell(name, NAME_MAX), said) for k, name, said in ubuntu_rows(facts)])
     section("Known exploited, Debian rates it unimportant", unimportant)
     since = (datetime.date.fromtimestamp(facts.now) - datetime.timedelta(days=RECENT_DAYS)).isoformat()
     recent = sorted((e for e in kev.values() if e["dateAdded"] >= since), key=lambda e: e["dateAdded"], reverse=True)
     section("Added to the list in the last %d days" % RECENT_DAYS,
             ["%s %s %s" % (e["dateAdded"], cell("%s %s" % (e["vendorProject"], e["product"]), NAME_MAX), e["cveID"]) for e in recent])
-    section("Replaced files", [cell(n, NAME_MAX) for n in facts.replaced])
-    section("Not asked", [cell(n, UNCAPPED) for n in facts.not_asked_all])    # every label and name, whole
+    title = "1 program runs" if len(facts.replaced) == 1 else "%d programs run" % len(facts.replaced)
+    section(title + " replaced files", [cell(n, NAME_MAX) for n in facts.replaced])    # the card's line, as its title
+    section("Not asked", [cell(n, UNCAPPED) for n in facts.not_asked])    # every label and name, whole
     section("By package", [package_line(s, all_rows) for s in sorted(
         (s for s in facts.subjects if s.vulns), key=lambda s: (-len(s.vulns), s.name, s.version))])
     return lines
@@ -1380,6 +1792,10 @@ def main(argv=None, run=run_cmd, feeds=None, out=None, root="/"):
             report.status(f.level, f.text, key=f.key, kind=f.kind, known="hide", again="warn", group=f.group)
         else:
             report.status(f.level, f.text, key=f.key)
+    for name, why in sorted(facts.unasked.items()):
+        for tier in ("kev", "net"):
+            report.unknown(group_key(tier, carrier(name, CONTAINER)), "container %s was not asked about: %s"
+                           % (cell(name, NAME_MAX), why))
     for name, value in judged.metrics.items():
         report.metric(name, value)
     report.emit(out)

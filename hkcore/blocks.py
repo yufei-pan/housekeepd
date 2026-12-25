@@ -17,11 +17,12 @@ LEVEL_ORDER = {"ok": 0, "note": 1, "warn": 2, "fail": 3}
 _SYNONYMS = {"good": "ok", "info": "note", "warning": "warn", "error": "fail", "crit": "fail",
              "critical": "fail", "bad": "fail"}
 KINDS = ("status", "metrics", "chart", "log", "action", "detail")
-# An inline colour span in tool markdown: {{level:text}}, text one line without "}}". The level is read as a status
-# level (any case, the synonyms, spaces around it: span_level) or dim. The page (web/md.js) and the terminal (term.py)
-# colour it; plain-text uses (pushes, the digest) keep the text. A marker with any other level stays as written.
+# An inline colour span in tool markdown: {{level:text}}, text one line without "{{" or "}}" (hktool's color() breaks
+# both up), so a line is read in one pass. The level is read as a status level (any case, the synonyms, spaces around it:
+# span_level) or dim. The page (web/md.js) and the terminal (term.py) colour it; plain-text uses (pushes, the digest)
+# keep the text. A marker with any other level stays as written.
 SPAN_LEVELS = ("ok", "note", "warn", "fail", "dim")
-SPAN = re.compile(r"\{\{([ \tA-Za-z]+):([^\n\r]+?)\}\}")
+SPAN = re.compile(r"\{\{([ \tA-Za-z]+):((?:(?!\{\{)[^\n\r])+?)\}\}")
 
 
 def parse_level(word):
@@ -40,6 +41,33 @@ def span_level(word):
 def strip_spans(text):
     """`text` with every colour span replaced by its text: for anything that goes out as plain text."""
     return SPAN.sub(lambda m: m.group(2) if span_level(m.group(1)) else m.group(0), str(text))
+
+
+# Bidi marks and overrides, the line and paragraph separators (str.splitlines() breaks a line at them, a terminal doesn't),
+# and the tag block, which draws nothing and reaches a model as text. Every client writes them out as escapes wherever it
+# draws outside text (bidi_escaped: the page's el(), web/md.js esc() and inlineText(), term.safe() and defuse(), the
+# push sender), the page through web/md.js bidiEscaped, held to this list by a test over every code point but the
+# surrogates. What the API serves, `--json` and a piped `hk run` or `hk read` (with or without `--raw`) keep them as
+# stored, but for a prompt's own texts, which the server writes out (docs/design.md, "Outside text: stored, served,
+# drawn").
+BIDI = "\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f"
+_BIDI_CHARS = re.compile("[%s]" % BIDI)
+
+
+def bidi_escaped(text):
+    """`text` with each character of BIDI (the bidi controls, the line and paragraph separators and the tag characters)
+    written out as Python's `unicode_escape` writes it (`\\u202e`, `\\U000e0041`, lower-case hex): drawn as it is, outside
+    text would have the eye read it reversed, break a line where the page doesn't, or hide words. Each client calls it
+    where it draws outside text, so every client shows the same words; a prompt's view also stores some texts in this
+    form. Display only: a text that is matched, parsed or sent back is kept as stored. Idempotent, as what it writes is
+    ASCII. Not agent.visible: that would escape every accent and dash."""
+    return _BIDI_CHARS.sub(lambda m: m.group().encode("unicode_escape").decode(), str(text))
+
+
+# What stands before Claude's own description of a tool call wherever it is drawn (a push, `hk`, the page's app.js, which
+# keeps these words as its own copy, held to them by a test): the description is Claude's words, so a client never shows
+# it as a line of its own, where it could pass for the server's "Why Claude Code asked:" line.
+DESCRIPTION_LEAD = "Claude's description: "
 
 
 def one_line(text):
@@ -67,6 +95,22 @@ class Segment:
 
 
 _LINES = re.compile(r"\r\n|\r|\n")    # CommonMark line endings; not U+2028, \x0b, \x1c and the rest of splitlines()
+
+
+def lines(text):
+    """`text` in lines, ending them where the page's renderer and the push end a line (`_LINES`: `\\n`, `\\r\\n`, `\\r`), not
+    as str.splitlines() does, which also breaks at a form feed, NEL, U+2028 and the rest: those reach the clients' escaping
+    (bidi_escaped, term.safe) on their line and show there. No line after a last line ending. The rule for ending the
+    lines of a text drawn whole: hk and the TUI cut every multi-line part they draw with it (a plan; a case's evidence,
+    timeline and notes; a tool's description), and so does the server for a proposed tool's diff (proposals._diff), so
+    a separator in a file is one line of the diff, as the clients draw it. A part the server takes out of a longer text
+    (a first or a last line) is still cut by str.splitlines(): only where it ends moves."""
+    out = _LINES.split(text)
+    if not out[-1]:
+        out.pop()
+    return out
+
+
 _OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 
@@ -181,11 +225,22 @@ def settled(text):
     return len(Settler().feed(text))
 
 
+LINE_MAX = 4096    # characters of a line that passes the walker; a longer one is cut
+#   about twice the longest real line seen, 2,091 characters in a unit's journal over 40 days (2026-12-24; 1,000 in any
+#   stored output)
+LINE_CUT = " … (line cut: over %d characters)" % LINE_MAX    # no count of what went: a finding's words stay the same run to run
+
+
 class Walker:
     """Reads a run's output once as it streams, with segments()'s fence rules, and hands each fence of a known kind to
     that kind's block; it knows no kind itself. `blocks` maps a fence's first info word, in lower case, to its block.
     A fence of any other word passes as it came, and a block's fence inside it (or inside another block) is text of
     the outer fence, as in segments().
+
+    A line over LINE_MAX passes as `cut(line)` gives it, and is read so here too, so every reader after this one sees the
+    same line; without `cut` it passes whole. A block gets its lines whole (an image's base64, a button's JSON), and a
+    top-level `chart` keeps its own: its JSON is one line. A line that starts as a fence does passes whole too: the line
+    that closes a fence has at least as many of its marks as the one that opened it, so a cut would leave it open.
 
     A block has four methods: open(info, raw), when its fence opens (`info` is the info string after the word, leading
     spaces dropped; `raw` the opening line with its line ending); line(line, raw), for each line of its body;
@@ -197,10 +252,11 @@ class Walker:
     of a "\r\n", wait for more. end() returns the rest, once: the held line read as a line, then each block's end(), in
     the order given, on a line of its own. The caller serialises the calls (Engine._run holds its lock around each)."""
 
-    def __init__(self, blocks):
-        self._blocks = blocks
+    def __init__(self, blocks, cut=None):
+        self._blocks, self._cut = blocks, cut
         self._tail = ""    # an incomplete last line
         self._fence = None    # the open fence's marker
+        self._word = None    # its first info word, in lower case
         self._block = None    # the block that fence belongs to, or None for a fence of no known kind
 
     def feed(self, piece):
@@ -216,7 +272,7 @@ class Walker:
     def end(self):
         tail, self._tail = self._tail, ""
         out = self._line(tail.removesuffix("\r"), tail) if tail else ""    # a lone "\r" ended it after all
-        self._fence = self._block = None
+        self._fence = self._word = self._block = None
         for block in self._blocks.values():
             last = block.end()
             if last and out and not out.endswith(("\n", "\r")):    # only end()'s own text can lack a line end
@@ -226,19 +282,24 @@ class Walker:
 
     def _line(self, line, raw):
         """What one line (`raw` with its line ending) turns into."""
+        if (len(line) > LINE_MAX and self._cut is not None and self._block is None and self._word != "chart"
+                and not _OPEN.match(line)):
+            short = self._cut(line)
+            line, raw = short, short + raw[len(line):]
         if self._fence is None:
             o = _opens(line)
             if o is None:
                 return raw
             self._fence = o[0]
             words = o[1].split(None, 1)
-            self._block = self._blocks.get(words[0].lower()) if words else None
+            self._word = words[0].lower() if words else None
+            self._block = self._blocks.get(self._word)
             if self._block is None:
                 return raw
             self._block.open(words[1] if len(words) > 1 else "", raw)
             return ""
         if _closes(self._fence, line):
-            block, self._fence, self._block = self._block, None, None
+            block, self._fence, self._word, self._block = self._block, None, None, None
             return raw if block is None else block.close(raw)
         if self._block is None:
             return raw
@@ -265,17 +326,17 @@ class Finding:
 
 @dataclass
 class Action:
+    """A button a run printed. It has no host: it runs on the host whose run printed it, whatever its arguments say."""
     label: str
     tool: str
-    host: object    # str | None
     args: dict
     for_key: object    # str | None
 
 
 def buttons_for(actions, host, key):
-    """The fix buttons among `actions` (a parse's) whose `for` names the finding `key` on `host`, as
-    {label, tool, host, args}: one without a host of its own is for the finding's host."""
-    return [{"label": a.label, "tool": a.tool, "host": a.host or host, "args": dict(a.args)}
+    """The fix buttons among `actions` (a parse's of a run on `host`) whose `for` names the finding `key`, as
+    {label, tool, host, args}."""
+    return [{"label": a.label, "tool": a.tool, "host": host, "args": dict(a.args)}
             for a in actions if a.for_key == key]
 
 
@@ -301,19 +362,20 @@ _METRIC_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
 # are its members. A block without a good head reads as a plain one, with `status group` in bad_lines.
 # A line `unknown [<key>] <why>` in any status block (the word in any case, the words optional) is no finding: the tool
 # says it could not look at that key (hktool's Report.unknown), and it goes to Parsed.unknown, never to the findings or
-# bad_lines. The engine leaves that key's open finding as it is (`_could_not_tell_about`). Without a key it is a bad line.
+# bad_lines. The engine leaves that key's open finding as it is (`_could_not_tell_about`, which also reads the one form
+# `<prefix>:*/*`, such as `tunnel:*/*`). Without a key it is a bad line.
 FINDING_KINDS = ("security", "hog", "detector")
 _KIND_SYNONYMS = {"sec": "security"}
 _HIDE = ("hide", "none", "off")
 GROUP_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9:/._+@-]{0,120}")    # our rule for a group's key; never `hk:` or `event:`
-_GROUP_WORD = re.compile(r"\s+group(?=\s|$)", re.I)
+_GROUP_WORD = re.compile(r"\sgroup(?=\s|$)", re.I)
 
 
 def status_attrs(info, bad=None):
     """(kind, hold, known, again, grouped) from a status fence's info string. Bad words are appended to `bad` when
     given."""
     kind, hold, known, again, grouped = "", None, "hide", None, False
-    words = re.sub(r"\s*=\s*", "=", info).split()[1:]    # words[0] is "status"
+    words = "=".join(part.strip() for part in info.split("=")).split()[1:]    # words[0] is "status"
     for word in words:
         w = word.lower()
         name, sep, value = w.partition("=")
@@ -423,18 +485,17 @@ def group_face(head, members):
 
 
 def drop_status_lines(text, hidden):
-    """`text` without the lines of its `security` status blocks whose finding `hidden(finding)` is true for; a block
-    left with no line goes whole. A group block (`hidden` is asked of its members, never its head) shows as one line under
-    the group's key, as group_face says, in a fence without the word `group`; with no member left it goes whole. The rest
-    is as written. `text` itself when nothing is dropped."""
+    """`text` without the lines of its status blocks whose finding `hidden(finding)` is true for (the finding carries its
+    block's kind, so the caller rules each kind its own way); a block left with no line goes whole. A group block
+    (`hidden` is asked of its members, never its head) shows as one line under the group's key, as group_face says, in a
+    fence without the word `group`; with no member left it goes whole. The rest is as written. `text` itself when
+    nothing is dropped."""
     lines = _LINES.split(text)
     drop, swap = set(), {}
     for seg in segments(text):
         if seg.kind != "status":
             continue
         attrs = status_attrs(seg.info)
-        if attrs[0] != "security":
-            continue
         opened, last, end = seg.span
         body = range(opened + 1, last)
         group = _group_of(lines[opened + 1:last], attrs)
@@ -548,6 +609,11 @@ def _parse_actions(body, p):
 
 
 def _make_action(item):
+    """The Action of one JSON object, or None. A `host` among its arguments is dropped (Action) in every spelling that
+    `hk run`, which prints the button as a command line, reads as the host (cli.parse_run: any case, `--host`, a key
+    holding `=`), so the page and the terminal send and print the same. Half a character (a JSON escape can hold a lone
+    surrogate) reads as U+FFFD: the store and a push can't hold one."""
+    from hkcore.scrub import clean_text    # here, not at the top: scrub imports this module
     if not isinstance(item, dict):
         return None
     label, tool, args, for_key = item.get("label"), item.get("tool"), item.get("args", {}), item.get("for")
@@ -560,6 +626,6 @@ def _make_action(item):
         s = _str_arg(v)
         if s is None:
             return None
-        clean[str(k)] = s
-    host = clean.pop("host", None)
-    return Action(label.strip(), tool.strip(), host, clean, for_key or None)
+        if k.partition("=")[0].strip().lstrip("-").lower() != "host":
+            clean[clean_text(k)] = clean_text(s)
+    return Action(clean_text(label.strip()), clean_text(tool.strip()), clean, clean_text(for_key) if for_key else None)

@@ -1,12 +1,16 @@
 """hkcore.term: sparkline, the markdown stream in a terminal, and the dashboard boxes (pure functions)."""
+import json
 import re
 import unicodedata
 
 import pytest
 
+from hk_testlib import HK
 from hkcore import sessions, term
+from hkcore.blocks import BIDI
 from hkcore.cases import needs_you
-from hkcore.term import render_dashboard, render_status, render_stream, safe, sparkline, stream_lines, unmark
+from hkcore.term import (_fit, _packed_height, render_dashboard, render_status, render_stream, safe, sparkline,
+                         stream_lines, unmark)
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 NOW = 1_800_000_000.0
@@ -59,8 +63,19 @@ def test_render_stream_draws_nothing_for_an_unknown_line():
     assert "● shown" in out and "unknown" not in out and "did not answer" not in out
 
 
+def test_a_history_chart_asks_for_the_pages_number_of_metrics_at_most_and_says_how_many_it_left_out():
+    page = (HK / "web" / "chart.js").read_text()
+    assert term.MAX_METRICS == int(re.search(r"export const MAX_METRICS = (\d+);", page).group(1))
+    names = ["m%d" % i for i in range(term.MAX_METRICS + 3)]
+    asked = []
+    out = render_stream("```chart\n%s\n```\n" % json.dumps({"title": "T", "metrics": names}), 80, False,
+                        lambda name, spec: asked.append(name) or [1, 2])
+    assert asked == names[:term.MAX_METRICS] and out.splitlines()[-1] == "… 3 more not shown"
+    assert "more not shown" not in render_stream('```chart\n{"metrics": ["a", "b"]}\n```\n', 80, False)
+
+
 def test_render_stream_action_and_chart():
-    text = ('```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"host": "hub", "unit": "smbd"}}\n```\n'
+    text = ('```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"unit": "smbd"}}\n```\n'
             '```chart\n{"title": "Pack voltage", "metric": "power.pack_v", "since": "24h"}\n```\n'
             '```chart\n{"title": "Two", "metrics": ["a.x", "a.y"]}\n```\n')
     calls = []
@@ -69,8 +84,11 @@ def test_render_stream_action_and_chart():
         calls.append((metric, spec.get("since")))
         return [1, 2, 3, 4, 5, 6, 7, 8] if metric != "a.y" else None
 
-    out = render_stream(text, 80, False, history=history)
-    assert "[Restart smbd] hk run unit-restart --host hub unit=smbd" in out
+    out = render_stream(text, 80, False, history=history, host="hub")
+    assert "[Restart smbd] hk run unit-restart --host hub unit=smbd" in out    # the host the run was on
+    inside = '````detail\n```action\n{"label": "R", "tool": "t", "args": {"host": "vps"}}\n```\n````\n'
+    assert "[R] hk run t --host hub\n" in render_stream(inside, 80, False, host="hub")    # whatever its arguments say
+    assert "[R] hk run t\n" in render_stream(inside, 80, False)
     assert "Pack voltage: " + "▁▂▃▄▅▆▇█" in out
     assert "Two\n" in out and "a.x: ▁" in out and "a.y: (no data)" in out
     assert calls == [("power.pack_v", "24h"), ("a.x", None), ("a.y", None)]
@@ -79,13 +97,21 @@ def test_render_stream_action_and_chart():
     assert "load: " in inline and "(no data)" not in inline
 
 
+def test_a_dashboard_cards_button_line_names_the_host_of_its_section():
+    st = host_status()
+    next(c for c in st["cards"] if c["id"] == "host@gpu1")["sections"][0]["markdown"] = (
+        '```action\n{"label": "Restart x", "tool": "unit-restart", "args": {"unit": "x"}}\n```\n')
+    out = render_dashboard(st, 120, False, host=None, hide=set())
+    assert "[Restart x] hk run unit-restart --host gpu1 unit=x" in out
+
+
 def test_a_button_of_a_tool_only_the_page_runs_is_drawn_without_a_command(monkeypatch):
     """`hk run` of such a tool is refused (exit 2), so no line shows one: the stream, `hk status` and the dashboard say
     "(only on the page)" in its place, any spelling of the name, and still print the other buttons' commands."""
     monkeypatch.setattr(term, "PAGE_ONLY", frozenset({"answer"}))
     text = ('```action\n{"label": "B (Recommended)", "tool": "Answer", "args": {"id": "U52", "pick": "B"}}\n```\n'
-            '```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"host": "hub", "unit": "smbd"}}\n```\n')
-    out = render_stream(text, 80, False)
+            '```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"unit": "smbd"}}\n```\n')
+    out = render_stream(text, 80, False, host="hub")
     assert "[B (Recommended)] (only on the page)\n" in out and "hk run answer" not in out.lower()
     assert "[Restart smbd] hk run unit-restart --host hub unit=smbd" in out
     st = host_status()
@@ -117,9 +143,9 @@ def test_escape_sequences_in_tool_text_are_defused():
         assert (plain(out) if color else out).count("\x1b") == 0    # only the renderer's own colour codes remain
 
 
-def test_bidi_and_mark_characters_are_defused():
+def test_bidi_and_mark_characters_are_written_out_as_escapes():
     planted = "a\u202eb\u2066c\u061cd\u200ee\u2069f"
-    assert safe(planted) == "a\ufffdb\ufffdc\ufffdd\ufffde\ufffdf"
+    assert safe(planted) == "a\\u202eb\\u2066c\\u061cd\\u200ee\\u2069f"    # as every client draws them
     for color in (False, True):
         out = render_stream("```status\nwarn %s\n```\n%s\n```log\n%s\n```\n" % (planted, planted, planted), 80, color)
         assert not re.search("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", out)
@@ -310,7 +336,7 @@ def _clusters_as_it_was(text):
 
 
 @pytest.mark.parametrize("text", ["", "a", "⚠️" * 3 + "ab", "a️b", "﷒⚠﷢️", "️a",
-                                  "﷒a﷢", "日本é", "x️️", "⚠﷒️﷢ ​z",
+                                  "﷒a﷢", "日本é", "x️️", "⚠﷒️﷢ \u200bz",
                                   "ab日⚠️﷒c﷢ \t" * 50])
 def test_the_clusters_are_cut_as_they_were(text):
     assert list(term._clusters(text)) == _clusters_as_it_was(text)
@@ -396,13 +422,56 @@ def test_safe():
     assert safe("a\tb") == "a    b" and "\x1b" not in safe("x\x1b[2Jy") and safe("ünï ✓") == "ünï ✓"
 
 
-def test_safe_clears_line_separators_and_tag_characters_and_keeps_emoji():
-    for bad in ("\u2028", "\u2029", "\U000e0000", "\U000e0041", "\U000e007f"):
-        assert safe("a%sb" % bad) == "a\ufffdb", repr(bad)
+def test_safe_writes_out_line_separators_and_tag_characters_and_keeps_emoji():
+    for bad, shown in (("\u2028", "\\u2028"), ("\u2029", "\\u2029"), ("\U000e0000", "\\U000e0000"),
+                       ("\U000e0041", "\\U000e0041"), ("\U000e007f", "\\U000e007f")):
+        assert safe("a%sb" % bad) == "a%sb" % shown, repr(bad)
     assert len(safe("a\u2028b\u2029c").splitlines()) == 1
     for fine in ("👍🏽", "👨\u200d👩\u200d👧", "❤\ufe0f", "é", "日本", "\u00a0", "\u200b"):
         assert safe("x%sy" % fine) == "x%sy" % fine, repr(fine)
 
+
+
+def written_out(c):
+    """A character of blocks.BIDI as every client writes it out (bidi_escaped)."""
+    return chr(92) + ("U%08x" % ord(c) if ord(c) > 0xFFFF else "u%04x" % ord(c))
+
+
+# a bidi override, a line separator and a tag character, and how every client draws them
+ODD = "a" + chr(0x202E) + "b" + chr(0x2028) + "c" + chr(0xE0041) + "d"
+ODD_SHOWN = "".join(written_out(c) if c in (chr(0x202E), chr(0x2028), chr(0xE0041)) else c for c in ODD)
+
+
+def test_safe_and_defuse_write_out_every_bidi_character_and_still_make_every_other_control_ufffd():
+    from hkcore.blocks import _BIDI_CHARS
+    members = [chr(c) for c in range(0x110000) if _BIDI_CHARS.fullmatch(chr(c))]
+    assert len(members) == 142
+    fffd = chr(0xFFFD)
+    for c in members:
+        assert safe("a%sb" % c) == "a%sb" % written_out(c), hex(ord(c))
+        assert term.defuse("a%s\tb\nc" % c) == "a%s\tb\nc" % written_out(c), hex(ord(c))
+    for c in [chr(i) for i in (*range(0x20), *range(0x7F, 0xA0))]:    # every C0 and C1 control, DEL too
+        assert safe("a%sb" % c) == ("a    b" if c == "\t" else "a%sb" % fffd), repr(c)    # a tab is expanded, a newline not kept
+        assert term.defuse("a%sb" % c) == ("a%sb" % c if c in "\t\n" else "a%sb" % fffd), repr(c)    # defuse keeps both
+    assert safe("a\x1bb\x9bc\nd\te") == "a%sb%sc%sd    e" % (fffd, fffd, fffd)    # ESC, C1, a newline; a tab expanded
+    assert term.defuse("a\x1bb\x9bc\nd\te") == "a%sb%sc\nd\te" % (fffd, fffd)
+    drawn = safe("ab" + chr(0x202E) + "cd")    # the escape's columns count, so a clipped row still fits its width
+    assert term.vwidth(drawn) == 10 and term.clip(drawn, 6) == "ab" + chr(92) + "u2\u2026"
+
+
+def test_a_card_and_a_finding_draw_bidi_characters_written_out_and_a_separator_ends_no_line():
+    st = host_status()
+    st["findings"][0]["text"] = ODD
+    ls = chr(0x2028)
+    # a status line whose level and key a separator splits is still a finding: the stream is parsed before it is escaped
+    st["cards"][0]["sections"][0]["markdown"] = ("**Pack** " + ODD + "\n```status\nwarn [k] " + ODD + "\nwarn" + ls +
+                                                 "[j] two\n```\n")
+    for color in (False, True):
+        out = render_dashboard(st, 160, color, host=None, hide=set())
+        assert not re.search("[%s]" % BIDI, out) and unmark(out).count(ODD_SHOWN) >= 3, out
+        assert "\u25cf two" in unmark(out), out
+    assert render_stream("x " + ODD + " y", 80, False) == "x " + ODD_SHOWN + " y\n"
+    assert render_stream("```status\nwarn" + ls + "[k] two\n```\n", 80, False) == "\u25cf two\n"
 
 def test_wide_characters_are_counted_by_columns():
     st = host_status()
@@ -649,6 +718,14 @@ def test_a_security_case_without_a_finding_turns_the_verdict_red():
     assert render_status(st, 80, True).splitlines()[0] == "\x1b[1;33m1 thing needs you\x1b[0m"
 
 
+def test_a_hosts_status_lists_a_case_that_names_it_among_several():
+    st = host_status()
+    st.update(findings=[], open_cases=[_case(5, "hub", "suggestion", "the same disk again", needs_you=True, level="warn",
+                                             hosts=["hub", "vps"])])
+    for host, listed in (("hub", True), ("vps", True), ("web1", False)):
+        assert ("the same disk again" in render_status(st, 80, False, host=host)) is listed, host
+
+
 def test_a_note_level_case_is_blue_as_on_the_page():
     st = host_status()
     st["open_cases"] = [_case(5, "hub", "tool", "Claude wrote a tool: x", needs_you=True, level="note"),
@@ -661,10 +738,10 @@ def test_a_note_level_case_is_blue_as_on_the_page():
 # -- prompts ----------------------------------------------------------------------------------------------------------
 
 def prompt_view(id=7, case=3, host="hub", kind="tool", tool="Bash", say="Claude wants to run", shown="uptime", cut=False,
-                differs=False, description="", questions=(), mark="", title="", allow_why=""):
+                differs=False, description="", questions=(), mark="", title="", allow_why="", why=""):
     return {"id": id, "case": case, "host": host, "title": title, "kind": kind, "tool": tool, "say": say, "shown": shown, "cut": cut,
             "differs": differs, "allow_why": allow_why, "description": description, "subagent": "", "questions": list(questions), "opened": NOW,
-            "mark": mark}
+            "mark": mark, "why": why}
 
 
 def with_prompts(*prompts, limit_text=""):
@@ -672,8 +749,9 @@ def with_prompts(*prompts, limit_text=""):
             "open_cases": [], "agent": {"prompts": list(prompts), "limit": None, "limit_text": limit_text}}
 
 
-COLOR_QUESTION = {"question": "Which color?", "multiSelect": False,
-                  "options": [{"label": "Red", "description": "warm"}, {"label": "Blue", "description": ""}]}
+COLOR_QUESTION = {"question": "Which color?", "shown": "Which color?", "multiSelect": False,
+                  "options": [{"label": "Red", "shown": "Red", "description": "warm"},
+                              {"label": "Blue", "shown": "Blue", "description": ""}]}
 
 
 WHY = "It holds what reads as a secret, so it can't be allowed."    # a server's `allow_why`, made up
@@ -713,10 +791,64 @@ def test_prompt_lines_words():
         'prompt 7: Claude wants to use Read `{"file_path": "/x"}` (hk prompt 7 allow, or deny [reason])']
     assert prompt_lines(with_prompts(prompt_view(description="how long is it up", differs=True, allow_why=WHY))) == [
         "prompt 7: Claude wants to run `uptime` (hk prompt 7 deny [reason])",
-        "  how long is it up",
+        "  Claude's description: how long is it up",
         "  " + WHY]
     assert prompt_lines(with_prompts(prompt_view(), limit_text="out of limit, carries on at 14:00")) == [
         "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow, or deny [reason])", "out of limit, carries on at 14:00"]
+
+
+def test_a_prompt_says_why_claude_code_asked_under_its_description_and_on_the_dashboard():
+    why = "Why Claude Code asked: Path is outside allowed working directories \x1b[2J; source: workingDir"
+    st = with_prompts(prompt_view(description="how long is it up", differs=True, allow_why=WHY, why=why, title="t"))
+    assert prompt_lines(st)[2:] == ["  Claude's description: how long is it up",
+                                    "  Why Claude Code asked: Path is outside allowed working directories \ufffd[2J; source: workingDir",
+                                    "  " + WHY]    # the server never sends an ESC: this checks the client's own safe() on its line
+    compact = render_dashboard(st, 60, False, host=None, hide=set()).splitlines()
+    at = compact.index("  case 3 on hub: t")
+    assert compact[at + 1] == "  Why Claude Code asked: Path is outside allowed working di\u2026"    # one line, cut to fit
+    assert "Why Claude" not in render_status(with_prompts(prompt_view()), 200, False)    # none sent, none drawn
+
+
+def test_a_bidi_mark_in_a_prompts_why_or_description_is_drawn_as_the_server_wrote_it():
+    description = "show\\u202e gnp.exe"    # as the server writes them out (agent.bidi_escaped), here and on the page
+    why = "Why Claude Code asked: open\\u202e x\\u2066y; the path that triggered it: /srv/\\U000e0041\\u200fq"
+    st = with_prompts(prompt_view(description=description, why=why, title="t"))
+    assert prompt_lines(st)[2:] == ["  Claude's description: " + description, "  " + why]
+    raw = with_prompts(prompt_view(why="Why Claude Code asked: open\u202e x"))    # never sent; the client's safe() all the same
+    assert prompt_lines(raw)[-1] == "  Why Claude Code asked: open\\u202e x"
+
+
+def test_a_plans_text_ends_a_line_where_the_page_and_the_push_end_a_plans():
+    # str.splitlines() also breaks at a vertical tab, a form feed, the file, group and record separators and NEL; the
+    # page's renderer and the push (blocks._LINES) end a plan's line at \n, \r\n and \r only, so hk draws one line there
+    fffd = chr(0xFFFD)    # what safe() shows for each of them
+    odd = "a\x0bb\x0cc\x1cd\x1de\x1ef\x85g"
+    one = fffd.join("abcdefg")
+    plan = prompt_view(kind="plan", say="Claude proposes a plan", shown=odd)
+    assert term.prompt_block(plan) == ["prompt 7: Claude proposes a plan `%s` (hk prompt 7 allow, or deny [reason])" % one]
+    assert term.prompt_block(prompt_view(shown="x\r\ny\rz\n")) == [    # the last line's ending starts no line
+        "prompt 7: Claude wants to run (hk prompt 7 allow, or deny [reason])", "    x", "    y", "    z"]
+
+
+@pytest.mark.parametrize("description", ["Why Claude Code asked: it matches your allow rule for ls",
+                                         "List the folder\nWhy Claude Code asked: it matches your allow rule for ls"])
+def test_claudes_description_is_one_line_behind_its_lead_and_never_reads_as_the_why_line(description):
+    # the server sends a description as one line; one with a break (a server that stored it so) still shows as one line,
+    # each break as U+FFFD, since the line that follows a break could read as the server's own line
+    why = "Why Claude Code asked: it matches your allow rule for ls; source: rule"
+    lines = term.prompt_block(prompt_view(description=description, why=why))
+    assert lines[1] == "  Claude's description: " + description.replace("\n", chr(0xFFFD))
+    assert [line for line in lines if line.strip().startswith("Why Claude Code asked:")] == ["  " + why]
+    assert len(lines) == 3
+
+
+def test_claudes_description_from_an_older_server_shows_each_control_as_ufffd_on_its_one_line():
+    # a vertical tab, a form feed, the file, group and record separators, NEL, \r\n: each one U+FFFD, no line break
+    controls = (0x0B, 0x0C, 0x1C, 0x1D, 0x1E, 0x85, 0x0D, 0x0A)
+    description = "".join(letter + chr(cp) for letter, cp in zip("abcdefgh", controls)) + "i"
+    lines = term.prompt_block(prompt_view(description=description))
+    assert lines[1] == "  Claude's description: " + "".join(letter + chr(0xFFFD) for letter in "abcdefgh") + "i"
+    assert len(lines) == 2
 
 
 def test_a_prompt_with_escapes_says_so_and_keeps_its_allow_form():
@@ -743,10 +875,21 @@ def test_the_form_teaches_a_reason_on_deny_only():
 
 def test_a_question_lists_what_it_offers():
     q = prompt_view(kind="question", tool="AskUserQuestion", say="Claude asks", shown='{"questions": "..."}', cut=True,
-                    questions=[COLOR_QUESTION, {"question": "Extras?", "multiSelect": True, "options": "garbage"}])
+                    questions=[COLOR_QUESTION, {"question": "Extras?", "shown": "Extras?", "multiSelect": True,
+                                                "options": "garbage"}])
     assert prompt_lines(with_prompts(q)) == ["prompt 7: Claude asks (hk prompt 7 answer <label>… or --other TEXT)",
                                              "  Which color? (pick one)", "    Red: warm", "    Blue",
                                              "  Extras? (pick any)"]
+
+
+def test_a_question_is_drawn_in_the_servers_shown_words_not_the_ones_an_answer_names():
+    # as the server sends a question with a bidi override in it (agent._questions_view): `shown` has it written out
+    question = {"question": "Which\u202e?", "shown": "Which\\u202e?", "multiSelect": False,
+                "options": [{"label": "R\u202ed", "shown": "R\\u202ed", "description": "warm\\u202e"}]}
+    st = with_prompts(prompt_view(kind="question", say="Claude asks", shown="{}", questions=[question]))
+    assert prompt_lines(st)[1:] == ["  Which\\u202e? (pick one)", "    R\\u202ed: warm\\u202e"]
+    assert render_dashboard(st, 200, False).splitlines()[1] == (
+        "prompt 7: Claude asks `Which\\u202e?` (hk prompt 7 answer <label>… or --other TEXT)")
 
 
 def test_a_cut_prompt_says_how_to_read_it_and_offers_no_answer():
@@ -969,6 +1112,37 @@ def test_clipping_cuts_the_tallest_box_first():
     # its "more" line takes one of the rows it gave up
 
 
+@pytest.mark.parametrize("columns", [1, 2, 3, 4])
+def test_cut_boxes_fill_the_room_and_the_tallest_are_cut_first(columns):
+    heights = [30, 7, 30, 18, 30, 5, 29, 30, 12, 4]
+    floors = [4, 4, 6, 4, 4, 4, 5, 4, 4, 4]
+    whole = _packed_height(heights, columns)
+    least = _packed_height([min(h, f) for h, f in zip(heights, floors)], columns)
+    for room in range(least - 2, whole + 3):
+        cut = _fit(heights, floors, columns, room)
+        assert _packed_height(cut, columns) == max(least, min(room, whole)), room
+        assert all(min(h, f) <= c <= h for c, h, f in zip(cut, heights, floors)), room
+        tallest_cut = max([c for c, h in zip(cut, heights) if c < h], default=whole)
+        assert all(c <= max(tallest_cut + 1, f) for c, f in zip(cut, floors)), room    # none stays far above a cut one
+    assert _fit([12, 12, 12], [4, 4, 4], 2, 22) == [12, 11, 11]    # not a line more than it takes
+
+
+def test_one_column_of_cut_boxes_uses_every_row():
+    st = tall_status()
+    card = next(c for c in st["cards"] if c["title"] == "CVE watch")
+    st["cards"] = [{**card, "id": "cve-%d" % i, "title": "CVE watch %d" % i} for i in range(7)]    # seven, all as tall
+    for rows in range(50, 70):
+        out = [ANSI.sub("", l) for l in render_dashboard(st, 80, False, rows=rows).splitlines()]
+        assert len(out) == rows - 1 and out[-1].startswith("╰"), rows    # one common height left up to 6 rows empty
+        assert sum("more lines: run without -n" in l for l in out) == 7, rows
+
+
+@pytest.mark.parametrize("rows", [1, 2, 3, 24])
+def test_a_frame_with_no_card_fits_any_height(rows):
+    st = {**tall_status(), "cards": []}
+    assert len(render_dashboard(st, 80, False, rows=rows).splitlines()) <= max(1, rows - 1)
+
+
 def test_a_tiny_terminal_cuts_the_frame_bottom():
     st = tall_status()
     for color in (False, True):
@@ -1021,14 +1195,14 @@ def test_hk_shows_the_servers_rows_and_never_folds_on_its_own():
     notes = ([fold, _note("hub", pushed, 10), _note("gpu1", quiet, 14), _note("hub", "reboot pending"),
               _note("hub", "reboot pending", key="other"),
               {**_note("hub", quiet, 50), "tool": "other-source"}, {**_note("hub", quiet, 51), "tool": "other-source"}])
-    st.update(findings=notes, verdict={"text": "17 notes", "need_you": 0, "notes": 17})
+    st.update(findings=notes, verdict={"text": "7 notes", "need_you": 0, "notes": 7})
     lines = render_dashboard(st, 300, False).splitlines()
     text = "\n".join(lines)
     assert "hub: %s ×11 since 08:00 [cases 12-13, 15-21, 25, 31]" % quiet in text    # sorted, runs as ranges
     assert "hub: %s [case 10]" % pushed in text and "gpu1: %s [case 14]" % quiet in text
     assert text.count("hub: reboot pending") == 2
     assert "[case 50]" in text and "[case 51]" in text    # two rows the server kept apart stay two
-    assert lines[0] == "17 notes"    # the count is of notes, not lines
+    assert lines[0] == "7 notes"    # the server's count, of the rows it sent
     full = render_status(st, 200, False)
     assert "  → hk case 12-13,15-21,25,31 dismiss" in full    # the fold's own list, under its row
     assert full.count("→ hk case") == 1    # only a fold has one
@@ -1039,7 +1213,7 @@ def test_a_folded_note_wraps_so_no_case_number_is_lost():
     quiet = "*Call Trace* (kept quiet by the local model)"
     notes = [_fold("hub", quiet, (12, 13, 15, 16, 17, 18, 19, 20, 21, 25, 31)), _note("hub", "reboot pending")]
     shown = quiet + " ×11 since 08:00"
-    st.update(findings=notes, verdict={"text": "12 notes", "need_you": 0, "notes": 12})
+    st.update(findings=notes, verdict={"text": "2 notes", "need_you": 0, "notes": 2})
     for rows in (None, 30):    # one-shot and watch alike
         lines = render_dashboard(st, 80, False, rows=rows).splitlines()
         head = lines[:lines.index("")]
@@ -1199,25 +1373,32 @@ def test_the_head_keeps_what_the_cards_leave():
     assert out.count("case 405 hub: something on hub 5") == 1 and "+2 more cases (hk cases --open)" in out
 
 
-def test_the_watch_views_note_count_counts_a_folds_notes():
+def test_the_watch_views_note_count_counts_a_fold_as_one():
     st = tall_status()    # one short note
     st["findings"] += [_note("hub", "a longer note that does not fit the line %d" % i) for i in range(3)]
     st["findings"] += [_fold("hub", "Call Trace in the nfs client", (41, 42, 44))]    # one row, three notes
     out = render_dashboard(st, 80, False, rows=14).splitlines()
-    assert "7 notes: hk status" in out    # 4 plain notes and the fold's 3, not 5 rows
+    assert "5 notes: hk status" in out    # 4 plain notes and the fold, as hk status lists them
 
 
-def test_hk_host_view_counts_a_folds_notes():
+def test_one_fold_whose_cases_wrap_gives_way_as_one_note():
+    st = tall_status()
+    st["findings"] = [f for f in st["findings"] if f["level"] != "note"]
+    st["findings"] += [_fold("hub", "Call Trace in the nfs client", tuple(range(100, 160, 2)))]
+    assert "1 note: hk status" in render_dashboard(st, 80, False, rows=8).splitlines()
+
+
+def test_hk_host_view_counts_a_fold_as_one():
     st = host_status()
     st.update(findings=[_fold("vps", "Call Trace", (41, 42, 44)), _note("vps", "reboot pending")],
-              verdict={"text": "All good · 4 notes", "need_you": 0, "notes": 4})
-    assert render_status(st, 120, False, host="vps").splitlines()[0] == "All good · 4 notes"    # its own count, by notes
+              verdict={"text": "All good · 9 notes", "need_you": 0, "notes": 9})
+    assert render_status(st, 120, False, host="vps").splitlines()[0] == "All good · 2 notes"    # its own count, by rows
 
 
 def test_a_command_under_a_row_is_one_line_however_long():
     st = host_status()
     cases = tuple(range(100, 400, 2))    # 150 cases with gaps: a list far wider than the terminal
-    st.update(findings=[_fold("vps", "Call Trace", cases)], verdict={"text": "All good · 150 notes"})
+    st.update(findings=[_fold("vps", "Call Trace", cases)], verdict={"text": "All good · 1 note"})
     out = render_status(st, 60, False).splitlines()
     [line] = [l for l in out if "→ hk case" in l]
     assert line == "  → hk case %s dismiss" % ",".join(str(c) for c in cases)    # whole, never wrapped or clipped
@@ -1425,7 +1606,7 @@ def test_none_open_and_what_could_not_be_read_are_said():
 
 
 def test_session_names_are_drawn_safe():
-    st = claude_status([_session("evil\x1b]0;owned\x07‮", "waiting")])
+    st = claude_status([_session("evil\x1b]0;owned\x07\u202e", "waiting")])
     out = render_dashboard(st, 200, True)
-    assert "\x1b]" not in out and "\x07" not in out and "‮" not in out
-    assert "evil�]0;owned��" in plain(out)
+    assert "\x1b]" not in out and "\x07" not in out and "\u202e" not in out
+    assert "evil�]0;owned�\\u202e" in plain(out)    # ESC and BEL U+FFFD, the bidi mark written out

@@ -21,7 +21,9 @@ below Python 3.11; docs/deps.md). There is nothing to `pip install`.
 - **The hub:** Linux with systemd, Python 3.13 (the version it is tested on) with SQLite 3.35 or later (any current
   distribution has it; the history uses `RETURNING`), run as root.
 - **Each watched host:** `python3` 3.9 or later, and ssh from the hub's root with a key (housekeepd uses
-  `BatchMode`, so a password prompt counts as unreachable). A tool runs as root unless its `tool.toml` names
+  `BatchMode`, so a password prompt counts as unreachable). The first connection keeps the host's key, and a host whose
+  key is another one later counts as unreachable, with ssh's reason (`Host key verification failed.`): once you know why it
+  changed, `ssh-keygen -R <address>` on the hub forgets the old one. A tool runs as root unless its `tool.toml` names
   another `user`. The host card colours its load from the kernel's CPU pressure and its memory's percentage from
   memory pressure (`/proc/pressure`). A kernel built with `CONFIG_PSI_DEFAULT_DISABLED`, as Rocky Linux 9's and
   AlmaLinux 9's are, starts with pressure off: add `psi=1` to its command line and reboot. Until then those two stay
@@ -33,9 +35,9 @@ below Python 3.11; docs/deps.md). There is nothing to `pip install`.
 - **Claude Code (optional):** the `claude` program on the hub, logged in **as root** (the unit runs as root with
   `HOME=/root`: run `claude` once there and log in, or a turn fails with Claude's own "not logged in" on the case), and its
   path in `[agent] command`. See
-  `housekeepd.toml.example` for the `[agent]` keys: `command`, `cwd`, `path`, `typed_mode`, `turn_mode`, `max_running`, `notes` and
-  `settings`. With no `command` it stays off. Leave `cwd` empty: the agent then runs in an empty folder beside the
-  database, since Claude Code reads its working folder with no tap in a strict turn.
+  `housekeepd.toml.example` for the `[agent]` keys: `command`, `cwd`, `path`, `turn_mode`, `max_running`, `notes` and
+  `settings`. An old `typed_mode` key is read as nothing. With no `command` it stays off. Leave `cwd` empty: the agent then runs in an empty folder beside the
+  database, since Claude Code reads its working folder with no tap in any turn.
 
 ## Install
 
@@ -85,24 +87,29 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 
 | Tool | What it does |
 |---|---|
-| `host` | one card per host: CPU, memory, disks (space, inodes, a filesystem the kernel stopped though it is mounted read-write, read from its mount options, an f2fs's checkpoint error flag or an XFS's `stat()` answering EIO, and `unread:`, a mount the card measures but could not read (one whose fill read gets no answer in 20 s, as a FUSE mount whose daemon stopped answering does, a FUSE mount whose connection is gone, any one that answers an error, or one that answers 0 bytes used and 0 available, as a mergerfs pool none of whose branches answers does; its fill findings stay as they were, and so does its `disk-trend` finding); the card never asks the network and virtual types it skips, a read-only mount, another user's (or group's) FUSE mount made without `allow_other` (with the fuse module's `allow_sys_admin_access` off, its default, the kernel would answer the card's read of it with zeros; with it set, the card still leaves the mount out) or an off-limits path), NVMe and SSD health, network, top processes, failed units, core services |
+| `host` | one card per host: CPU, memory, disks (space, inodes, a filesystem the kernel stopped though it is mounted read-write, read from its mount options, an f2fs's checkpoint error flag or an XFS's `stat()` answering EIO, `readonly:`; `fserrors:`, an ext4 that has recorded errors since its last check, a warn that it needs a fsck, read from `/sys/fs/ext4/<name>/errors_count` (`<name>` the kernel's name for the device) for every ext4 and ext3 in the mount table, an off-limits or read-only one's too, and, where a `readonly:` holds for the same filesystem too, shown beside it; and `unread:`, a mount the card measures but could not read (one whose fill read gets no answer in 20 s, as a FUSE mount whose daemon stopped answering does, a FUSE mount whose connection is gone, any one that answers an error, or one that answers 0 bytes used and 0 available, as a mergerfs pool none of whose branches answers does; its fill findings stay as they were, and so does its `disk-trend` finding); the card never calls `stat()` or `statvfs()` on the network and virtual types it skips, a read-only mount, another user's (or group's) FUSE mount made without `allow_other` (with the fuse module's `allow_sys_admin_access` off, its default, the kernel would answer the card's read of it with zeros; with it set, the card still leaves the mount out) or an off-limits path), NVMe and SSD health, network, top processes, failed units, core services |
 | `updates` | each host's daily update: when it last ran, whether it worked, which step failed, a pending reboot (its note has a Reboot button), and the notes its last run printed (see The update run's notes) |
 | `security` | listening sockets reachable beyond loopback and the tailnet, or published by a tunnel, checked against each host's expected list |
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
 | `guests` | Proxmox VMs and containers on a host |
 | `inventory` | what is on each host, every 6 hours: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes; housekeepd keeps the rows as the host's history |
-| `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record; pushes only what is known exploited and runs, or remote, no login and high impact on an exposed program, and on Ubuntu not what Ubuntu's own record says this release doesn't have (or, for an exposed one, hasn't triaged yet); says on the card what no feed could answer for |
+| `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (the running kernel of a pacman host by the known-exploited list's kernel entries, and of a RHEL-family host by Red Hat's record of each for its main product, which Rocky and Alma follow, an entry Red Hat doesn't judge for its release counted as not judged; a RHEL host on extended support may see a kernel flaw it already fixed shown as open, naming the main release's newer build or, where the main product says the flaw stands, no build ("no fix yet" with Red Hat's word, or "no fix" for Will not fix and Out of support scope), until it runs the main release's fix, once Red Hat lists one there); pushes only what is known exploited and runs, or remote, no login and high impact on an exposed program, and on Ubuntu not what Ubuntu's own record says this release doesn't have (or, for an exposed one, hasn't triaged yet); its card is one summary line (counting what it could not tell), the findings, and two lines where they apply (a source that didn't answer; a known-exploited push Debian rates unimportant), and its detail names the rest |
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
-| `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files, new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
+| `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files (a container store in a folder of its own is one finding, with its count), new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
 | `journal`, `unit-status` | read-only evidence the triage model may ask for |
-| `unit-restart` | restarts one unit, on your tap or by a rule you approved |
+| `unit-restart` | restarts one unit that is meant to run (it runs, failed, is enabled or generated, or has run since boot), on your tap or by a rule you approved; any other unit only by hand, and a target never |
 | `update-retry` | reruns a failed daily update, only its failed steps, on your tap or by a rule you approved |
-| `reboot` | reboots a host, only on your tap on its pending-reboot note, the Tools list or `hk run reboot --host H`; it waits for a running daily update |
+| `container-updates` | on demand (`hk read container-updates <host>`), no card: the compose containers that have a newer image than the one they run, by `dockcheck.sh -n`, each with both images' created time and version, revision and source labels and its mount points inside the container; it updates nothing (see Container updates) |
+| `reboot` | reboots a host, on your tap on its pending-reboot note or in the Tools list, or by `hk run reboot --host H` (no fix code, rule or triage starts it; a Claude turn's `hk run` is judged by the permission mode); it waits for a running daily update |
 
 A tap on a card opens its detail, each host's tool run live with `--detail`. A tool that keeps its detail
 (`keep_detail`: `cve`) shows its last scheduled run's at once instead, saying when it ran and how long ago (and, while
 its card is grey, why no run since replaced it), with Run now for a fresh one; `hk read <tool> <host> --detail` prints
-it the same way.
+it the same way. A button in a detail runs right there, after its one confirm: what ran and what it said show under the
+button's row, and the detail stays open, so the next button is one tap away; a new tap in the same row replaces that
+row's result. An item you answered keeps its buttons until the panel closes, and a second tap runs it again, behind its
+confirm. A tap before the detail has finished printing (a moment, for the shipped cards) can lose what it shows, though
+the run happens. Closing the panel stops showing a run that is still going, not the run.
 
 The Updates card's reboot note says why a reboot is pending: on an apt host the newest kernel in `/boot` when it is not
 the running one, or the packages `reboot-required` names; on a dnf host `dnf -q needs-restarting -r`. On a pacman host
@@ -128,12 +135,16 @@ installed, joined by "or". How that reads in the shapes that are not plain:
   a newer kernel of kind "" is installed beside it, a generic one or another self-built kernel.
 - `.old` (where the hook's cleanup moves old kernels' folders) and the hook's `backup` (a copy of the running kernel's
   folder, one folder down) are not read: neither holds a `modules.order` itself.
-- A modules folder, a `modules.order` or a `pkgbase` that can't be read makes the card its one line, which names no
-  command there.
+- A modules folder, a `modules.order` or a `pkgbase` that can't be read leaves the reboot check with no answer: the
+  card shows everything else and `pending reboot not read: the host's kernel files gave no answer`, and an open reboot
+  note stays.
 
 Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
-`security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
-that the host has no list, and the host card shows no purpose or core units. You add them through the site layer.
+`security/expected/<host>.txt` (the listeners you expect, a line each: `tcp`, `udp` or `sctp`, the port, the process;
+`<host>` is the host's name up to its first dot, in lower case). An SCTP listener shows as `*`, whatever it is bound
+to: `ss` prints only one of the addresses it holds. Without them the tools still run: `security` notes
+that the host has no list, and the host card shows no purpose or core units. You add them through the site layer. A
+run carries only its own host's list and its own host's lines of `hosts.txt`.
 The daemon alone reads `unit-restart/no-fix.txt`, the units whose restart is no fix (see Triage); without it no unit is
 on the list.
 `reboot/consoles.txt` (site data, the core ships none) gives a host's console link for its reboot's output: one
@@ -169,21 +180,42 @@ and Python differ on what it picks; a relative one is against the program's work
 same steps, one level deep, and an included file with only comments publishes nothing.
 `inventory` says `Exposure not known: <program>` for a tunnel program whose targets aren't known, flags every listener
 on that host as exposed through the tunnel meanwhile, as the CVE watch counts them, and its run stays whole (the
-Security card and the CVE watch say it on their own cards, below). With the file missing or unreadable, which tunnels run
-isn't known: all three cards say "The tunnel-programs list (_lib/tunnel-programs.txt) is missing or unreadable, so no
-tunnel here is looked at and a tunnel may publish any listener (an empty list says none runs)", `security` raises one
-finding, `tunnel:no-list`, and `cve` and `inventory` count every listener as exposed through a tunnel, as for targets
-that aren't known; the runs stay whole. No target is read then, so a `tunnel:<address>/<port>` finding still open closes
-after two runs, while frp may still publish it (see Known limits). A container on a bridge of its own counts as exposed
-through a tunnel whose target is its own address (`tunnel/<port>`), or any tunnel while the targets aren't known
-(`tunnel/*`), on the inventory and the CVE watch, and the Security card's words name it ("the address of container
-<name>"). A container on another's network (`--network container:<x>`, compose's `network_mode: service:<x>`, a podman
-pod's members, an app behind a VPN container) counts as exposed wherever its owner does, on the owner's published ports
-and address; the Security card's words name the owner. When a config file or an included one changed after its tunnel
-program started, the Security card, the CVE watch and the inventory each say "Tunnel config changed since the tunnel
-started, so what runs may differ (a restart clears this line, a reload doesn't)", naming the program and its command
-line, with no finding and no push; the file's change time counts, so a `chmod` or a `touch` shows it too (see Known
-limits).
+Security card says it on its card and the CVE watch in its card's detail, below). With the file missing or unreadable,
+which tunnels run isn't known: all three cards say (the CVE watch in its detail) "The tunnel-programs list
+(_lib/tunnel-programs.txt) is missing or unreadable, so no tunnel here is looked at and a tunnel may publish any listener
+(an empty list says none runs)", `security` raises one finding, `tunnel:no-list`, and `cve` and `inventory` count every listener as exposed through a tunnel, as for targets
+that aren't known; the runs stay whole. No target is read then, so a `tunnel:<address>/<port>` finding still open stays
+open until the list is back, as while targets aren't known. A container on a bridge of its own is reached through
+a tunnel whose target is its own address (`tunnel/<port>`), or any tunnel while the targets aren't known (`tunnel/*`),
+as through a published port, and the inventory flags it exposed so; for a tunnel target at its own address the Security
+card's words name it ("the address of container <name>"). A container on another's network (`--network container:<x>`,
+compose's `network_mode: service:<x>`, a podman pod's members, an app behind a VPN container) is reached wherever its
+owner is, on the owner's published ports and address and through a VPN interface in the owner's network; for a tunnel
+target at the owner's address the Security card's words name the owner. The CVE watch counts as exposed only those of a
+reached container's programs that listen in its network namespace where a way in leads (an interpreter's script too,
+where a package of the image lists it), each through those ways alone: a published port leads to a listener on its
+container port and protocol, a tunnel target at the container's address to one on its port, and neither to a listener
+bound to loopback alone, while a tunnel whose targets aren't known reaches every one, and a VPN interface reaches every
+one not bound to loopback alone (below); where which leads where can't be told (an sctp port, or a container port or
+listener address that doesn't read), every way in counts. One beside them that listens on nothing (a cron daemon), or
+only where no way in leads (a backend that a proxy beside it hands requests to), isn't. A running container whose
+network has a VPN interface counts every listener there not bound to loopback alone as exposed through the VPN, its own
+and those of the containers on its network, under one word, `vpn/*`, and the inventory flags those containers
+`exposed:vpn/*` whether or not anything in them listens beyond loopback: which port the VPN forwards isn't read, so the
+label is false wherever it forwards none (the user's pick, 2026-12-05). An interface is a VPN when the kernel says so: a
+tun (by its `tun_flags`), a WireGuard device or OpenVPN's in-tree `ovpn` device (by its `uevent`'s `DEVTYPE`); an
+interface whose kind can't be read at all counts too. A tap is not one, and the tailnet's interface is left out by its
+name, `tailscale0`, as on the host; unlike the host's rule, a listener on a tailnet address counts in such a container.
+The `ovpn` device, the unreadable kind and the tailnet's interface name (`tailscale0`) go beyond the option's words
+(`docs/limitations.md`). A container on the host's network is judged by the host's rule, as before. With nothing on a
+reached container's network found listening where a way in leads (its own processes, or those of the containers sharing
+it), the CVE card's detail says `Exposure not known: <name>` (its summary counts it), with no push: nothing may listen
+there (a worker reached only because a tunnel's targets aren't known, a service not up yet), the kernel may hold the
+socket (WireGuard), the listener may be a sandboxed child, the reads failed, or its processes listen only where no way in
+leads. When a config file or an included one changed after its tunnel program started, the Security card, the CVE watch
+(in its card's detail, counted in its summary) and the inventory each say "Tunnel config changed since the tunnel started, so what runs may
+differ (a restart clears this line, a reload doesn't)", naming the program and its command line, with no finding and no push; the file's change time counts, so a `chmod` or a `touch`
+shows it too (see Known limits).
 `security` reviews each target a tunnel's config names as published to the internet, one finding per
 address and port whether or not something listens there, on this machine or another: key
 `tunnel:<address>/<port>`, covered by a list line `tunnel 127.0.0.1:6543` (`tunnel 6543` for any address; a `tcp` line
@@ -191,10 +223,15 @@ for a socket's bind doesn't cover it; any other `tunnel` line, such as `tunnel 6
 a note says so)
 or an Expected tap. When a tunnel program's targets can't be read (a config not read, or one the reader doesn't
 fully read, a `[[proxies]]` block with no target (a plugin with no `localAddr`, whatever `localPort` says), no `-c` or
-more than it, or the program in a container), `security` raises one finding of its own for it,
+more than it, the program in a container, or a program that root doesn't run, whose files are never opened),
+`security` raises one finding of its own for it,
 `tunnel:unknown:<program>`, naming why (the shape, such as "a name in two spellings", never a line of the file), and
-`cve` counts every listener as exposed through it until the config reads cleanly again; both runs stay whole. What a
-target reaches follows frp 0.72.0, measured for tcp: a listener at the address it dials, or at any address of the same
+`cve` counts every listener as exposed through it until the config reads cleanly again; both runs stay whole. A
+`tunnel:<address>/<port>` finding still open stays open for that time, since frp may still publish it: a Resolve on it
+says the check could not tell and closes it on your word (an Expected tap would mark it fine for good). A harmless
+config the reader doesn't take (a key from a newer frp, one name written in two cases) costs that one push until the
+reader learns it. What a target reaches follows frp 0.72.0, measured for tcp: a listener at the address it dials, or at
+any address of the same
 IP version (`0.0.0.0` takes IPv4 only, `[::]` IPv6 only, `*` both). `0.0.0.0` dials 127.0.0.1; `localhost` and `::`
 count as 127.0.0.1 and ::1, so a service on 127.0.0.2 isn't counted for them. It was measured under five /etc/hosts
 files. Under four (`localhost` as 127.0.0.1 only, as both loopbacks, absent, and a file naming odd spellings) the rule
@@ -216,10 +253,10 @@ folders in `housekeepd.toml`:
 - Later folders win **file by file**. A file in a same-named tool folder replaces the public file of that name,
   and extra files are added. A site `security/expected/hub.txt` is added to the public `security` tool; a site
   `run` replaces the public `run`.
-- `tool.toml` merges **key by key**, top-level keys only. A site `gpus/tool.toml` holding only `host = "gpu1"`
-  points the public tool at that host and keeps everything else.
-- The merge is shallow, so a site `[params]` table replaces the public tool's whole `[params]` table. Copy every
-  param you want to keep.
+- `tool.toml` merges **key by key**. A site `gpus/tool.toml` holding only `host = "gpu1"` points the public tool at that
+  host and keeps everything else.
+- `[params]` merges **param by param**: a param the site writes replaces the public one of that name whole (its type,
+  default and description together), and the others stay. A site can't take a public param away.
 - `_lib` overlays the same way. Every file of it goes to every tool run.
 - `__pycache__` and names that start with `.` are never shipped.
 - Every listed folder must exist. If one is missing or unreadable, housekeepd refuses to start and names it.
@@ -228,7 +265,9 @@ folders in `housekeepd.toml`:
 **Off-limits paths.** Some paths must never be touched, such as a pooled mount whose `statvfs` would wake every
 sleeping disk behind it. List them per host in `hosts.toml`, as `off_limits = ["/srv/pool*", "/srv/parity"]`.
 housekeepd sends the host's list with every tool run, and the `host`, `setuid` and `inventory` tools never stat a listed
-path or anything under it. The start log names each list: `off-limits: hub: /srv/pool*, /srv/parity`.
+path or anything under it. The start log names each list: `off-limits: hub: /srv/pool*, /srv/parity`. A Claude turn
+is refused any command that names one as written (a glob that only expands to one, `ls -d /srv/p*`, is no refusal: see
+"The agent runs as root" in `docs/limitations.md`), or names its parent folder whole (`ls /srv`), since a walk there reaches it.
 
 ## Cases and what pushes
 
@@ -240,31 +279,47 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 
 - A **rule fail** (seen in two runs in a row: a disk full, a host down) always pushes. One that clears during the
   wait is not pushed. "Resolved" comes once when it clears, if its push reached the phone.
-- A **security alert** always pushes, once per new item: a new listener (its port and its program), setuid file or
-  login address. What is there at the first run is the baseline and never pushes.
+- A **security alert** always pushes, once per new item: a new listener (its port and its program), setuid file (or
+  container store that holds some, once for the whole store) or login address. What is there at the first run is the
+  baseline and never pushes.
 - An **event** and a **hog** push when the model says so. An event sent with `always_notify` always pushes. With no
-  verdict in time they go to the digest, and a late "push" verdict still pushes them once.
+  verdict in time they go to the digest, and a late "push" verdict still pushes them once. A pushed event's title is the
+  first sentence of the model's why, and its body holds the whole why.
+- A **problem that comes back** is counted on one case. When the model pushes an event and names an earlier case of that
+  host as the same problem (a suggestion, what a daily look raised, or an event that pushed), that case opens again and
+  waits under Needs you with its count, as in `(came back 4 times since 03-02, last 03-19 14:05)`; the push says it too
+  and opens that case. An event's case that counts is named there by the first sentence of the model's why, not by the
+  log pattern that matched. One occurrence that makes two events counts twice; the case lists each with its time. It never
+  closes by itself, a "watch only" you accepted included: Dismiss, Resolve or Done ends it, and what comes back after that
+  is a new case.
 - An **urgent note** (`hk tell --urgent`) pushes unless the model says no. A `--security` note always pushes.
 - With **triage off**: rule fails, security alerts and urgent notes push after the wait, without a why. An event
   pushes only with `always_notify`. A hog goes to the digest.
-- The **digest** goes out every day at `digest_at`. It lists the open warnings, what cleared since the last one, the
+- The **digest** goes out every day at `digest_at`. It lists what Claude asked in the night, the open warnings, what cleared since the last one, the
   daily look, inbox answers, what the scout filed (`Suggestions:`, and how many more wait), what is new on the hosts
   (`New on hosts:`: a unit, a kept container or a service, at most 8; never a package, and nothing from a host's first
   run), what was fixed automatically (not also listed as cleared), every paused auto-fix (in each digest until it is
-  resumed or removed), how many events and hogs the model kept quiet, one `Scout:` line on what it looked at (or that
-  it is still running, waiting for the usage limit, failed, or has stopped filing because the list is full) and, on a
+  resumed or removed), how many events and hogs the model kept quiet, one `Scout:` line on what it looked at (how many
+  of its suggestions it withdrew, or that it is still running, waiting for the usage limit, failed, or has stopped filing because the list is full) and, on a
   Monday, `Tasks: n waiting`. Nothing kept quiet is hidden: it stays on its case and on the page.
 - At most 4 pushes in 10 minutes; the rest merge into one summary. At most 100 a day; the rest are held back and
-  counted in the digest. A security alert is never held back.
+  counted in the digest, and the first one held back in a day sends one line that says so. A security alert and the
+  digest are never held back.
 - A **prompt from Claude** still unanswered after 20 s pushes, and is never held back either. Its push carries the whole
-  command through the ntfy topic, where anyone with the topic can read it (see Known limits).
+  command through the ntfy topic, where anyone with the topic can read it (see Known limits). Between 01:00 and
+  `digest_at`, one from a turn you neither typed nor tapped waits for the digest instead (an urgent or security note's
+  still pushes); the page has it at once.
+- A push that ntfy didn't take is tried again until it goes out or its problem clears, at the latest every 16 minutes.
+  While pushes fail, the housekeepd card says since when and why, and once that has lasted 10 minutes the watchdog
+  (below) tells you from another host.
 
 Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns copied from claude-scrub). It also
 takes out the exact contents of the files under `secret_paths` (your key folder, say; not what is positively public: an
 SSH public key's blob, a whole certificate or public-key block, a `.ppk`'s public lines), and the same redaction runs on
 everything the triage model is sent, so it never reads a key and can't pass one on. housekeepd's answers are
 redacted too: a key in a log reads `[redacted]` on the page, in `hk` and to Claude Code, while the store keeps the text
-as it came. A private key is hidden in the shapes it is printed in: with something before every line (journal
+as it came (a few texts are stored in another form: docs/design.md has one table of every outside text's stored,
+served and drawn form). A private key is hidden in the shapes it is printed in: with something before every line (journal
 timestamps, `> ` quotes, a colour code), in journal and log formats and journalctl's JSON, verbose and export forms,
 re-wrapped as narrow as 40 columns, cut short at either end or without its BEGIN line, and as a DER or OpenSSH key's
 base64 with no head, on one line too; so is a value or key split by
@@ -285,33 +340,55 @@ copy reads. A value under 8 characters in
 those files is left alone. A path that doesn't exist (yet) doesn't stop the start: the housekeepd card goes amber
 and names it, and nothing in it is redacted until it is back.
 
-**Talking to Claude from the page.** The **Ask Claude** box at the top of the home page opens a new case with your
-words and takes you to it. A case page has a reply box from the start (words that say what to do start the
-conversation), with **Look into it** (no words needed) beside it until there is one (not on a suggestion: Accept starts it there). Each finding with no case of its own
-(a failed unit, a pending reboot) has **Look into it** too, on its row: one tap opens a case about it and takes you there,
-with a turn that finds out why and changes nothing without asking. That case doesn't push, closes when the finding
-clears, and steps aside if the finding later opens its own rule, security or hog case, which pushes as ever. A finding
-that has a case links to it, as always. Claude's text arrives as it is
-written, and the page follows it only while you are at the bottom: scroll up to read and it stays put. The tool it is
-running shows as `Running: <command> (3 min)`, and each finished tool is a folded line with its output on the timeline.
-While a turn has shown nothing yet (Claude is thinking), the page and `hk ask` say `Claude is working…`.
-**Stop** ends the turn, or what is queued or waiting out a limit; the case shows the limit in the server's words, and so
-does the ask box. The line `In a terminal: …` is the command that resumes the conversation. With the agent off, the
-home page's box and a case page's conversation part show only the reason why. The page asks for what is new every 1.5 s
-during a turn (every 15 s out of limit), and what you are typing, where the cursor is and how far you have scrolled all
-stay.
+**Talking to Claude from the page.** The **Ask Claude** box at the top of the home page opens a new case with your words
+and takes you to it. A case page has a reply box from the start (words that say what to do start the conversation), with
+**Look into it** (no words needed) beside it until there is one (not on a suggestion: Accept starts it there). Each
+finding with no case of its own (a failed unit, a pending reboot) has **Look into it** too, on its row: one tap opens a
+case about it and takes you there, with a turn that finds out why and changes nothing without asking. That case doesn't
+push, closes when the finding clears, and steps aside if the finding later opens its own rule, security or hog case,
+which pushes as ever. On a warn or a fail it is your own look, so you can also close it
+yourself, with **Dismiss** or **Resolve** (see Resolve): the finding stays on its card and in the count until its tool
+stops reporting it, and a later Look into it opens a new case. A detector's warn (disk-trend, say) differs: the case
+on it, your look or the one the detector opens by itself, closes on your word the same way and stays the warn's own, so
+while the warn goes on at the same level no other case opens for it, and you go on in that one. A finding that has a case
+links to it, as always.
+Claude's text arrives as it is written, and the page follows it only while you are at the bottom: scroll up to read and
+it stays put. The tool it is running shows as `Running: <command> (3 min)`, and each finished tool is a folded line with
+its output on the timeline. While a turn has shown nothing yet (Claude is thinking), the page and `hk ask` say `Claude
+is working…`. **Stop** ends the turn, or what is queued or waiting out a limit; the case shows the limit in the server's
+words, and so does the ask box. The line `In a terminal: …` is the command that resumes the conversation; it goes while a
+turn runs, since two at once on one conversation would lose part of it. With the agent
+off, the home page's box and a case page's conversation part show only the reason why. The page asks for what is new
+every 1.5 s during a turn (every 15 s out of limit), and what you are typing, where the cursor is and how far you have
+scrolled all stay.
 
 **Answering Claude on the page.** A prompt on a case page shows the whole command that would run, never cut, wrapped to
 the screen, with a mark when part of it looks like a secret and a push would hide it. It says where it runs: the
 host the daemon is on, whatever host the case is about, for an Edit or a Write too. A command of several lines has
 its line numbers in the margin, so a wrap and a newline never draw alike. An Edit or a Write shows its path and its
-old and new text or its content, with real line breaks. Claude's own description is under it,
-labelled as Claude's words. **Allow** has no confirm: the tap is the approval. **Deny** takes an optional reason. A
-question shows each option as a button (toggles when several can be chosen) and an **Other** box for typed words; typing
-clears the choice and a tap clears the text. A lone single choice answers on its tap; otherwise Send, or Enter in the box,
-waits until every question has an answer. A plan shows as text with Allow and Deny. A prompt that has gone meanwhile says
-`already answered`. **Needs you** on the home page lists every waiting prompt, a closed case's too, each under its case's
-host and title, and has Allow and Deny
+old and new text or its content, with real line breaks. Claude's own description is under it, as one line behind
+`Claude's description: ` (the same in a push and in `hk`, so it never reads as the line that says why Claude Code
+asked), and under that why Claude Code asked, in its own words where it gave them: the reason (a
+permission rule, a path outside the allowed folders, or a sentence of Claude Code's own), which of its checks asked and
+its code, what the hook that asked says, and last the path that set it off. A tool's call with none of that says `Claude
+Code gave no reason`; a question or a plan says it only when there is one; until a real request shows which fields
+Claude Code sends, a tool's prompt may say that for every call, and the journal has one line per request and per
+denial entry naming its keys and their types, never their values. A bidi control, a line or paragraph separator or a
+tag character in that line, in the description or in any other outside text of a prompt (its tool's name, a
+subagent's label, a question with its options, a plan, the prompt's case title) is written out as an escape such as
+`\u202e`, as in a command, so each client that shows one of these texts (the page, the push, `hk` and `hk tui`; the
+subagent's label only the page) shows the same words and none reads reversed or hidden. A question is still
+answered in its own words: the page and `hk prompt <id> answer` send a label as the row stores it (Claude's words, a
+secret redacted; the server gives Claude its own words), and hk also takes one typed as it is shown. Every client
+writes these characters out the same way wherever it draws outside text (a case's title, a finding, Claude's words, a
+tool's output). `--json` and a piped `hk run` or `hk read` (with or without `--raw`) keep the other outside text as it came; a prompt's own texts come
+escaped, but for a question's words and an option's label, which come as the row has them with the drawn form (`shown`)
+beside each (the table in docs/design.md lists every outside text). **Allow** has no
+confirm: the tap is the approval. **Deny** takes an optional reason. A question shows each option as a button (toggles
+when several can be chosen) and an **Other** box for typed words; typing clears the choice and a tap clears the text. A
+lone single choice answers on its tap; otherwise Send, or Enter in the box, waits until every question has an answer. A
+plan shows as text with Allow and Deny. A prompt that has gone meanwhile says `already answered`. **Needs you** on the
+home page lists every waiting prompt, a closed case's too, each under its case's host and title, and has Allow and Deny
 only for a command it shows whole and as it would run: a cut one, one the scrubber changes, a question and a plan are a
 link to the case page.
 
@@ -319,7 +396,8 @@ link to the case page.
 runs this instead` for a swap), notes for you, the facts in words (`Says it only reads; housekeepd can't check
 that` and `Claude can run it with no tap through hk read`, `Runs by itself every 1 h as root on <hosts>` for a tool that
 is scheduled, `Stops after 30 s`; amber for what acts on the hosts with no tap, for a tool Claude can run through
-`hk read`, and for one on triage's belt, which the triage model runs), what follows, the diffs and every file in full, folded by
+`hk read`, and for one on triage's belt, which the triage model runs), what follows (first each active auto-fix that
+runs this tool: that this version will run with no tap, or why it can't run), the diffs and every file in full, folded by
 file, each fold giving its line count.
 **Approve** asks once; **Reject** takes an optional reason. A tool case has no Dismiss. The **Tools** list has **Turn off**
 (asks once) and **Turn on** on every tool's row, **Remove** (asks once) on a tool an agent wrote, and says why a tool is
@@ -330,15 +408,17 @@ argument values only, such as `Restart smbd.service` (`Run: <tool> <values>` for
 needs `page_url`: without it, pushes carry no button and no link to the case. The fix is the card's own button for
 that finding, or one the model proposed and housekeepd checked. The model proposes none on a security case: a restart
 ends no CVE and no unexpected listener. Your tap is the approval. The button's code works
-once, from a `page_devices` device, until its case closes or 24 hours pass. An open case follows its card's current
+once, from a `page_devices` device, until its case closes or 24 hours pass; an event's case closes as it pushes, so there
+the button works on for its 24 hours, unless you dismiss the note. An open case follows its card's current
 button: when the button changes, an older push's button answers "this fix has changed" and the case page has the
 new one. A second push says whether the fix worked, failed, or is not confirmed (it exited 0 but said `note` or
 `warn`, such as "still restarting", or its output was cut off). With `fix_buttons = "view"` the button opens the
 case instead, where the fix runs after one confirm. A tool marked `person_only` (the shipped `reboot`) is never a
-case's fix, a push's button or an auto-fix: only its button on the finding, the Tools list or `hk run` start it. One
+case's fix, a push's button or an auto-fix: only its button on the finding, the Tools list or `hk run` start it (a
+Claude turn's `hk run` too: the permission mode judges that command, as it judges any). One
 marked `page_only` (for a tool that records your own word, such as an answer to a question) runs only from the page:
-a tap on its button, after the one confirm, or the Tools form. `hk run` and `hk read` are refused: `hk: not run: <tool>
-runs only from the page (a tap or the Tools form there)`, exit 2. That keeps out the CLI token (every `hk` on the host,
+a tap on its button, after the one confirm, or the Tools list. `hk run` and `hk read` are refused: `hk: not run: <tool>
+runs only from the page (a tap or the Tools list there)`, exit 2. That keeps out the CLI token (every `hk` on the host,
 a Claude turn's too), a fix code, triage and the safe list. It is no wall against a root process, which can send the
 page's headers to the socket (docs/limitations.md, "The agent runs as root, and its rules narrow it without walling it
 in"). `hk list` says `page only`.
@@ -346,7 +426,8 @@ in"). `hk list` says `page only`.
 **The safe list.** When a card's own fix button worked, with a tool that says `auto = true`, the result push offers
 that exact rule with one more button, **Do this automatically next time**, and says it in one line: "From now on,
 on vps: when the host card finds `app.service failed`, Restart app.service, at most once a day." The case page shows
-the same offer, and so does the home page after you run a finding's button there. One tap approves it, from a
+the same offer, and so does the home page after you run a finding's button there. When Claude makes that very fix with
+`hk run` in a turn on the finding's case, the case page shows the offer too. One tap approves it, from a
 `page_devices` device, once, within 24 hours. A model's fix never gets an offer. `GET /api/safe` lists the entries
 and the open offers; an entry can be paused, resumed or removed (`/api/safe/entry/<id>/pause`), and `hk` (as root)
 can approve an open offer by its id (`/api/safe/offer/<id>/approve`): `hk safe` lists them, `hk safe pause 3`,
@@ -379,56 +460,78 @@ auto-fix is running for this problem"). The home page marks a covered finding "(
 line to that host's notes, which the model reads in every triage. You can also edit the notes on the page or with
 `hk notes`.
 
-**Dismissing a note.** An event (a firewatcher capture) shows as a note for a day, beside its capture case, which
-closes by itself once the model has judged it. **Dismiss** on the note (or `hk case <id> dismiss`, with the case
-`hk status` names beside the note) takes it off the page and out of the count at once, with no push, whether its case
-is still open or has closed. Notes that read the same (one source, one host, the same text) are one row, ending in
-`×N since 14:05` (how many, and when the first came: `yesterday 14:05` when that was the day before, and its date,
-`2026-03-07 23:30`, for any day further back; its age is the newest one's), and one Dismiss takes them all: `hk status`
-prints the row's own command under it (`hk case 12-13,15-21 dismiss`; the tag after a row, `[case 41]` or
-`[cases 12-13, 15-21]`, pastes back as it is, quoted or not). A list you type must be one such fold, or nothing is
-dismissed and hk names the case that doesn't belong: a range typed across a fold's gaps would otherwise take another
-note, and the push it was waiting for. Dismiss on its case takes it away too, and so does
-Resolve, while its case is open. A Claude turn you started on a capture that has closed goes on, and so does an Ask still
-waiting there: only a Dismiss that closes an open case stops its turn. Dismiss can't be taken back, but the event, its
-case and its evidence stay under Closed. Noise and Should have pushed only teach the model, so the note stays. A tool's note (a reboot pending, a
-stopped guest) has no Dismiss: it goes when its tool stops reporting it, and a dismissed one would come back at the next
-run.
+**Dismissing a note.** An event (a firewatcher capture) shows as a note for a day, beside its capture case, which closes
+by itself once the model has judged it. **Dismiss** on the note (or `hk case <id> dismiss`, with the case `hk status`
+names beside the note) takes it off the page and out of the count at once, with no push, whether its case is still open
+or has closed. Notes that read the same (one source, one host, the same text) are one row, ending in `×N since 14:05`
+(how many, and when the first came: `yesterday 14:05` when that was the day before, and its date, `2026-03-07 23:30`,
+for any day further back; its age is the newest one's), and one note in the count (the first line of the page and of
+`hk`, the digest's title). One Dismiss takes them all: `hk status` prints the row's own command under it
+(`hk case 12-13,15-21 dismiss`; the tag after a row, `[case 41]` or `[cases 12-13, 15-21]`, pastes back as it is, quoted
+or not). A list you type must be one such fold, or nothing is dismissed and hk names the case that doesn't belong: a
+range typed across a fold's gaps would otherwise take another note, and the push it was waiting for. Dismiss on its case
+takes it away too, and so does Resolve, while its case is open. A Claude turn you started on a capture that has closed
+goes on, and so does an Ask still waiting there: only a Dismiss that closes an open case stops its turn. Dismiss can't
+be taken back, but the event, its case and its evidence stay under Closed. Noise and Should have pushed only teach the
+model, so the note stays.
+
+A tool's note (a reboot pending, a stopped guest, an update run's note) has **Dismiss** too, on its row, on its case
+when that case takes it (a Look into it opened one), and with `hk dismiss --finding N` (hk status prints `[finding N]`
+after a note with no case) or `hk case <id> dismiss`. It takes the note off the page, its card (the line, and the card's
+and its host's colour), the count and the digest, with no push, for as long as the tool keeps reporting it in the same
+words and at the same level. When it reports it in other words or at another level (a newer kernel, a new count), it
+shows again (counted and coloured again, its age still from its first sighting); when it stops reporting it, the note
+goes after two runs without it, and a later report is a new note. The Dismiss is kept on the note's case (a `finding`
+case, or a detector's), closed as dismissed, under Closed, and no daily look sees the note among the host's open
+findings. The note's buttons go with it: a pending-reboot note's Reboot button is on its row, so a dismissed one has
+none until the note is new again (the Tools list and `hk run reboot --host H` still reboot). Warn and fail findings have
+no Dismiss, and neither does a hog (the model decides whether its case pushes) or a security finding (Expected, or it
+clears); a look you opened at a warn or a fail, and a detector's case, take Dismiss on the case, and the finding
+stays.
 
 **Expected.** On a security case, **Expected** (or `hk case <id> expected`) marks its item fine from then on. On a
 group it marks all of them, and a later new one still alerts.
 
 **Resolve.** When you or Claude fixed what a case is about, tap **Resolve** (or `hk resolve <id> [reason]`). On a case
 about a finding (a failing check, a security item, a hog) it runs that finding's check on its host now, and the case
-closes only if the finding is gone; otherwise it stays open and says what is still there. Any other case it takes (a note,
-a capture, a conversation, what a daily look raised) closes as `resolved by the user`, never as dismissed: Dismiss means
-"not a problem", and the daily look and the scout read the difference. That includes a security matter nothing checks (a
-security note, one from a look) once it has pushed. A login case has no Resolve: a login happened, and no fix clears it
-(Expected says it was fine; the page says so where Resolve would be). A finding that still shows when you tap Resolve
-stays open and says so, even if its case moved on meanwhile. On the page the main action, Resolve (or a suggestion's
-Accept), is filled and comes last; Expected and Dismiss sit before it, and Noise and Should have pushed, which close
-nothing, stand apart under "Tell <model>:". On a phone (600 px wide or less) Resolve is in a bar along the case's bottom
-edge, full width, on screen wherever you have scrolled to, with the line where the taps' words appear; the other taps stay
-at the end of the case. The bar is 69 px high with no words and grows with them, up to 4 lines of words (147 px): a longer
-answer scrolls inside the bar, and a check's whole answer is also in the case's timeline. A tap that closes the case
-(Resolve does) leaves the bar with just its answer, in view. An open case with Resolve shows the words of any tap (Look
-into it, Noise's Done., a fix's Started) in the bar, above Resolve; a case with no Resolve has no bar, and its taps' words
-are the last line of the case. While a text field in the case has focus (the reply box, a
-reason), the bar is hidden, so the box and its Send get its room; it comes back when the field loses focus. On a phone Send
-stands at the right of its box, on the box's row (the case's reply box and the home page's ask box alike), because the
-browser scrolls the focused box into view above the keyboard and takes what is on its row along; under the box it was cut off
-at the panel's edge. Nothing of the home page is drawn behind an open case on a phone, and what is behind it has the panel's colour. The best
-explanation of what the phone showed (an iPhone whose controls are iOS 26's: the compact address pill, the floating form
-controls) is that Safari draws the document below the visible area, under its translucent keyboard controls, address pill
-and status bar, while a fixed box (the panel, its backdrop) stops at the visible edge, so no size given to the panel
-covers that band, and a page drawn behind it showed there, with its own buttons and fields. `100dvh` equalled the visible
-height on the phone, so the panel needs nothing more. Checked on that iPhone on 2026-11-12 (the exact iOS version wasn't
-recorded), with the keyboard up: the band under the panel was plain, and the box and Send were in view on one row, the bar
-hidden. Not recorded on the phone: the bar's return when the keyboard closes, and a tap on Send with the keyboard up. The
-rest is measured in Chromium and WebKit (Playwright, 390 and 430 px wide and at the heights Safari's toolbar leaves; a
-desktop browser has no keyboard and no iOS glass, so a shorter window stands in for the keyboard). On a desktop Resolve is on its own row at the right, under the other taps, and
-the page stays, dimmed, around the panel. A case whose Claude
-turn is going or waits on you opens scrolled to its end, the prompt and the reply box in view.
+closes only if the finding is gone; otherwise it stays open and says what is still there. One kind of finding no run
+could ever call gone: where the check ran but says it could not look at that one thing (a mount that did not answer, an
+SSD that gives no health, a tunnel's target while the targets aren't known, a kept container the CVE watch can't ask
+about, a container that is down while the update runs), the case and its finding close on your word, and the answer says
+so. A later run that sees it raises it again (a security item comes back amber, with no push). A security case that has
+not pushed yet stays open until it has. A case you opened yourself
+with Look into it on a warn or a fail, or a detector's, closes as any when its check finds the finding gone;
+when the check finds it still there or can't tell, it closes all the same, as resolved by you, and the answer says the
+finding stays on its card until its tool stops reporting it; when nothing can check it, it closes at once, as resolved
+by you. Any other case it takes (a note, a capture, a conversation, what a daily look raised) closes as `resolved by the
+user`, never as dismissed: Dismiss means "not a problem", and the daily look and the scout read the difference. That
+includes a security matter nothing checks (a security note, one from a look) once it has pushed. A login's security case
+has no Resolve: a login happened, and no fix clears it (Expected says it was fine; the page says so where Resolve would
+be). A finding that still shows when you tap Resolve stays open and says so, even if its case moved on meanwhile. On the
+page the main action, Resolve (or a suggestion's Accept), is filled and comes last; Expected and Dismiss sit before it,
+and Noise and Should have pushed, which close nothing, stand apart under "Tell <model>:". On a phone (600 px wide or
+less) Resolve is in a bar along the case's bottom edge, full width, on screen wherever you have scrolled to, with the
+line where the taps' words appear; the other taps stay at the end of the case. The bar is 69 px high with no words and
+grows with them, up to 4 lines of words (147 px): a longer answer scrolls inside the bar, and a check's whole answer is
+also in the case's timeline. A tap that closes the case (Resolve does) leaves the bar with just its answer, in view. An
+open case with Resolve shows the words of any tap (Look into it, Noise's Done., a fix's Started) in the bar, above
+Resolve; a case with no Resolve has no bar, and its taps' words are the last line of the case. While a text field in the
+case has focus (the reply box, a reason), the bar is hidden, so the box and its Send get its room; it comes back when
+the field loses focus. On a phone Send stands at the right of its box, on the box's row (the case's reply box and the
+home page's ask box alike), because the browser scrolls the focused box into view above the keyboard and takes what is
+on its row along; under the box it was cut off at the panel's edge. Nothing of the home page is drawn behind an open
+case on a phone, and what is behind it has the panel's colour. The best explanation of what the phone showed (an iPhone
+whose controls are iOS 26's: the compact address pill, the floating form controls) is that Safari draws the document
+below the visible area, under its translucent keyboard controls, address pill and status bar, while a fixed box (the
+panel, its backdrop) stops at the visible edge, so no size given to the panel covers that band, and a page drawn behind
+it showed there, with its own buttons and fields. `100dvh` equalled the visible height on the phone, so the panel needs
+nothing more. Checked on that iPhone on 2026-11-12 (the exact iOS version wasn't recorded), with the keyboard up: the
+band under the panel was plain, and the box and Send were in view on one row, the bar hidden. Not recorded on the phone:
+the bar's return when the keyboard closes, and a tap on Send with the keyboard up. The rest is measured in Chromium and
+WebKit (Playwright, 390 and 430 px wide and at the heights Safari's toolbar leaves; a desktop browser has no keyboard
+and no iOS glass, so a shorter window stands in for the keyboard). On a desktop Resolve is on its own row at the right,
+under the other taps, and the page stays, dimmed, around the panel. A case whose Claude turn is going or waits on you
+opens scrolled to its end, the prompt and the reply box in view.
 
 ## Triage
 
@@ -447,16 +550,21 @@ The model gets one case at a time and may run only read-only tools: the cards wi
 installed tool that changes something, on the case's own host, with arguments that tool accepts. Nothing is sent
 anywhere but `triage_url`.
 
-**Units whose restart is no fix.** A restart of a unit that stops the host (`reboot.target`, `systemd-suspend.service`,
-the reboot tool's own `housekeepd-reboot` and the like) is never offered. Your site can name more, in `unit-restart/no-fix.txt` in its tools folder, for example
-a unit that runs a whole nightly job when started, whose failed mark a restart would only trade for a new run. Every
-word on a line that is not a comment names a unit (`.service` may be left off, any case, several to a line), `#` starts
-a comment, and a template (`backup@.service`) names each of its instances. For a listed unit housekeepd offers no
+**Units whose restart is no fix.** A restart of a target, or of a service that stops or isolates the host
+(`systemd-suspend.service`, the reboot tool's own `housekeepd-reboot` and the like) is never offered. `unit-restart` itself
+takes no target, even by hand, and starts a unit that neither runs, failed, is enabled or generated, nor has run since boot
+only by hand: a button's tap, a rule or a Claude turn's `hk run` on one answers why (`it is inactive, static and has not
+run since boot`) and starts nothing. Your site can name
+more, in `unit-restart/no-fix.txt` in its tools folder, for example a unit that runs a whole nightly job when started,
+whose failed mark a restart would only trade for a new run. Every word on a line that is not a comment names a unit
+(`.service` may be left off, any case, several to a line), `#` starts a comment, and a template (`backup@.service`) names each of its instances. For a listed unit housekeepd offers no
 `Restart <unit>`: the host card shows one dim line, `button dropped: unit-restart <unit> is on your site's list ...`,
 where its button stood, a restart the model proposes is not offered, and the case offers Resolve only. Only your own
-hand restarts a listed unit: `hk run unit-restart` (any that is not a Claude turn's), or unit-restart in the page's
-Tools list. Everything else that could start one (a button, a fix code on an older push, an approved auto-restart, a
-Claude turn's `hk run`, which exits 2) answers `not run: unit-restart <unit> is on your site's list ...`. housekeepd
+hand restarts a listed unit: `hk run unit-restart` typed at a prompt, or unit-restart in the page's Tools list (a turn
+that clears its marks, or posts to the run endpoint itself, reaches the door as typed: see Known limits). Everything
+else that could start one (a button, a fix code on an older push, an approved auto-restart, a Claude turn's
+`hk run`, which exits 2 whatever you allowed on a prompt) answers `not run: unit-restart <unit> is on your site's list
+...`. housekeepd
 does not see a turn's own `systemctl restart`: the agent's notes (`[agent] notes`) are where to ask a turn never to
 restart such a unit. A word that can't be a unit name (`nightly-backup.servise`), or a list that can't be read, turns
 every Restart off until it is fixed, and each card's dim line names the line and the word; a well-formed name that
@@ -464,17 +572,25 @@ matches no unit is never noticed. When you edit the list, a Restart that was alr
 once, and the cards follow at their next run (about a minute). A case that already held a Restart for a unit when
 you listed it offers Resolve only, and no other fix, while it is listed
 ([docs/limitations.md](docs/limitations.md)). The whole rule is in [docs/design.md](docs/design.md), "Units whose
-restart is no fix". The list is about `unit-restart` only, and the core ships none.
+restart is no fix". The list is about `unit-restart` only, and the core ships none. Apart from the list, the host card
+offers no Restart for a failed unit that is masked (systemctl won't start it, and someone masked it on purpose): its
+finding says it is masked and that `systemctl reset-failed` clears the mark.
 
 Every triage thinks at `xhigh` and has 600 s and at most 8 tool runs. Each request asks for at most 32768 tokens,
 thinking included. A reply stopped at that limit fails the triage, and the case's timeline says `triage failed: reply
-cut at the token limit (32768 tokens)`; like any failed triage it runs once more when the model next answers. A review
+cut at the token limit (32768 tokens)`; like any failed triage it runs once more when the model next answers. An answer
+over 1 MiB, or one still coming when the 600 s are up, fails it the same way (`answer over 1 MiB`, `timeout`). A review
 lists only the entries that need you; a suggestion naming no item of the review is dropped, and its timeline says so
 (`suggestions: 1 dropped, not an item of this review: …`).
 
 **The daily look.** At `look_at` (07:30) the model looks over each host: processes, services, its findings and
 recent cases, and the inbox notes that are due. It writes a few lines into the digest, which waits up to 15
-minutes for it. Anything that needs you opens a case. The next morning's look checks the ones still open: one whose
+minutes for it. Anything that needs you opens a case. A plain item (not a security one) opens none when you already
+have it: open as a case, or on the page as a finding with its own fix button, at any level (a reboot pending, with its
+Reboot button). The look then names that case or finding and opens nothing, so the digest has no `needs you` line for
+it either, and the look's own digest lines may still mention it. A security item still opens its case and pushes,
+unless an open case that pushes is the one it names, or the own case of the finding it names. The next morning's look
+checks the ones still open: one whose
 cause its check found gone (a reboot done, a failed update that has since run) closes as `resolved by the daily look:
 <why>`, and the digest says so, in one line after what needs you (`Closed by the daily look: <n> (<host>: <title>;
 ...)`; the items only when one line holds them, else `see the page`). It never closes a security item, one with a turn
@@ -487,20 +603,58 @@ how it closed and may raise it again, as a new case, if its check finds the caus
     hk tell --urgent --host nas "smbd stopped answering after the update"
 
 A note waits for the daily look on or after `--after`. `--urgent` is looked at now, and `--security` always pushes.
-A note is at most 4 KB. One the model can't settle stays under "Needs you". In `hk cases` it reads `needs-claude`, and
+A note is at most 4 KB. One the model can't settle stays under "Needs you", and so does every `--security` note until you
+close it: neither the model nor Claude settles one. In `hk cases` it reads `needs-claude`, and
 `claude-looked` once Claude has looked at it. With the agent on, Claude picks such a note up by itself (see below).
 
 ## Claude Code
 
 With `[agent] command` set, any case can hold a conversation with the real Claude Code CLI, one process at a time in
-its own session. Typed words run in `typed_mode`, and everything else, a suggestion included, in `turn_mode`. A message during
+its own session. Every turn runs in `turn_mode`, whatever started it. A message during
 a turn reaches Claude in that turn; one in the moment the process is closing is kept and starts `--resume` when it
 exits. A failure is a line on the case with Claude's own words, and nothing retries by itself, except that a session
 Claude no longer has starts a new one with the case's evidence again, and that a word you sent while Claude Code was still
 starting (after the message that started it) starts `--resume` with that message when it ends before its first `init`. Words you sent that a failed turn may have read wait
 for your next message (a line says so), behind a note telling Claude to check what was done before repeating anything. `/api/status` says whether the agent is on, and
-why not. A turn has only the built-in tools housekeepd names for it (`--tools`, `AGENT_TOOLS` in `hkcore/agentrules.py`), whatever its
-permission rules say: no crons, no routines; messaging your other live sessions is allowed (the scout's turn has neither tool); a built-in tool a new Claude Code adds stays out until it is added there. `--tools` does not name MCP tools: the scout passes `--strict-mcp-config` and has none, and other turns keep yours, which take a tap in their strict rules.
+why not. Each message to Claude Code says whose words it holds: what you typed or tapped is marked as yours, and the
+quoted case and housekeepd's own notes are marked as not yours. What you type reaches Claude as written: a `/skill` or
+an `@file` in it is text, not a command or an attachment. A turn has only the built-in tools housekeepd names for it
+(`--tools`, `AGENT_TOOLS` in `hkcore/agentrules.py`), whatever its permission rules say: no crons, no routines;
+messaging your other live sessions is allowed (the scout's turn has neither tool); a built-in tool a new Claude Code
+adds stays out until it is added there. `--tools` does not name MCP tools, so every turn also passes
+`--strict-mcp-config` and starts with no MCP server, neither yours nor your account's. To give the turns one back, name
+a small script in `[agent] command` that ends in `exec claude "$@" --mcp-config <file>`; the mode then decides each call
+of its tools (a tap in `default`). A turn loads your own Claude Code files (`~/.claude`), never settings, a `CLAUDE.md`,
+a skill or a hook that something left in the working folder (`--setting-sources user`), keeps no auto memory of its own
+(`autoMemoryEnabled` is false unless your `[agent] settings` file sets it true), and gets today's notes and rules in a
+conversation already open too (`--system-prompt-snapshot off`). This needs Claude Code 2.1.267 or later.
+
+**What a turn may do.** A turn's settings ask you for nothing of the core's (a site may add asks of its own), refuse what
+is never right, and leave the rest to the mode, the classifier in `auto`, but for a few plain allows (named below): a
+prompt nobody reads guards nothing. A turn's run of a tool only a person starts (`hk run reboot`) is the mode's too, like any command. Refused with no prompt: each
+host's off-limits paths, `find /`, a star right after a root slash (`/*`, `/**`, `/*/x`), and a command that names an
+off-limits path's parent folder whole, or with a star glued to it or right after its slash (`ls /srv`, `ls /srv*`,
+`ls /srv/*`); the star forms rely on `\*` meaning a literal star in Claude Code's rule syntax, as it did for ` /\**`
+on one real turn (Claude Code 2.1.347, 2026-12-14); the forms after a folder name are not probed themselves.
+A deny matches words, so a command whose text holds them only to search or to say them is refused too (a C comment's
+` /*` in a heredoc, say), and the turn rewords it. A `du /` or a `grep -r x /` is stopped by no rule of ours, so the
+turn's mode decides: in `auto` it can wait for the classifier's review (Claude Code's permissions page, "Read-only
+commands", says these commands "can also wait for the classifier's review" and doesn't say when they don't); in
+`default` (Manual mode) the page says most of them prompt on paths outside the working folders, and doesn't say which (`du` is
+in the set); neither is seen on a real walk. The agent's instructions tell the turn not to. What is yours alone,
+`hk` itself refuses a turn (its `HK_AGENT` is set), however the command writes it: `hk ask`,
+`prompt`, `prompts`, `tui`, `tool approve` and `tool reject`, and a `hk run` with no case number in `HK_CASE`; a command
+that clears the whole environment is the approved "runs as root" limit. Everything else goes to the mode, the other `hk`
+commands among it; only the read verbs (`hk status`, `show`, `read`, `list` or `ls`, `history` or `hist`, `inventory` or `inv`), `hk settle` and
+Read on `/var/log`, `/etc`, `/proc`, `/sys` and `/usr` run by an allow rule. The classifier is given (`autoMode`) the
+instruction to block a change to housekeepd's standing decisions that your message didn't ask for (approving, pausing,
+resuming or removing a safe-list entry, Expected, accepting a suggestion (`hk case <id> accept`), teaching triage from a
+case (`hk case <id> noise|quiet|should-push|missed|should-have-pushed`), a host's notes, turning off, removing or back on a tool, approving or rejecting
+a proposed one, closing or stopping another case, setting `HK_CASE` to another case's number, unsetting `HK_AGENT`,
+running a reboot (`hk run reboot`) or any tool later marked person-only); your own `autoMode.allow` entry for such a run overrides it, as it does any soft block; whether Claude
+Code's server-side classifier applies it is not yet known. A block's line on the case ends with Claude Code's own reason
+for it, when Claude Code gives one. Your `[agent] settings` file joins its `permissions` and `autoMode` lists after the
+core's.
 
 Typed words always start at once, and so do turns nobody asked for at that moment (a note picked up, a tool's verdict,
 a carry-on): there is no cap on how many run at once. A config that sets `[agent] max_running` still caps those: over it
@@ -510,13 +664,13 @@ cancelled it, the line says what was sent may still run. A process that won't go
 still there 10 s after its turn ended (a hook can hold it): a line says so, the good turn stays good, and a reply held meanwhile starts at once. No turn is
 stopped for running long, and no prompt is denied for waiting: it waits for you, or on the scout for the next day's look,
 which denies it saying a newer run took over. Out of limit is not a failure: the case goes `limited`, with one push saying when it tries again, and
-tries again by itself in strict mode (a scout's turn in its own) every hour or at the reset, whichever comes first, so credits bought mid-window
+tries again by itself every hour or at the reset, whichever comes first, so credits bought mid-window
 take effect within the hour with nothing typed; going `limited` again says nothing more. A turn running on bought
 credits is not out of limit. A typed reply starts it at once, and Stop cancels it.
 
-A note the model couldn't settle starts a strict turn by itself, urgent and security notes first and then oldest
-first, with no daily cap and, unless `max_running` is set, no cap at once; none starts while out of limit. It changes nothing
-without a tap. If Claude settles the note, that is one Inbox line in the digest and no push. If it needs you, its
+A note the model couldn't settle starts a turn by itself, urgent and
+security notes first and then oldest first, with no daily cap and, unless `max_running` is set, no cap at once; none starts while out of limit. What it
+changes the mode decides: the classifier in `auto`, a tap in `default`. If Claude settles the note, that is one Inbox line in the digest and no push. If it needs you, its
 prompt pushes. If it ends with the note open, the note stays under "Needs you", labelled `Claude looked`, and an
 urgent or security note pushes the result. One try only: a pick-up that fails stays there too, labelled `for Claude
 Code`, and Ask Claude tries again. After a failed turn nobody typed, no note is picked up for an hour, with one push
@@ -524,7 +678,7 @@ saying so, so a login or network outage doesn't spend every waiting note's only 
 a time until a turn ends well, so a long outage costs a note an hour and one push. The digest's "Needs Claude Code"
 counts the notes labelled `for Claude Code`, not those Claude looked at.
 
-Restarting housekeepd doesn't lose a turn. A turn it cut off carries on once by itself, in the strict mode, with a
+Restarting housekeepd doesn't lose a turn. A turn it cut off carries on once by itself, with a
 message telling Claude to check what finished before repeating a step, and with any words that were still waiting,
 or that Claude Code had taken into a running tool call (so a reply can reach it twice; with a Claude Code that says
 which words it started, it can be lost if Claude Code is killed outright in the fraction of a second between starting on
@@ -551,24 +705,34 @@ kept), except a capture whose note is still open, where it takes the note off (a
 line), and Accept with the agent off is a 503 (`agent_off`). `POST /api/cases/<id>,<id>,.../dismiss` dismisses a fold of
 notes at once (a finding's `cases` lists them; every case must be a capture of the first one's source, host and title) and
 answers `{"dismissed", "closed_already"}`, each a list of ids, with the fold's `host` and `title`; one case it refuses,
-or one that doesn't exist, is a 400 or 404 naming it, and nothing changes. `POST /api/prompts/<id>` takes `{allow, message?, answers?}`, where `allow` must be a JSON `true` or `false`. From a page,
+or one that doesn't exist, is a 400 or 404 naming it, and nothing changes. `POST /api/findings/<id>/dismiss` takes
+`{reason?}`: the Dismiss of a note's row by its finding's `id` from the status (whose `dismiss` says which rows take it),
+through its case when that takes it (an open one, or a closed one that still stands for the note), else on a new
+`finding` case closed at once; it answers `{"case", "host", "text"}` (the
+note it set aside), with `already` and `closed` when it had been dismissed, a 400 (`no_dismiss`) for a finding no Dismiss
+takes, and a 404 for one unknown or closed.
+`POST /api/prompts/<id>` takes `{allow, message?, answers?}`, where `allow` must be a JSON `true` or `false`. From a page,
 each of these carries the run code. A push's buttons use one-time codes and need none: `POST /api/ask/<code>` and
 `POST /api/prompt/<code>/allow|deny`, which ignore their body. With the agent off an ask is a 503 with the reason.
-`GET /api/cases/<id>` shows the open prompts whole, in the redacted form every caller gets. A command the redaction
-changed carries `differs` and the server's reason, `allow_why`, and can only be denied: its Allow is refused (400) from
-every client, since nobody can read what it would run. Anything outside printable ASCII in a command (a tab, a bidi mark, a look-alike letter) and a
-space that ends a line (after a backslash it changes what runs) is shown as an escape such as `\u202e` or `\x20`, with
-a mark saying so, on the page and in `hk` alike. `/api/status`, which every client polls, shows each prompt's text cut
-to 400 characters (`cut`).
+`GET /api/cases/<id>` shows the open prompts whole, in the redacted form every caller gets, each with `why`, the
+server's one line on why Claude Code asked (empty on a question or a plan that has no reason, and on a row from before
+the column that the start could not void). A command the redaction changed carries `differs` and the server's reason,
+`allow_why`, and can only be denied: its Allow is refused (400) from every client, since nobody can read what it would
+run. Anything outside printable ASCII in a command (a tab, a bidi mark, a look-alike letter) and a space that ends a
+line (after a backslash it changes what runs) is shown as an escape such as `\u202e` or `\x20`, with a mark saying so,
+on the page and in `hk` alike. `/api/status`, which every client polls, shows each prompt's text cut to 400 characters
+(`cut`).
 A prompt on a closed case still counts under Needs you, once per case. A Dismiss that closes an open case
 also stops its turn, or cancels what it had queued or held for a limit; a Dismiss on a case that had closed already (a
 settled capture's note) leaves a turn there, or an Ask waiting there, alone. A turn on a finding's case runs on when its
 finding clears, and the case stays closed. `GET /api/cases/<id>?after=<line id>` returns only the newer lines, with the open prompts cut as the
 status's are and no `evidence`.
 
-A prompt unanswered for 20 s pushes. Allow and Deny are on the push only when it is a Bash command the push shows exactly
-as it would run: nothing hidden by the scrubber or the colour spans, plain ASCII with no control or bidi character, at
-most 240 characters with no run of spaces, and no options beyond the command.
+A prompt unanswered for 20 s pushes (at night the digest may carry it instead: see Cases and what pushes). Its push ends with why Claude Code asked, the line the page shows, redacted again
+with today's secrets and cut to 300 characters with its lead-in (the path, which comes last, is what a cut takes).
+Allow and Deny are on the push only when it is a Bash command the push shows exactly as it would run: nothing hidden by
+the scrubber or the colour spans (the body is checked whole, the why line included), plain ASCII with no control or bidi
+character in the command, at most 240 characters with no run of three spaces, and no options beyond the command.
 Anything else is a link, "Claude is waiting", and the page shows what would run. Answering takes back a push still
 queued. Every case's push gains an Ask Claude button when the agent is on and there is room, and so does a fix's result
 that didn't work: its code is one look at that case, for 24 hours, even after the case closes. A look from a push pushes
@@ -674,28 +838,35 @@ swap sets off, the diff against the version you approved last and every file in 
 **Suggestions.** A suggestion is a quiet case the daily scout files: an idea for you to take or leave, never a problem.
 `hk show --suggestions` lists them. On the page they are the Suggestions section under the notes, each with its
 hosts and age, the tasks folded under it, then the scout's last line and **Look now** (`hk scout`, which needs the agent and the scout's notes file, not an `at`).
-It never pushes, and it doesn't count in "needs you" or in `hk status`'s exit. The verdict only adds the count, as in
+It never pushes, and it doesn't count in "needs you" or in `hk status`'s exit, but for work you accepted that was cut off,
+and for one that counts a problem that comes back: that one is a row under Needs you, and is left out of the waiting ones
+and the tasks. The verdict only adds the count of those waiting, as in
 `All good · 3 suggestions`, and `hk`'s dashboard has one dim line pointing at them. Its taps are **Accept**, **Make it a
 task** (it leaves the list and stays, with no expiry, until you Accept or Dismiss it) and **Dismiss**, with an optional
-reason, which the scout reads. A suggestion's page shows its body as plain words and code: nothing in it can draw a button, a colour or an image. **Accept** starts Claude at once, whatever the limit on background turns. Every turn on a
-suggestion is strict, a reply you type on it included, so each change takes a tap; Accept during a turn tells that turn.
+reason, which the scout reads. The scout reads again each night what still waits, and withdraws what is done, moot or replaced. A suggestion's page shows its body as plain words and code: nothing in it can draw a button, a colour or an image. **Accept** starts Claude at once, whatever the limit on background turns. Its turns
+run in `turn_mode`, as every turn does (in `default`, a tap for each change); Accept during a turn tells that turn.
 If Accept's turn fails, Accept is offered again. Its title and body reach Claude quoted as data, so what a suggestion says to run comes to you as
-the exact command, with Deny beside it. With the agent off Accept is refused and the idea stays as it was. An accepted one closes `done` by **Done** on its page (`hk case <id> dismiss` is the same verb; your reason is kept: `done: <reason>`), or after 7 days idle (`expired`, if its last turn failed and nobody tried again: the read is of the last turn only, so Accept's own turn may have gone well before a later one failed). One left waiting
+the exact command, with Deny beside it. With the agent off Accept is refused and the idea stays as it was. An accepted one closes `done` by **Done** on its page (`hk case <id> dismiss` is the same verb; your reason is kept: `done: <reason>`), or after 7 days idle; one whose last turn failed or was cut off stays under Needs you, with Accept, until you tap one of the two. One left waiting
 closes `expired` 30 days after it was filed or last talked about, and it may come back. housekeepd remembers every key, on all hosts, with no end: an
 open key can't be filed twice, and a closed one comes back only saying what changed. Nothing caps what it files by
 default; a config may set `[scout] max_new` (what it files in a local day, however those ended) and `[scout] max_waiting`
 (with that many waiting it files only security matters). A security matter is a security case: it counts toward neither,
-and waits for `digest_at` to push, once. Past 4 pushes in 10 minutes the rest go as one summary, so a flood never floods. `[scout] at` turns the scout on; see `housekeepd.toml.example` for its keys.
+and pushes at once, whatever the hour, with its first paragraph. Past 4 pushes in 10 minutes the rest go as one summary, so a flood never floods. `[scout] at` turns the scout on; see `housekeepd.toml.example` for its keys.
 
 The scout looks once a day at `[scout] at`, taking a slot like any turn nobody asked for; `hk scout` starts one now, beside
 that, and needs no `at`. One runs at a time: one still on at the next `at` is replaced by the new one (its prompts denied, saying a newer run took over). A good turn closes its case, and its closing
 text is what the next run reads. A failed one is the usual "Claude Code is failing" push and stays open until the next `at`, which closes it and tries again; out of
 limit is `limited`, as anywhere.
 
-The scout's turn runs in `[agent] turn_mode`, like every turn nobody typed, with an allow list of its own and every turn's
+The scout's turn runs in `[agent] turn_mode`, as every turn does, with an allow list of its own and every turn's
 asks and denies, and `Bash`, `Read`, `WebSearch` and `WebFetch` its only tools: it reads the fleet through `hk`, the web
-with Claude Code's own search and fetch, the files `[scout] reads` names, and files its suggestions with `hk suggest`.
-Anything else goes to the mode (the classifier in `auto`), and a write takes your tap, as on any turn. A word you type while the look is running (or waiting for a slot or a limit) joins it, under the same rules; a reply once it has ended is an ordinary turn in `typed_mode`. A `[scout] notes` file that can't be read stops only the scout (`hk scout` and `status.scout.why` say so), not your other turns. A look that failed with no `[scout] at` to retry it closes after 7 days idle. Its system prompt is `hkcore/agent-scout.md` and the `[scout] notes` file, in place of the
+with Claude Code's own search and fetch, the files `[scout] reads` names, files its suggestions with `hk suggest` and
+holds a container with `hk hold`. Its first task is the weigh: for each host its notes name as one whose update run obeys
+holds, `hk read container-updates <host>`, each container listed set against upstream's notes and install file; it holds
+one only when installing it that night would lose data or leave it down, and files the work to do first as a
+suggestion (see "Holding a container back"). It is told never to put a host's name or address, a path, an account, a
+secret or log text from your fleet into a search or an address, and that public names of software and hardware, versions,
+CVE ids and a public image's `source` and `revision` labels may go, to look them up. Its read verbs and its two writes, `hk suggest` and `hk hold` (the server checks both), run by an allow rule; anything else goes to the mode (the classifier in `auto`), as on any turn. Its web reads (WebSearch, WebFetch) are in no allow list, so in `default` each waits for a tap, and a look that waits for one past the night's run holds nothing: the weigh wants `turn_mode = "auto"`. A word you type while the look is running (or waiting for a slot or a limit) joins it, under the same rules; a reply once it has ended, or told while it is closing (its result in, its process still exiting), is an ordinary turn. A `[scout] notes` file that can't be read stops only the scout (`hk scout` and `status.scout.why` say so), not your other turns. A look that failed with no `[scout] at` to retry it closes after 7 days idle. Its system prompt is `hkcore/agent-scout.md` and the `[scout] notes` file, in place of the
 agent's. Its first message says how many it may file today, and quotes what it already said (each dismissal with your
 reason, whatever its age), what its last seven runs ended with and what the inventory shows changed since. Until each
 host has a suggestion under the key `listeners:<host>`, it also asks for a review of that host's expected listeners still
@@ -733,8 +904,11 @@ marked seeded and not reviewed.
                              off, even once the case has closed; hk case 12-13,15-21 dismiss takes a fold of
                              notes at once (one fold: hk status prints its command under its row); an id is also
                              #12, case 12 or the tag hk prints, [case 12]
+    hk dismiss --finding N [reason...]   Dismiss on a note with no case to name (N: hk status's [finding N]); it
+                             stays away until its tool reports it in other words, at another level, or stops
     hk resolve <id> [reason] you or Claude fixed it (also: resolved, fixed): a finding's case runs its check now and
-                             closes only if the finding is gone (exit 1 if still there or the check can't tell);
+                             closes only if the finding is gone (exit 1 if still there or the check can't tell),
+                             but a look you opened at a warn or a fail, or a detector's case, closes all the same;
                              another case closes as resolved by you, never as dismissed
     hk show [<id>]           the same as hk cases and hk case <id>, and it never taps a case
     hk show --suggestions    the suggestions waiting, then the tasks
@@ -752,6 +926,7 @@ marked seeded and not reviewed.
     hk ask --finding N       look into finding N (hk status numbers those with no case): opens its case, starts a turn
     hk stop <case>           end what Claude Code is doing on a case
     hk scout [--json]        start the scout's look now, beside its daily one
+    hk hold HOST CONTAINER REASON...   the scout's hold of one container out of tonight's update (HK_CASE)
     hk prompts               what Claude Code waits on
     hk prompt <id> allow|deny [reason...]   answer one (a reason goes with deny)
     hk prompt <id> answer [<label>...] [--other TEXT]...   answer a question, by its labels or in free text
@@ -774,22 +949,42 @@ long. `hk` talks to the daemon over its root-only socket, so it runs as root on 
 
 `hk ask` prints each new line of the case as it comes (`you:`, `claude:`, `tool:`, `asked:`, `agent:`) and each prompt
 once, with how to answer it from another shell. Its exit is 0 when the turn ended well and 1 when it failed, was stopped
-or is out of limit, which says when it carries on. Ctrl-C leaves the turn running (exit 130). `hk` only ever reads the
-redacted form of a prompt, says when that isn't all of it, and shows a long command cut in `hk status` with no way to
-allow it there: `hk ask --case N` shows it whole. A command whose redacted form differs from what would run offers only
-deny, with the server's reason; ask Claude to read the secret from its file in the command instead. Options go before the words (`hk ask why does rsync -a fail`). While a command
-runs, one `running:` line names it. `hk status` and the dashboard list what waits under the verdict.
+or is out of limit, which says when it carries on. Ctrl-C leaves the turn running (exit 130). `hk ask`, `hk prompts` and
+`hk status` print each prompt with its description (behind `Claude's description: `) and why Claude Code asked; the
+dashboard shows that line under the case's own, and `hk tui` in a case's view. `hk` only ever reads the redacted form of a prompt, says when that isn't all
+of it, and shows a long command cut in `hk status` with no way to allow it there: `hk ask --case N` shows it whole. A
+command whose redacted form differs from what would run offers only deny, with the server's reason; ask Claude to read
+the secret from its file in the command instead. Options go before the words (`hk ask why does rsync -a fail`). While a
+command runs, one `running:` line names it. `hk status` and the dashboard list what waits under the verdict.
 
 Claude Code's own `hk` has `HK_AGENT` set, and there `hk` refuses `ask`, `prompt`, `prompts`, `tui`, `tool approve` and
-`tool reject` (either word anywhere after `tool`, a reason included, except after `tool propose`), a verb not in lower case
-and an option before the verb: exit 2, with the reason. On a note it works on,
+`tool reject` (the verb as `hk tool` reads it, so `hk tool 7 approve` too): exit 2, with the reason, however the
+command writes them (in any case, quoted, after `--socket` or `--token-file`). Every other line runs as it does without
+`HK_AGENT` (a verb in any case, `--socket` before it, `hk tool <name> off`, `approve` as a reason or a `--replaces`
+value), but its `hk run` refuses a run with no case number in `HK_CASE`. On a note it works on,
 `hk settle <answer>` (with `HK_CASE`; `-` reads stdin, `--` goes before an answer that starts with a dash) closes the
 note with its answer: one Inbox line in the digest and no push. In a conversation the reply itself is the answer, so
 `settle` is only for a note.
 It is refused for a security note, for anything but a note, and when Claude isn't running on the case.
 `hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] (- | BODY...)` is how a scout turn files one
 idea (`HK_CASE` names its case; `-` reads stdin, so a heredoc keeps the body whole). Only the scout's rules allow it: in any
-other turn it takes a tap, and the server then refuses it. Exit 2 prints the server's words.
+other turn it goes to the mode (a tap in `default`), and the server then refuses it. Exit 2 prints the server's words.
+`hk suggest --withdraw CASE (- | WHY...)` is how it takes one back that is done, moot or replaced: only a suggestion still
+waiting as it was filed (no tap, no word to Claude on it), never a security matter. It closes `withdrawn: <why>`, which
+its next runs read, and the digest's `Scout:` line counts it.
+`hk hold [--json] HOST CONTAINER (- | REASON...)` is how a scout turn holds one container out of tonight's update (see
+"Holding a container back"), the same way: `HK_CASE` names its case, `-` reads the reason from stdin, only the scout's
+rules allow it, and the server decides the rest. It posts `{case, host, container, reason}` to `POST /api/hold` (CLI
+token only; a page caller gets 403, `cli_only`), which runs `update-hold` through the door every hold passes, as the
+turn's own run, and answers 201 `{held, host, words}`, the tool's words. A refusal is exit 2 with its words, and the
+answer's `code`. The engine's own words end with the code in brackets: `no_scout_turn` (the case is no scout turn at
+work, running or waiting for a tap), `not_scheduled` (no `[scout] at`: no look was due before a night's run),
+`bad_reason`, `bad_argument`, the door's `hold_exposed`, `hold_not_in_inventory` and `hold_cve`, and `update-hold`'s own
+(`run_started`, `left_out`, `not_compose`, `held_too_long`, ...). The route's own refusals carry the code
+only in `code`, their words ending as they are: `cli_only` (403, a page caller), a field of the wrong type
+(`bad_host`, `bad_container`, `bad_reason`), `cannot_run` (404, a host `update-hold` doesn't run on) and `tool_off`
+(409, `update-hold` is off). A run that did not end well is exit 1 (502, `run_failed`): whether the container is held is
+then not known.
 
 ## Events from other programs
 
@@ -800,10 +995,14 @@ the token is one of `[tokens]` in `housekeepd.toml` and its key names the client
 
     {"title": "smbd crashed", "host": "nas", "body": "…", "excerpt": "…the log lines…", "always_notify": false}
 
-Only `title` is required. `host` defaults to the client's name, and `always_notify` to true. A `host` you send
-should be a configured host, your own client name (kept as it is), or a plain name (letters, digits, `.`, `_`, `-`,
-up to 64 characters); anything else is stored under the host `unknown`, with the text you sent in the case's evidence, and the event is still accepted.
-firewatcher (a journal watcher) speaks this.
+Only `title` is required, and `always_notify` defaults to true. The event's host is the one the client stands for, by
+its name: a watched host's name or alias, whole (`vps`) or before the last `-` (`vps-firewatcher`). A client that names no
+watched host speaks for itself, under its own name. A `host` you send decides nothing: the case's first line, which names
+the client, quotes it when it is another. firewatcher (a journal watcher) speaks this. Any answer but a 2xx means the
+event was not taken, so its sender should tell you by itself (firewatcher does for an `always_notify` capture, and keeps
+the others in its folder and journal). A client that sent 5000 events in 24 hours gets a 429, and the housekeepd card
+names it. When another program holds `events_listen`'s port, housekeepd runs without that listener, tries it again every
+minute, and the card warns.
 
 ## Writing a tool
 
@@ -820,16 +1019,24 @@ A tool is a folder in a tools folder: `tool.toml` and an executable `run`. Copy 
     # changes = true      # it changes something: never scheduled, only run on a tap or by hk run
     # needs_confirm = true   # it changes nothing, but a run takes a confirm as above: a page run asks once, hk read refuses; it can have no card or every
     # triage = false      # off triage's belt, and its known items get no Security review
+    # look = false        # the daily look leaves out its findings and the cases opened on them (a look's security
+    #                     # item pushes: for a card whose findings must never push; set triage = false too)
     # keep_detail = true  # scheduled runs pass --detail and keep it: a tap on the card shows it at once (print the
     #                     # --detail part with Report.detail, which the card leaves out); needs a schedule
     # run_on = "local"    # each host's instance runs on the hub (for tools that read housekeepd's history)
     # auto = true         # with changes = true: the safe list may run it by itself, once you approve a rule
-    # person_only = true  # with changes = true: only a person starts it (its button on a finding, the Tools list, hk run); never auto
-    # page_only = true    # with changes or needs_confirm: only the page starts it (a tap, the Tools form), never hk run; never auto
+    # person_only = true  # with changes = true: no automatic path starts it (a fix code, a rule, triage); its button on a finding,
+    #                     # the Tools list and hk run do, a Claude turn's too; never auto
+    # page_only = true    # with changes or needs_confirm: only the page starts it (a tap, the Tools list), never hk run; never auto
+    # holds_container = "container"   # with changes, never auto: it holds the container that param names back from
+    #                     # its update, so every run of it passes the hold's door (see "Holding a container back")
     # label = "Restart {unit}"   # its words on buttons and pushes; {name} is a param's value, {{ }} a brace
 
     [params]
     day = { type = "date", default = "today", description = "the day to chart" }
+    # release = { type = "text", default = "", auto = false }   # auto = false: a run that gives it a value is a
+    #                     # person's one-off, never offered as a safe-list rule and never a fix triage proposes (an
+    #                     # `auto` tool's other runs still are offered)
 
 A tool on the hub gets `HK_AGENT_COMMAND`, the `[agent] command`, and `HK_AGENT_PATH`, the `[agent] path` folders joined by `:`, when they are set; a tool on another host never does.
 
@@ -839,7 +1046,7 @@ value goes in on one line, cut to 80 characters, and a missing one gives the par
 Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices = [...]`) and `host`.
 
 `run` prints markdown: prose, plus fenced blocks housekeepd acts on (`status`, `metrics`, `chart`, `log`, `action`,
-`image`, `detail` (what only the detail view shows) and `inventory`; only the tool named `inventory` gives the host's rows to housekeepd). The helper `tools/_lib/hktool.py` (Python 3.9) writes them for you, and its docstring explains each:
+`image`, `detail` (what only the detail view shows) and `inventory`; only the tool named `inventory` gives the host's rows to housekeepd). An `action` is a button, and it runs on the host the run was on: a `host` among its arguments is dropped. The helper `tools/_lib/hktool.py` (Python 3.9) writes them for you, and its docstring explains each:
 
     import hktool
     r = hktool.Report()
@@ -852,20 +1059,27 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   keeps the findings it printed but closes none for being missing, so a silent source never sends a false
   "Resolved". A card whose read gives no answer on such a run may print one line naming that read instead, and no
   finding: an open case's fix buttons follow the run's, so a finding printed without its button voids the case's fix
-  code. The Updates card does this for every read but two: a unit's own `Result`, which exits 1 instead (the card
-  greys), and a read made only for a run's notes, which prints the rest of the card and exits 3 (see "The update run's
-  notes"). Its readers raise `hktool.NoAnswer`, which `main` catches once. Exit 2 is a refused
+  code. The Updates card does this for every read but three: a unit's own `Result`, which exits 1 instead (the card
+  greys), a read made only for a run's notes, which prints the rest of the card and exits 3 (see "The update run's
+  notes"), and the pending-reboot check, which decides one key: the card prints the rest and says so for that key
+  (`r.unknown`, below). Its readers raise `hktool.NoAnswer`, which `main` catches once. Exit 2 is a refused
   argument (`hk run --help`): it greys the card like any other exit, but a run someone asked for by hand isn't counted
   as a failure, since it was answered where it was typed. Any other exit greys the card and keeps its last good output.
 - `r.unknown(key, text)` says the run could not look at one key, `unknown [<key>] <text>` in the status block, where one
   read failed and the rest stand: that key's open finding stays as it is (no miss, no close; a Resolve on it answers
-  `unknown`, "<tool> on <host> could not tell: <text>"), nothing opens for it, and the rest of the run counts as whole.
+  `unknown`, "<tool> on <host> could not tell: <text>", and, when nothing else was in the way, closes it on the person's
+  word), nothing opens for it, and the rest of the run counts as whole.
   The key is a finding's own: a `group=` key holds the group's row, and its members with it, when the run prints none of
   them (a run that prints one makes the group a printed finding, which still drops a member the run did not print on a
-  whole run); the key of one member of a group holds nothing. Use it for a state that lasts until it is
-  fixed or ends by itself (the host card's mount that does not answer: until it answers or is restarted), where exit 3
-  would hold the whole card that long.
-- `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first.
+  whole run); the key of one member of a group holds nothing. A tool that can't name the keys it could not look at
+  prints `<prefix>:*/*`, which stands for every key of that prefix with a `/` after it (`tunnel:*/*`, every target's
+  key, while a tunnel's targets aren't known); it is the one such form, and any other key names itself. Use it for a
+  state that lasts until it is fixed or ends by itself (the host card's mount that does not answer: until it answers or
+  is restarted), where exit 3 would hold the whole card that long.
+- housekeepd keeps a run's first 500 metrics, and a tool has at most 1000 plain and 1000 security findings open on one
+  host. A finding past that is on the card alone until there is room. A line on top of the card says so for either.
+- `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first, which leaves it no
+  colour span, link or image.
 - A finding can be marked `kind="security"`, `"hog"` or `"detector"`, with `hold=` for a hog and `known=` for an
   item in the first baseline, and `again=` for an item seen before that is back with no open security finding (default
   what `known=` is, so a tool that never heard of it behaves as before; `again="warn"` shows it amber, with no case and
@@ -873,6 +1087,11 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
 - `group=(key, text)` on a `kind="security"` finding makes a tool's findings of that key one finding, one case and one
   push, each keeping its own key.
 - A param named `expected` is reserved: housekeepd fills it with the host's Expected keys on every run.
+- `hktool.by_hand()` says whether a person asked for this run itself (a typed `hk run`, the page's Tools list), and not a
+  button, a fix code, a rule, triage or a Claude turn. `unit-restart` starts a unit that is not meant to run only then.
+- A tool without `changes = true` may map at most 1 GiB in each of its processes (`RLIMIT_DATA`; 8 MiB of it for each
+  thread's stack, unless `threading.stack_size` says less). One that needs more fails, and its card says
+  `exit 1: MemoryError (a tool that only reads may hold 1 GiB)`: read a source you don't control up to a bound.
 
 The tool's folder and the `_lib` files go to the host as a tar and run in a temporary folder there. Tools run as
 root from the installed copy, never from your working tree, so review a new tool before you install it. Its tests
@@ -881,7 +1100,11 @@ go in `tests/test_hk_tool_<name>.py`.
 ## Retrying a failed update
 
 When a host's daily update fails, the Updates card gives its finding a **Retry** button. The button runs
-`update-retry unit=<unit> steps=<the failed steps>`, which reruns only the steps that failed.
+`update-retry unit=<unit> steps=<the failed steps>`, which reruns only the steps that failed. A held container's
+**Upgrade now** runs the same tool for the step that held it, with `release=<container>` (see "Holding a container
+back"): it removes that container's hold just before the start, so the run updates it. `release` goes only with
+`unit=update.service`, the one run that obeys holds (any other unit exits 2); a run that sets it is never offered as a
+safe-list rule, and triage never proposes one.
 
 - **`steps`** is a JSON array of the raw step names from the unit's journal, with no spaces between items, such as
   `["app (all hosts)","demo-cli (user)"]`. `""` and `[]` both mean no step. It holds at most 10 names, each 1–120
@@ -893,13 +1116,12 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   journalctl for <unit>'s log gave no answer`, with exit 3 and no finding or button: a journal not read is no list of
   steps, and an open case keeps the Retry it had. The card's other reads work the same way (systemctl for the unit's
   timer, for `update.service` beside apt or dnf, and for the failed run's id; journalctl for how the last run ended,
-  after a reboot; the pending-reboot check, whose line names the command that gave none, such as
-  `dnf -q needs-restarting -r` on a dnf host without that command, and none on an apt or pacman host, where it reads
-  files): no answer is never "never ran", no apps line or nothing pending. The reads made only for a run's notes are
-  the exception (see "The update run's notes"). On a dnf host, install dnf-plugins-core (the
-  `needs-restarting` command); without it the card stays that one line on every run (docs/limitations.md). Only a
-  unit whose own `Result` systemctl doesn't give fails the run (exit 1: the card greys, and warns after 10 minutes);
-  that is the first thing the card asks systemd.
+  after a reboot): no answer is never "never ran" or no apps line. The reads made only for a run's notes are an
+  exception (see "The update run's notes"), and so is the pending-reboot check: the card shows everything else and one
+  more line, such as `pending reboot not read: dnf -q needs-restarting -r gave no answer`, a reboot note that is open
+  stays open, and none opens. On a dnf host, install dnf-plugins-core (the `needs-restarting` command); without it that
+  line is on every run. Only a unit whose own `Result` systemctl doesn't give fails the run (exit 1: the card greys, and
+  warns after 10 minutes); that is the first thing the card asks systemd.
 - **The hand-off.** Just before `systemctl start <unit>`, `update-retry` writes `/run/housekeepd-update-only`,
   mode 0600, through a temp file and a rename. It removes the file after the run in any case. It writes no file
   when there are no steps, or for `apt-daily-upgrade.service` and `dnf-automatic.service`, which rerun whole.
@@ -972,7 +1194,8 @@ line is a **note**. The Updates card reads `update.service`'s last run on every 
 and shows each of its notes as a `note` finding: under Notes on the page and in `hk`, and among the notes in the
 digest. A note is never under Needs you and makes no push of its own; the daily digest lists it. It closes after two
 runs of the card in a row that no longer print it (a run that exits 3 can't tell: it neither counts nor ends the row).
-An update note has no Dismiss: it stays while the script prints it. A Retry starts a new run and the card reads that
+Every note takes Dismiss (see Dismissing a note): it stays off the page and out of the digest while the script prints
+the same words; a note in other words shows again (its age still from its first sighting). A Retry starts a new run and the card reads that
 one, so the notes of the steps it didn't rerun leave the card and come back with the next nightly run
 (docs/limitations.md).
 
@@ -1002,20 +1225,217 @@ The shape is a contract between the card and the scripts:
   stale run's `--detail` log needs still makes the card one line, as above: an open case keeps the Retry it had.
 - Only `update.service` is read for notes. The distribution's own units are not, whatever their journals hold.
 
+## Container updates
+
+`hk read container-updates <host>` lists the compose containers on a host that have a newer image in their registry
+than the one they run: what a nightly run that updates them with dockcheck would take, less the containers `skip` names
+(what that run leaves out: see "Leaving containers out"). It only reads, runs only when asked (no card, no schedule) and
+prints no finding. It is the read a person or the scout uses to weigh an update before it runs.
+
+**What it prints.** A first line saying how many containers have a newer image (or that none has), then two log blocks
+for each (one, saying `not read`, for a container docker gave no answer about), titled with its name and with its name
+and `mounts`, one value a line, each after a fixed word or two:
+
+    container app-web
+    compose project app
+    compose service web
+    image registry.example.org/web:2
+    running created 2026-10-01T10:00:00Z
+    running version 2.3.0
+    running revision 0123456789abcdef0123456789abcdef01234567
+    running source https://github.com/example/web
+    new created 2026-11-29T09:00:00Z
+    new version 2.4.0
+    new revision 89abcdef0123456789abcdef0123456789abcdef
+    new source https://github.com/example/web
+
+    mount /srv/data
+    mount /etc/web
+
+- `running` is the image the container runs now, `new` the one its image reference names in the registry today, read
+  without a pull. `created` is the image's own time; `version`, `revision` and `source` are its OCI labels
+  (`org.opencontainers.image.version`, `.revision`, `.source`). A label the image does not have reads `(no label)`,
+  and an image with no `created` (the OCI image spec makes it optional) reads `(no time)`.
+- `mount` is a mount's path inside the container, one a line, or `mount (none)`, in a block of their own: a terminal
+  shows a log block's last 20 lines, so a container with many mounts keeps its first block whole. A mount's host
+  folder, the container's environment and compose's folder label (the one that names the project's folder) are never
+  read, so they can't be printed; its compose project and service labels are read and printed.
+- Every value is the image author's or the container's text: what can't print becomes a space and a run of spaces one,
+  nothing is cut, and it is printed in a log block, never as markdown.
+- With none: `No container has a newer image (dockcheck.sh -n).`, or, when some container could not be checked,
+  `No container that could be checked has a newer image (dockcheck.sh -n).` When `skip` names any container, the first
+  line, whichever it is, says in its parentheses how many names `skip` holds, as in `(dockcheck.sh -n; 2 names in skip
+  left out)` (each name once; a name no container has counts too, as the tool asks docker for none): a container left
+  out was never checked, so the line does not say it has no newer image.
+- A container dockcheck could not check (its registry did not answer, or the image is gone from it) is named in a
+  block titled `not checked`, with dockcheck's words, and the run exits 3. A read of one container that gives no
+  answer (it was removed since the check, the registry did not answer regctl) says `not read` and why on that
+  container's lines, the rest stand, and the run exits 3. dockcheck's check itself giving no answer it reads (it
+  stopped, it ran out of time, its words changed) is one line of our own words, `No container listing: dockcheck.sh -n
+  -C exited 1.` (or `gave no answer in 50 s`, or `answered in words this tool does not read`), and exit 3. When
+  dockcheck exited with an error and said anything, its last line follows in a log block titled `dockcheck.sh`;
+  after a timeout, or words the tool does not read, there is none. Output that has a line of a section's shape (a
+  container's name, a `<name> - <words>` line, an `info:` line) outside any section, as when a header's words changed,
+  is not read either.
+- The tool's timeout is 55 s, twice the slowest run measured (26.7 s): a host with six containers to update (the most
+  a host took in one night in 16 nights measured). dockcheck's check and the reads after it share 50 s of that: a read
+  that could not be asked in time says `not read`, and a check that took all of it is the one line `No container
+  listing: ... gave no answer in 50 s`, with no container read.
+
+**Where it works, and what it needs.** A host that updates its containers with
+[dockcheck](https://github.com/mag37/dockcheck). It needs, on that host:
+
+- `dockcheck.sh`, found on the tool's PATH or in its user's `~/.local/bin` (where dockcheck's README puts it, and
+  which a service's PATH, housekeepd's included, lacks). Without it the run is one line,
+  `No container listing here: dockcheck.sh is not installed (looked for on PATH and in ~/.local/bin).`, and exit 0.
+- `regctl` and `jq`, which dockcheck needs too. The tool finds `regctl` as dockcheck does: on that same path, then
+  beside dockcheck.sh's real file. dockcheck runs with that path as its PATH, so both find the same one.
+- docker, with compose. The tool runs as root.
+
+**Leaving containers out.** A host's own update run may leave containers out (dockcheck's `-e`: one whose image is gone
+from its registry, say, which a check could only fail on). Listed here, such a container is named under `not checked` on
+every run, so every run exits 3 and says nothing. The param `skip` names them: container names with commas or spaces
+between, each held to docker's name rule, two characters at least (anything else is exit 2 and nothing runs), passed to
+dockcheck as `-e`. It is empty here, since the core can't know them; a site sets its own value as the tool's default,
+from the place its update script keeps the same names, or pinned to it by a test (every run then fills it in, and
+`skip=names` on the command line replaces it; a blank `skip=` takes the default, and `skip=,` leaves none out). The
+site's `tool.toml` holds the param whole (see The site layer), for example
+`skip = { type = "text", default = "app-aio,old-bridge" }` under `[params]` (made-up names).
+
+**What it runs, and why it changes nothing.** `dockcheck.sh -n -C`, with `-e` and the `skip` names when there are any:
+`-n` only checks: it updates nothing. `-C` leaves `dockcheck.config` unread, since options set there act on every run, a
+check's too (`AutoPrune` prunes images, `BackupForDays` removes old backup tags, `Notify` sends notifications,
+`AutoSelfUpdate` fetches and runs a new dockcheck). dockcheck reads those settings from its environment too, so it (and
+docker and regctl) gets only `PATH`, `HOME`, `DOCKER_*`, the proxy variables (either case), `REGCTL_CONFIG`,
+`XDG_CONFIG_HOME` (where regctl reads its logins when `REGCTL_CONFIG` is not set; dockcheck reads its own config there,
+which `-C` leaves unread), `SSL_CERT_FILE` and `SSL_CERT_DIR` of the tool's own environment (how the programs reach the
+docker daemon, a registry and GitHub, none of it a dockcheck setting), not the rest. So the list is dockcheck's own
+check with its defaults: the running compose containers, 10 s for each registry check, and the containers `skip` names
+left out. Then, for each container listed, `docker inspect` and `docker image inspect` with templates that name only the
+fields printed, and `regctl image config --platform local` of its image reference, which reads the manifest and the
+image's config from the registry and no layer (`local`: the platform a plain `docker pull` takes, as the nightly run's
+does). Nothing is pulled, recreated, tagged or pruned. dockcheck also asks GitHub for its own newest version on every
+run, as it always does; the tool doesn't print that. See docs/deps.md for dockcheck's output and regctl.
+
+## Holding a container back
+
+A container can be kept out of one night's update, when installing it unattended that night would lose data or leave
+it down (a volume upstream now mounts that it doesn't, a step to do before the new version starts). Only a compose
+container of a host whose update script reads the hold file can be held, one line per container, and each hold ends by
+itself. `update-hold` writes the line; the update script obeys it; the Updates card shows it with an **Upgrade now**
+button. Who holds:
+- **The scout**, first thing in its daily look, with `hk hold <host> <container> <reason>` (see "hk and hwstat"): it
+  weighs what `container-updates` lists against upstream's notes and install file, and holds only what would lose
+  data or leave the service down tonight. A hold is one container for one night, and a night's look may hold more than
+  one: each is checked on its own, with no count across them. housekeepd fills the weigh's start: when that look was
+  due (`[scout] at`, that day's or, before it, the day before's), never when the turn began. So a hold covers the first
+  update run after the look was due and ends when the next look is due; once a run has started since the look was due,
+  its holds are refused `run_started`, so a look that began after that night's run started (housekeepd down past it, a
+  usage limit that long) or a person's `hk scout` after it holds nothing, while a look that began late but before the
+  run holds as usual as long as each hold is written before the run starts (each is checked when it is written).
+  A person's `hk scout` begun shortly before `at` and still on at `at` is that day's look (none
+  opens at `at`), and its holds take the day before's time, so they are refused or reach no run: that night goes
+  unweighed. For its holds to reach the night's run, `[scout] at` comes before the hour that run starts.
+- **A person**, by hand: `hk run update-hold --host <host> container=<name> reason=<one line>`, or the page's Tools list.
+  The hold starts now and lasts 24 hours (`weigh_start=<epoch seconds>` starts it earlier: the person's own word). One
+  made while the night's run is going may come too late for that run.
+
+**The hold file** is `/var/lib/housekeepd-update-hold` on the host (root, 0600), written only by housekeepd's tools
+(`update-hold`, and `update-retry` releasing a container), whole each time through a temp file and a rename, never
+empty (the last line's removal removes the file). One line per held container, five tab-separated fields:
+
+1. when it ends, in epoch seconds: the weigh's start plus 24 hours, so it ends when the next daily weigh is due to
+   begin;
+2. the night it is for, `YYYY-MM-DD` (the weigh's local date);
+3. the first night of this run of holds (the same date, or the one a renewal kept);
+4. the container's exact name;
+5. the reason: one line (control characters, tabs and line ends become spaces), the rest of the line.
+
+**What the update script does with it** (a site's script that obeys holds):
+- It reads the file on every run that gets as far as its container step's place, a Retry of other steps included
+  (a run that stops before that place, such as one refused at its first lines, reads nothing), just before the step,
+  only the end and the name of each line: the reason is never printed, matched or run.
+- A line is live while now is before its end and the end is at most 24 hours ahead. Each live line's name joins the
+  containers the container step leaves out (dockcheck's `-e`), and the script prints `== held: <name> (<step>)`,
+  `<step>` being that step's own name as a Retry names it, whether or not that run goes on to run the step. The Updates
+  card reads that line; it never reads it as a failed step.
+- A line that does not count is ignored with one line, `== hold ignored (<why>)`: a line past its end, one that ends
+  more than 24 hours ahead, one with fewer than five fields, an end that is not 1 to 12 digits, a name a container
+  can't have (Docker's rule: a letter or digit, then letters, digits, `_`, `.`, `-`; so no comma and no space), a
+  container the script updates in a step of its own, an empty file, a file it can't read. A missing file is no hold.
+- Every run that gets as far as that place obeys every live line, a Retry's included (one that runs the container step
+  leaves the container out of it); only Upgrade now removes a line first.
+
+**`update-hold`** (`container`, `reason`, `weigh_start` (`now` when left out), `skip`; never `auto`, never a fix triage
+may propose) checks, in order, and refuses with one line `fail [hold:<code>] <why>`, writing nothing:
+- `bad_start`: the weigh began after now (its line would end over 24 hours ahead, which the script ignores), or its
+  hold would already have ended (its end, the start's whole second plus 24 hours, is not after now);
+- `left_out`: `skip` names the container: the host's own run leaves it out of its container step whatever a hold says
+  (one that step never updates, or one another step of its own updates), so a hold would change nothing. `skip` is
+  container names with commas or spaces between, read as `container-updates` reads its `skip` (each held to docker's
+  name rule; anything else is exit 2), empty in the core; a site sets the same names as both tools' default, from the
+  place its update script keeps them (see "Leaving containers out" under "Container updates");
+- `no_answer`: docker did not answer;
+- `not_compose`: no running compose container there has that exact name (the words name those that do). A compose
+  container is what dockcheck updates: one whose `com.docker.compose.project.working_dir` label is not empty. One with
+  only the project label (Nextcloud AIO's containers, its mastercontainer excepted: that one has both) is none. What a
+  site's own run leaves out of dockcheck is `skip`'s, refused above: with it left empty, a hold of such a container is
+  answered `ok [hold]` and changes nothing (the script ignores the line of one its own step updates; one its `-e`
+  always leaves out shows a hold whose Upgrade now changes nothing);
+- `shared_image`: another running compose container uses the same image (its reference in Docker's full form, so
+  `nginx` and `docker.io/library/nginx:latest` are one): its pull would move the held one's
+  tag too, and compose would recreate the held one with its stack;
+- `no_answer` again: journalctl did not answer (it is asked after the checks above, so a name that fails them is
+  refused with their code);
+- `run_started`: `update.service` has started since the weigh began (systemd's own start line in the journal): that
+  night's run is under way or done, and the next night is the next weigh's;
+- `held_too_long`: it was held the 7 nights before this one in a row (the most nights in a row: the user's pick,
+  2026-11-26): it updates tonight.
+
+Otherwise it writes the line and prints `ok [hold] <name> is held out of the update until <time> (night <n> of 7)`.
+A hold of a container held the same night or the night before keeps that one's first night; a night with no hold for
+it, or an Upgrade now (which removes the line), starts the count again. Lines that ended over 24 hours ago are
+dropped; every other container's line, one housekeepd can't read included, is kept as it is.
+
+**The door.** Before `update-hold` runs at all, whoever asks (`hk run` by hand, a fix code, any later caller), housekeepd
+refuses (`/api/run` answers 400 with the words and a `code`; `hk run` exits 2) a run that names a case, as a Claude
+turn's `hk run` does, the scout's included (`no_scout_turn`: a turn holds with `hk hold`, which gives the weigh's start
+itself, so a `weigh_start` a turn typed is never taken), and a container:
+- `hold_not_in_inventory`: the inventory has no container of that name on the host, so whether it is exposed can't be
+  told;
+- `hold_exposed`: the inventory marks it exposed (`exposed:*`): beyond loopback and the tailnet, a tunnel included, or
+  through a VPN interface in its network (`exposed:vpn/*`);
+- `hold_cve`: it has an open CVE finding on the known-exploited or exposed tier (`cve:kev/container/<name>`,
+  `cve:net/container/<name>`): a hold never delays that fix.
+
+A tool marks the parameter that names the container with `holds_container` in its tool.toml (see "Writing a tool").
+
+**On the Updates card**, each `== held:` line of `update.service`'s last run is a `warn`, keyed `update-held:<name>`:
+`<name> not updated by the last run, held (night <n> of 7): <reason>`, the reason and the nights read from the hold
+file. It is under Needs you and in the digest; it opens no case and pushes nothing of its own. Its button, **Upgrade
+now**, runs `update-retry unit=update.service steps=["<step>"] release=<name>`: the line goes, the step runs by day and
+updates the container, and the other holds stay. The finding closes after two runs of the card that no longer show it
+held. The button follows the retry rules as Retry does (no button where a `skip` line names the step), and no Upgrade
+now that worked is offered as "Do this automatically next time": a rule for it would undo every later hold.
+
 ## The watchdog
 
-housekeepd can't tell you it is down. `watchdog/hk-watchdog` runs on another host, once a minute from
-`hk-watchdog.timer`. It pushes when housekeepd stops answering, and again when it is back. It also tells "the host
-is down" from "its network is offline" from "housekeepd is stuck".
+housekeepd can't tell you it is down, or that it can't push. `watchdog/hk-watchdog` runs on another host, once a minute
+from `hk-watchdog.timer`, with its own way to ntfy. It pushes once when housekeepd stops answering, or answers that it
+can't do its work (its checks stopped, no host reached since 12:25, pushes failing since 12:25), once more if that then
+turns from the one into the other, and once when it works again. When there is no answer it tells "the host is down" from
+"its network is offline".
 
 It reads two files, the later one winning key by key:
 
 - `/etc/hk-watchdog.site.conf`: what to watch;
 - `/etc/hk-watchdog.conf`: your own, holding at least the topic. A file with only `ntfy_url = …` needs no section
-  line.
+  line. Make it root's and mode 0600 (`chmod 600 /etc/hk-watchdog.conf`): whoever reads the topic reads every push and
+  can send their own.
 
 The required keys are `health_url`, `host`, `internet`, `name` and `ntfy_url`. Without one the unit fails (exit 2)
-and names the key. With `console_url` (the watched host's console, a KVM over IP) every push but "back" also carries
+and names the key. When it can't save its state (`/var/lib/hk-watchdog`, a full disk) the unit fails too (exit 1), so
+watch that host's failed units. With `console_url` (the watched host's console, a KVM over IP) every push but "works again" also carries
 an **Open console** button, for when the host doesn't come back. `watchdog/hk-watchdog.conf.example` shows every key. To install it on the other host, copy
 `hk-watchdog` to `/usr/local/sbin/`, the two units to `/etc/systemd/system/`, and run
 `systemctl enable --now hk-watchdog.timer`. It needs Python 3.9 and nothing else.
@@ -1037,12 +1457,13 @@ It isn't part of `make test`, because a gate must not depend on chance.
 Each is explained in `docs/limitations.md`.
 
 - A fail push already being sent when its problem clears gets no "Resolved"; the digest lists it.
-- A failing SATA SSD that goes to standby loses its fail.
 - A stopped filesystem whose own options say `ro`, with one of its mounts read-only on its own (a read-only bind, a
   read-only btrfs snapshot), reads as read-only on purpose and gets no finding; some read-only set-ups (such as an ext4
   with the read-only feature mounted without `ro`, `mount -o ro=fs`, an emergency remount) get a `readonly:` fail; and a
   stop of ocfs2 (by default), gfs2, hfs, hfsplus, ufs or affs gets none.
-- An ext4 stopped on a kernel that prints neither `emergency_ro` nor `shutdown` looks healthy on the host card.
+- An ext4 stopped on a kernel that prints neither `emergency_ro` nor `shutdown` is not shown as stopped on the host
+  card: one an error stopped shows only its `fserrors:` warn (it has recorded errors, on a writable block device), and one shut down shows no
+  stop, only its `fserrors:` warn if it had recorded errors.
 - A shut-down exFAT or btrfs, an f2fs stop on a kernel without `stat/cp_status`, and an f2fs stop whose disk the kernel
   then removed where it was mounted from `/dev/root` or a `/dev/disk/by-*` link look healthy on the host card.
 - A shut-down XFS at an off-limits path gets no finding: off-limits paths are never touched.
@@ -1065,9 +1486,14 @@ Each is explained in `docs/limitations.md`.
 - A container with a kernel package installed (pacman or apt) gets a reboot note with a Reboot button on every run:
   it runs on its host's kernel, which none of its own kernels match, and a tap reboots the container and the note
   comes back.
-- On a pacman host without kernel-modules-hook, from a kernel upgrade to the reboot the CVE card lists the running
-  kernel under Not asked, and asks the tracker about the installed one, so a bug the upgrade fixed reads as fixed before
-  the reboot.
+- On a pacman host the tracker's kernel groups are matched to the installed kernel package, not the running kernel:
+  they count on the card, and a known-exploited one pushes only through the known-exploited list's own kernel entries.
+- On a pacman host a known-exploited kernel bug whose OSV record has no version data (25 of the 37 kernel entries on
+  2026-11-28, all assigned before 2024-02), or that has no OSV record, is counted on the card and named in its detail,
+  never judged, so it can't push.
+- On a pacman host the running kernel is judged by its upstream version alone: a bug the distribution patched before
+  upstream's release shows until the kernel reaches upstream's fix, a kernel that doesn't follow upstream's stable
+  releases is misjudged, a pacman container is judged by its host's kernel, and a release candidate is Not asked.
 - Anyone who reads your ntfy topic can copy a fix button into a fake push. It still runs only that one proposed
   fix, once, on your tap from a `page_devices` device. A prompt's push carries the whole command too, and a copied
   Allow answers only that one open prompt, once, from such a device. A CVE push names the CVE and the host on the topic.
@@ -1075,8 +1501,17 @@ Each is explained in `docs/limitations.md`.
   good.
 - `hk tell` works only on the hub, as root.
 - A listener that names itself, or its script, like a known program on that port doesn't push.
-- A site `tool.toml` that sets `[params]` replaces the public tool's whole `[params]` table.
-- Every turn in `auto`, the scout's included, has only the model's judgment and the classifier against planted text.
+- Once a program's UDP ports in the ephemeral range are Expected (`listen:udp/ephemeral:<program>`), a new UDP port it
+  opens in that range doesn't push; before a tap, once that key has pushed, its later ports there come back amber with
+  no push. An unlisted fixed UDP port inside the range is keyed with them.
+- A direction control in saved text acts inside the page's box that edits it (the host notes box, a tool form's default
+  values, a draft brought back after a reload), so the words around it may read reordered there; every other view shows
+  it as an escape.
+- Every turn in `auto`, the scout's included, has only the model's judgment and the classifier against planted text, for
+  what it runs, what a skill it loads does and what it sends in a search or an address;
+  an `hk` command that changes something takes no tap there: the classifier judges it, a turn's reboot included (it is
+  told to block a reboot your message didn't ask for), but for `hk settle` and the scout's `hk suggest` and `hk hold`,
+  which an allow rule lets through (the server checks the last two).
 - In a `secret_paths` file, a password marked only by its section or parent name, or one that doesn't look like a key
   under a plain name, is redacted only as its whole line: keep it under a password, token or secret name.
 - A `secret_paths` value that looks like a key and starts or ends with a word (`Password...`) hides that word in other
@@ -1137,25 +1572,23 @@ Each is explained in `docs/limitations.md`.
   page shows the why once it lands.
 - Every agent turn, the scout's included, runs as root. Its rules narrow what it does, but they don't wall it in. Your
   own Claude Code settings apply to its turns too, so a rule that blocks reads of your key folder holds there; other
-  secret files, and routes your rules don't name, stay open to it.
+  secret files, and routes your rules don't name, stay open to it. A walk of the root by a bare ` /` (`du /`, `grep -r
+  x /`) is stopped by no rule of ours, so the turn's mode decides: in `auto` it can wait for the classifier's review
+  (Claude Code's permissions page, "Read-only commands", doesn't say when it doesn't), in `default` (Manual mode) the
+  page says most of these commands prompt on paths outside the working folders, and doesn't say which (`du` is in the
+  set); neither is seen on a real walk. The agent's instructions tell the turn not to, since the walk would wake the disks behind an
+  off-limits path. A turn that clears the whole environment (`env -i`, `sudo`), or posts to `/api/run` itself with the
+  CLI token it can read, reaches housekeepd as if you had typed it.
 - Turns taken in a terminal with `claude --resume` are in Claude's session, but not in the case's timeline.
-- Resuming in a terminal during a page turn gives the session two writers, and a later resume may miss one branch.
 - On a bad network, a Send whose answer the page didn't hear and then a second Send sends the same words twice (two
   cases from the home box); a double tap alone doesn't.
 - In a case's fold of a triage tool's output, or of a Resolve check's run, a planted line can draw a coloured span or a
   status row (never a button).
 - A script run by hand on the distro's own interpreter, with no unit, has no inventory row; its port shows on the
   interpreter's package row.
-- The agent's Claude can load a skill without a prompt; what the skill then does goes through the same rules and taps.
-- An agent turn can message your other live Claude sessions with no tap; the receiver treats it as information, not orders.
-- A daily look can push the same matter as a `--security` filing held for the digest, half an hour before it, or as a
-  security case a finding opened while the look ran.
+- A daily look can push the same matter as a security case that opened while it ran (a new login, a scout's filing).
 - A daily look's security item that names an open security case on its host adds a line there and pushes nothing, even
   if the local model named the wrong case for a different problem.
-- When a tunnel's config stops reading, or the tunnel-programs list goes missing, a still-open `tunnel:<address>/<port>`
-  finding closes after two runs and comes back amber when it reads again; the tunnel's own `tunnel:unknown` finding
-  pushes instead (with the list missing, `tunnel:no-list` does, once). A harmless config the reader doesn't take (a key
-  from a newer frp, one name written in two cases) costs that push until the reader learns it.
 - A service frp skips (`enabled = false`, or left out of a `start` list) still counts as published: the card shows it, and
   the CVE watch counts what listens on its port as exposed.
 - The cards read a tunnel's config files, not what frpc runs. After a hot reload (`frpc reload`, which `systemctl reload`
@@ -1176,27 +1609,49 @@ Each is explained in `docs/limitations.md`.
   tailnet address) is missed.
 - The tunnel match doesn't read whether a frp service is tcp or udp: a tcp service's port also counts a udp listener on
   it at the same address as exposed through the tunnel, and the reverse (toward a push).
-- A process in a sandbox with a root and mount namespace of its own (bwrap, Flatpak, a snap), a container of an
-  engine the watch doesn't ask (LXC, nspawn), a `RootDirectory=`/`RootImage=` unit, or a kept container's own
-  sandboxed child is judged by nothing for the CVE watch: a known-exploited CVE only it loads stays on the card
-  under "no service runs it", with no push. An exposed listener of one in the host's network namespace reads
-  "Exposure not known"; one in a network namespace of its own (an LXC or nspawn container with its own address) is not
-  seen at all. A kept bridge container's listeners are not read either: its published ports and tunnel targets count
-  as the exposure of the container's own programs, never of its sandboxed child. A chroot into a folder of the host's
-  own tree that holds a system of its own counts as the host's, but the tree's own packages are never judged. A
-  process in the host's mount namespace (a packaged browser's sandboxed children) is the host's whatever its root,
-  and one that chroots itself into a folder of the host's own tree (avahi) is the host's in any mount namespace while
-  that folder stands.
+- A process in a sandbox with a root and mount namespace of its own (bwrap, Flatpak, a snap), a container of an engine
+  the watch doesn't ask (LXC, nspawn), a `RootDirectory=`/`RootImage=` unit, or a kept container's own sandboxed child
+  is judged by nothing for the CVE watch: a known-exploited CVE only it loads stays in the card's detail under "Known
+  exploited, no service runs it", with no push (unless its package counts as live another way: a setuid or setgid file,
+  scripts or architecture-independent files, or a file list not read whole). An exposed listener of one in the host's
+  network namespace reads "Exposure not known"; one in a network namespace of its own (an LXC or nspawn container with
+  its own address) is not seen at all. A kept bridge container's sandboxed child is not one of its processes either, and
+  its listener isn't read: the container's ways in (published ports, tunnel targets, a VPN interface in its network)
+  count as the exposure of the container's own programs that listen where a way in leads, never of the child. Where the
+  child's is the only listener a way in leads to on the network of a container that a published port, a tunnel or a VPN
+  reaches, the container reads "Exposure not known"; beside another listener found where a way in leads, nothing says
+  so. A chroot into a folder of the host's own tree that holds a system of its own counts as the host's, but the tree's
+  own packages are never judged. A process in the host's mount namespace (a packaged browser's sandboxed children) is
+  the host's whatever its root, and one that chroots itself into a folder of the host's own tree (avahi) is the host's
+  in any mount namespace while that folder stands.
 - A run whose output passes the 1 MiB output cap is cut off: what it printed counts, and nothing closes for being
-  missing until a whole run (not in `docs/limitations.md`: `docs/design.md`, "Closing", explains it).
+  missing until a whole run; its card says so in its first line. A tool has at most 1000 plain and 1000 security
+  findings open on one host (one past that is on the card alone, with no push, until there is room), and a run stores
+  its first 500 metrics; the card's first lines say so for each of these (not in `docs/limitations.md`:
+  `docs/design.md`, "Closing", explains it).
+- A line of a tool's output longer than 4,096 characters is cut, and ends in `… (line cut: over 4096 characters)`. A
+  chart's JSON, a button's, an image and a fence's own line pass whole (`docs/design.md`, "The markdown stream").
 - A known CVE that goes and later comes back stays silent.
-- A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
+- A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port (unless
+  its package counts as live another way: a setuid or setgid file, scripts or architecture-independent files, or a file
+  list not read whole); it stays in the card's detail under "Known exploited, no service runs it".
+- A program that a listener hands requests to without listening itself (an app server behind a Unix socket, a CGI
+  helper), or that listens only where no way in leads (a TCP backend behind a reverse proxy, on the host or in a
+  container with no VPN interface in its network) while a tunnel's targets are known, doesn't count as exposed, so a
+  high-rated remote CVE in its source package doesn't push for it alone; a known-exploited one still does when it runs
+  as a service.
+- A container whose interfaces' kind can't be read (no sysfs at its `/sys`, or the host's `/sys` bound over its own on a
+  host that lacks one of its interface names) counts as behind a VPN: `exposed:vpn/*` with no VPN in it, its hold
+  refused, and its listeners beyond loopback exposed for the CVE watch, so a high-rated remote CVE in one can push.
+- The CVE watch reads an interpreter's script from its command line by one rule for every interpreter: a value given as
+  its own word after a flag the watch doesn't list (`perl -I /dir`, `php -d k=v`) is read as the script, which can count
+  a folder's package as exposed, and a module (`-m`) or a script named by a relative path counts no script.
 - A kept container is one that isn't started with `--rm` and has a restart policy other than `no` (or none), or that a
-  unit runs (a `PODMAN_SYSTEMD_UNIT` label); the CVE watch skips every other container as throwaway, and the card counts
-  them.
+  unit runs (a `PODMAN_SYSTEMD_UNIT` label); the CVE watch skips every other container as throwaway, as it does a
+  stopped kept container; the card's detail counts both under Not asked, and its summary in `N more not asked`.
 - A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,
   or has a setuid or setgid file of as the tool runs (every 6 hours), or that is all scripts, jars or the like, or ships
-  Python, Perl, PHP or Ruby code beside its library (those push whenever installed, unused bindings too); a library loaded per job or on demand stays on the card under "no service runs it", and a
+  Python, Perl, PHP or Ruby code beside its library (those push whenever installed, unused bindings too); a library loaded per job or on demand stays in the card's detail under "Known exploited, no service runs it", and a
   program reading a package's files then (a backup) can make it count.
 - A process in a kept container still mapping a library that an upgrade inside it replaced makes every known-exploited
   CVE in that container push, marked "counted live, not read", until the container restarts.
@@ -1212,8 +1667,10 @@ Each is explained in `docs/limitations.md`.
 - When Claude Code doesn't answer a Stop's cancel after a follow-up was sent (an older Claude Code, an answer later than
   1 s, or its input already closed), the line says it wasn't confirmed and that what was sent may still run, and names none of those words, though
   Claude Code may have cancelled them.
-- The CVE card's "Not asked" line names what no feed answers for, and a record with no rating is counted, never clear;
-  no automatic match can push for these.
+- The "Not asked" section of the CVE card's detail names what no feed answers for (the summary counts it: the packages
+  in `Asked N of M`, the rest in `N more not asked`, but the kinds of thing never asked, a Go binary's dependencies and
+  language packages inside containers, which it only names), and a record with no rating is counted, never clear; no
+  automatic match can push for these.
 - A CVE push can be off target, or stale after a vendor patch, and one CVE on three hosts, or on three things to fix on
   one host (packages, programs, containers), pushes three times; one Expected tap per thing and tier per host ends each.
 - Two things of one name on a host (a Docker and a Podman container, or two copies of a program no package owns) are
@@ -1228,24 +1685,48 @@ Each is explained in `docs/limitations.md`.
   runs incomplete.
 - The CVE watch sends package names and versions to OSV, and a Go program's module path and a local Rust crate's name
   too; a module path can name a private code host.
-- A finding on a kept container closes when its package database is removed or too big to read (the card says `Not asked: no package list`), or when the feed goes silent on that container's release; it comes back amber if the
-  release does.
-- In `hwstat -n`, when cards are cut to fit the rows, the frame can end a few rows short of the terminal's height; each cut
-  box still says how many lines it hides (deferred).
 - The scout can't watch a video: it reads a video's title and description and what people wrote about it, never
   what's said in it.
 - The scout can raise a dismissed idea again under a new key and other words; dismiss it with "duplicate", and it
   reads that.
-- The scout reads the web as every turn can, so planted text could steer it as it could any turn in `auto`: only the
-  model and the classifier stand in the way (see Known limits).
+- A note's Dismiss can't be taken back: a note dismissed by mistake stays hidden until its tool reports it in other
+  words or at another level, or stops reporting it for two runs and then reports it again.
+- A hog's note has no Dismiss: it goes by itself once the process calms down.
+- A Claude turn's restart that is no fix (a unit that stops or isolates the host, a unit on your no-restart list, any
+  unit while that list can't be read) is refused with the door's words, even if a prompt of Claude Code's own comes up
+  for it and you allow it (none seen: the only prompts seen for such a restart came from an ask rule the core no longer
+  has), and you run it yourself (`hk run`, or the page's Tools list); written so the environment is cleared (`env -i`,
+  `sudo`), or posted to `/api/run` with the CLI token a root turn can read, it reaches housekeepd as if you had typed it
+  and runs.
 - A session's `shell` link opens its zellij session on whatever tab zellij last showed, not the session's own tab:
   sessions that are tabs of one zellij session share one link.
 - The public tests don't check a test fixture for real addresses. The maintainer's private leak gate does, before a push
-  from the maintainer's machine; a checkout without that gate (another machine, an outside contributor) could commit a
-  real capture with every test green.
-- A Reboot tapped while a daily update runs waits for the update with no limit: a hung update holds it (`systemctl stop
+  from the maintainer's machine while its hook is installed there; a checkout without that gate (another machine, an
+  outside contributor) could commit a real capture with every test green.
+- A Reboot tapped while a daily update runs waits for the update, with no limit unless the update's unit has a
+  `TimeoutStartSec` (the distributions' own units have none): a hung update holds it (`systemctl stop
   housekeepd-reboot.timer housekeepd-reboot.service` on the host drops it).
 - A package update started by hand (pacman, apt or dnf in a shell) is not waited for: a Reboot tap cuts it.
+- Only the compose containers of a host whose update script reads holds are weighed before the update run and can be
+  held; every other update runs unweighed, and the scout reads it after the fact.
+- An exposed container (as the inventory counts it) is never held: one whose network has a VPN interface counts as
+  exposed (`vpn/*`), whether or not the VPN forwards a port or anything in it listens; one with no VPN interface in its
+  network that only a reverse proxy on its host reaches is not counted exposed (while the inventory knows where every
+  tunnel leads), and can be.
+- A held container waits for every security fix its new image carries, at most 7 nights in a row: of its CVE
+  findings, only an open known-exploited or exposed one refuses its hold.
+- A CVE finding that opens, or an exposure that appears, after a hold is written doesn't end that night's hold (only
+  Upgrade now does): the container stays on its old image that night, and while the finding or exposure stands the
+  next night's hold is refused, so it updates a night late.
+- A release published after the scout's look and before that night's update run is installed unweighed.
+- The weigh checks only a container's mount points against upstream's install file; any other change is noticed only
+  if the scout reads it. It is a model's judgment: a change neither the notes nor the install file show passes, and a
+  new version the scout can't place (no labels, no notes) is not held.
+- A night whose scout look could not run, or held only after the update run started, goes unweighed for the containers
+  it had not held, one held the night before included (its hold ended when this look was due; a reason that lasts longer
+  needs a pin in the compose file), and only the look's case shows it; a night with no look at all (the agent off, the
+  scout's notes unreadable) has no case, and the page's scout line says why it isn't looking.
+- Two running compose containers on one image reference can't be held (`shared_image`).
 
 ## More
 

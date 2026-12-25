@@ -1,7 +1,8 @@
 """Tool specs: one folder per tool with tool.toml and an executable `run` (docs/design.md, Tools).
 
 The tools come from a list of folders (`paths.tools`). A tool is the same-named subfolder of each; later folders win
-file by file, and its tool.toml merges key by key (top-level keys, so a later `[params]` replaces the whole table).
+file by file, and its tool.toml merges key by key: a later top-level key replaces that key, and `[params]` merges param by
+param (a later param replaces that param whole; the others stay).
 The agent layer is apart from that list: each subfolder of `paths.agent_tools` is a whole tool, nothing merged, and it
 counts only while its digest is the one the user approved."""
 from collections.abc import Sequence
@@ -26,10 +27,13 @@ DEFAULT_TIMEOUT = 30.0
 #   the host tool's own 30 s (p99 1.7 s on all but one big host); every shipped tool sets its own
 DEFAULT_ORDER = 1000
 CONFIRM_REQUIRED = "confirm required"    # a run that takes `confirm`, without it; `hk read` knows these words
-# Why a `person_only` tool did not run (Engine.run_now's door), filled with the tool's name twice and the host's name
-PERSON_ONLY = "%s runs only when a person asks: its button on an open finding, the Tools list, or hk run %s --host %s"
+# Why a `person_only` tool did not run (Engine.run_now's door), filled with the tool's name twice and the host's name:
+# the automatic path that met it (no fix code, rule or triage starts such a tool, nor a button drawn before its finding
+# closed), and what does start it (`hk run` too, a Claude turn's included: the permission mode judges that command)
+PERSON_ONLY = ("%s is started by no automatic path (a fix code, a rule, triage, a button whose finding has closed): "
+               "its button on an open finding, the Tools list, or hk run %s --host %s starts it")
 # Why a `page_only` tool did not run (Engine.run_now's door), filled with the tool's name
-PAGE_ONLY = "%s runs only from the page (a tap or the Tools form there)"
+PAGE_ONLY = "%s runs only from the page (a tap or the Tools list there)"
 HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts: a tool can't take the name (they share the key)
 INVENTORY_TOOL = "inventory"    # the one tool whose `inventory` block is the host's whole inventory (Engine._apply_ok)
 TAMPERED = "changed since you approved it"    # an agent tool whose folder isn't what its row in the store says
@@ -77,6 +81,16 @@ class Param:
     default: object    # str | None
     choices: list = field(default_factory=list)
     description: str = ""
+    auto: bool = True    # false: a run that gives it a value is never the safe list's (no offer, so no rule): a
+    #   person's one-off override, such as update-retry's `release` of a held container
+
+
+def one_off(tool, args):
+    """Whether `args` give a value to a param of `tool` marked `auto = false`: a person's one-off override
+    (update-retry's `release` of a held container), which neither the safe list nor the triage model may repeat: a
+    rule for it would undo every later hold. Keys in any case, as resolve_args reads them."""
+    given = {str(k).strip().lower(): v for k, v in args.items()}
+    return any(not p.auto and str(given.get(name) or "").strip() for name, p in tool.params.items())
 
 
 @dataclass
@@ -97,16 +111,19 @@ class Tool:
     run_on: str = ""    # "" (on each of its hosts) or "local": each host's instance runs on this daemon's host
     layers: tuple = ()    # the tool's own folders, public first; empty means (path,). path is the first layer.
     auto: bool = False    # the safe list may run it by itself (needs changes = true)
-    person_only: bool = False    # only a person starts it (needs changes = true, never auto): see Engine.run_now
+    person_only: bool = False    # no automatic path starts it, `hk run` does (changes, never auto): see Engine.run_now
     page_only: bool = False    # only the page starts it (needs changes or needs_confirm; never auto): run_now's door
     label: str = ""    # the fix's words, with {param} placeholders; "" means the "Run: tool args" form
     layer: str = "repo"    # "repo" (paths.tools) or "agent" (paths.agent_tools)
     off: str = ""    # why it's turned off; "" means it's on
     triage: bool = True    # false: off triage's belt, and its known items get no Security review
+    look: bool = True    # false: the daily look's evidence leaves out its findings and the cases opened on them
     needs_confirm: bool = False    # a run takes a confirm, as a `changes` tool's does, though it changes nothing
     events: bool = False    # what it finds happened (a login) and stays in its window: no fix clears it, no Resolve check
     keep_detail: bool = False    # its scheduled runs pass --detail: the stored output is the detail view's, the card
     #   leaves out its `detail` blocks
+    holds_container: str = ""    # the param naming a container this tool holds back from its update: run_now's door
+    #   refuses an exposed container and one with an open known-exploited or exposed CVE finding (needs changes, never auto)
 
 
 class ToolOff(LookupError):
@@ -194,7 +211,11 @@ def _params(table, host_names, today):
         default = _default_text(spec.get("default"))
         if default == "" and ptype != "text":
             default = None    # an empty default on a typed param means "no default"
-        p = Param(name.lower(), ptype, default, choices, str(spec.get("description", "")))
+        try:
+            auto = parse_bool(spec.get("auto", True))
+        except ValueError as e:
+            raise _SpecError("param %s: auto: %s" % (name, e))
+        p = Param(name, ptype, default, choices, str(spec.get("description", "")), auto)
         if p.default:
             try:
                 _coerce(p, p.default, today)
@@ -223,6 +244,7 @@ def _run_on(value, local):
 
 def _fill(tool, data, host_names, today, local=None):
     """Set the tool's fields from tool.toml, one by one, so a later error leaves the earlier ones in place."""
+    tool.look = _flag(data, "look", True)    # first: a tool a later key breaks keeps its findings out of a look still
     tool.title = str(data.get("title", tool.name))
     tool.description = str(data.get("description", ""))
     tool.card = _card(data.get("card", False))
@@ -269,7 +291,25 @@ def _fill(tool, data, host_names, today, local=None):
     tool.keep_detail = _flag(data, "keep_detail")
     if tool.keep_detail and tool.every is None:
         raise _SpecError("keep_detail needs a schedule (every, or a card): only a scheduled run keeps its detail")
+    tool.holds_container = _holds_container(data.get("holds_container"), tool)
     # `runs_per_case` (2026-11-07) is read as nothing: its one user, the scout's web reader, is gone
+
+
+def _holds_container(value, tool):
+    """`holds_container`: the name of one of the tool's params (any case), the container it holds back from its update;
+    absent is "". It needs `changes` (a scheduled run never passes run_now's door, where the mark is read) and can't
+    be `auto` (the safe list would hold with nobody's word)."""
+    if value is None:
+        return ""
+    name = value.strip().lower() if isinstance(value, str) else None
+    if not name or name not in tool.params:
+        raise _SpecError("holds_container must name one of the tool's params (%s), not %r"
+                         % (", ".join(tool.params) or "it has none", value))
+    if not tool.changes:
+        raise _SpecError("holds_container needs changes = true: a scheduled run never passes run_now's door")
+    if tool.auto:
+        raise _SpecError("holds_container can't have auto: the safe list would hold a container with nobody's word")
+    return name
 
 
 def _label(value, params):
@@ -326,6 +366,12 @@ def overlay_file(folders: Sequence[Path], rel: str) -> Path | None:
     return None
 
 
+def expected_list(host: str) -> str:
+    """A host's expected list in a tool's folder, by the one name everything reads it under: the host's name up to its
+    first dot, in lower case (`security` opens that file for HK_HOST)."""
+    return "expected/%s.txt" % host.split(".")[0].lower()
+
+
 def tool_files(tool) -> dict[str, Path]:
     """The files a tool ships: its layers overlaid, without the top-level tool.toml (it is merged, not read at run
     time). A layer that was there at load time and is gone now raises."""
@@ -376,9 +422,14 @@ def _load_one(name, layers, host_names, today, local=None):
             except (OSError, UnicodeDecodeError) as e:
                 raise _SpecError("tool.toml: %s" % e)
             try:
-                data.update(tomllib.loads(text))
+                layer = tomllib.loads(text)
             except tomllib.TOMLDecodeError as e:
                 raise _SpecError("tool.toml: %s" % (e if len(layers) == 1 else "%s: %s" % (toml_path, e)))
+            under, over = data.get("params"), layer.get("params")
+            if isinstance(over, dict):    # anything else is _params' to refuse; a name in any case is one param
+                over = {n.lower(): spec for n, spec in over.items()}
+                layer["params"] = {**under, **over} if isinstance(under, dict) else over
+            data.update(layer)
             found = True
         if not found:
             raise _SpecError("no tool.toml")

@@ -39,6 +39,17 @@ class FakeEl extends FakeNode {
     this.remove();
   }
 
+  after(e) {    // right after this one, under the same parent
+    const p = this.parent;
+    p.insertBefore(e, p.children[p.children.indexOf(this) + 1] || null);
+  }
+
+  get nextElementSibling() {
+    return this.parent ? this.parent.children[this.parent.children.indexOf(this) + 1] || null : null;
+  }
+
+  get classList() { return { contains: (c) => this.className.split(" ").includes(c) }; }
+
   append(...kids) {
     for (const k of kids) {
       if (k instanceof FakeEl) this.insertBefore(k, null);
@@ -83,6 +94,7 @@ class FakeEl extends FakeNode {
   set textContent(v) { this.replaceChildren(String(v)); }
 
   set innerHTML(v) {
+    this.replaceChildren();    // a browser drops the children (their buttons, a box in them) when it sets the markup
     this.text = String(v);
     this.html = String(v);    // what the page handed the browser as markup
   }
@@ -124,6 +136,7 @@ const statuses = [];    // what /api/status answers next
 const intervals = [];
 const runs = [];    // what each POST /api/run answers next: {status, body} (an error) or {lines} (a stream)
 const posts = [];    // the bodies POSTed to /api/run
+const runSignals = [];    // the signal each of those was sent with
 const listeners = {};    // document event type -> handler
 
 const storage = new Map();    // sessionStorage; `storage.broken` makes every access throw, as a private window can
@@ -208,11 +221,15 @@ globalThis.fetch = async (url, opts = {}) => {
   }
   if (url === "/api/run") {
     posts.push(JSON.parse(opts.body));
+    runSignals.push(opts.signal);
     const r = runs.shift();
     if (r.status) return { ok: false, status: r.status, statusText: "Forbidden", json: async () => r.body };
     const data = new TextEncoder().encode(r.lines.map((x) => JSON.stringify(x) + "\n").join(""));
     let sent = false;
-    const reader = { read: async () => (sent ? { done: true } : ((sent = true), { value: data, done: false })) };
+    // `hold`: after its lines the run goes on until its signal aborts, as a fetch's body does then
+    const rest = () => (r.hold ? new Promise((_, no) => opts.signal.addEventListener("abort", () => no(new Error("aborted"))))
+      : { done: true });
+    const reader = { read: async () => (sent ? rest() : ((sent = true), { value: data, done: false })) };
     return { ok: true, status: 200, body: { getReader: () => reader } };
   }
   const body = url.startsWith("/api/status") ? statuses.shift() : [];
@@ -518,6 +535,13 @@ test("Expected asks in the words the server sent", async () => {
 test("a joined line names its kind", async () => {
   await showCase({ ...CASE, id: 38, fix: null, lines: [{ ts: T - 10, kind: "joined", text: "2 more", detail: "CVE-2026-1003\nCVE-2026-1004", run_id: null }] });
   assert.ok(panelBody().textContent.includes("joined: 2 more"));
+});
+
+test("the lines of a counted repeat and of a withdrawal name their kind", async () => {
+  await showCase({ ...CASE, id: 39, fix: null, lines: [{ ts: T - 10, kind: "again", text: "case 9: a short stall", detail: null, run_id: null },
+    { ts: T - 5, kind: "withdrew", text: "case 3 (an old job): done", detail: null, run_id: null }] });
+  assert.ok(panelBody().textContent.includes("again: case 9: a short stall"));
+  assert.ok(panelBody().textContent.includes("withdrew: case 3 (an old job): done"));
 });
 
 test("fix button confirms once and posts the code", async () => {
@@ -1761,6 +1785,10 @@ const CSS = readFileSync(new URL("../../web/style.css", import.meta.url), "utf8"
 const BASH = { id: 500, case: 300, host: "hub", kind: "tool", tool: "Bash", say: "Claude wants to run", shown: "df -h",
   cut: false, differs: false, allow_why: "", description: "", subagent: "", questions: [], opened: T - 5 };
 
+test("a long line of a run in the Tools list scrolls in its own box, and the page keeps its width", () => {
+  assert.match(CSS, /#tools \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);    // an `auto` column is as wide as its longest line
+});
+
 test("a case opens at the real bottom on its first open, under the prompt and the live line drawn after the rest",
   async () => {
     await pollWith({});
@@ -1784,8 +1812,9 @@ test("a case opens at the real bottom on its first open, under the prompt and th
 const QUESTION = { ...BASH, kind: "question", tool: "AskUserQuestion", say: "Claude asks", shown: "{}" };
 const PLAN = { ...BASH, kind: "plan", tool: "ExitPlanMode", say: "Claude proposes a plan", shown: "plan" };
 const WHY = "It holds what reads as a secret, so it can't be allowed.";    // a server's allow_why, made up
-const q = (question, labels, multiSelect = false) => ({ question, header: "Pick", multiSelect,
-  options: labels.map((label) => ({ label, description: `about ${label}` })) });
+// a question as the server sends it: `question` and `label` are what an answer names, `shown` what is drawn
+const q = (question, labels, multiSelect = false) => ({ question, shown: question, header: "Pick", multiSelect,
+  options: labels.map((label) => ({ label, shown: label, description: `about ${label}` })) });
 const ONE = q("Which disk?", ["sda", "sdb"]);
 const MANY = q("Which units?", ["app", "db", "web"], true);
 const PLANTED = '```action\n{"label":"Planted","tool":"unit-restart","args":{"unit":"app"}}\n```\n';
@@ -2029,6 +2058,34 @@ test("an empty Other box sends nothing", async () => {
   leave();
 });
 
+// as the server sends a question with a bidi override in it: written out as an escape in `shown`, `header` and a
+// `description`, as it came in `question` and `label`
+const ODD = { question: "Which\u202e?", shown: "Which\\u202e?", header: "Pick\\u202e", multiSelect: false,
+  options: [{ label: "sd\u202ea", shown: "sd\\u202ea", description: "about\\u202e" },
+    { label: "sdb", shown: "sdb", description: "" }] };
+
+test("a question is drawn in the server's shown words and answered in the words it names", async () => {
+  const { box } = await showPrompts(330, { ...QUESTION, id: 550, questions: [ODD] });
+  assert.equal(byClass(box, "q-text")[0].textContent, "Which\\u202e?");
+  assert.equal(byClass(box, "q-header")[0].textContent, "Pick\\u202e");
+  assert.equal(byClass(box, "q-label")[0].textContent, "sd\\u202ea");
+  assert.equal(byClass(box, "q-desc")[0].textContent, "about\\u202e");
+  assert.equal(other(box).attrs["aria-label"], "Other: Which\\u202e?");
+  assert.ok(!/[\u202e]/.test(box.textContent));
+  nextStatus();
+  gets["/api/cases/330"] = talk(330, { state: "running", session: SID });
+  opt(box, "sd\\u202ea").click();    // a lone single choice answers on its tap
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/prompts/550", { allow: true, answers: { "Which\u202e?": "sd\u202ea" }, code: "code-9" }]]);
+  leave();
+
+  const two = await showPrompts(331, { ...QUESTION, id: 551, questions: [ODD, ONE] });
+  named(two.box, "Send answers").click();    // too early: it names what is missing as it is drawn
+  assert.match(two.box.textContent, /Still to answer: Which\\u202e\? Pick an option, or type your own\./);
+  leave();
+});
+
 test("a question can be denied, with its reason", async () => {
   const { box } = await showPrompts(318, { ...QUESTION, id: 518, questions: [ONE] });
   nextStatus();
@@ -2123,6 +2180,18 @@ test("needs you lists prompts, even on a closed case", async () => {
   assert.equal(promptRows().length, 0);
 });
 
+test("needs you draws a question in the server's shown words", async () => {
+  statuses.length = 0;
+  nextStatus({ prompts: [{ ...QUESTION, id: 552, case: 332, questions: [ODD] }] });
+  poll();
+  await settle();
+  assert.equal(byClass(promptRows()[0], "q-text")[0].textContent, "Which\\u202e?");
+  nextStatus({ prompts: [] });
+  poll();
+  await settle();
+  assert.equal(promptRows().length, 0);
+});
+
 test("a prompt row names its case and links to it, and a waiting case is not listed beside its own prompt", async () => {
   statuses.length = 0;
   const waiting = { ...CASE, id: 346, kind: "ask", source: "ask", title: "deploy the app", host: "web1", agent_state: "waiting",
@@ -2143,6 +2212,42 @@ test("a prompt row names its case and links to it, and a waiting case is not lis
   assert.deepEqual(need().children.map((li) => (li.attrs && li.attrs["data-case"]) || "prompt"),
     ["prompt", "prompt", "347"]);    // the waiting case is its prompts' rows, once; the other case stays
   assert.equal(document.getElementById("cases-open").children.length, 0);    // and not again below
+  nextStatus({ prompts: [] });
+  poll();
+  await settle();
+});
+
+test("why Claude Code asked is under the description, as the server sent it, on the case page and in Needs you", async () => {
+  const why = "Why Claude Code asked: Path is outside allowed working directories";
+  const { box } = await showPrompts(322, { ...BASH, id: 522, description: "just lists files", why });
+  const row = box.children[0];
+  const desc = row.children.indexOf(byClass(row, "prompt-desc")[0]);
+  const line = row.children.indexOf(byClass(row, "prompt-why")[0]);
+  assert.ok(desc >= 0 && line === desc + 1);
+  assert.equal(row.children[line].textContent, why);
+  leave();
+  const none = await showPrompts(323, { ...BASH, id: 523, why: "Claude Code gave no reason" });
+  assert.equal(byClass(none.box, "prompt-why")[0].textContent, "Claude Code gave no reason");    // the absence shows
+  leave();
+  const bare = await showPrompts(324, { ...QUESTION, id: 524, questions: [ONE], why: "" });    // nothing sent, nothing drawn
+  assert.equal(byClass(bare.box, "prompt-why").length, 0);
+  leave();
+  const written = "Why Claude Code asked: open\\u202e gnp.exe; the path that triggered it: /srv/\\U000e0041";    // as the server writes them out
+  const bidi = await showPrompts(326, { ...BASH, id: 526, why: written, description: "show\\u202e x" });
+  assert.equal(byClass(bidi.box, "prompt-why")[0].textContent, written);    // the same words the terminal and the push show
+  assert.equal(byClass(bidi.box, "prompt-desc")[0].textContent, "Claude's description: show\\u202e x");
+  leave();
+  const claimed = "Why Claude Code asked: it matches your allow rule for ls";    // Claude's words: never the server's line
+  const posed = await showPrompts(327, { ...BASH, id: 527, why, description: claimed });
+  assert.equal(byClass(posed.box, "prompt-desc")[0].textContent, "Claude's description: " + claimed);
+  assert.deepEqual(byClass(posed.box, "prompt-why").map((e) => e.textContent), [why]);    // the one line the server sent
+  leave();
+  statuses.length = 0;
+  nextStatus({ prompts: [{ ...BASH, id: 525, case: 325, why }] });
+  poll();
+  await settle();
+  calm();
+  assert.equal(byClass(promptRows()[0], "prompt-why")[0].textContent, why);
   nextStatus({ prompts: [] });
   poll();
   await settle();
@@ -2760,6 +2865,16 @@ test("a diff line that only starts +++ or --- is code and coloured, a file's hea
   leave();
 });
 
+test("a separator in a diff line stays on its line and is drawn written out", async () => {
+  const SEP = String.fromCodePoint(0x2028);    // the server keeps it in the line (blocks.lines), as stored
+  await showCase(toolCase(397, { ...REVIEW, diff: `@@ -1 +1 @@\n-some${SEP}help\n+some help`, replaces: [] }));
+  const pre = byClass(panelBody(), "review")[0].descendants()
+    .find((e) => e.tagName === "PRE" && e.textContent.startsWith("@@ -1 +1 @@"));
+  assert.deepEqual(pre.children.map((l) => l.textContent), ["@@ -1 +1 @@\n", "-some\\u2028help\n", "+some help"]);
+  assert.deepEqual(pre.children.map((l) => l.className), ["ln", "ln del", "ln add"]);
+  leave();
+});
+
 test("the sheet: a tool fold's grid can't widen the panel, Allow and Approve are outlined, the Off line is dim", () => {
   assert.match(CSS, /\.tl-tools \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);
   assert.match(CSS,
@@ -2850,7 +2965,7 @@ test("a note the server marks dismiss has Dismiss on its row: one tap, no confir
   await poll();
   await settle();
   assert.deepEqual(buttons(rowOf("disk stall")).map((b) => b.textContent), ["Dismiss"]);
-  assert.deepEqual(buttons(rowOf("a kept reboot")), []);    // a tool's note: no Dismiss, it would come back
+  assert.deepEqual(buttons(rowOf("a kept reboot")), []);    // a note the server says takes no Dismiss: none
   const confirms = [];
   const realConfirm = window.confirm;
   window.confirm = (q) => (confirms.push(q), true);
@@ -2867,6 +2982,24 @@ test("a note the server marks dismiss has Dismiss on its row: one tap, no confir
   assert.deepEqual(sent, [["/api/cases/410/dismiss", { code: "code-9" }]]);
   assert.equal(rowOf("disk stall"), undefined);
   assert.ok(rowOf("a kept reboot"));
+  assert.equal(window.location.hash, "");    // it stays on the home page
+}));
+
+test("a tool's note with no case has Dismiss on its row, after Look into it: a Dismiss of its finding", () => withQueues(async () => {
+  const note = { ...NOTE, id: 31, case: null, cases: [], look: true, dismiss: true, text: "a kept reboot" };
+  const rowOf = () => all().find((e) => e.className.startsWith?.("finding") && e.textContent.includes("a kept reboot"));
+  statuses.push({ ...status(T, [note]), run_code: "code-9" });
+  window.location.hash = "";
+  await poll();
+  await settle();
+  assert.deepEqual(buttons(rowOf()).map((b) => b.textContent), ["Look into it", "Dismiss"]);
+  sent.length = 0;
+  answers.push({ status: 200, body: { ok: true, case: 77 } });
+  statuses.push({ ...status(T, []), run_code: "code-9" });    // the poll after the tap: the note has gone
+  named(rowOf(), "Dismiss").click();
+  await settle();
+  assert.deepEqual(sent, [["/api/findings/31/dismiss", { code: "code-9" }]]);
+  assert.equal(rowOf(), undefined);
   assert.equal(window.location.hash, "");    // it stays on the home page
 }));
 
@@ -3009,7 +3142,8 @@ const openDismiss = () => {
 
 async function pollIdeas(open, scout = {}, agent = {}, verdict = "All good") {
   statuses.length = 0;
-  statuses.push({ ...status(T, []), verdict: { text: verdict }, open_cases: open, scout: { ...SCOUT, ...scout },
+  const waiting = open.filter((c) => c.kind === "suggestion" && c.idea === "new" && !c.yours).length;    // as the server counts
+  statuses.push({ ...status(T, []), verdict: { text: verdict, suggestions: waiting }, open_cases: open, scout: { ...SCOUT, ...scout },
     run_code: "code-9", agent: { ...VIEW, running: [], ...agent } });
   await poll();
   await settle();
@@ -3030,6 +3164,31 @@ test("suggestions are listed once, under the notes", async () => {
   assert.ok(first.textContent.includes("hub, web1") && first.textContent.includes("two hosts"));
   assert.ok(first.descendants().some((e) => e.tagName === "A" && e.getAttribute("href") === "#case/40"));
   assert.equal(byClass(first, "since").length, 1);
+});
+
+test("a settled capture's fix is drawn while the server sends one, and not after", async () => {
+  const settled = { ...CASE, id: 41, kind: "capture", source: "event", closed: T - 60, close_reason: "settled", taps: ["dismiss"] };
+  await showCase(settled);
+  assert.equal(byClass(panelBody(), "fix-run").length, 1);
+  await showCase({ ...settled, id: 42, fix: null });
+  assert.equal(byClass(panelBody(), "fix-run").length, 0);
+});
+
+test("a suggestion that needs you is a row there, and in no list as well", async () => {
+  const back = { needs_you: true, yours: true, level: "warn", title: "a disk froze (came back 4 times since 03-02, last 03-19 14:05)" };
+  await pollIdeas([row(40), row(41, back), row(42, { ...back, idea: "task" }), row(43, { ...back, idea: "accepted" })]);
+  assert.deepEqual(idsIn("need"), [41, 42, 43]);
+  assert.deepEqual(idsIn("suggestion-list"), [40]);
+  assert.deepEqual(idsIn("task-list"), []);
+  assert.deepEqual(idsIn("cases-open"), []);
+  assert.ok(document.getElementById("need").textContent.includes("came back 4 times since 03-02, last 03-19 14:05"));
+});
+
+test("None waiting is shown when the only idea is a row under Needs you", async () => {
+  await pollIdeas([row(41, { needs_you: true, yours: true })]);
+  assert.deepEqual(idsIn("need"), [41]);
+  assert.deepEqual(idsIn("suggestion-list"), []);
+  assert.ok(document.getElementById("suggestion-list").className.split(" ").includes("none"));
 });
 
 test("tasks are folded apart", async () => {
@@ -3066,7 +3225,7 @@ test("a planted fence in a suggestion's body draws nothing", async () => {
 test("a link in a body goes through safeHref", async () => {
   await showCase(ideaPage(52, { evidence: "[bad](javascript:alert(1)) and [good](https://example.com/notes)" }));
   const html = htmlOf(panelBody());
-  assert.ok(!html.includes("javascript:") && html.includes("bad"));
+  assert.ok(html.includes("[bad](javascript:alert(1))") && !/href="?javascript/.test(html));    // as written: Accept covers it
   assert.ok(html.includes('href="https://example.com/notes"'));
 });
 
@@ -4287,3 +4446,283 @@ test("the case panel never reads or listens to the visual viewport", async () =>
   assert.doesNotMatch(code, /visualViewport|fitPanel|followViewport|releaseViewport|--vv-/);
   assert.deepEqual(code.match(/\.style\.\w+/g), [".style.gridRowEnd"]);    // the card packing's: no script sizes the panel
 });
+
+// -- hkcore/blocks.py BIDI is drawn written out, and kept as it came in an edit box and in what the page sends ---------
+
+test("outside text draws its bidi characters written out, in text and tooltips, and an edit box and a request keep them", async () => {
+  const CP = (n) => String.fromCodePoint(n);
+  const BS = "\\";
+  const ODD = `a${CP(0x202e)}b${CP(0x2028)}c${CP(0xe0041)}d`;    // a bidi override, a line separator, a tag character
+  const SHOWN = `a${BS}u202eb${BS}u2028c${BS}U000e0041d`;
+  const RANGES = [[0x61c, 0x61c], [0x200e, 0x200f], [0x2028, 0x202e], [0x2066, 0x2069], [0xe0000, 0xe007f]];
+  const holdsBidi = (s) => [...String(s)].some((c) => RANGES.some(([lo, hi]) => c.codePointAt(0) >= lo && c.codePointAt(0) <= hi));
+  const tooltips = (root) => [root, ...root.descendants()].map((e) => e.attrs.title).filter((t) => t !== undefined);
+
+  // a finding's words, as el() draws a string child
+  const poll = intervals.find((i) => i.ms === 15000).fn;
+  statuses.push({ ...status(T + 50000, [{ ...SMBD, key: "k-odd", text: `smbd ${ODD} failed` }]), run_code: "code-odd" });
+  poll();
+  await settle();
+  const need = document.getElementById("need");
+  assert.ok(need.textContent.includes(`smbd ${SHOWN} failed`), need.textContent);
+  assert.ok(!holdsBidi(need.textContent));
+
+  // a session's name, and its folder as the chip's tooltip
+  const strip = await pollClaude(CLAUDE({ sessions: [SESS(`n${ODD}`, "working", { folder: `/srv/${ODD}` })] }));
+  assert.equal(strip.children[0].attrs.title, `/srv/${SHOWN}`);
+  assert.ok(strip.textContent.includes(`n${SHOWN}`) && !holdsBidi(strip.textContent));
+  assert.ok(!tooltips(strip).some(holdsBidi), tooltips(strip));
+
+  // a host's notes: the box holds them as stored, since a save writes them back; a known item is drawn written out, its
+  // Expected asks in written-out words and sends the key as stored, and a refusal's words (setText) are written out
+  gets["/api/notes"] = { notes: { hub: `keep ${ODD}` }, expected: { hub: [] },
+    known: { hub: [{ tool: "security", key: `listen:tcp/${ODD}`, text: `nc ${ODD}`, since: T - 60 }] } };
+  const card = { id: "host@hub", tool: "host", title: "hub", order: 100, color: "green",
+    sections: [{ host: "hub", run_id: 1, markdown: "ok", updated: T, grey: null, color: "green" }] };
+  statuses.push({ ...status(T + 50010, []), run_code: "code-odd", cards: [card] });
+  poll();
+  await settle();
+  const art = document.getElementById("cards").children[0];
+  runs.push({ lines: [{ out: "host detail\n" }, DONE] });
+  listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art : null) }, preventDefault() {} });
+  await settle();
+  await settle();
+  const box = byClass(panelBody(), "hostnotes")[0];
+  const area = box.descendants().find((e) => e.tagName === "TEXTAREA");
+  assert.equal(area.value, `keep ${ODD}`);
+  assert.ok(box.textContent.includes(`security listen:tcp/${SHOWN}`) && box.textContent.includes(` nc ${SHOWN}`) &&
+    !holdsBidi(box.textContent), box.textContent);
+  confirms.length = 0;
+  sent.length = 0;
+  answers.push({ status: 409, body: { error: `refused: ${ODD}` } });
+  named(box, "Expected").click();
+  await settle();
+  assert.deepEqual(confirms, [`Mark listen:tcp/${SHOWN} as expected on hub? It turns green and stops counting.`]);
+  assert.deepEqual(sent, [["/api/expected", { tool: "security", host: "hub", key: `listen:tcp/${ODD}`, expected: true,
+    code: "code-odd" }]]);
+  assert.equal(byClass(box, "tap-say").at(-1).textContent, `409 refused: ${SHOWN}`);
+  document.getElementById("panel").close();
+});
+
+test("a finding's fix button runs the tool with its arguments as stored, and its confirm draws them written out", async () => {
+  const CP = (n) => String.fromCodePoint(n);
+  const BS = "\\";
+  const ODD = `x${CP(0x202e)}y${CP(0x2028)}z${CP(0xe0041)}`;    // a bidi override, a line separator, a tag character
+  const SHOWN = `x${BS}u202ey z${BS}U000e0041`;    // the confirm is one line: a separator is a space there
+  const poll = intervals.find((i) => i.ms === 15000).fn;
+  const odd = { ...SMBD, key: "k-fix-odd", actions: [{ ...SMBD.actions[0], args: { unit: ODD } }] };
+  statuses.push({ ...status(T + 60000, [odd]), run_code: "code-fix-odd" });
+  poll();
+  await settle();
+  posts.length = 0;
+  confirms.length = 0;
+  runs.push({ lines: [{ out: "restarted\n" }, DONE] });
+  statuses.push({ ...status(T + 60010, [odd]), run_code: "code-fix-odd" });    // the poll after the fix
+  const fix = button(document.getElementById("need").children[0]);
+  assert.ok(fix.attrs["data-action"].includes(ODD), fix.attrs["data-action"]);    // the button holds the text raw, before any tap
+  tapFix();
+  await settle();
+  await settle();
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0].args, { unit: ODD });    // data: el() leaves an attribute but `title` as it came
+  assert.deepEqual(confirms, [`Run unit-restart on hub with unit=${SHOWN}?`]);
+  document.getElementById("panel").close();
+});
+
+// -- a button in a card's detail runs in place ----------------------------------------------------------------------------
+
+// A card whose detail asks two things, each with its row of buttons under it (an action fence per item), as a card of
+// questions for the user writes it.
+const askItem = (n, picks) => `#### Item ${n}\n\nWhich one?\n\n\`\`\`action\n` +
+  picks.map((p) => JSON.stringify({ label: p, tool: "answer", args: { id: String(n), pick: p } })).join("\n") + "\n```\n";
+const WAITING = { id: "waiting", tool: "waiting", title: "Waiting for you", order: 5, color: "blue",
+  sections: [{ host: "hub", run_id: 30, markdown: "2 waiting for you", updated: T, grey: null, color: "blue" }] };
+const WAITING_DETAIL = askItem(1, ["A", "B"]) + "\n" + askItem(2, ["Done"]);
+const MARKUP = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", "#61": "=", "#96": "`" };
+const unmarkup = (s) => s.replace(/&(amp|lt|gt|quot|#39|#61|#96);/g, (_, e) => MARKUP[e]);
+
+// What a browser builds from the action rows in the markup a run drew (the fake keeps markup as text): under `md`, per
+// row, a paragraph that stands for what came before it, then the row with its buttons, as md.js drew them.
+function actionRows(md) {
+  const rows = [];
+  for (const [, inner] of md.html.matchAll(/<div class="actions">(.*?)<\/div>/gs)) {
+    const row = document.createElement("div");
+    row.className = "actions";
+    for (const [, data, label] of inner.matchAll(/<button class="action" type="button" data-action="([^"]*)">([^<]*)<\/button>/g)) {
+      const b = document.createElement("button");
+      b.className = "action";
+      b.setAttribute("data-action", unmarkup(data));
+      b.append(unmarkup(label));
+      row.append(b);
+    }
+    md.append(document.createElement("p"), row);
+    rows.push(row);
+  }
+  return rows;
+}
+
+const tapAction = (b) => (b.disabled ? null : listeners.click({ target: { closest: (sel) => (sel === "button.action" ? b : null) }, preventDefault() {} }));    // a disabled button fires nothing
+const kidClasses = (root) => root.children.map((e) => e.className);
+
+async function openWaiting() {
+  statuses.push({ ...status(T, []), run_code: "code-wait", cards: [WAITING] });
+  poll();
+  await settle();
+  const art = document.getElementById("cards").children.find((c) => c.dataset.id === "waiting");
+  runs.push({ lines: [{ out: WAITING_DETAIL }, DONE] });
+  listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art : null) }, preventDefault() {} });
+  await settle();
+  await settle();
+  const md = byClass(panelBody(), "md")[0];
+  return { md, rows: actionRows(md), signal: runSignals.at(-1) };
+}
+
+async function tapRun(b, lines) {
+  runs.push({ lines });
+  statuses.push({ ...status(T + 5, []), run_code: "code-wait", cards: [WAITING] });    // the poll after the run
+  tapAction(b);
+  await settle();
+  await settle();
+}
+
+test("a button in a card's detail runs in place, right under its row: the panel, its title and the detail stay", () => withQueues(async () => {
+  const { md, rows } = await openWaiting();
+  assert.deepEqual(rows.map((r) => r.children.map((b) => b.textContent)), [["A", "B"], ["Done"]]);
+  const drawn = md.html;
+  posts.length = 0;
+  confirms.length = 0;
+  await tapRun(named(rows[0], "A"), [{ out: "Recorded: you picked A.\n" }, DONE]);
+  assert.deepEqual(confirms, ["Run answer on hub with id=1, pick=A?"]);    // the one confirm, as for any button
+  assert.deepEqual(posts, [{ tool: "answer", args: { id: "1", pick: "A" }, confirm: true, host: "hub", code: "code-wait" }]);
+  assert.equal(document.getElementById("panel").open, true);
+  assert.equal(document.getElementById("panel-title").textContent, "Waiting for you");
+  assert.deepEqual(kidClasses(md), ["", "actions", "run-in-place", "", "actions"]);    // under its row, before the next item
+  const box = md.children[2];
+  assert.equal(box.children[0].textContent, "Run answer on hub with id=1, pick=A");    // what ran, then what it said
+  assert.ok(byClass(box, "md")[0].html.includes("Recorded: you picked A."), byClass(box, "md")[0].html);
+  assert.match(byClass(box, "run-foot")[0].textContent, /^Done in 0\.1 s\.$/);
+  assert.equal(md.html, drawn);    // the detail is not drawn again: the box says what happened
+  assert.ok(panelBody().contains(md));    // nor into new elements: it is the one the panel held
+  assert.equal(statuses.length, 0);    // and the cards were asked for again, as after any run
+  assert.match(CSS, /\.run-in-place \.md \{ font-size: 1em; \}/);    // inside the detail's .md: its size, not 0.92 of it
+  // an answered item keeps its buttons: a second tap on the same one runs it again, behind its confirm, and its box
+  // replaces the first
+  posts.length = 0;
+  confirms.length = 0;
+  await tapRun(named(rows[0], "A"), [{ out: "Recorded again.\n" }, DONE]);
+  assert.deepEqual(confirms, ["Run answer on hub with id=1, pick=A?"]);
+  assert.deepEqual(posts, [{ tool: "answer", args: { id: "1", pick: "A" }, confirm: true, host: "hub", code: "code-wait" }]);
+  assert.deepEqual(kidClasses(md), ["", "actions", "run-in-place", "", "actions"]);
+  assert.notEqual(md.children[2], box);
+  assert.ok(byClass(md.children[2], "md")[0].html.includes("Recorded again."), byClass(md.children[2], "md")[0].html);
+  assert.equal(md.html, drawn);
+}));
+
+test("a new tap in the same row replaces that row's run, its offer too; another row's run is its own", () => withQueues(async () => {
+  const { md, rows } = await openWaiting();
+  const offer = { ...OFFER, host: "hub", words: WORDS, code: "offer-31", run: 31, case: null };
+  await tapRun(named(rows[0], "A"), [{ out: "Recorded: you picked A.\n" }, { done: { ...DONE.done, offer } }]);
+  const first = md.children[2];
+  assert.deepEqual(kidClasses(first), ["dim", "run", "safe-offer"]);    // the offer under the run's output, in its box
+  sent.length = 0;
+  answers.push({ status: 201, body: { entry: ENTRY } });
+  statuses.push({ ...status(T + 6, []), run_code: "code-wait", cards: [WAITING] });    // the poll after the approval
+  named(first, "Do this automatically next time").click();
+  await settle();
+  assert.deepEqual(sent[0], ["/api/safe/offer-31", { via: "home", code: "code-wait" }]);    // as a finding's run's offer
+
+  await tapRun(named(rows[0], "B"), [{ out: "Recorded: you picked B.\n" }, DONE]);
+  assert.deepEqual(kidClasses(md), ["", "actions", "run-in-place", "", "actions"]);
+  const second = md.children[2];
+  assert.notEqual(second, first);
+  assert.deepEqual(kidClasses(second), ["dim", "run"]);    // the old run's offer went with it
+  assert.equal(second.children[0].textContent, "Run answer on hub with id=1, pick=B");
+
+  await tapRun(named(rows[1], "Done"), [{ out: "Recorded: done.\n" }, DONE]);
+  assert.deepEqual(kidClasses(md), ["", "actions", "run-in-place", "", "actions", "run-in-place"]);
+  assert.equal(md.children[2], second);    // the first row's run stays
+  assert.equal(md.children[5].children[0].textContent, "Run answer on hub with id=2, pick=Done");
+}));
+
+test("closing the panel stops a run in place: it runs under the panel's signal, and no poll follows", () => withQueues(async () => {
+  const panel = document.getElementById("panel");
+  const hold = async () => {    // a run in place that goes on until its signal aborts
+    statuses.length = 0;
+    const { rows, signal } = await openWaiting();
+    runs.push({ lines: [{ out: "Recording…\n" }], hold: true });
+    tapAction(named(rows[1], "Done"));
+    await settle();
+    statuses.push({ ...status(T + 5, []), run_code: "code-wait", cards: [WAITING] });    // what a poll would take
+    const ran = runSignals.at(-1);
+    assert.equal(ran, signal);    // the panel's own signal, the one its detail ran under
+    assert.equal(ran.aborted, false);
+    return ran;
+  };
+  // the browser closes it itself (the Escape key): `close` fires, and that handler ends the run's stream
+  let ran = await hold();
+  panel.close();
+  panel.on.close();    // the browser fires `close` after close()
+  await settle();
+  assert.equal(ran.aborted, true);
+  assert.equal(panel.open, false);
+  assert.equal(statuses.length, 1);    // nothing ended, so no poll asked for the cards
+  // the ✕ (or a tap on the backdrop): closePanel ends it before the close
+  ran = await hold();
+  document.getElementById("panel-close").click();
+  panel.on.close();
+  await settle();
+  assert.equal(ran.aborted, true);
+  assert.equal(panel.open, false);
+  assert.equal(statuses.length, 1);
+}));
+
+test("a button in an in-place run's output, the detail still shown, runs in place too: in a box nested in the first, the title unchanged", () => withQueues(async () => {
+  const { md, rows } = await openWaiting();
+  const offered = '```action\n{"label": "Restart nmbd", "tool": "unit-restart", "args": {"unit": "nmbd"}}\n```\n';
+  await tapRun(named(rows[0], "A"), [{ out: "Recorded: you picked A.\n\n" + offered }, DONE]);
+  const first = md.children[2];
+  const out = byClass(first, "md")[0];
+  const [inner] = actionRows(out);    // the button the first run's output drew
+  posts.length = 0;
+  confirms.length = 0;
+  await tapRun(named(inner, "Restart nmbd"), [{ out: "restarted\n" }, DONE]);
+  assert.deepEqual(confirms, ["Run unit-restart on hub with unit=nmbd?"]);
+  assert.deepEqual(posts, [{ tool: "unit-restart", args: { unit: "nmbd" }, confirm: true, host: "hub", code: "code-wait" }]);
+  assert.equal(document.getElementById("panel").open, true);
+  assert.equal(document.getElementById("panel-title").textContent, "Waiting for you");    // the detail's, not that run's label
+  assert.deepEqual(kidClasses(md), ["", "actions", "run-in-place", "", "actions"]);    // the detail's rows and its one box
+  assert.equal(md.children[2], first);
+  assert.deepEqual(kidClasses(first), ["dim", "run"]);
+  assert.deepEqual(kidClasses(out), ["", "actions", "run-in-place"]);    // the nested box, right under that output's row
+  const nested = out.children[2];
+  assert.equal(nested.children[0].textContent, "Run unit-restart on hub with unit=nmbd");
+  assert.ok(byClass(nested, "md")[0].html.includes("restarted"), byClass(nested, "md")[0].html);
+  document.getElementById("panel").close();
+  document.getElementById("panel").on.close();
+}));
+
+test("any other button opens the panel for its run, as before: a finding's, and one in its run's output", () => withQueues(async () => {
+  await openWaiting();
+  const panel = document.getElementById("panel");
+  panel.close();
+  panel.on.close();
+  statuses.push({ ...status(T + 10, [SMBD]), run_code: "code-wait" });
+  poll();
+  await settle();
+  const offered = '```action\n{"label": "Restart nmbd", "tool": "unit-restart", "args": {"unit": "nmbd"}}\n```\n';
+  runs.push({ lines: [{ out: "restarted\n\n" + offered }, DONE] });
+  statuses.push({ ...status(T + 11, [SMBD]), run_code: "code-wait" });
+  tapFix();
+  await settle();
+  await settle();
+  assert.equal(panel.open, true);
+  assert.equal(document.getElementById("panel-title").textContent, "Restart smbd");
+  assert.deepEqual(kidClasses(panelBody()), ["dim", "run"]);    // the panel holds that run alone
+  const [row] = actionRows(byClass(panelBody(), "md")[0]);
+  await tapRun(named(row, "Restart nmbd"), [{ out: "restarted too\n" }, DONE]);
+  assert.equal(document.getElementById("panel-title").textContent, "Restart nmbd");    // a run's output is no detail
+  assert.deepEqual(kidClasses(panelBody()), ["dim", "run"]);
+  assert.equal(panelBody().children[0].textContent, "Run unit-restart on hub with unit=nmbd");
+  panel.close();
+  panel.on.close();
+}));

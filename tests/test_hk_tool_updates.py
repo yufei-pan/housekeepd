@@ -799,8 +799,8 @@ def test_a_pending_reboot_and_only_a_pending_reboot_gives_its_note_a_reboot_butt
     rc, text = go([], sd, modules_dir=modules_folder(tmp_path, installed))    # go's release is 7.2.11-arch1-1
     assert not [c for c in sd.calls if c[0] == "pacman"]    # the kernels are read from their folders
     from hkcore import blocks as hkblocks
-    actions = [(a.label, a.tool, a.args, a.for_key, a.host) for a in hkblocks.parse(text).actions]
-    assert actions == ([("Reboot", "reboot", {"if_pending": "true"}, "reboot", None)] if button else [])    # on the run's own host
+    actions = [(a.label, a.tool, a.args, a.for_key) for a in hkblocks.parse(text).actions]
+    assert actions == ([("Reboot", "reboot", {"if_pending": "true"}, "reboot")] if button else [])
 
 
 def test_a_failed_update_with_a_pending_reboot_has_both_buttons(monkeypatch, tmp_path):
@@ -1135,7 +1135,7 @@ def test_updates_button_carries_unit_and_exact_steps(monkeypatch):
     journal = "!! app (all hosts) failed\n\x1b[31m  FAILED  %s\x1b[0m\n  FAILED  app (all hosts)\n" % long
     rc, text = failed_run(journal, monkeypatch)
     from hkcore.blocks import Action
-    assert actions_of(text) == [Action("Retry", "update-retry", None,
+    assert actions_of(text) == [Action("Retry", "update-retry",
                                        {"unit": "update.service", "steps": json.dumps(["app (all hosts)", long],
                                                                                       separators=(",", ":"))},
                                        "update:update.service")]
@@ -1265,45 +1265,76 @@ APT_UNITS = {"apt-daily-upgrade.service": {"Result": "success", "ExecMainExitTim
 APT = has_only("apt-get", "unattended-upgrade")
 
 
-@pytest.mark.parametrize("read, units, silent, modules_read, has", [
-    ("systemctl show update.timer", NO_TIMER, lambda argv: "update.timer" in argv, True, None),    # "never ran"
-    ("systemctl show update.service", APT_UNITS, lambda argv: argv[-2:] == ["-p", "LoadState"], True, APT),
-    ("systemctl show update.service", GPU1_UNITS, lambda argv: "InvocationID" in argv, True, None),    # the run's id
-    ("journalctl for update.service's last result", NO_TIMER, lambda argv: "json" in argv, True, None),
-    ("the pending-reboot check", HEALTHY, None, False, None),    # "nothing pending"
-    ("the pending-reboot check", GPU1_UNITS, None, False, None),    # and a failed run's Retry with it
+@pytest.mark.parametrize("read, units, silent, has", [
+    ("systemctl show update.timer", NO_TIMER, lambda argv: "update.timer" in argv, None),    # "never ran"
+    ("systemctl show update.service", APT_UNITS, lambda argv: argv[-2:] == ["-p", "LoadState"], APT),
+    ("systemctl show update.service", GPU1_UNITS, lambda argv: "InvocationID" in argv, None),    # the run's id
+    ("journalctl for update.service's last result", NO_TIMER, lambda argv: "json" in argv, None),
 ])
-def test_a_read_with_no_answer_makes_the_card_one_line_and_exit_3(monkeypatch, tmp_path, read, units, silent,
-                                                                   modules_read, has):
-    """Each read the card judges from. No answer is never "never ran", no apps line, the unit's last 400 lines, the
-    timer's time in place of the last run's result (after a reboot), or "nothing pending". On a pacman host the
-    pending-reboot check reads the modules folder (here a file in its place: it can't be listed) and asks no command,
-    so its line names none."""
+def test_a_read_with_no_answer_makes_the_card_one_line_and_exit_3(monkeypatch, tmp_path, read, units, silent, has):
+    """Each read the card judges from. No answer is never "never ran", no apps line, the unit's last 400 lines or the
+    timer's time in place of the last run's result (after a reboot)."""
     monkeypatch.setenv("HK_HOST", "gpu1")
-    (tmp_path / "modules-is-a-file").write_text("")
-    modules = modules_folder(tmp_path, BOOTED) if modules_read else str(tmp_path / "modules-is-a-file")
     sd = Systemd(units, {GPU1_ID: GPU1_JOURNAL}, silent=silent)
-    assert go([], sd, has=has, tmp=tmp_path, modules_dir=modules) == (
+    assert go([], sd, has=has, tmp=tmp_path, modules_dir=modules_folder(tmp_path, BOOTED)) == (
         3, "update status not read: %s gave no answer\n" % read)
 
 
-def test_the_one_line_for_a_reboot_check_with_no_answer_names_the_command_that_gave_none(monkeypatch, tmp_path):
-    """A dnf host without the needs-restarting command (dnf exits 1 with its words on stderr): the operator sees which
-    command to look at. apt reads files and asks no command, so its line names none."""
-    monkeypatch.setenv("HK_HOST", "vps")
-    dnf_units = {"dnf-automatic.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN}}
-    sd = Systemd(dnf_units)
+def dnf_without_its_plugin(result, when=GPU1_WHEN):
+    """A dnf host without the needs-restarting command: dnf exits 1 with its words on stderr."""
+    sd = Systemd({"dnf-automatic.service": {"Result": result, "ExecMainExitTimestamp": when}})
 
     def run(argv, timeout=10):
         if argv[0] == "dnf":
             return 1, "", "No such command: needs-restarting. Please use /usr/bin/dnf --help\n"
         return sd(argv, timeout)
 
-    assert go([], run, has=has_only("dnf")) == (
-        3, "update status not read: the pending-reboot check (dnf -q needs-restarting -r) gave no answer\n")
-    (tmp_path / "boot-is-a-file").write_text("")    # /boot can't be listed, and no flag says otherwise
-    assert go([], Systemd(APT_UNITS), has=APT, tmp=tmp_path, boot_dir=str(tmp_path / "boot-is-a-file")) == (
-        3, "update status not read: the pending-reboot check gave no answer\n")
+    return run
+
+
+def test_a_reboot_check_with_no_answer_leaves_the_rest_of_the_card(monkeypatch, tmp_path):
+    """The card shows the update's state, and a line names what gave no answer (the command to look at on a dnf host;
+    apt and pacman read files); the reboot key is one the run could not look at, never "nothing pending". A failed run
+    keeps its Retry. Only the unit's own Result still greys the card (exit 1)."""
+    monkeypatch.setenv("HK_HOST", "vps")
+    unread = "pending reboot not read: %s gave no answer"
+    dnf = "dnf -q needs-restarting -r"
+    rc, text = go([], dnf_without_its_plugin("success"), has=has_only("dnf"))
+    assert rc == 0 and strip_spans(text).splitlines()[:2] == ["update ok · Sun 04:01 PST", unread % dnf]
+    assert blocks(text)["status"] == ["unknown [reboot] %s gave no answer" % dnf] and actions_of(text) == []
+    (tmp_path / "a-file").write_text("")    # a folder that can't be listed
+    rc, text = go([], Systemd(APT_UNITS), has=APT, tmp=tmp_path, boot_dir=str(tmp_path / "a-file"))
+    assert rc == 0 and strip_spans(text).splitlines()[:3] == [
+        "update ok · Sun 04:01 PST", "apps · update ok · Sun 04:01 PST", unread % "the host's kernel files"]
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    rc, text = go([], Systemd(GPU1_UNITS, {GPU1_ID: GPU1_JOURNAL}), tmp=tmp_path, modules_dir=str(tmp_path / "a-file"))
+    assert rc == 0 and unread % "the host's kernel files" in text
+    assert "daily update failed at agent-cli (ops)" in text and [a.tool for a in actions_of(text)] == ["update-retry"]
+    sd = Systemd(HEALTHY, silent=lambda argv: argv[0] == "systemctl")
+    assert go([], sd, tmp=tmp_path, modules_dir=str(tmp_path / "a-file"))[0] == 1
+
+
+def test_a_reboot_check_that_never_answers_holds_its_own_note_and_no_other_finding(tmp_path, monkeypatch):
+    """The engine with the card's real output, on a dnf host whose plugin is gone for good: the open reboot note stays,
+    and a failed update opens its warn, which closes once an update works again."""
+    from test_hk_engine import feed, make_engine
+    monkeypatch.setenv("HK_HOST", "vps")
+    engine = make_engine(tmp_path)
+
+    def runs(result):
+        for _ in range(3):
+            rc, text = go([], dnf_without_its_plugin(result), has=has_only("dnf"))
+            feed(engine, "updates", "vps", [], extra=text, exit=rc, step=600)
+        return sorted(f["key"] for f in engine.store.open_findings() if f["tool"] == "updates")
+
+    try:
+        feed(engine, "updates", "vps", ["note [reboot] reboot pending (core packages updated since boot)"])
+        feed(engine, "updates", "vps", ["note [reboot] reboot pending (core packages updated since boot)"])
+        assert runs("exit-code") == ["reboot", "update:dnf-automatic.service"]
+        assert runs("success") == ["reboot"]
+    finally:
+        engine.close()
+        engine.store.close()
 
 
 def test_a_run_id_read_never_falls_back_to_an_older_run(monkeypatch):
@@ -1385,6 +1416,124 @@ def test_a_silent_journal_leaves_an_open_cases_retry_as_it_was(tmp_path, monkeyp
         assert engine.store.case_fix_code(case, engine.clock.t)["code"] == code
         assert engine.store.open_finding("updates", "vps", "update:update.service")["id"] == finding["id"]
         assert rc == 3
+    finally:
+        engine.close()
+        engine.store.close()
+
+
+# -- a held container: its warn, and Upgrade now (README "Holding a container back") ---------------------------------
+
+HOLD_REASON = "its settings live in the container, which upstream now mounts: copy them out first"
+HELD_RUN = ("\x1b[1;34m==> docker containers\x1b[0m\n== held: bot-core (docker containers)\n"
+            "== hold ignored (ended: web)\nExcluding container(s) completely:\nbot-core\n"
+            "\n==== summary ====\n  all steps succeeded\n")
+
+
+def hold_file(tmp_path, *rows):
+    path = tmp_path / "hold"
+    path.write_text("".join("2000000000\t%s\t%s\t%s\t%s\n" % row for row in rows))
+    return str(path)
+
+
+def held_run(monkeypatch, journal, holds, **kw):
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    return go([], Systemd(GOOD, {NOTES_ID: journal}), hold_file=holds, **kw)
+
+
+def test_a_held_container_is_a_warn_with_its_reason_and_night_and_an_upgrade_now(monkeypatch, tmp_path):
+    holds = hold_file(tmp_path, ("2031-06-11", "2031-06-10", "bot-core", HOLD_REASON),
+                      ("2031-06-11", "2031-06-11", "web", "not held by this run"))
+    rc, text = held_run(monkeypatch, HELD_RUN, holds)
+    assert rc == 0 and strip_spans(text).splitlines()[0] == "update ok · Sun 04:01 PST"
+    assert blocks(text)["status"] == ["warn [update-held:bot-core] bot-core not updated by the last run, held (night 2 "
+                                      "of 7): " + HOLD_REASON]
+    assert [(a.label, a.tool, a.args, a.for_key) for a in actions_of(text)] == [
+        ("Upgrade now", "update-retry", {"unit": "update.service", "steps": '["docker containers"]',
+                                         "release": "bot-core"}, "update-held:bot-core")]
+
+
+def test_each_held_container_has_its_own_warn_and_button_and_a_failed_run_keeps_its_retry(monkeypatch, tmp_path):
+    holds = hold_file(tmp_path, ("2031-06-11", "2031-06-11", "bot-core", "a"), ("2031-06-11", "2031-06-05", "bot-db", "b"))
+    journal = ("== held: bot-core (docker containers)\n== held: bot-db (docker containers)\n!! node failed\n"
+               "  FAILED   node\n")
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    units = {"update.service": {"Result": "exit-code", "ExecMainExitTimestamp": GPU1_WHEN, "InvocationID": NOTES_ID}}
+    rc, text = go([], Systemd(units, {NOTES_ID: journal}), hold_file=holds)
+    assert rc == 0
+    assert [l.split("]")[0] for l in blocks(text)["status"][0].splitlines()] == [
+        "warn [update:update.service", "warn [update-held:bot-core", "warn [update-held:bot-db"]
+    assert "bot-db not updated by the last run, held (night 7 of 7): b" in text
+    assert [(a.label, a.args.get("release"), a.for_key) for a in actions_of(text)] == [
+        ("Retry", None, "update:update.service"), ("Upgrade now", "bot-core", "update-held:bot-core"),
+        ("Upgrade now", "bot-db", "update-held:bot-db")]
+
+
+@pytest.mark.parametrize("holds, words", [
+    (None, "bot-core not updated by the last run, held; its hold is no longer in the hold file"),
+    ("folder", "bot-core not updated by the last run, held (the hold file can't be read: Is a directory)"),
+], ids=["no-line", "unreadable"])
+def test_a_held_container_whose_line_cant_be_read_still_shows_with_its_button(monkeypatch, tmp_path, holds, words):
+    path = tmp_path / "hold"
+    if holds == "folder":
+        path.mkdir()
+    rc, text = held_run(monkeypatch, HELD_RUN, str(path))
+    assert rc == 0 and blocks(text)["status"] == ["warn [update-held:bot-core] " + words]
+    assert [a.label for a in actions_of(text)] == ["Upgrade now"]
+
+
+def test_a_hostile_reason_prints_cleaned_and_whole(monkeypatch, tmp_path):
+    from hkcore import blocks as hkblocks
+    long = "y" * 300
+    holds = hold_file(tmp_path, ("2031-06-11", "2031-06-11", "bot-core", "a\x00b\x1b]0;t\x07 {{fail:pwned}} ``` [k] "
+                                 + long))
+    rc, text = held_run(monkeypatch, HELD_RUN, holds)
+    parsed = hkblocks.parse(text)
+    assert rc == 0 and parsed.bad_lines == [] and len(parsed.actions) == 1
+    [f] = parsed.findings
+    assert f.text == "bot-core not updated by the last run, held (night 1 of 7): a b ]0;t pwned ``` [k] " + long
+
+
+def test_a_line_that_only_looks_held_is_no_finding(monkeypatch, tmp_path):
+    journal = ("== held: bot,core (docker containers)\n  == held: x (y)\n== held: bot-core\n== hold ignored (a missing "
+               "field)\nnote == held: bot-core (docker containers)\n")
+    rc, text = held_run(monkeypatch, journal, hold_file(tmp_path, ("2031-06-11", "2031-06-11", "bot-core", "a")))
+    assert rc == 0 and "status" not in blocks(text) and actions_of(text) == []
+
+
+def test_upgrade_now_follows_the_retry_rules_and_needs_a_step_it_can_carry(monkeypatch, tmp_path):
+    holds = hold_file(tmp_path, ("2031-06-11", "2031-06-11", "bot-core", "a"))
+    rules = tmp_path / "rules.txt"
+    rules.write_text("skip gpu1 update.service docker containers\n")
+    rc, text = held_run(monkeypatch, HELD_RUN, holds, retry_file=str(rules))
+    assert rc == 0 and "warn [update-held:bot-core]" in text and actions_of(text) == []
+    long = HELD_RUN.replace("(docker containers)", "(%s)" % ("s" * 121))
+    rc, text = held_run(monkeypatch, long, holds)
+    assert rc == 0 and "warn [update-held:bot-core]" in text and actions_of(text) == []
+
+
+def test_a_held_container_is_under_needs_you_pushes_nothing_and_closes_once_runs_hold_it_no_more(tmp_path, monkeypatch):
+    """The engine with the card's real output: the held warn is a finding under Needs you with no case and no push, in
+    the digest; a run that no longer holds it (an Upgrade now's) leaves it out, and the second such run closes it."""
+    from test_hk_engine import PAGE, feed, make_engine
+    holds = hold_file(tmp_path, ("2031-06-11", "2031-06-11", "bot-core", HOLD_REASON))
+    engine = make_engine(tmp_path)
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    try:
+        rc, text = go([], Systemd(GOOD, {NOTES_ID: HELD_RUN}), hold_file=holds)
+        for _ in range(3):
+            feed(engine, "updates", "gpu1", [], extra=text, exit=rc, step=600)
+        engine.cases.tick(engine.clock.t + 3600)
+        [f] = [f for f in engine.store.open_findings() if f["tool"] == "updates"]
+        assert (f["ident"], f["level"], f["case_id"]) == ("update-held:bot-core", "warn", None)
+        assert engine.notifier.calls == [] and engine.store.cases(limit=10) == []
+        status = engine.status(engine.clock.t)
+        assert status["verdict"]["need_you"] == 1
+        assert "gpu1: bot-core not updated by the last run, held (night 1 of 7)" in digest_text(status, {}, 0, PAGE)[1]
+        rc, text = go([], Systemd(GOOD, {NOTES_ID: "==> docker containers\nall steps succeeded\n"}), hold_file=holds)
+        feed(engine, "updates", "gpu1", [], extra=text, exit=rc, step=600)
+        assert [f["ident"] for f in engine.store.open_findings() if f["tool"] == "updates"] == ["update-held:bot-core"]
+        feed(engine, "updates", "gpu1", [], extra=text, exit=rc, step=600)
+        assert [f for f in engine.store.open_findings() if f["tool"] == "updates"] == []
     finally:
         engine.close()
         engine.store.close()

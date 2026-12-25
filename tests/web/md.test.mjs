@@ -27,10 +27,10 @@ function onlyOwnTags(html) {
   for (const t of tags(html)) assert.ok(ALLOWED.has(t), `unexpected tag <${t}> in ${html}`);
 }
 
-test("esc escapes the five HTML characters and neutralises bidi and control characters", () => {
+test("esc escapes the five HTML characters, writes out bidi characters and neutralises control characters", () => {
   assert.equal(esc(`<a href="x" title='y'>&\`</a>`),
     "&lt;a href&#61;&quot;x&quot; title&#61;&#39;y&#39;&gt;&amp;&#96;&lt;/a&gt;");
-  assert.equal(esc("a\u202eb\u0007c\td\ne"), "a\ufffdb\ufffdc\td\ne");
+  assert.equal(esc("a\u202eb\u0007c\td\ne"), "a\\u202eb\ufffdc\td\ne");
   assert.equal(esc(null), "");
   assert.equal(esc(42), "42");
 });
@@ -142,8 +142,8 @@ test("an unknown line is read apart and draws nothing", () => {
 
 test("action JSON is escaped into data-action", () => {
   const body = '{"label": "Restart \\"smbd\\" <now>", "tool": "unit-restart", ' +
-    '"args": {"host": "hub", "unit": "smbd\\"><script>alert(1)</script>", "n": 3, "b": true}}';
-  const h = renderMarkdown("```action\n" + body + "\n```", {});
+    '"args": {"unit": "smbd\\"><script>alert(1)</script>", "n": 3, "b": true}}';
+  const h = renderMarkdown("```action\n" + body + "\n```", { host: "hub" });
   const m = h.match(/<button class="action" type="button" data-action="([^"]*)">([^<]*)<\/button>/);
   assert(m, h);
   assert(!m[1].includes("<") && !m[1].includes(">") && m[1].includes("&quot;"));
@@ -228,12 +228,19 @@ test("chart draws the band, the average and a local time axis", () => {
   assert(!renderChart({ series: { "<script>": [1, 2] } }).includes("<script"));
 });
 
-test("an action without a host runs on the host its output came from", () => {
+test("an action runs on the host its output came from", () => {
   const body = '```action\n{"label": "Restart", "tool": "unit-restart", "args": {"unit": "smbd"}}\n```';
   const m = renderMarkdown(body, { host: "vps" }).match(/data-action="([^"]*)"/);
   assert.equal(JSON.parse(unesc(m[1])).host, "vps");
-  const own = renderMarkdown(body.replace('"unit": "smbd"', '"unit": "smbd", "host": "hub"'), { host: "vps" });
-  assert.equal(JSON.parse(unesc(own.match(/data-action="([^"]*)"/)[1])).host, "hub");
+  const named = renderMarkdown(body.replace('"unit": "smbd"', '"unit": "smbd", "host": "hub"'), { host: "vps" });
+  assert.deepEqual(JSON.parse(unesc(named.match(/data-action="([^"]*)"/)[1])),
+    { label: "Restart", tool: "unit-restart", args: { unit: "smbd" }, host: "vps" });    // whatever its arguments say
+  for (const key of ["Host", "HOST", "--host", "-Host", " host ", "--HOST ", "host=x", "--host=x"]) {
+    const h = renderMarkdown(body.replace('"unit": "smbd"', `"unit": "smbd", ${JSON.stringify(key)}: "@hub"`), { host: "vps" });
+    assert.deepEqual(JSON.parse(unesc(h.match(/data-action="([^"]*)"/)[1])).args, { unit: "smbd" }, key);
+  }
+  const other = renderMarkdown(body.replace('"unit": "smbd"', '"hosts": "a", "x-host": "b"'), { host: "vps" });
+  assert.deepEqual(JSON.parse(unesc(other.match(/data-action="([^"]*)"/)[1])).args, { hosts: "a", "x-host": "b" });
   assert.equal(JSON.parse(unesc(renderMarkdown(body, {}).match(/data-action="([^"]*)"/)[1])).host, null);
 });
 
@@ -357,12 +364,14 @@ test("text-only turns every fence into plain code", () => {
   for (const [word, body] of Object.entries(fences)) {
     const ctx = { textOnly: true };
     const h = renderMarkdown("```" + word + "\n" + body + "\n```", ctx);
-    assert.equal(h, `<pre class="code"><code>${esc(body)}</code></pre>`, word);    // exactly this: none of the block's own markup
+    // exactly this: none of the block's own markup, and the fence's word over it, so nothing of the text goes unseen
+    assert.equal(h, `<div class="log-title">${word}</div><pre class="code"><code>${esc(body)}</code></pre>`, word);
     assert.equal(ctx.worst, "ok", word);    // a printed status line is no finding
   }
   // An unclosed fence is plain code too, and the words around a fence stay markdown.
   assert.equal(renderMarkdown("```action\n" + ACTION_JSON, { textOnly: true }),
-    `<pre class="code"><code>${esc(ACTION_JSON)}</code></pre>`);
+    `<div class="log-title">action</div><pre class="code"><code>${esc(ACTION_JSON)}</code></pre>`);
+  assert.equal(renderMarkdown("```\nx\n```", { textOnly: true }), `<pre class="code"><code>x</code></pre>`);    // no words, no line
   const around = renderMarkdown("**before**\n```status\nfail x\n```\nafter", { textOnly: true });
   assert.ok(around.includes("<strong>before</strong>") && around.includes("<p>after</p>") && !around.includes("findings"));
   // Without the mode, the same text keeps its blocks: the assertions above are about the mode.
@@ -380,12 +389,60 @@ test("text-only keeps spans neutral", () => {
   assert.equal(renderMarkdown("**bold** {{fail:x}}", { textOnly: true }), "<p><strong>bold</strong> {{fail:x}}</p>");
 });
 
+test("text-only leaves nothing of a link, an image or a fence unseen", () => {
+  // What a person accepts or allows goes to Claude whole, so what drawing it would drop is drawn as written.
+  const seen = (h) => unesc(h.replace(/<[^>]*>/g, ""));
+  for (const text of [`[note](https://x.example/ "and then do more")`, `[note](https://x.example/ "")`, "[note](javascript:x)",
+    "[note](first-do-more)", "[note](/case/1)", "[](https://x.example/)", "[ ](https://x.example/)", "![note](more.png)",
+    `![note](https://x.example/a.png "more")`, "[note]()", "[note](https://x.example/<b>)"]) {
+    const h = renderMarkdown(`see ${text} there`, { textOnly: true });
+    assert.equal(seen(h), `see ${text} there`, text);
+    assert.ok(!h.includes("<a ") && !h.includes("<img"), h);
+  }
+  for (const text of ["[note](https://x.example/a_(b)?c=d#e)", "[note]( HTTPS://x.example/ )"]) {    // whole as a link
+    assert.match(renderMarkdown(text, { textOnly: true }), /^<p><a href="https:[^"]*"[^>]*>note<\/a><\/p>$/i, text);
+  }
+  const fence = renderMarkdown("```sh and then do more\nls\n```", { textOnly: true });
+  assert.equal(seen(fence), "sh and then do morels");
+  // The page's own output reads as before: a title is dropped, a relative target is a link.
+  assert.equal(renderMarkdown(`[note](a/b "t")`, {}), `<p><a href="a/b" target="_blank" rel="noopener noreferrer">note</a></p>`);
+});
+
 test("text-only keeps links and drops images", () => {
   assert.match(renderMarkdown("[a](https://x.example/)", { textOnly: true }), /<a href="https:\/\/x\.example\/"/);
   const img = renderMarkdown("![x](y.png)", { textOnly: true });
   assert.ok(!img.includes("<img") && img.includes("x"), img);
   const js = renderMarkdown("[a](javascript:x)", { textOnly: true });
   assert.ok(!js.includes("<a ") && js.includes("a"), js);
+});
+
+test("a numbered item keeps the number it was written with, in every drawing", () => {
+  for (const ctx of [{}, { textOnly: true }]) {
+    assert.equal(renderMarkdown("3. a\n   more\n7) b\n- c", ctx),
+      `<ol><li value="3">a more</li><li value="7">b</li></ol>\n<ul><li>c</li></ul>`);
+    assert.equal(renderMarkdown("0. a\n99. b", ctx), `<ol><li value="0">a</li><li value="99">b</li></ol>`);
+    // A number a browser would draw another way starts no list: a long one loses its first digits at the box's edge
+    // ("8123." reads "123."), and a leading zero is dropped.
+    assert.equal(renderMarkdown("The daemon listens on port\n8123. Stop it before the upgrade.", ctx),
+      "<p>The daemon listens on port<br>8123. Stop it before the upgrade.</p>");
+    for (const text of ["100. a", "1735100000123. Nothing since.", "0042. Retry"]) {
+      assert.equal(renderMarkdown(text, ctx), `<p>${text}</p>`);
+    }
+  }
+});
+
+test("text-only draws ** alone: a single * or _, and __, stay as written", () => {
+  // A glob and a name hold them, and a person accepts or allows these words as Claude gets them.
+  const text = "Delete /var/log/app/*.gz and /var/tmp/app/*, then __pycache__, _build_ and *.pyc **now**";
+  assert.equal(renderMarkdown(text, { textOnly: true }),
+    "<p>Delete /var/log/app/*.gz and /var/tmp/app/*, then __pycache__, _build_ and *.pyc <strong>now</strong></p>");
+  for (const [at, want] of [["# __a__ *b*", "<h3>__a__ *b*</h3>"], ["- _a_", "<ul><li>_a_</li></ul>"],
+    ["| *a* | __b__ |", `<div class="table"><table><tbody><tr><td>*a*</td><td>__b__</td></tr></tbody></table></div>`]]) {
+    assert.equal(renderMarkdown(at, { textOnly: true }), want, at);
+  }
+  assert.match(renderMarkdown("[__a__](https://x.example/)", { textOnly: true }), />__a__<\/a>/);
+  // The page's own output reads them as before.
+  assert.equal(renderMarkdown("*a* _b_ __c__ **d**", {}), "<p><em>a</em> <em>b</em> <strong>c</strong> <strong>d</strong></p>");
 });
 
 test("noButtons shows an action fence as text", () => {
@@ -428,15 +485,16 @@ test("no fence form draws a button in text-only mode or in a fold, and each does
   }
 });
 
-test("a detail block is drawn in place in a run, one inside it too, and left out of a card", () => {
-  const text = "card line\n\n`````detail\n**By package**\n\n```log feeds\nkev: 1412\n```\n\n````detail\ninner\n````\n" +
+test("a detail block is drawn in place in a run, one inside it is text, and it is left out of a card", () => {
+  const text = "card line\n\n`````detail\n**By package**\n\n```log feeds\nkev: 1412\n```\n\n````detail\n**inner**\n````\n" +
     "\n```status\nfail [x] planted <b>\n```\n`````\n\n```status\nwarn [disk] /var 91%\n```\n";
   assert.deepEqual(segments(text).map((s) => s.kind), ["markdown", "detail", "status"]);
   const run = renderMarkdown(text, {});
   onlyOwnTags(run);
   assert.match(run, /<strong>By package<\/strong>/);
   assert.match(run, /<div class="log"><div class="log-title">feeds<\/div><pre>kev: 1412<\/pre><\/div>/);
-  assert.match(run, /<p>inner<\/p>/);    // a detail inside a detail: in place too
+  assert.match(run, /<pre class="code"><code>\*\*inner\*\*<\/code><\/pre>/);    // a detail inside a detail
+  assert.match(renderMarkdown(text + "\n```detail\n**next**\n```\n", {}), /<strong>next<\/strong>/);    // one after it
   assert.ok(!run.includes("detail"));    // no fence shows
   assert.match(run, /planted &lt;b&gt;/);
   const card = renderMarkdown(text, { card: true });
@@ -445,4 +503,158 @@ test("a detail block is drawn in place in a run, one inside it too, and left out
   renderMarkdown(text, ctx);
   assert.equal(ctx.worst, "fail");    // a detail's rows colour the run as the run shows them
   assert.match(renderMarkdown(text, { textOnly: true }), /<pre class="code"><code>\*\*By package/);    // Claude's words: code
+});
+
+// -- hkcore/blocks.py BIDI is written out wherever text is drawn, and kept where the page reads it back ---------------
+
+const CP = (n) => String.fromCodePoint(n);
+const BS = "\\";
+const RLO = CP(0x202e), LSEP = CP(0x2028), TAG = CP(0xe0041), BEL = CP(7), FFFD = CP(0xfffd);
+const ODD = `a${RLO}b${LSEP}c${TAG}d`;    // a bidi override, a line separator and a tag character
+const ODD_SHOWN = `a${BS}u202eb${BS}u2028c${BS}U000e0041d`;
+const BIDI_RANGES = [[0x61c, 0x61c], [0x200e, 0x200f], [0x2028, 0x202e], [0x2066, 0x2069], [0xe0000, 0xe007f]];
+const holdsBidi = (s) => [...s].some((c) => BIDI_RANGES.some(([lo, hi]) => c.codePointAt(0) >= lo && c.codePointAt(0) <= hi));
+const drawn = (h) => h.replace(/ data-(?:action|spec)="[^"]*"/g, "");    // what is data, not drawn (the next test)
+
+test("every kind of block draws a bidi mark, a separator and a tag character written out, and a BEL as U+FFFD", () => {
+  const forms = {
+    paragraph: `x ${ODD}${BEL} y`, heading: `# ${ODD}${BEL}`, list: `- ${ODD}${BEL}`,
+    table: `| ${ODD}${BEL} | b |\n|---|---|\n| c | ${ODD} |`, codeSpan: `\`${ODD}${BEL}\``,
+    linkLabel: `[${ODD}${BEL}](https://example.org/)`,
+    status: "```status\n" + `warn [k] ${ODD}${BEL}\n${ODD}${BEL}\n` + "```\n",    // a finding and a bad line
+    log: "```log title\n" + `${ODD}${BEL}\n` + "```\n", code: "```sh\n" + `${ODD}${BEL}\n` + "```\n",
+    action: "```action\n" + JSON.stringify({ label: ODD, tool: "t", args: { a: ODD } }) + "\n```\n",
+    actionAscii: "```action\n" + `{"label": "a${BS}u202eb${BS}u2028c${BS}udb40${BS}udc41d", "tool": "t"}` + "\n```\n",
+    chart: "```chart\n" + JSON.stringify({ title: ODD, series: { s: [1, 2] } }) + "\n```\n",
+  };
+  for (const [what, text] of Object.entries(forms)) {
+    for (const ctx of what === "actionAscii" ? [{}] : [{}, { textOnly: true }]) {    // as code, that one is ASCII
+      const h = drawn(renderMarkdown(text, ctx));
+      assert.ok(!holdsBidi(h), `${what}: ${h}`);
+      assert.ok(h.includes(ODD_SHOWN), `${what}: ${h}`);
+      assert.ok(!h.includes(BEL) && (!text.includes(BEL) || h.includes(FFFD)), `${what}: ${h}`);
+      onlyOwnTags(h);
+    }
+  }
+  assert.match(renderMarkdown(forms.action, {}), new RegExp(`<button[^>]*>${ODD_SHOWN.replaceAll(BS, BS + BS)}</button>`));
+  assert.equal(esc(`${ODD}${BEL}<`), `${ODD_SHOWN}${FFFD}&lt;`);
+});
+
+test("a fix's confirm makes a control or a separator a space first, then writes out the rest, as the TUI's does", () => {
+  const a = { tool: `t${LSEP}${RLO}x`, host: `h${TAG}`, args: { [`k${BEL}`]: `v${LSEP}${LSEP} w${CP(0x2066)}` } };
+  assert.equal(confirmText(a), `Run t ${BS}u202ex on h${BS}U000e0041 with k=v w${BS}u2066?`);
+  assert.equal(confirmText(a, `Restart${LSEP}${RLO}it`, `does${TAG}\nthis`), `Restart ${BS}u202eit on h${BS}U000e0041?\ndoes${BS}U000e0041 this`);
+});
+
+test("emphasis reads a text, a link's label too, with its bidi characters as they came, and the escape is written after", () => {
+  assert.equal(renderMarkdown(`a${CP(0x2066)}*b*`, {}), `<p>a${BS}u2066<em>b</em></p>`);    // an italic still opens
+  assert.equal(renderMarkdown(`${CP(0x61c)}_x_ y`, {}), `<p>${BS}u061c<em>x</em> y</p>`);
+  assert.equal(renderMarkdown(`**a${LSEP}b**`, {}), `<p>**a${BS}u2028b**</p>`);    // a separator ends no bold, as it never did
+  const link = (label) => `<p><a href="https://example.org/" target="_blank" rel="noopener noreferrer">${label}</a></p>`;
+  assert.equal(renderMarkdown(`[${CP(0x61c)}_x_ y](https://example.org/)`, {}), link(`${BS}u061c<em>x</em> y`));    // a link's label too
+  assert.equal(renderMarkdown(`[a${CP(0x2066)}*b*](https://example.org/)`, {}), link(`a${BS}u2066<em>b</em>`));
+  assert.equal(renderMarkdown(`[${CP(0x61c)}_x_ y](javascript:void(0))`, {}), `<p>${BS}u061c<em>x</em> y</p>`);    // a refused target: the label alone, the same way
+});
+
+test("a button's action, a chart's spec and a link's target are data: they come back as the tool wrote them", () => {
+  for (const odd of [RLO, LSEP, TAG]) {
+    const arg = `x${odd}y`;
+    const h = renderMarkdown("```action\n" + JSON.stringify({ label: `L${odd}`, tool: "t", args: { a: arg } }) + "\n```\n", {});
+    assert.equal(JSON.parse(unesc(/data-action="([^"]*)"/.exec(h)[1])).args.a, arg);
+    const c = renderMarkdown("```chart\n" + JSON.stringify({ title: `T${odd}`, series: { s: [1, 2] } }) + "\n```\n", {});
+    assert.equal(JSON.parse(unesc(/data-spec="([^"]*)"/.exec(c)[1])).title, `T${odd}`);
+    if (odd === LSEP) continue;    // a space to a link's target, which then is no link
+    const l = renderMarkdown(`[x](https://example.org/a${odd}b)`, {});
+    assert.equal(unesc(/href="([^"]*)"/.exec(l)[1]), `https://example.org/a${odd}b`);
+  }
+});
+
+// -- a text is read in one pass (tests/test_hk_one_pass.py, for the page) ---------------------------------------------
+
+// The CPU seconds `act` takes: of the whole process, so node's other threads count too.
+function cpuSeconds(act) {
+  const start = process.cpuUsage().user;
+  act();
+  return (process.cpuUsage().user - start) / 1e6;
+}
+
+// Whether the time a drawing takes grows with its text's length: CPU time, the best of 3, the two sizes in turn, so a
+// busy moment falls on both; four times the text may take eight times the time (test_hk_one_pass.py has the reasons for
+// these numbers). A piece is slow only when a second reading says so too: the page's short texts are read in 15 to 20 ms,
+// at the noise line.
+function onePass(make) {
+  const cpu = (text) => cpuSeconds(() => renderMarkdown(text, {}));
+  const LARGE = 16384, NOISE_S = 0.02;
+  if (cpu(make(LARGE / 16)) > 10 * NOISE_S) return false;
+  const small = make(LARGE / 4), large = make(LARGE);
+  if (cpu(large) < NOISE_S) return true;
+  const grows = () => {
+    const times = [0, 1, 2].map(() => [cpu(small), cpu(large)]);
+    return Math.min(...times.map((t) => t[1])) <= Math.max(NOISE_S, 8 * Math.min(...times.map((t) => t[0])));
+  };
+  return grows() || grows();
+}
+
+test("the page draws every short piece of its marks, repeated, in one pass", () => {
+  const marks = ["{{ok:", "}}", "**", "__", "*", "[", "](", ")", "`", " ", "a", "#", "-", "|", '"', "\n"];
+  const around = [["", ""], ["a", "b"], ["# a", "b"], ["- ", "\u2028"], ["|a|\n|-", "x"], ["[a](", "x y"],
+    ["```status\nwarn [k] a", "b\n```\n"], ["```log\na", "b\n```\n"], ["`", "a`"]];
+  const slow = [];
+  const pieces = marks.flatMap((a) => ["", ...marks].map((b) => a + b));
+  pieces.push("**a ", "__a ", " **a", " __a");    // three marks each, more than the pairs above hold
+  for (const piece of pieces) {
+    for (const [head, tail] of around) {
+      if (!onePass((n) => head + piece.repeat(n / piece.length) + tail)) slow.push([head, piece, tail]);
+    }
+  }
+  assert.deepEqual(slow, []);
+});
+
+test("code spans are found in one pass when no two runs of backticks are as long as each other", () => {
+  let text = "";
+  for (let k = 1; text.length < 1 << 20; k += 1) text += `${"`".repeat(k)} a `;    // the output cap's length
+  let html = "";
+  const took = cpuSeconds(() => { html = renderMarkdown(text, {}); });
+  assert(took < 0.5 && !html.includes("<code>"), String(took));    // one pass takes 0.05 s; no run closes another
+});
+
+test("the settler reads each piece once, however much it holds", () => {
+  const st = new Settler();
+  st.feed("```log\n");
+  const pieces = 1 << 17;    // of 8 characters each: the output cap's length, under a fence that stays open
+  const took = cpuSeconds(() => {
+    for (let i = 0; i < pieces; i += 1) st.feed("abcdefg\n");
+  });
+  assert(took < 0.5, String(took));    // reading each piece once takes 0.02 s
+  assert.equal(st.feed("```\n").length, "```log\n".length + 8 * pieces + "```\n".length);
+});
+
+test("an action block of many items is drawn", () => {
+  const html = renderMarkdown(`\`\`\`action\n[${"1,".repeat(200000)}1]\n\`\`\`\n`, {});    // none is a button: a code box
+  assert(html.includes("<pre") && !html.includes("<button"));
+});
+
+test("headings, bullets, links, code spans and blanks read as they did", () => {
+  const h = (t) => renderMarkdown(t, {});
+  assert.equal(h("## a ##  "), "<h4>a</h4>");
+  assert.equal(h("# a # b"), "<h3>a # b</h3>");
+  assert.equal(h("# #"), "<h3>#</h3>");
+  assert.equal(h("#"), "<h3></h3>");
+  assert.equal(h("#a"), "<p>#a</p>");
+  assert.equal(h("- a\u2028b"), "<ul><li>a\\u2028b</li></ul>");    // a separator is one character of its line, as in hk
+  assert.equal(h("` a ` `` `b` `` ` `"), "<p><code>a</code> <code>&#96;b&#96;</code> <code> </code></p>");
+  assert.equal(h("`a ``b`` c"), "<p>&#96;a <code>b</code> c</p>");
+  assert.equal(h("**a** ** b **c"), "<p><strong>a</strong> ** b **c</p>");
+  assert.match(h("[a](b) [c]( d \"t\" )"), /^<p><a href="b"[^>]*>a<\/a> <a href="d"[^>]*>c<\/a><\/p>$/);
+  assert.match(h("[a [b](c)"), /^<p>\[a <a href="c"[^>]*>b<\/a><\/p>$/);    // a label holds no bracket, as in CommonMark
+  assert.equal(h("{{warn:a {{ok:b}} c"), '<p>{{warn:a <span class="c-ok">b</span> c</p>');
+  assert.equal(h("| a | b |\n| :-- | --: |\n| 1 | 2 |").includes("<thead>"), true);
+  assert.equal(h("\n\na\n\n\nb\n\n"), "<p>a</p>\n<p>b</p>");
+  assert.deepEqual(parseStatus("  warn  [ k ]  a  b  "), { findings: [{ level: "warn", key: "k", text: "a  b" }], bad: [],
+    unknown: {} });
+});
+
+test("a detail many deep is drawn once and its inside is text", () => {
+  const html = renderMarkdown("```detail\n".repeat(5000), {});
+  assert.ok(html.startsWith('<pre class="code"><code>') && html.length < 200000);
 });

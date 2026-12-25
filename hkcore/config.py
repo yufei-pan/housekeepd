@@ -229,16 +229,16 @@ def _fix_buttons(value):
     return FIX_BUTTONS[word]
 
 
-TYPED_MODES = ("default", "auto", "acceptEdits", "plan", "dontAsk", "bypassPermissions", "manual")
+PERMISSION_MODES = ("default", "auto", "acceptEdits", "plan", "dontAsk", "bypassPermissions", "manual")
 
 
-def _typed_mode(value):
+def _permission_mode(value):
     """A permission mode in its canonical case, from any case or spacing; `manual` reads as `default`."""
     word = re.sub(r"[-_\s]", "", str(value)).lower()
-    for mode in TYPED_MODES:
+    for mode in PERMISSION_MODES:
         if word == mode.lower():
             return "default" if mode == "manual" else mode
-    raise ValueError("expected one of %s" % ", ".join(TYPED_MODES))
+    raise ValueError("expected one of %s" % ", ".join(PERMISSION_MODES))
 
 
 def _search_path(value):
@@ -308,9 +308,9 @@ class AgentConfig:
     command: str = ""
     cwd: str = ""    # where it runs; empty means Config.agent_cwd's default
     path: tuple = ()    # folders added to the child's PATH
-    typed_mode: str = "default"    # the permission mode of a spawn from typed words, on anything but a suggestion
-    turn_mode: str = "default"    # the permission mode of every other turn, and of every turn on a suggestion
-    max_running: int | None = None    # turns nobody typed at once; None: no cap (the user, 2026-11-07: "No cap")
+    turn_mode: str = "default"    # the permission mode of every turn, whatever started it
+    max_running: int | None = None    # how many starts nobody asked for at that moment run together; None: no cap
+    # (the user, 2026-11-07: "No cap")
     notes: str = ""    # a file appended to the system prompt
     settings: str = ""    # a JSON file merged into the settings the child gets
 
@@ -359,6 +359,7 @@ class Config:
     proposals: object = None    # paths.proposals; read proposals_dir, which has the default
     path: object = field(default=None, compare=False)    # the file load_config read it from, when it was given one
     secret_paths: tuple = ()    # files and folders whose contents are secrets: their values join secrets()
+    cli_secret: str = field(default="", compare=False, repr=False)    # the token this start wrote to `cli_token`
     _secret_files: object = field(default=None, compare=False, repr=False)    # secret_paths' reader, made at first use
 
     # These three derive from `db`, so a non-standard install stays out of the real state folder.
@@ -390,11 +391,11 @@ class Config:
         return resolve_zone(self.timezone)
 
     def secrets(self):
-        """The values that must never leave in a push or reach the triage model: the triage key, every event token
-        and every value in the files under `secret_paths` (secretfiles.py, re-read when a file there changes), the
-        non-empty ones. Every redaction point takes these as scrub.redact's `known`. The ntfy topic is not one:
-        whoever reads the push has it already."""
-        found = (self.triage_key, *self.tokens.values())
+        """The values that must never leave in a push or reach the triage model: the triage key, every event token, the
+        CLI token of this start and every value in the files under `secret_paths` (secretfiles.py, re-read when a file
+        there changes), the non-empty ones. Every redaction point takes these as scrub.redact's `known`. The ntfy topic
+        is not one: whoever reads the push has it already."""
+        found = (self.triage_key, *self.tokens.values(), self.cli_secret)
         if self.secret_paths:
             found += self._reader().values()
         return tuple(dict.fromkeys(v for v in found if v))
@@ -526,9 +527,10 @@ def load_config(path=None):
     if not isinstance(agent, dict):
         raise ValueError("%s: agent: expected a table" % path)
     for key, convert in (("command", text), ("cwd", text), ("notes", text), ("settings", text), ("path", _search_path),
-                         ("typed_mode", _typed_mode), ("turn_mode", _typed_mode), ("max_running", _at_least_one)):
+                         ("turn_mode", _permission_mode), ("max_running", _at_least_one)):
         get(key, convert, lambda v, key=key: setattr(c.agent, key, v.strip() if isinstance(v, str) else v),
             table=agent, prefix="agent.")
+    # `typed_mode` (2026-12-13) is read as nothing: every turn runs in `turn_mode`, typed words' too
     scout = data.get("scout", {})
     if not isinstance(scout, dict):
         raise ValueError("%s: scout: expected a table" % path)

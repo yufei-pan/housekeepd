@@ -18,6 +18,7 @@ from pathlib import Path
 import re
 import struct
 import sys
+import threading
 import time
 
 import hktool
@@ -105,7 +106,7 @@ Finding = namedtuple("Finding", "level key text")
 State = namedtuple("State", "load active sub enabled id", defaults=("", "", ""))    # one unit, from systemctl show
 TUNNEL = re.compile(r"^(tailscale\d+|tun\d+|wg\d+)$")    # ride on a NIC that is already counted
 Action = namedtuple("Action", "label tool args for_key")
-NOT_RESTARTABLE = (".scope", ".slice", ".device")    # systemctl restart refuses these unit types
+NOT_RESTARTABLE = (".scope", ".slice", ".device", ".target")    # systemctl restart refuses the first three, unit-restart a target
 
 
 class Judged:
@@ -118,11 +119,11 @@ class Judged:
     def add(self, level, key, text):
         self.findings.append(Finding(level, key, text))
 
-    def restart_button(self, host_name, unit, key):
-        # A transient scope, a slice or a device cannot be restarted: the finding stays, with no button.
+    def restart_button(self, unit, key):
+        # A transient scope, a slice, a device or a target is not restarted: the finding stays, with no button.
         if unit.endswith(NOT_RESTARTABLE):
             return
-        self.actions.append(Action("Restart %s" % unit, "unit-restart", {"host": host_name, "unit": unit}, key))
+        self.actions.append(Action("Restart %s" % unit, "unit-restart", {"unit": unit}, key))
 
     def extend(self, other):
         self.findings += other.findings
@@ -140,7 +141,7 @@ def apply(report, judged):
 
 def read_text(path):
     try:
-        with open(str(path), encoding="utf-8", errors="replace") as f:
+        with open(str(path), encoding="utf-8", errors="replace", newline="\n") as f:    # a "\r" in a mount's name stays one
             return f.read().strip()
     except OSError:
         return None
@@ -570,7 +571,8 @@ def parse_sensors(text, root=None):
 
 
 def unescape_mount(s):
-    return s.replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\")
+    """A mountinfo field as it is: the kernel writes a space, a tab, a line feed, a backslash and a `#` as octal escapes."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), s)
 
 
 Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
@@ -632,6 +634,9 @@ Mount = namedtuple("Mount", "source target fstype opts dev root super_opts")
 #   - an ext4 on a kernel that no longer sets `ro` after an error and prints neither word (`emergency_ro` came with
 #     6b76715d5e41, in 6.15, backported in 6.14.2; `shutdown` with 5855c3519463, in 6.15, v6.15 fs/ext4/super.c:3038), or
 #     shut down before 6.15 by hand or by the kernel when its disk goes away (ext4_force_shutdown sets a flag and no `ro`);
+#     where an error stopped it, its count of recorded errors still makes an `fserrors:` warn (`fs_errors`), which says
+#     it has errors and needs a fsck, not that it stopped (no count is recorded while the block device itself is
+#     read-only); a shutdown records no error by itself (`ext4_errors`);
 #   - an f2fs on a kernel without stat/cp_status, and one whose disk the kernel removed when its source's last part is not
 #     its kernel name (/dev/root, a root the kernel mounted itself, or a /dev/disk/by-* link passed as the source);
 #   - an exFAT shut down (exfat_force_shutdown, fs/exfat/super.c:155-181, sets a flag and turns discard off, and sets no
@@ -654,18 +659,25 @@ def stop_of(m):
 CP_ERROR_FLAG = 0x8    # the kernel's own (include/linux/f2fs_fs.h): f2fs_cp_error() tests it before every write
 
 
+def block_name(root, dev, source):
+    """The kernel's name for block device `dev` (major:minor), mounted from `source`: the name a filesystem's folder under
+    sys/fs/<type>/ takes (f2fs's and ext4's: the superblock's s_id). It is the device the link sys/dev/block/<dev> names,
+    or, where the link is gone, the last part of `source` (the kernel's name for a disk or a partition, /dev/sdq1 -> sdq1,
+    not for a device-mapper device): the kernel shuts a filesystem down when its disk goes away and then removes the disk
+    and its link, and the filesystem's folder stays until the unmount (block/genhd.c __del_gendisk, drivers/base/core.c
+    device_del; v7.0.14 and v7.2.14)."""
+    try:
+        return os.path.basename(os.readlink(str(root / "sys/dev/block" / dev)))
+    except OSError:
+        return os.path.basename(source)
+
+
 def f2fs_stopped(root, dev, source):
     """True when the f2fs on block device `dev` (major:minor), mounted from `source`, has its checkpoint error flag set,
-    read from sys/fs/f2fs/<name>/stat/cp_status (hex). <name> is the device the link sys/dev/block/<dev> names, or, where
-    the link is gone, the last part of `source` (the kernel's name for a disk or a partition, /dev/sdq1 -> sdq1, not for a
-    device-mapper device): the kernel shuts a filesystem down when its disk goes away and then removes the disk and its
-    link, and sys/fs/f2fs/<name>/ stays until the unmount (block/genhd.c __del_gendisk, drivers/base/core.c device_del;
-    v7.0.14 and v7.2.14). A name that finds no file, a missing file, or text that isn't hex is no sign."""
+    read from sys/fs/f2fs/<name>/stat/cp_status (hex), <name> its `block_name`. A name that finds no file, a missing file,
+    or text that isn't hex is no sign."""
     try:
-        name = os.path.basename(os.readlink(str(root / "sys/dev/block" / dev)))
-    except OSError:
-        name = os.path.basename(source)
-    try:
+        name = block_name(root, dev, source)
         return bool(int(read_text(root / "sys/fs/f2fs" / name / "stat/cp_status") or "", 16) & CP_ERROR_FLAG)
     except (OSError, ValueError):
         return False
@@ -693,11 +705,12 @@ def silent_stop(m, root, stat, globs):
 
 def read_mounts(text):
     """[Mount] from proc/self/mountinfo text. opts are the mount's own options and super_opts its filesystem's, which
-    all its mounts share; dev is major:minor."""
+    all its mounts share; dev is major:minor. A line ends at a line feed and a field at one space: the kernel escapes
+    those two, the tab and the backslash in a name, and no other character that Python takes for a line end or a space."""
     out = []
-    for line in text.splitlines():
+    for line in text.split("\n"):
         left, sep, right = line.partition(" - ")
-        a, b = left.split(), right.split()
+        a, b = left.split(" "), right.split(" ")
         if not sep or len(a) < 6 or len(b) < 3:
             continue
         out.append(Mount(unescape_mount(b[1]), unescape_mount(a[4]), b[0], a[5], a[2], unescape_mount(a[3]), b[2]))
@@ -741,23 +754,26 @@ def anothers_fuse(m, ids):
     return False
 
 
-def filesystems(mounts, globs):
+def filesystems(mounts, globs, every=False):
     """{major:minor: the Mount that names it} for each real filesystem that is writable, or that `stop_of` reads as
     stopped; never one read-only by its nature, nor one with a mount that says `ro` where the filesystem does too (not
     counted), nor another user's FUSE mount (`anothers_fuse`); a mount read-only on its own (a read-only bind) names
-    none.
+    none. With `every`, each filesystem in the mount table, those too, named by a mount the plain call takes where it
+    has one, so a filesystem the card lists keeps its name.
     A filesystem mounted twice (a bind of a subdirectory, a btrfs subvolume, another mount of the same disk) is named
     by a mount outside off-limits.txt, then the mount of its whole tree (root is /), then the shortest path."""
     on_purpose = {m.dev for m in mounts if "ro" in m.opts.split(",") and "ro" in m.super_opts.split(",")}
     ids = own_ids()
     chosen = {}
     for m in mounts:
-        if m.fstype in SKIP_FS or "ro" in m.opts.split(",") or m.dev in on_purpose or anothers_fuse(m, ids):
+        # not listed: a type never measured, a read-only mount, or one read-only by its nature or a property (erofs),
+        # not stopped
+        out = (m.fstype in SKIP_FS or "ro" in m.opts.split(",") or m.dev in on_purpose or anothers_fuse(m, ids)
+               or "ro" in m.super_opts.split(",") and not stop_of(m))
+        if out and not every:
             continue
-        if "ro" in m.super_opts.split(",") and not stop_of(m):
-            continue    # read-only by its nature or a property (erofs), not stopped: not measured
         key = m.dev    # btrfs subvolumes and binds share a device; separate fuse filesystems have their own 0:N
-        rank = (never_stat(m.target, globs), m.root != "/", len(m.target), m.target)
+        rank = (out, never_stat(m.target, globs), m.root != "/", len(m.target), m.target)
         if key not in chosen or rank < chosen[key][0]:
             chosen[key] = (rank, m)
     return {key: m for key, (_, m) in chosen.items()}
@@ -794,6 +810,48 @@ def stopped_filesystems(mounts, globs, root, stat, unread=None, unasked=()):
         if how:
             out[m.target] = (m, how)
     return out
+
+
+def ext4_errors(root, m):
+    """The number of errors the ext4 (or ext3) of Mount `m` has recorded since its last full check, from
+    sys/fs/ext4/<name>/errors_count, <name> its `block_name`: the superblock's s_error_count, printed "%u\\n"
+    (v7.0.14 fs/ext4/sysfs.c: EXT4_RO_ATTR_ES_UI, ext4_attr_show). An error adds to it, whatever errors= says, and a
+    filesystem under errors=continue stays writable; except once the filesystem is in its emergency state (read-only
+    after an error, or shut down), when the error functions return first (v7.0.14 fs/ext4/super.c:815, 841, 878, 958,
+    1053), and while the block device itself is read-only, when the kernel records nothing (both save_error_info
+    calls sit behind !bdev_read_only, super.c:704-705 and 1076-1077): such an error leaves no count to read. The
+    count stays across mounts until a full fsck (probed on a 7.0 kernel, 2026-11-23: 1 after an error, still 1 after
+    a remount, 0 after e2fsck -fy). A shutdown records no error by itself (probed 0 after one by hand; the kernel's
+    own, when its disk goes away, is source only: ext4_shutdown calls ext4_force_shutdown, v7.0.14
+    fs/ext4/ioctl.c:810-850, which sets a flag, aborts the journal and calls no save_error_info). None where it can't
+    be read: no file under that name, an unreadable one, or text that is not a decimal number. A sysfs file, not the
+    mount: read for an off-limits mount too."""
+    t = read_text(root / "sys/fs/ext4" / block_name(root, m.dev, m.source) / "errors_count")
+    return int(t) if t is not None and re.fullmatch("[0-9]+", t) else None
+
+
+def fs_errors(mounts, globs, root):
+    """({mount point: (Mount, N)} for each ext4 (or ext3) in the mount table whose count (`ext4_errors`) is over 0,
+    [mount point] for each whose count could not be read): one per filesystem, read-only ones too, as the count is the
+    filesystem's own record, not its mount's (`filesystems` with every: named as its disk is, and a read-only one by the
+    same rule). A stopped one too: its `readonly:` says it stopped, this that it has errors."""
+    recorded, unknown = {}, []
+    for m in filesystems(mounts, globs, every=True).values():
+        # the ext4 driver serves ext3 whatever the config (ext3_fs_type, v7.0.14 fs/ext4/super.c:150-159; the same
+        # in the fleet's other kernel trees), with the same folder under /sys/fs/ext4. ext2 is not read, by scope (the
+        # finding is an ext4's count, and ext3 is the same driver's): its own driver keeps no such folder (its line
+        # would be unknown on every run), and only a kernel with CONFIG_EXT4_USE_FOR_EXT2 and no ext2 driver
+        # (super.c:133) serves it with the ext4 driver, count and all
+        if m.fstype not in ("ext3", "ext4"):
+            continue
+        n = ext4_errors(root, m)
+        if n is None:
+            unknown.append(m.target)
+        elif n > 0:    # any recorded error: the count is the kernel's own "error count since last fsck", which it
+            # prints daily while it is over 0 (print_daily_error_info, v7.0.14 fs/ext4/super.c:3684-3687), and only a
+            # full fsck sets it back to 0
+            recorded[m.target] = (m, n)
+    return recorded, sorted(unknown)
 
 
 class NoReply(Exception):
@@ -1053,8 +1111,9 @@ def metric_name(mount):
 
 
 def collect_nvme(root, run):
-    """[{"ctrl", "model", "temp", "smart", "timed_out"}] for each controller; smart is {} when it cannot be read, and
-    timed_out says the read timed out (an answer that may still come: the run is incomplete)."""
+    """[{"ctrl", "model", "serial", "temp", "smart", "timed_out"}] for each controller; serial is "" when it cannot be
+    read, smart is {} when it cannot be read, and timed_out says the read timed out (an answer that may still come: the
+    run is incomplete)."""
     devs = []
     for ctrl in sorted(glob.glob(str(root / "sys/class/nvme/nvme*"))):
         name = os.path.basename(ctrl)
@@ -1066,8 +1125,8 @@ def collect_nvme(root, run):
             if raw is not None:
                 temp = raw / 1000.0
                 break
-        devs.append({"ctrl": name, "model": read_text(ctrl + "/model") or "?", "temp": temp, "smart": {},
-                     "timed_out": False})
+        devs.append({"ctrl": name, "model": read_text(ctrl + "/model") or "?",
+                     "serial": read_text(ctrl + "/serial") or "", "temp": temp, "smart": {}, "timed_out": False})
 
     def smart(dev):
         rc, out, _ = run(["nvme", "smart-log", "/dev/" + dev["ctrl"], "-o", "json"], timeout=DISK_READ_S)
@@ -1099,13 +1158,20 @@ def list_sd_disks(root):
     return ssds, hdds
 
 
+SSD_ASLEEP = 3    # the exit status `-n standby,3` asks for a disk that sleeps (it isn't woken): "a unique exit
+#   status", its man page (1 is a refused option and 2 a device it can't open, and each ends the run). By default it is 2,
+#   the status of a disk it can't open, and only the message tells the two apart. smartctl also gives 3 when its question
+#   about the power mode fails with an error, which it takes for SLEEP (7.5's ataprint.cpp): either way the health was
+#   not read. The parameter is from 6.6, older than `-j` (7.0), so every smartctl that prints JSON takes it
+
+
 def ssd_health(run, dev):
     """"ok", "fail", "standby", "timeout" (the read timed out: the run is incomplete) or None (cannot tell: no
     smartctl, no SMART). Only for non-rotational disks."""
-    rc, out, err = run(["smartctl", "-n", "standby", "-H", "-j", "/dev/" + dev], timeout=DISK_READ_S)
+    rc, out, _ = run(["smartctl", "-n", "standby,%d" % SSD_ASLEEP, "-H", "-j", "/dev/" + dev], timeout=DISK_READ_S)
     if rc == 127:
         return None
-    if "STANDBY" in (out + err).upper() and not out.lstrip().startswith("{"):
+    if rc == SSD_ASLEEP:
         return "standby"
     try:
         data = json.loads(out)
@@ -1127,13 +1193,15 @@ def collect_ssd_health(ssds, run):
 
 
 def parse_failed(text):
-    out = []
+    """{unit: its LOAD column}, in order, from `systemctl list-units --failed --plain --no-legend` (UNIT LOAD ACTIVE
+    SUB DESCRIPTION). LOAD is `masked` for a unit masked on purpose and still marked failed."""
+    out = {}
     for line in text.splitlines():
         p = line.split()
         if p and p[0] in ("●", "*", "x"):
             p = p[1:]
         if p and re.fullmatch(r"[\w@:.\\-]+\.[a-z]+", p[0]):
-            out.append(p[0])
+            out[p[0]] = p[1] if len(p) > 1 else ""
     return out
 
 
@@ -1162,8 +1230,8 @@ def parse_show(text, units):
 
 
 def collect_units(core, run):
-    """(failed units, {unit: State} for the core units, tailscaled and update.service), one show call. Each is None
-    when systemctl did not answer."""
+    """({failed unit: its LOAD}, {unit: State} for the core units, tailscaled and update.service), one show call.
+    Each is None when systemctl did not answer."""
     rc, out, _ = run(["systemctl", "list-units", "--failed", "--plain", "--no-legend"], timeout=10)
     failed = parse_failed(out) if rc == 0 else None
     units = list(core) + [u for u in ("tailscaled.service", "update.service") if u not in core]
@@ -1171,19 +1239,24 @@ def collect_units(core, run):
     return failed, (parse_show(out, units) if rc == 0 else None)
 
 
+NO_CONTAINER = re.compile(r'no such (?:container|object):? *"?([^"\s]+)', re.IGNORECASE)    # docker's words for a name
+
+
 def collect_containers(names, run):
-    """{name: True/False, or None when docker did not answer}. Only a successful inspect, or "No such object", is an
-    answer; a dead daemon (exit 1), a missing CLI (127) or a timeout (124) is not."""
-    out = {}
-    for name in names:
-        rc, text, err = run(["docker", "inspect", "-f", "{{.State.Running}}", name], timeout=10)
-        if rc == 0:
-            out[name] = text.strip() == "true"
-        elif "no such object" in (text + err).lower():
-            out[name] = False
-        else:
-            out[name] = None
-    return out
+    """{name: True where its `.State.Status` is `running`, False where it is anything else (one in a restart loop reads
+    `restarting`) or docker has no container of that name, None when docker did not answer}. One inspect for all the
+    names, so a docker that hangs costs the card one timeout, not one a name. Only a printed status, or "No such
+    container" for that name, is an answer; a dead daemon (exit 1), a missing CLI (127) or a timeout (124) is not."""
+    if not names:
+        return {}
+    _, out, err = run(["docker", "inspect", "--type", "container", "-f", "{{.Name}} {{.State.Status}}"] + list(names),
+                      timeout=10)
+    status = {}
+    for line in out.splitlines():    # `/name status`, a line a container found
+        name, _, word = line.partition(" ")
+        status[name.lstrip("/")] = word.strip()
+    missing = set(NO_CONTAINER.findall(err))    # an error line a name with no container
+    return {n: status[n] == "running" if n in status else False if n in missing else None for n in names}
 
 
 # -- judges -------------------------------------------------------------------------------------------
@@ -1211,6 +1284,20 @@ def judge_stopped(stopped):
     for mount, (m, how) in sorted(stopped.items()):
         j.add("fail", "readonly:" + mount, "%s (%s on %s) is %s though mounted read-write, so its writes fail. "
               "See the kernel log (journalctl -k)" % (cell(mount, 80), cell(m.fstype, 20), cell(m.source, 80), how))
+    return j
+
+
+def judge_fserrors(recorded):
+    """An ext4 that has recorded errors since its last check (`fs_errors`) is a warn: it has known errors and needs a
+    fsck, but it need not be stopped (under errors=continue it stays writable), so it is no fail. It lasts while the
+    count does, and closes once a full fsck sets the count back to 0. It closes too when the filesystem is unmounted,
+    as every per-mount finding does (its key is the mount's: it is no longer in the mount table); the count outlives
+    the unmount, so the finding opens again at the next mount while the count stands."""
+    j = Judged()
+    for mount, (m, n) in sorted(recorded.items()):
+        j.add("warn", "fserrors:" + mount, "%s (%s on %s) has recorded %d error%s since its last check (fsck), so it "
+              "needs a fsck. See the kernel log (journalctl -k)" % (cell(mount, 80), cell(m.fstype, 20),
+                                                                    cell(m.source, 80), n, "" if n == 1 else "s"))
     return j
 
 
@@ -1267,6 +1354,43 @@ def nvme_values(smart):
     return tuple(out)
 
 
+# One NVMe data unit: 1000 units of 512 bytes (the NVMe base specification, SMART / Health Information log, Data Units
+# Written).
+NVME_DATA_UNIT = 512000
+# A drive's written-bytes metric name, the part after `nvme_written_bytes.` (19 characters): the model's slug, cut so the
+# whole name fits the 64 where Report.metric cuts one, a `-` and HASH_HEX hex digits. The names that meet are one
+# host's drives (the store keeps them apart by host), so two share a hash with odds about n² / 2³³: about 1 in 134
+# million at 8 drives, the most any host has (2026-12-05).
+WRITTEN_SLUG_MAX = 64 - len("nvme_written_bytes.") - 1 - HASH_HEX
+
+
+def written_name(model, serial):
+    """The name of a drive's `nvme_written_bytes.` metric: the model's slug (each run of characters other than ASCII
+    letters and digits one `_`, the ends trimmed, cut to WRITTEN_SLUG_MAX; `nvme` when nothing is left), a `-`, and
+    HASH_HEX hex digits of the SHA-256 of the model and the serial. It follows the drive, never its controller's number,
+    which a boot may give another drive, so one series is one drive's counter; the slug says which model it is, for a
+    reader that rates the drive. None when the serial is empty: that drive has no name of its own, and no metric."""
+    if not serial:
+        return None
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", model or "").strip("_")[:WRITTEN_SLUG_MAX] or "nvme"
+    digest = hashlib.sha256(("%s\0%s" % (model or "", serial)).encode("utf-8")).hexdigest()[:HASH_HEX]
+    return slug + "-" + digest
+
+
+def nvme_written(smart):
+    """The bytes the host has written to the drive in its life (Data Units Written times NVME_DATA_UNIT), or None when
+    the log holds no count that reads as a whole number of 0 or more. A JSON number or a string of ASCII digits is read,
+    so a tool that prints a 128-bit count as text is read too."""
+    v = smart.get("data_units_written") if isinstance(smart, dict) else None
+    if isinstance(v, str) and re.fullmatch(r"[0-9]+", v.strip()):
+        v = int(v.strip())
+    elif isinstance(v, float) and v.is_integer():
+        v = int(v)
+    if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+        return None
+    return v * NVME_DATA_UNIT
+
+
 def judge_nvme(devs):
     j = Judged()
     for d in devs:
@@ -1291,9 +1415,16 @@ def judge_ssds(health):
     return j
 
 
-def judge_units(host_name, failed, states, core, containers=None):
+def update_running(states):
+    """The host's update run is at work (`states`: {unit: State}): a container that isn't up is not judged then."""
+    upd = states.get("update.service")
+    return bool(upd and upd.active in ("activating", "active"))
+
+
+def judge_units(failed, states, core, containers=None):
     """Failed units, core units that are stopped, missing or crash-looping, tailscaled and core containers.
-    states: {unit: State (a plain (LoadState, ActiveState) tuple works too)}; containers: {name: True/False/None}."""
+    failed: {unit: its LOAD column (parse_failed)}; states: {unit: State (a plain (LoadState, ActiveState) tuple works
+    too)}; containers: {name: True/False/None}."""
     j = Judged()
     states = {u: State(*st) for u, st in states.items()}
     core = set(core)
@@ -1308,9 +1439,15 @@ def judge_units(host_name, failed, states, core, containers=None):
         if unit == "tailscaled.service" and ts_bad:
             continue    # reported once below, with the button
         key = "unit:" + unit
+        if failed[unit] == "masked":
+            # masked on purpose and still marked failed: systemctl refuses to start it, and a Restart would argue
+            # against the mask, so the finding names the way to clear the mark instead
+            j.add("fail" if unit in core_ids else "warn", key,
+                  "%s failed and is masked; systemctl reset-failed clears the mark" % cell(unit, 80))
+            continue
         j.add("fail" if unit in core_ids else "warn", key, "%s failed" % cell(unit, 80))
         if re.fullmatch(r"[A-Za-z0-9@._:\-]+", unit) and not unit.startswith("-"):
-            j.restart_button(host_name, unit, key)
+            j.restart_button(unit, key)
     for unit in sorted(core):
         st = states.get(unit)
         if not st:
@@ -1327,9 +1464,8 @@ def judge_units(host_name, failed, states, core, containers=None):
             j.add("fail", "core:" + unit, "%s cannot start (%s)" % (cell(unit, 80), cell(st.load, 20)))
     if ts_bad:
         j.add("fail", "tailscaled", "tailscaled is %s" % cell(ts.active, 20))
-        j.restart_button(host_name, "tailscaled.service", "tailscaled")
-    upd = states.get("update.service")
-    updating = bool(upd and upd.active in ("activating", "active"))
+        j.restart_button("tailscaled.service", "tailscaled")
+    updating = update_running(states)
     for name, running in sorted((containers or {}).items()):
         if running is False and not updating:
             j.add("fail", "container:" + name, "%s is not running" % cell(name, 80))
@@ -1381,16 +1517,18 @@ def with_unknown(text, unknown):
     return text + (" · %s" % color("dim", "%d unknown" % unknown) if unknown else "")
 
 
-def disk_summary(usage, inodes, stopped=None, unread=None):
+def disk_summary(usage, inodes, stopped=None, unread=None, errors=None):
     """"ok (12)" or the worst three, each as its finding's level: red before amber, whichever it is (stopped
-    (`stopped_filesystems`), not read (`collect_disks`), short of space or of inodes); within a level the stopped and the
-    unread ones first, by mount point, then the fullest. A mount both stopped and unread is stopped (its `readonly:`
-    finding is a fail)."""
+    (`stopped_filesystems`), not read (`collect_disks`), with recorded errors (`fs_errors`), short of space or of
+    inodes); within a level the stopped and the unread ones first, by mount point, then those with errors, then the
+    fullest. A mount both stopped and unread is stopped (its `readonly:` finding is a fail)."""
     rows = [(u / t * 100.0, cell(m, 30)) for m, (u, t) in usage.items()]
     rows += [(u / t * 100.0, cell(m, 30) + " inodes") for m, (u, t) in inodes.items()]
     named = {m: (u.level, u.words.card) for m, u in (unread or {}).items()}
     named.update((m, ("fail", how)) for m, (_, how) in (stopped or {}).items())
     bad = [(level == "fail", color(level, "%s %s" % (cell(m, 30), how))) for m, (level, how) in sorted(named.items())]
+    bad += [(False, color("warn", "%s %d error%s" % (cell(m, 30), n, "" if n == 1 else "s")))
+            for m, (_, n) in sorted((errors or {}).items())]
     bad += [(p >= FAIL_PCT, graded("%s %d%%" % (name, int(p)), p, (WARN_PCT, FAIL_PCT)))
             for p, name in sorted((r for r in rows if r[0] >= WARN_PCT), reverse=True)]
     bad = [text for _, text in sorted(bad, key=lambda entry: not entry[0])]    # red first; the sort keeps each level's order
@@ -1449,8 +1587,9 @@ def render(report, d, detail):
             mem.append("DIMM " + amber("%d °C" % round(d["dimm_temp"]), d["dimm_temp"], DIMM_TEMP_C))
         lines.append(" · ".join(mem))
     disks = []
-    if d["usage"] or d.get("stopped") or d.get("unread") or not (d["nvme"] or d["ssd"]):
-        disks.append("disks " + disk_summary(d["usage"], d["inodes"], d.get("stopped"), d.get("unread")))
+    if d["usage"] or d.get("stopped") or d.get("unread") or d.get("fserrors") or not (d["nvme"] or d["ssd"]):
+        disks.append("disks " + disk_summary(d["usage"], d["inodes"], d.get("stopped"), d.get("unread"),
+                                             d.get("fserrors")))
     if d["nvme"]:
         disks.append("NVMe " + nvme_summary(d["nvme"]))
     if d["ssd"]:
@@ -1614,6 +1753,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     meminfo = read_meminfo(root)
     mem_pct, mem_total, mem_avail, swap_used = mem_stats(meminfo)
     cpu_w = rapl_watts(r1, r2, dt)
+    fserrors, errors_unknown = fs_errors(mounts, globs, root)
     d = {
         "purpose": entry["purpose"], "cpu_pct": cpu_pct(c1, c2), "mhz": read_cpu_mhz(root), "cpu_temp": sens["cpu_temp"],
         # the cores' share is shown and kept only beside the package's watts (a guest that fakes MSRs reads 0)
@@ -1625,6 +1765,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "load": read_loadavg(root), "cpu_facts": read_cpu_facts(root),
         "usage": usage, "sizes": sizes, "inodes": inodes, "fstypes": {m.target: m.fstype for m in mounts},
         "stopped": stopped_filesystems(mounts, globs, root, stat, unread, unasked), "unread": unread,
+        "fserrors": fserrors,
         "nvme": nvme_devs, "nvme_mounts": nvme_mounts(mounts, usage), "ssd": ssd, "hdds": hdds,
         "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
         "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,
@@ -1643,13 +1784,25 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     report = Report()
     render(report, d, detail)
     judged = Judged()
-    for j in (judge_stopped(d["stopped"]), judge_unread(unread), judge_disks(usage), judge_inodes(inodes),
-              judge_nvme(nvme_devs), judge_ssds(ssd), judge_units(name, failed or [], states or {}, core, cont)):
+    for j in (judge_stopped(d["stopped"]), judge_unread(unread), judge_fserrors(fserrors), judge_disks(usage),
+              judge_inodes(inodes), judge_nvme(nvme_devs), judge_ssds(ssd),
+              judge_units(failed or {}, states or {}, core, cont)):
         judged.extend(j)
     apply(report, judged)
     for mount, u in sorted(unread.items()):    # its fill, inodes (and an XFS's stop) are not known: not gone
         for key in u.keys:
             report.unknown(key, u.words.unknown)
+    if update_running(states or {}):    # not judged then: a fail from before the update holds, and none opens
+        for cname, up in sorted(cont.items()):
+            if up is False:
+                report.unknown("container:" + cname,
+                               "%s is not up, and is not judged while the update runs" % cell(cname, 80))
+    for mount in errors_unknown:    # its count is not known: an open `fserrors:` finding holds, and none opens
+        report.unknown("fserrors:" + mount, "%s: its error count (errors_count) could not be read" % cell(mount, 80))
+    for dev, state in sorted(ssd.items()):    # no health read, asleep or no answer: an open fail holds
+        if state not in ("ok", "fail"):
+            report.unknown("smart:" + dev, "%s is asleep, so its SMART health was not read" % dev if state == "standby"
+                           else "%s: its SMART health could not be read" % dev)
     for level, key, text, hold in judge_hogs(by_cpu, by_mem, mem_total, lambda pid: hktool.read_cmdline(pid, root),
                                              lambda pid: is_vm(pid, root), lambda pid: run_times(p2[pid], boot)):
         report.status(level, text, key, kind="hog", hold=hold)
@@ -1676,9 +1829,17 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     for dev in nvme_devs:
         if dev["temp"] is not None:
             report.metric("nvme_temp_c." + dev["ctrl"], round(dev["temp"], 2))
+        # the drive's lifetime writes, under a name that follows the drive (written_name), for a reader that judges how
+        # fast a drive is being worn: none when the drive's serial or count can't be read
+        name, written = written_name(dev["model"], dev.get("serial")), nvme_written(dev.get("smart"))
+        if name and written is not None:
+            report.metric("nvme_written_bytes." + name, written)
     report.emit(out)
     return hktool.INCOMPLETE if silent else 0
 
 
 if __name__ == "__main__":
+    # a thread each for the mounts, the NVMe drives and the SSDs, which only wait for a child: at glibc's 8 MiB of stack
+    # each, 125 fill the 1 GiB a tool that only reads may map (the core's runner.READ_DATA_MAX), and a pool may hold more
+    threading.stack_size(2 << 20)
     sys.exit(main())

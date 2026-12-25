@@ -82,6 +82,8 @@ folded into the turn gets its `completed` just before the result, so there the e
 25: a SIGTERM or a SIGKILL, after the turn's result or in the turn); the one resume looked at after the second kind (p07
 termd_8) had neither, nor had a second resume of a session whose first had played it (R73's p08, two runs).
 What it plays that no log showed:
+- a user line with `shouldQuery` false: the SDK reference says it is appended with no turn and merged into the next one
+  that queries (read 2026-12-24). Here it is logged and nothing else: no frame, no `init`, no result of its own;
 - an `ignore_interrupt` step: an interrupt is answered and ends nothing, a stand-in for a CLI whose turn is stuck, which
   the daemon's SIGTERM backstop is for (no probe showed one);
 - a `linger` step: the exit at stdin's end waits for a file, or for a signal (60 s at most), where a test needs a process
@@ -117,6 +119,7 @@ What it plays that no log showed:
   (p11's and p24's ran 0.13 to 0.21 s and had none, which fits a timer that starts at the allow);
 - a `task_notification` `stopped` for a call an interrupt cuts after its `task_started`: no interrupt in the logs cut
   there (p13's and p14's came sooner, with neither frame);
+- a question's pick or a plan's approval whose result waits for the step's `until` file: no probe held one;
 - a withdrawn `ask` (`"withdraw": true`) whose call then runs, as if the CLI allowed it by itself in the meantime: the
   prompt, its `control_cancel_request`, then the call's own result. The only logged withdrawal (p29 a and b, under an
   interrupt) cut its call: the rejection's result came 3 ms after the cancel;
@@ -173,8 +176,8 @@ What the logs show that it doesn't play:
 - the turn's text in the result stdin's end gives a turn the steps left open (p22): empty here (a good result's words
   are unread);
 - an allowed `ask`'s run: the real CLI runs the call after the allow (p11, p24: 0.13 to 0.21 s from the allow to the
-  result), and here the result goes out at the answer. No time runs, so no interrupt or SIGTERM can cut an allowed
-  prompted call, and no frame comes;
+  result), and here the result goes out at the answer, or when the step's `until` file exists. No interrupt or SIGTERM
+  is played on an allowed prompted call (a test of one uses a `tool` step), and no frame comes;
 - a background task's `task_updated` frame just before its `task_notification`, that notification's `summary` and
   `output_file` (empty here), the `origin` on its own turn's `result` and the `queued_turn_count` (0) on every real
   `result` (p01 to p03 of the R71 probe), and the real `tool_use_id` of a `stopped` notice (its task's launching call:
@@ -212,6 +215,17 @@ TOOLS = ["Task", "AskUserQuestion", "Bash", "CronCreate", "CronDelete", "CronLis
          "EnterWorktree", "ExitPlanMode", "ExitWorktree", "ListAgents", "LSP", "Monitor", "NotebookEdit", "PushNotification",
          "Read", "RemoteTrigger", "ReportFindings", "ScheduleWakeup", "SendMessage", "Skill", "TaskStop", "ToolSearch",
          "WebFetch", "WebSearch", "Workflow", "Write"]
+# Why Claude Code asks, on a `can_use_tool` (`do_ask`, `do_question`, `do_plan`): sent as a step gives them. The 2.1.318
+# probes' prompt requests carried `decision_reason`, `decision_reason_type` and `blocked_path` (2026-11-04); Claude Code's
+# SDK docs name `title` too, and the 2.1.346 binary's own text `decision_reason_code` and `hook_asked`.
+REASON_FIELDS = ("decision_reason", "decision_reason_type", "decision_reason_code", "hook_asked", "blocked_path", "title")
+
+
+def reasons(step):
+    """The reason fields a step gives, to send on its request."""
+    return {k: step[k] for k in REASON_FIELDS if k in step}
+
+
 # What a call of a tool `--tools` left out gets: no rule, no prompt, no denial. The text is not captured: the scout's M17
 # recorded only "no such tool" for `ListAgents`, `SendMessage` and `CronList`.
 NO_SUCH_TOOL = "<tool_use_error>Error: No such tool available: %s</tool_use_error>"
@@ -304,7 +318,8 @@ class Fake:
         self.partial = "--include-partial-messages" in argv
         self.prompts_to_host = flag(argv, "--permission-prompt-tool") == "stdio"
         listed = flag(argv, "--tools")
-        self.strict_mcp = "--strict-mcp-config" in argv    # the only thing that takes MCP tools away; `--tools` doesn't
+        # what takes the user's MCP tools away (`--tools` doesn't): then only a `--mcp-config` file's servers load
+        self.strict_mcp = "--strict-mcp-config" in argv and flag(argv, "--mcp-config") is None
         self.tools = TOOLS if listed is None else listed.split(",")
         self.spawn = None
         self.sid = None
@@ -516,6 +531,9 @@ class Fake:
         response = line.get("response") if isinstance(line.get("response"), dict) else {}
         is_interrupt = kind == "control_request" and request.get("subtype") == "interrupt"
         answer_now = False
+        if kind == "user" and line.get("shouldQuery") is False:    # it starts no turn, and has no frame or init here
+            self.log(stdin=line)
+            return
         if kind == "user" and isinstance(line.get("uuid"), str):    # before it can be taken, and so started
             self.lifecycle(line["uuid"], "queued")
         with self.cond:
@@ -670,11 +688,15 @@ class Fake:
         if self.term_pending:
             self.exit(143)
 
-    def refuse(self, tool, id, input, message, reason_type, parent=None):
+    def refuse(self, tool, id, input, message, reason_type, parent=None, reason=None):
         """A refusal that never reached a prompt, as captured: its system event, then its tool_result, whose user event
-        carries the decision. The result lists it, whatever refused it."""
+        carries the decision. The result lists it, whatever refused it. `reason` is the event's `decision_reason`, sent
+        only when given: the 2026-11-04 probe's classifier block carried one ("The server-side auto mode classifier
+        judged this action dangerous (it gave no explanation)"), and so did a deny rule's refusal of `cd /mnt && ls
+        ...` ("... was blocked by a deny rule."); the type alone came with a plain `ls` a deny rule stopped
+        (`subcommandResults`), so a script that gives none plays that one."""
         self.system("permission_denied", tool_name=tool, tool_use_id=id, message=message,
-                    decision_reason_type=reason_type)
+                    decision_reason_type=reason_type, **({} if reason is None else {"decision_reason": reason}))
         self.event("user", message={"role": "user", "content": [{"type": "tool_result", "content": message,
                                                                  "is_error": True, "tool_use_id": id}]},
                    parent_tool_use_id=parent, tool_use_result="Error: " + message,
@@ -846,7 +868,8 @@ class Fake:
 
     def listed(self, tool):
         """Whether the turn has the tool: `--tools` names it. `Agent` is listed as Task, and an MCP tool is the user's,
-        which `--tools` doesn't name and `--strict-mcp-config` takes away."""
+        which `--tools` doesn't name and `--strict-mcp-config` takes away, but for what `--mcp-config` names (any tool
+        here: the fake reads no such file)."""
         return ("Task" if tool == "Agent" else tool) in self.tools or tool.startswith("mcp__") and not self.strict_mcp
 
     def absent(self, tool, id, parent):
@@ -995,26 +1018,44 @@ class Fake:
         return task
 
     def do_ask(self, step):
-        """"description" is sent only when given: Bash and Read requests had one, a question or plan none."""
+        """"description" is sent only when given: Bash and Read requests had one, a question or plan none. So are the
+        reason fields (`REASON_FIELDS`), whatever their values, and the keys of "more_keys" (a dict), as given: what a
+        real request may carry that no probe showed. "until" is a file the call, once allowed, runs until
+        (60 s at most), as `tool`'s does: a command that takes a while after its Allow. An interrupt while it runs is
+        not played (a test of one uses a `tool` step). "is_error" is its result's, as `tool`'s."""
         ask = step["ask"]
-        extra = {k: ask[k] for k in ("agent_id", "requires_user_interaction", "description") if k in ask}
+        extra = {**{k: ask[k] for k in ("agent_id", "requires_user_interaction", "description") if k in ask},
+                 **reasons(ask), **ask.get("more_keys", {})}
         id, allowed = self.prompt(ask["tool"], ask.get("input", {}), ask.get("parent"), ask.get("withdraw", False),
                                   **extra)
         if allowed is not None:
-            self.tool_result(id, step.get("output", ""), False if ask["tool"] == "Bash" else None, ask.get("parent"))
+            if step.get("until"):
+                self.run_until(step["until"], time.monotonic() + 60)
+            is_error = step.get("is_error", False if ask["tool"] == "Bash" else None)
+            self.tool_result(id, step.get("output", ""), is_error, ask.get("parent"))
 
     def do_question(self, step):
-        id, allowed = self.prompt("AskUserQuestion", {"questions": step["question"]}, requires_user_interaction=True)
+        """"until" is a file the call, once answered, holds its result until (60 s at most), as `ask`'s does. No probe
+        covers a held answer: a test's way to keep the call open after the pick. The reason fields (`REASON_FIELDS`) may sit in
+        the step, as in an `ask`'s."""
+        id, allowed = self.prompt("AskUserQuestion", {"questions": step["question"]}, requires_user_interaction=True,
+                                  **reasons(step))
         if allowed is not None:
+            if step.get("until"):
+                self.run_until(step["until"], time.monotonic() + 60)
             answers = allowed.get("answers")
             self.tool_result(id, 'Your questions have been answered: %s. You can now continue with these answers in mind.'
                              % ", ".join('"%s"="%s"' % pair for pair in answers.items())
                              if answers else "The user did not answer the questions.")
 
     def do_plan(self, step):
+        """"until" is a file the call, once approved, holds its result until (60 s at most), as `ask`'s does. No probe
+        covers a held answer: a test's way to keep the call open after the approval. The reason fields: as `question`'s."""
         input = {"plan": step["plan"], "planFilePath": os.path.join(os.getcwd(), "plan.md")}
-        id, allowed = self.prompt("ExitPlanMode", input, requires_user_interaction=True)
+        id, allowed = self.prompt("ExitPlanMode", input, requires_user_interaction=True, **reasons(step))
         if allowed is not None:
+            if step.get("until"):
+                self.run_until(step["until"], time.monotonic() + 60)
             self.set_mode("default")
             self.system("status", status=None, permissionMode="default")
             self.tool_result(id, "User has approved your plan. You can now start coding.")
@@ -1028,7 +1069,7 @@ class Fake:
         denied = step["denied"]
         tool, input = denied["tool"], denied.get("input", {})
         id = self.tool_use(tool, input)
-        self.refuse(tool, id, input, denied["message"], denied.get("reason_type", "rule"))
+        self.refuse(tool, id, input, denied["message"], denied.get("reason_type", "rule"), reason=denied.get("reason"))
 
     def do_task(self, step):
         task = step["task"]

@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unicodedata
 
-from hkcore import agentrules, durable, scrub, toolspec, triage
+from hkcore import agentrules, blocks, durable, scrub, toolspec, triage
 from hkcore.blocks import one_line
 from hkcore.store import CASES_KEEP_S
 from hkcore.toolspec import HOSTS_TOOL, PROPOSAL_BYTES_MAX
@@ -232,7 +232,7 @@ def _diff(old, new):
         before, after = old.get(path), new.get(path)
         if before == after:
             continue
-        a, b = (before or "").splitlines(), (after or "").splitlines()
+        a, b = blocks.lines(before or ""), blocks.lines(after or "")
         ta, tb, n = _trimmed(a, b)
         if max(len(ta), len(tb)) > DIFF_LINES_MAX:
             lines.append("%s: too large to diff (%d lines before, %d now)" % (path, len(a), len(b)))
@@ -300,7 +300,7 @@ def fact_words(facts):
     `timeout: 30` says nothing to a reader with no time. `warn` marks what acts on the hosts without being asked,
     and who: a tool that is scheduled runs by itself as soon as it is approved; one that says it only reads
     (`changes = false`, the tool's own word, which nothing checks) can be run by Claude through `hk read` with no tap
-    in any strict turn, unless it has `needs_confirm`, whose runs take a confirm and which `hk read` refuses; and one
+    in any turn, unless it has `needs_confirm`, whose runs take a confirm and which `hk read` refuses; and one
     on triage's belt is run by the triage model with no tap."""
     if not facts:
         return []
@@ -310,7 +310,7 @@ def fact_words(facts):
     where = _where(facts)
     out = [{"text": "Changes things on the hosts" if facts["changes"]
             else "Says it only reads; housekeepd can't check that", "warn": True},
-           {"text": "Can run by itself as an auto-fix once the safe list allows it" if facts["auto"]
+           {"text": "Can run by itself as an auto-fix where the safe list allows it" if facts["auto"]
             else "Doesn't run by itself as an auto-fix", "warn": bool(facts["auto"])}]
     if facts["needs_confirm"]:
         out.append({"text": "A run takes a confirm, and `hk read` refuses it", "warn": False})
@@ -320,7 +320,8 @@ def fact_words(facts):
         out.append({"text": "Only the page starts it: `hk run` and `hk read` refuse it, so a Claude turn can't start it that way",
                     "warn": False})
     elif facts["person_only"]:
-        out.append({"text": "Only a person starts it: never a case's fix, a push's button or an auto-fix", "warn": False})
+        out.append({"text": "No automatic path starts it: never a case's fix, a push's button or an auto-fix; `hk run` "
+                            "does, a Claude turn's too, judged by the permission mode", "warn": False})
     if facts["scheduled"]:
         out.append({"text": "Runs by itself %s as %s on %s" % (facts["schedule"], user, where), "warn": True})
     else:
@@ -470,7 +471,8 @@ class Proposals:
         texts = {path: text for path, (_, text) in here.items()}
         old = {} if base is None else {p: t for p, (_, t) in _texts(self._frozen(base["id"])).items()}
         diff, undiffed = ("", []) if new else _diff(old, texts)
-        facts = self._facts(name, folder) if here else {}
+        tool = self._load(name, folder) if here else None
+        facts = self._facts(tool) if here else {}
         against = {x: self._replaced_diff(x, texts) for x in replaces}
         undiffed += [p for _, whole in against.values() for p in whole if p not in undiffed]
         return {"id": row["id"], "name": name, "state": row["state"], "new": new, "words": words,
@@ -480,15 +482,14 @@ class Proposals:
                           for path, (mode, text) in here.items()],
                 "diff": diff, "undiffed": undiffed,
                 "replaces": [{"name": x, "diff": d} for x, (d, _) in against.items()],
-                "follows": self._follows(name, replaces), "reason": row["reason"] or ""}
+                "follows": self._follows(name, replaces, tool), "reason": row["reason"] or ""}
 
-    def _facts(self, name, folder):
-        tool = self._load(name, folder)
+    def _facts(self, tool):
         return {"changes": tool.changes, "needs_confirm": tool.needs_confirm, "auto": tool.auto,
                 "person_only": tool.person_only, "page_only": tool.page_only, "hosts": tool.hosts,
                 "user": tool.user, "run_on": tool.run_on, "here": self.engine.here, "schedule": _schedule(tool.every),
-                "scheduled": self.engine._schedulable(tool), "belt": bool(triage.belt({name: tool})),
-                "card": tool.card, "timeout": tool.timeout, "params": toolspec.inventory({name: tool})[0]["params"]}
+                "scheduled": self.engine._schedulable(tool), "belt": bool(triage.belt({tool.name: tool})),
+                "card": tool.card, "timeout": tool.timeout, "params": toolspec.inventory({tool.name: tool})[0]["params"]}
 
     def _replaced_diff(self, name, texts):
         """(the diff against an installed repo tool, the proposal's files too large to diff)."""
@@ -502,11 +503,29 @@ class Proposals:
             return "(%s can't be read: %s)" % (name, e), []
         return _diff(old, texts)
 
-    def _follows(self, name, replaces):
-        """What a swap sets off, as facts: each comes from how findings, baselines, buttons, the belt and the safe list
-        already work."""
-        out = []
+    def _follows(self, name, replaces, tool):
+        """What an Approve sets off, as facts: each comes from how findings, baselines, buttons, the belt and the safe list
+        already work. First the active safe-list entries that run this tool: an entry names a tool, not a version of it,
+        so the approved version runs there with no tap, unless it can't start (`tool`, this version as the frozen copy
+        loads, asked what the safe list asks before a run; with no copy left, only that the entry is active)."""
+        cant = 'The safe-list entry "%s" on %s names %s: it hits "can\'t run", which pushes and pauses'
         engine = self.engine
+        if tool is not None:    # as an Approve leaves it: a tool that is off stays off
+            off = self.store.tool_state(name)
+            tool.off = engine._off_text(off) if off else ""
+        out = []
+        for entry in self.store.entries():
+            if entry["fix_tool"] != name or entry["state"] != "active":
+                continue
+            line = 'The safe-list entry "%s" on %s is active' % (entry["label"], entry["host"])
+            if tool is not None:
+                why = engine.safe._cant_start(entry, entry["host"], json.loads(entry["fix_args"]), engine.clock(),
+                                              {**engine.tools, name: tool})
+                if why:
+                    line = "%s (%s)" % (cant % (entry["label"], entry["host"], name), why)
+                else:
+                    line += ": once approved, this version runs there by itself, with no tap"
+            out.append(line)
         for x in replaces:
             old = engine.tools.get(x)
             if old is not None and old.changes:
@@ -536,8 +555,7 @@ class Proposals:
                                '%s is off"), and stays paused until you resume it'
                                % (entry["label"], entry["host"], x, x))
                 if x == entry["fix_tool"]:
-                    out.append('The safe-list entry "%s" on %s names %s: it hits "can\'t run", which pushes and pauses'
-                               % (entry["label"], entry["host"], x))
+                    out.append(cant % (entry["label"], entry["host"], x))
         return out
 
     # -- deciding ------------------------------------------------------------------------------------------------
@@ -582,7 +600,7 @@ class Proposals:
             loaded = engine.reload_tools()
             engine.due_now(name)    # a new version doesn't wait for the old one's time
         note = loaded["note"] if loaded["ok"] else "%s; %s is live from the next start" % (loaded["note"], name)
-        self._tell(row, True, "", now)
+        self._tell(row, True, "", now, tapped=True)
         return {"tool": name, "loaded": loaded["ok"], "note": note, "off": off}
 
     def _finish(self, row, who, now):
@@ -640,7 +658,7 @@ class Proposals:
             row = self._open(proposal_id)
             self.store.update_proposal(row["id"], state="rejected", decided=now, who=who, reason=reason)
             self.engine.cases.close_tool_case(row["case_id"], "rejected: %s" % reason if reason else "rejected", now)
-        self._tell(row, False, reason, now)
+        self._tell(row, False, reason, now, tapped=True)
         return {"proposal": row["id"], "tool": row["name"]}
 
     def reject_case(self, case_id, reason, now) -> bool:
@@ -654,15 +672,16 @@ class Proposals:
             pass
         return True
 
-    def _tell(self, row, approved, reason, now):
-        """The parent conversation hears the verdict in a strict turn, if its case is still open: closing a case means it
-        is done, so none is started for one the user closed. The decision stands whatever becomes of that."""
+    def _tell(self, row, approved, reason, now, *, tapped=False):
+        """The parent conversation hears the verdict in a turn it starts or joins (`tell`: untyped, unless a typed reply
+        held for the case goes along), if its case is still open: closing a case means it is done, so none is started for one the
+        user closed. The decision stands whatever becomes of that."""
         parent = None if row["parent_case"] is None else self.store.case(row["parent_case"])
         if parent is None or parent["closed"] is not None:
             return
         text = agentrules.tool_verdict_message(row["name"], approved, reason)
         try:
-            self.engine.agent.tell(row["parent_case"], text, now)
+            self.engine.agent.tell(row["parent_case"], text, now, tapped=tapped)
         except Exception as e:    # Claude Code can't be run now, say
             sys.stderr.write("housekeepd: telling case %s about tool %s: %s\n" % (row["parent_case"], row["name"], e))
 

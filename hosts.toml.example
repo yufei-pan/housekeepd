@@ -5,7 +5,8 @@
 #   local = true          the host housekeepd runs on: its tools run here, without ssh. Mark exactly one.
 #                         A tool with no `host` in its tool.toml runs on this host.
 #   address = "..."       what ssh connects to (default: the table's name)
-#   ssh_options = [...]   extra ssh arguments, a list or one string ("-o HostKeyAlias=nas")
+#   ssh_options = [...]   extra ssh arguments, a list or one string ("-o HostKeyAlias=nas"). They win over housekeepd's own
+#                         (StrictHostKeyChecking=accept-new, a connection its runs share), and both over root's ssh config
 #   may_be_off = true     the host is often off (a laptop, a VM): unreachable is a warn, not a fail that pushes
 #   aliases = [...]       other names or addresses that mean this host (hk's [user@]host, notes, events)
 #   off_limits = [...]    absolute path globs no tool may stat or scan on this host, such as a pooled mount

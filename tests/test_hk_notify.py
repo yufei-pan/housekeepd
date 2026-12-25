@@ -1,7 +1,9 @@
 import base64
 import datetime
+import json
 import socket
 import threading
+import time
 from email.header import decode_header, make_header
 from zoneinfo import ZoneInfo
 
@@ -43,6 +45,13 @@ def store(tmp_path):
     s = Store(tmp_path / "h.sqlite")
     yield s
     s.close()
+
+
+def closed():
+    """An address that refuses every connect."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return "127.0.0.1:%d" % s.getsockname()[1]
 
 
 def make(store, ntfy, tz="UTC", url=True, **kw):
@@ -151,6 +160,39 @@ def test_send_ntfy_errors(ntfy):
     assert e.value.status is None
 
 
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_a_redirect_is_no_sent_push(ntfy, status):
+    ntfy.statuses = [status]
+    with pytest.raises(PushError) as e:
+        send_ntfy(ntfy.url, "t", "b", 3, "")
+    assert e.value.status == status and ntfy.gets == [] and len(ntfy.posts) == 1    # not followed, and no word went there
+
+
+@pytest.mark.parametrize("url", ["ntfy.example/s3cr3t-topic", "s3cr3t-topic", "http://127.0.0.1:x/s3cr3t-topic",
+                                 "http://127.0.0.1:1/s3cr3t topic"])
+def test_a_url_no_push_can_go_to_is_a_failed_try_that_never_quotes_it(ntfy, store, url):
+    n = make(store, ntfy)
+    n.config.ntfy_url = url
+    store.queue_push("fail", "a", "b", 4, T)
+    n.pump(T)
+    row = store._dicts("SELECT * FROM pushes")[0]
+    assert (row["status"], row["attempts"], row["error"]) == ("queued", 1, notify.BAD_URL)
+    assert notify.failing(store) == (T, notify.BAD_URL)
+
+
+def test_an_encoded_word_a_text_brings_reaches_the_phone_as_it_was_written(ntfy):
+    text = "vps: =?utf-8?B?ZXZpbA==?= failed"    # ntfy decodes such a word, so sent as it is it would read otherwise
+    send_ntfy(ntfy.url, text, "b", 4, "")
+    sent = ntfy.posts[0][1]["Title"]
+    assert sent.startswith("=?UTF-8?B?") and "=?" not in sent[2:-2] and decoded(sent) == text    # one word, the whole text
+
+
+def test_a_long_title_ends_at_a_word_with_a_mark(ntfy):
+    send_ntfy(ntfy.url, "hub: " + "disks " * 60, "b", 4, "")
+    title = decoded(ntfy.posts[0][1]["Title"])
+    assert len(title) <= notify.TITLE_MAX and title.endswith(" disks…")
+
+
 # -- the queue, window, cap, retries ---------------------------------------------------------------------
 
 def test_no_ntfy_url_records_disabled(ntfy, store):
@@ -232,13 +274,64 @@ def test_daily_cap_holds_the_rest(ntfy, store, monkeypatch):
     for i in range(5):
         store.queue_push("fail", "h%d" % i, "b", 4, T)
     n.pump(T)
-    assert len(ntfy.posts) == 3 and statuses_of(store) == ["sent"] * 3 + ["held"] * 2
+    assert len(ntfy.posts) == 3 and statuses_of(store)[:5] == ["sent"] * 3 + ["held"] * 2
     store.queue_push("fail", "later", "b", 4, T + 2000)
     n.pump(T + 2000)
-    assert len(ntfy.posts) == 3 and statuses_of(store)[-1] == "held"
+    assert statuses_of(store)[-1] == "held"
     store.queue_push("fail", "next day", "b", 4, T + 86400)
     n.pump(T + 86400)
+    assert ntfy.posts[-1][1]["Title"] == "next day"
+
+
+def test_the_days_first_held_push_says_that_alerts_now_wait_on_the_page(ntfy, store, monkeypatch):
+    monkeypatch.setattr(notify, "DAILY_CAP", 3)
+    n = make(store, ntfy)
+    for i in range(3):
+        store.queue_push("fail", "web1: demo.service failed", "b", 4, T)
+    store.queue_push("fail", "nas: / is full", "b", 4, T + 1)
+    store.queue_push("fail", "vps: down", "b", 4, T + 1)
+    n.pump(T + 1)
+    assert len(ntfy.posts) == 3 and statuses_of(store) == ["sent"] * 3 + ["held"] * 2 + ["queued"]
+    n.pump(T + 2)
+    path, headers, body = ntfy.posts[3]
+    assert headers["Title"] == "housekeepd: 3 pushes today, so alerts now wait on the page" and headers["Priority"] == "4"
+    assert body.splitlines()[-1] == "The first one that waits: nas: / is full" and headers["Click"] == PAGE
+    store.queue_push("fail", "more", "b", 4, T + 700)    # one line a day, whatever is held after it
+    n.pump(T + 700)
+    n.pump(T + 701)
     assert len(ntfy.posts) == 4
+    for i in range(4):
+        store.queue_push("fail", "tomorrow %d" % i, "b", 4, T + 86400 + i * 700)
+        n.pump(T + 86400 + i * 700)
+    n.pump(T + 86400 + 2101)
+    assert [p[1]["Title"] for p in ntfy.posts[4:]] == [
+        "tomorrow 0", "tomorrow 1", "tomorrow 2", "housekeepd: 3 pushes today, so alerts now wait on the page"]
+
+
+def test_the_held_line_is_not_sent_once_its_midnight_has_passed(ntfy, store, monkeypatch):
+    monkeypatch.setattr(notify, "DAILY_CAP", 1)
+    n = make(store, ntfy)
+    store.queue_push("fail", "a", "b", 4, T)
+    store.queue_push("fail", "b", "b", 4, T)
+    n.pump(T)    # `a` goes, `b` is held, and the line is queued
+    n.config.ntfy_url = "http://%s/t" % closed()
+    n.pump(T + 1)    # the line can't get out today
+    n.config.ntfy_url = ntfy.url
+    n.pump(T + 16 * 3600)    # T is 08:00: midnight
+    assert [p[1]["Title"] for p in ntfy.posts] == ["a"] and statuses_of(store) == ["sent", "held", "cancelled"]
+
+
+def test_a_resolved_in_a_summary_counts_as_told_and_its_newer_fail_in_one_drops_it(ntfy, store):
+    """A fail that went out in a summary overtakes the older "Resolved" as one that went out alone does; a "Resolved" of
+    something else, or of a fail that never got out, still goes."""
+    n = make(store, ntfy)
+    for title in ("Resolved: web1: a", "Resolved: web1: b", "Resolved: web1: c"):
+        store.update_push(store.queue_push("resolved", title, "b", 3, T), attempts=1, next_try=T + 960, error="x")
+    store.update_push(store.queue_push("fail", "web1: a", "b", 4, T + 1), status="merged")
+    store.update_push(store.queue_push("fail", "web1: c", "b", 4, T + 1), status="cancelled")    # it cleared unsent
+    n.pump(T + 960)
+    assert [p[1]["Title"] for p in ntfy.posts] == ["Resolved: web1: b", "Resolved: web1: c"]
+    assert statuses_of(store)[:3] == ["cancelled", "sent", "sent"]
 
 
 def test_refused_is_not_retried_and_errors_are(ntfy, store):
@@ -277,9 +370,41 @@ def test_a_429_is_retried_not_refused(ntfy, store):    # ntfy.sh's burst bucket 
     assert statuses_of(store)[-1] == "refused"
 
 
-def test_retries_end_in_failed(ntfy, store):
+@pytest.mark.parametrize("status", [500, 429, 302])
+def test_a_push_is_tried_until_it_goes_out(ntfy, store, status):
+    """An outage of three hours, and one push: tried at the delays, then every 16 minutes, and sent once ntfy is back."""
     n = make(store, ntfy)
-    ntfy.statuses = [500] * 10
+    ntfy.statuses = [status] * 15
+    store.queue_push("fail", "a", "b", 4, T)
+    t, tried = T, 0
+    n.pump(t)
+    for d in [*RETRY_DELAYS, *[RETRY_DELAYS[-1]] * 9]:
+        tried += 1
+        assert statuses_of(store) == ["queued"] and len(ntfy.posts) == tried
+        n.pump(t + d - 1)
+        assert len(ntfy.posts) == tried
+        t += d
+        n.pump(t)
+    n.pump(t + RETRY_DELAYS[-1])
+    assert statuses_of(store) == ["sent"] and t - T > 10000
+
+
+def test_a_push_waiting_out_an_outage_goes_when_its_finding_clears(ntfy, store):
+    n = make(store, ntfy)
+    ntfy.stop()
+    pid = store.queue_push("fail", "a", "b", 4, T)
+    t = T
+    for d in [0, *RETRY_DELAYS, RETRY_DELAYS[-1]]:
+        t += d
+        n.pump(t)
+    assert store._dicts("SELECT attempts FROM pushes")[0]["attempts"] == len(RETRY_DELAYS) + 2
+    assert n.withdraw(pid) == "cancelled" and store.due_pushes(t + 10000) == []
+    assert notify.failing(store) is None    # nothing waits any more
+
+
+def test_a_push_ntfy_keeps_refusing_is_given_up(ntfy, store):    # a 4xx is ntfy's word on this push: no outage
+    n = make(store, ntfy)
+    ntfy.statuses = [400] * 10
     store.queue_push("fail", "a", "b", 4, T)
     t = T
     n.pump(t)
@@ -290,6 +415,65 @@ def test_retries_end_in_failed(ntfy, store):
     assert statuses_of(store) == ["failed"] and len(ntfy.posts) == 1 + len(RETRY_DELAYS)
     n.pump(t + 10000)
     assert len(ntfy.posts) == 1 + len(RETRY_DELAYS)
+
+
+def test_failing_says_since_when_no_push_goes_out(ntfy, store, tmp_path):
+    n = make(store, ntfy)
+    assert notify.failing(store) is None
+    store.queue_push("fail", "first", "b", 4, T)
+    n.pump(T)
+    assert notify.failing(store) is None    # it went out
+    ntfy.statuses = [500, 503]
+    store.queue_push("fail", "a", "b", 4, T + 100)
+    n.pump(T + 100)
+    store.queue_push("fail", "b", "b", 4, T + 130)
+    n.pump(T + 130)
+    assert notify.failing(store) == (T + 100, "ntfy answered 503")
+    assert notify.failing(Store(tmp_path / "h.sqlite")) == (T + 100, "ntfy answered 503")    # after a restart too
+    n.pump(T + 160)    # `a` goes out at its retry; `b` waits for its own, and ntfy works
+    assert statuses_of(store) == ["sent", "sent", "queued"] and notify.failing(store) is None
+    ntfy.statuses = [500]
+    n.pump(T + 190)    # b's retry fails: since the last push that went out
+    assert notify.failing(store) == (T + 160, "ntfy answered 500")
+    n.pump(T + 310)
+    assert statuses_of(store) == ["sent"] * 3 and notify.failing(store) is None
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_push_is_pushes_failing_until_one_goes_out(ntfy, store, status):
+    n = make(store, ntfy)
+    ntfy.statuses = [status]
+    store.queue_push("fail", "a", "b", 4, T)
+    n.pump(T)
+    assert statuses_of(store) == ["refused"] and notify.failing(store) == (T, "ntfy answered %d" % status)
+    store.queue_push("fail", "b", "b", 4, T + 50)
+    n.pump(T + 50)
+    assert notify.failing(store) is None
+
+
+@pytest.mark.parametrize("status", [403, 503])
+def test_a_push_that_fails_in_the_pass_another_goes_out_in_is_failing(ntfy, store, status):
+    n = make(store, ntfy)
+    ntfy.statuses = [200, status]
+    store.queue_push("fail", "a", "b", 4, T)
+    store.queue_push("fail", "b", "b", 4, T)
+    n.pump(T)
+    assert notify.failing(store) == (T, "ntfy answered %d" % status)
+
+
+def test_a_push_the_window_holds_is_not_failing(ntfy, store):
+    n = make(store, ntfy)
+    ntfy.statuses = [200, 200, 200, 200, 500]
+    for i in range(4):
+        store.queue_push("fail", "h%d" % i, "b", 4, T)
+    n.pump(T)
+    store.queue_push("prompt", "p", "b", 4, T + 5)    # outside the window: it fails once
+    n.pump(T + 5)
+    assert notify.failing(store) == (T + 5, "ntfy answered 500")
+    store.update_push(5, kind="fail")    # as one the window holds at its retry
+    n.pump(T + 65)
+    assert store._dicts("SELECT error FROM pushes WHERE id=5")[0]["error"] == notify.RATE_LIMITED
+    assert notify.failing(store) is None
 
 
 def test_unreachable_ntfy_retries(ntfy, store):
@@ -360,13 +544,15 @@ def test_digest_bypasses_window(ntfy, store):
     assert n.maybe_digest(T + 1, GOOD) is True and len(ntfy.posts) == 5
 
 
-def test_digest_does_not_bypass_the_daily_cap(ntfy, store, monkeypatch):
+def test_the_daily_cap_never_holds_the_digest(ntfy, store, monkeypatch):    # it says how many pushes the cap held
     monkeypatch.setattr(notify, "DAILY_CAP", 1)
     n = make(store, ntfy)
     store.queue_push("fail", "a", "b", 4, T)
     n.pump(T)
-    assert n.maybe_digest(T + 1, GOOD) is True    # recorded, listed as held, not sent
-    assert len(ntfy.posts) == 1 and statuses_of(store) == ["sent", "held"]
+    ntfy.statuses = [500]
+    assert n.maybe_digest(T + 1, GOOD) is True and statuses_of(store) == ["sent", "queued"]
+    n.pump(T + 1 + RETRY_DELAYS[0])    # nor at its retry
+    assert statuses_of(store) == ["sent", "sent"] and ntfy.posts[-1][1]["Title"] == "housekeepd: All good"
 
 
 def test_digest_counts_agree_with_the_store(ntfy, store):
@@ -586,7 +772,7 @@ def test_summary_drops_plain_lines_before_security_lines(ntfy):
     lines = body.splitlines()
     assert len(body.encode()) <= BODY_MAX
     assert all(len(line) <= notify.LINE_MAX for line in lines)
-    assert lines[:10] == [s["title"][:notify.LINE_MAX] for s in sec]
+    assert lines[:10] == [s["title"][:notify.LINE_MAX - 1] + "…" for s in sec]    # cut, and it says so
     kept = len(lines) - 11
     assert 0 < kept < 30 and lines[-1] == "… %d more on the page" % (30 - kept)
 
@@ -597,6 +783,44 @@ def test_summary_drops_plain_lines_before_security_lines(ntfy):
     assert not any(line.startswith("vps: ") for line in lines)
     kept = sum(line.startswith("hub: ") for line in lines)
     assert lines[-2:] == ["… 30 more on the page", "… %d more security alerts on the page" % (40 - kept)]
+
+
+def _cpu(act):
+    start = time.process_time()
+    act()
+    return time.process_time() - start
+
+
+def _digest_of(n, store):
+    findings = [{"level": "fail", "host": "web1", "text": "unit %d failed" % i} for i in range(n)]
+    cleared = [{"id": i, "level": "fail", "host": "web1", "text": "t%d" % i, "first_seen": T, "closed": T + 60}
+               for i in range(n)]
+    return lambda: notify.digest_text({"findings": findings, "verdict": {"text": "x"}}, {}, 0, PAGE, cleared=cleared)
+
+
+def _summary_of(n, store):
+    pushes = [{"title": "web1: unit %d failed" % i, "security": i % 2} for i in range(n)]
+    return lambda: notify.summary_text(pushes)
+
+
+def _pump_of(n, store):
+    """n pushes held by the window, which the next pump merges into one summary."""
+    with store._lock, store._db:
+        store._db.execute("DELETE FROM pushes")
+        store._db.executemany("INSERT INTO pushes (created, kind, title, body, priority, status, next_try, error) "
+                              "VALUES (?, 'fail', ?, 'b', 4, 'queued', ?, ?)",
+                              [(T, "web1: unit %d failed" % i, T, notify.RATE_LIMITED) for i in range(n)])
+    note = Notifier(store, Config(ntfy_url="https://ntfy/hk", timezone="UTC"), send=lambda *a, **k: None)
+    return lambda: note.pump(T)
+
+
+@pytest.mark.parametrize("make_act", [_digest_of, _summary_of, _pump_of])
+def test_the_digest_the_summary_and_the_pump_cost_their_lines(make_act, store):
+    """Past what a body can hold, more lines add only their own reading: four times as many cost under eight times the
+    CPU time (a cost that grows with the lines is about 4 of those times, one that grows with their square about 16)."""
+    small = _cpu(make_act(5000, store))    # over BODY_MAX lines
+    act = make_act(20000, store)
+    assert _cpu(act) <= 8 * max(small, 0.02)    # 0.02 s: under it a reading is the clock's blur (test_hk_one_pass.py)
 
 
 TOKEN = "ghp_" + "A" * 36    # a fake GitHub token shape
@@ -758,7 +982,7 @@ def test_daily_cap_never_holds_a_security_push(ntfy, store, monkeypatch):
     store.queue_push("fail", "plain", "b", 4, T + 3000)
     n.pump(T + 3000)
     assert [p[1]["Title"] for p in ntfy.posts][3:] == ["new port"]
-    assert statuses_of(store)[3:] == ["sent", "held"]
+    assert statuses_of(store)[3:] == ["sent", "held", "queued"]    # and the line that says so
     assert store.sent_since(T) == 4    # the security push still counts toward the day's total
 
 
@@ -856,6 +1080,58 @@ def test_attempt_sends_exactly_shown_body(store):
     assert sent == [notify.shown_body(raw, known)]
     assert notify.shown_body(raw, known) == "� span [redacted] --token=[redacted]"
 
+
+
+def written_out(c):
+    """A character of blocks.BIDI as every client writes it out (bidi_escaped)."""
+    return chr(92) + ("U%08x" % ord(c) if ord(c) > 0xFFFF else "u%04x" % ord(c))
+
+
+KEY_ID = "AKIA" + "QX7V2MZK4PLN8RTB"    # made up, the shape of an access key id: a pattern of the redaction finds it
+LS, RLO, TAG = chr(0x2028), chr(0x202E), chr(0xE0041)
+
+
+def fake_sender(store):
+    sent = []
+    config = Config(ntfy_url="https://ntfy/hk", page_url=PAGE, timezone="UTC")
+    return Notifier(store, config, send=lambda url, title, body, priority, click, actions=None:
+                    sent.append((title, body, [a["label"] for a in actions or ()]))), sent
+
+
+def test_a_push_writes_out_every_bidi_character_after_the_redaction(store):
+    from hkcore.blocks import _BIDI_CHARS
+    members = [chr(c) for c in range(0x110000) if _BIDI_CHARS.fullmatch(chr(c))]
+    n, sent = fake_sender(store)
+    pid = store.queue_push("fail", "t", "b", 4, T)
+    for c in members:
+        actions = json.dumps([{"label": "L" + c + "z", "url": PAGE}])
+        assert n._attempt(notify._row(pid, "fail", "t" + c + "x", "b" + c + "y\nz", 4, actions=actions), T) is True
+        one = " " if c in (LS, chr(0x2029)) else written_out(c)    # a title and a label are one line: a separator a space
+        assert sent.pop() == ("t%sx" % one, "b%sy\nz" % written_out(c), ["L%sz" % one]), hex(ord(c))
+    # written out before the patterns read the text, the escape's last hex digit would join the token, which would show
+    for c in (LS, TAG):
+        actions = json.dumps([{"label": "x" + c + KEY_ID, "url": PAGE}])
+        n._attempt(notify._row(pid, "fail", "seen" + c + KEY_ID, "seen" + c + KEY_ID, 4, actions=actions), T)
+        title, body, labels = sent.pop()
+        assert KEY_ID[4:12] not in title + body + labels[0] and "[redacted]" in body, (title, body, labels)
+
+
+def test_a_summary_and_the_digest_write_out_bidi_characters_in_their_lines_a_separator_a_space(store):
+    n, sent = fake_sender(store)
+    odd = "a" + RLO + "b" + LS + "c" + TAG
+    for i in range(6):
+        store.queue_push("fail", "host%d: %s%s" % (i, odd, KEY_ID), "b", 4, T)
+    n.pump(T)
+    n.pump(T + WINDOW_S + 1)
+    title, body, _ = sent[-1]
+    assert title == "housekeepd: 2 more alerts"
+    shown = "a%sb c%s[redacted]" % (written_out(RLO), written_out(TAG))    # one line: the separator a space
+    assert body.splitlines() == ["host4: " + shown, "host5: " + shown]
+    status = {"verdict": {"text": "1 thing needs you", "need_you": 1, "notes": 0},
+              "findings": [{"tool": "x", "host": "hub", "key": "k", "level": "warn", "text": odd + KEY_ID}]}
+    assert n.maybe_digest(T + WINDOW_S + 2, status) is True
+    body = sent[-1][1]
+    assert "warn hub: " + shown in body.splitlines() and KEY_ID[4:12] not in body
 
 def test_digest_has_one_line_per_tool_off_and_never_cuts_them():
     many = dict(STATUS, findings=[{"tool": "t", "host": "h", "key": "k%d" % i, "level": "warn", "text": "f" * 250}
@@ -980,6 +1256,8 @@ def test_cut_marked_cuts_inside_the_limit_and_says_so():
     cut = notify.cut_marked("é" * 100, 21)    # 2 bytes each
     assert cut.endswith("…") and len(cut.encode()) <= 21 and cut.startswith("éé")
     assert notify.cut_marked("abc", 2) == "" and notify.cut_marked("abcdef", 3) == "…"
+    assert notify.cut_marked("the disk stalled again", 16) == "the disk…"    # at a word, when one ends in its second half
+    assert notify.cut_marked("a " + "b" * 30, 16) == "a " + "b" * 11 + "…"
 
 
 def test_digest_inbox_and_look_lines_are_not_cut_at_300():
@@ -987,3 +1265,13 @@ def test_digest_inbox_and_look_lines_are_not_cut_at_300():
     extras = dict(EXTRAS, inbox_lines=[line], look_lines=["vps: " + "l" * 600])
     _, body = digest_text(STATUS, {}, 0, PAGE, extras=extras)
     assert line in body and "vps: " + "l" * 600 in body
+
+
+def test_what_claude_waits_on_leads_the_digest_and_is_never_cut():
+    waits = ["hub: Claude is waiting: Which disk should go first?", "vps: Claude wants to run on hub: systemctl restart x"]
+    status = {"verdict": {"text": "60 things need you", "need_you": 60, "notes": 0},
+              "findings": [{"tool": "t", "host": "vps", "key": str(i), "level": "warn", "text": "x" * 200} for i in range(60)]}
+    body = digest_text(status, {}, 0, PAGE, extras=dict(EXTRAS, prompt_lines=waits))[1]
+    assert body.splitlines()[:3] == ["Claude waits for your answer:"] + waits
+    assert "more on the page" in body and len(body.encode()) <= BODY_MAX
+    assert "Claude waits" not in digest_text(GOOD, {}, 0, PAGE, extras=dict(EXTRAS, prompt_lines=[]))[1]

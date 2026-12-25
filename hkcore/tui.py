@@ -41,6 +41,7 @@ import tty
 from dataclasses import dataclass
 
 from hkcore import cli, term
+from hkcore.blocks import bidi_escaped
 
 USAGE = "Usage: hk tui"
 HELP = """%s
@@ -250,7 +251,7 @@ def titled(title, width, style="bold"):
 
 def note_rows(note, width, window):
     """A note on as many rows as it takes, up to the whole `window`: a longer one is cut by fit's own marker."""
-    lines = hard_wrap([(term.safe(line), "yellow") for line in note.splitlines()], width) if note else []
+    lines = hard_wrap([(term.safe(line), "yellow") for line in term.lines(note)], width) if note else []
     return fit([], lines, [], window, 0)[0] if len(lines) > window else lines
 
 
@@ -293,7 +294,7 @@ def card_lines(f, status, width, history=None):
         out += hard_wrap([(term.safe("○ " + str(sec["grey"])), "grey")], width)
     if sec.get("markdown"):
         here = history and (lambda metric, spec, h=sec.get("host"): history(metric, {"host": h, **spec}))
-        out += [line for line in term.stream_lines(sec["markdown"], width, here, wrap_to=width)
+        out += [line for line in term.stream_lines(sec["markdown"], width, here, wrap_to=width, host=sec.get("host"))
                 if term.unmark(line[0]).strip()]
     return out
 
@@ -308,7 +309,7 @@ def agent_lines(c):
         out.append((term.safe(a["working"]), "dim"))
     tool = (a.get("live") or {}).get("tool") if isinstance(a.get("live"), dict) else None
     if isinstance(tool, dict):
-        out.append((term.safe("running: %s" % (str(tool.get("text") or "").splitlines() or [""])[0]), "dim"))
+        out.append((term.safe("running: %s" % (term.lines(str(tool.get("text") or "")) or [""])[0]), "dim"))
     if a.get("limit_text"):
         out.append((term.safe(a["limit_text"]), "dim"))
     if not a.get("enabled") and a.get("why"):
@@ -339,8 +340,8 @@ def _page_only(a):
 
 def finding_taps(f):
     """A finding's taps, as its row on the page has them (app.js findingEl): the fix buttons the server sent (but one of a
-    tool only the page runs: page_only_lines), Look into it where `look`, a note's Dismiss where `dismiss`; then Open
-    case N when it has one case."""
+    tool only the page runs: page_only_lines), Look into it where `look`, a note's Dismiss where `dismiss` (of its cases,
+    or of the finding itself when it has none); then Open case N when it has one case."""
     taps = [Tap(a["label"], "button", a) for a in f.get("actions") or []
             if isinstance(a, dict) and a.get("label") and a.get("tool") and not _page_only(a)]
     if f.get("look") is True:
@@ -349,6 +350,8 @@ def finding_taps(f):
     ids = [i for i in (many if isinstance(many, list) else [f.get("case")]) if _case_id(i)]
     if f.get("dismiss") is True and _case_id(f.get("case")) and ids:
         taps.append(Tap("Dismiss", "dismiss-note", ids))
+    elif f.get("dismiss") is True and not ids and _case_id(f.get("id")):
+        taps.append(Tap("Dismiss", "dismiss-finding", f["id"]))
     if len(set(ids)) == 1:
         taps.append(Tap("Open case %d" % ids[0], "open-case", ids[0]))
     return taps
@@ -429,8 +432,9 @@ def form_request(tool, host, values):
 
 
 def _flat(text):
-    """`text` on one line, as md.js's flat(): every control character a space, each run of spaces one."""
-    return " ".join(term._CONTROL.sub(" ", str(text)).split())
+    """`text` on one line, as md.js's flat(): first every control character and separator a space, each run of spaces
+    one; then the rest of blocks.BIDI (bidi marks and overrides, the tag block) written out as escapes."""
+    return bidi_escaped(" ".join(term._CONTROL.sub(" ", str(text)).split()))
 
 
 def confirm_words(a, tools=()):
@@ -842,7 +846,7 @@ class FindingView(ItemView):
         if self._cache[0] != at:    # its card's charts ask for their history: once per status and width
             own = finding_lines(self.f, app.status, width)
             if self.gone:
-                own = [("This finding is no longer open.", "yellow")] + own
+                own = [("This finding is no longer listed: it closed, or was dismissed.", "yellow")] + own
             self._cache = (at, (own, card_lines(self.f, app.status, width, app.history)))
         own, card = self._cache[1]
         head = [(term.safe("finding · %s · %s" % (self.f.get("host"), self.f.get("tool"))), "bold")]
@@ -863,6 +867,9 @@ class FindingView(ItemView):
         elif tap.kind == "dismiss-note":
             app.post(self, "/api/cases/%s/dismiss" % ",".join(map(str, tap.data)), {},
                      lambda app, answer: self._said(app, cli.dismiss_text(answer, tap.data)))
+        elif tap.kind == "dismiss-finding":
+            app.post(self, "/api/findings/%d/dismiss" % tap.data, {},
+                     lambda app, answer: self._said(app, cli.finding_dismiss_text(answer, tap.data)))
         elif tap.kind == "open-case":
             app.push(CaseView(tap.data))
 
@@ -973,7 +980,7 @@ class AskView(View):
         self.words, self.then, self.keys, self.text = str(words), then, keys, ""
 
     def frame(self, app, width, height):
-        lines = [term.safe(line) for line in self.words.splitlines()] or [""]
+        lines = [term.safe(line) for line in term.lines(self.words)] or [""]
         head, over = titled(lines[0], width)
         body = over + hard_wrap([(line, None) for line in lines[1:]], width) + [("", None)]
         body += hard_wrap([("> " + term.safe(self.text) + "_", None)], width)
@@ -1015,7 +1022,7 @@ class RunView(View):
         width = app.screen.size()[0]
         self.title, self.lines, self.done, self.failed = title, [], None, None
         self.live = term.LiveStream(width, app.color, render=lambda text: term.stream_lines(
-            text, width, app.history, keep_blank=True))
+            text, width, app.history, keep_blank=True, host=request.get("host")))
 
         def work(emit):
             for event in app.client.stream_run(request):
@@ -1147,7 +1154,7 @@ class FormView(View):
         head, body = titled(term.safe("Run %s%s" % (t.get("title") or t.get("name"),
                                                     " on %s" % self.hosts[0] if len(self.hosts) == 1 else "")), width)
         if t.get("description"):
-            body += hard_wrap([(term.safe(line), "dim") for line in str(t["description"]).splitlines()], width)
+            body += hard_wrap([(term.safe(line), "dim") for line in term.lines(str(t["description"]))], width)
             body.append(("", None))
         at = None
         for i, ((name, hint), value) in enumerate(zip(self.fields, self.values)):

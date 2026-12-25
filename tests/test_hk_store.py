@@ -972,6 +972,33 @@ def test_add_prompt_reads_back_open(store):
         prompt(store, code="c1")
 
 
+def test_an_older_database_gains_the_prompts_why_column_and_keeps_its_rows(tmp_path):
+    path = tmp_path / "h.sqlite"
+    Store(path).close()
+    db = sqlite3.connect(str(path))
+    db.execute("ALTER TABLE agent_prompts DROP COLUMN why")
+    db.execute("INSERT INTO agent_prompts (case_id, kind, tool, shown, differs, description, subagent, code, opened) "
+               "VALUES (1, 'tool', 'Bash', 'ls', 0, 'list', '', 'old', 1.0)")
+    db.commit()
+    db.close()
+    s = Store(path)
+    old = s.prompt_by_code("old")
+    assert (old["shown"], old["description"], old["state"], old["why"]) == ("ls", "list", "open", None)    # not recorded
+    new = prompt(s, code="new", why="")    # recorded: Claude Code gave none
+    assert s.prompt(new)["why"] == ""
+    s.update_prompt(new, why="Path is outside allowed working directories")
+    assert s.prompt(new)["why"] == "Path is outside allowed working directories"
+    s.close()
+    Store(tmp_path / "new.sqlite").close()
+
+    def columns(at):
+        conn = sqlite3.connect(str(at))
+        out = [r[1:] for r in conn.execute("PRAGMA table_info(agent_prompts)")]
+        conn.close()
+        return out
+    assert columns(path) == columns(tmp_path / "new.sqlite")
+
+
 def test_open_prompts_lists_the_open_ones(store):
     a = prompt(store, case_id=1, code="a")
     b = prompt(store, case_id=2, code="b")
@@ -1387,6 +1414,25 @@ def test_binary_is_kept_seven_days_then_goes_and_reopens_within_the_year(store):
     assert changes(store, gone_at + 1) == []    # not "new" again
 
 
+def test_a_binary_not_seen_waits_without_its_running_and_exposed_words(store):
+    """A stopped program kept for BINARY_GONE_S never reads as running or open on a port (it did: a stopped service read
+    "running exposed:tcp/8888" for 7 days)."""
+    unit = ("binary", "proc", "studio.service", "sha256:bbbbbbbbbbbb", "running service exposed:tcp/8888 exposed:+2")
+    store.inventory_apply("hub", [SSL, TUNNEL, unit], True, NOW)
+    store.inventory_apply("hub", [SSL], False, NOW + 60)    # a run that isn't whole says nothing of what stopped
+    assert {r["name"]: r["flags"] for r in inv(store)} == {SSL[2]: "", TUNNEL[2]: "running", unit[2]: unit[4]}
+    store.inventory_apply("hub", [SSL], True, NOW + 120)
+    rows = {r["name"]: r for r in inv(store)}
+    assert (rows[TUNNEL[2]]["flags"], rows[unit[2]]["flags"]) == ("", "service")    # what the row is stays
+    assert all(rows[n]["gone"] is None and rows[n]["last_seen"] == NOW for n in (TUNNEL[2], unit[2]))
+    assert changes(store, NOW) == []    # no history: the row is still there
+    store.inventory_apply("hub", [SSL, unit], True, NOW + 180)    # seen again: the run's words come back
+    assert {r["name"]: r["flags"] for r in inv(store)}[unit[2]] == unit[4]
+    store.inventory_apply("hub", [SSL, unit], True, NOW + BINARY_GONE_S)    # the other one still goes at its time
+    assert [(r["name"], r["flags"]) for r in inv(store) if r["gone"] == NOW + BINARY_GONE_S] == [(TUNNEL[2], "")]
+    assert [c[:2] for c in changes(store, NOW)] == [("gone", TUNNEL[2])]
+
+
 def test_a_binary_back_after_a_year_is_a_row_of_its_own(store):
     store.inventory_apply("hub", [SSL, TUNNEL], True, NOW)
     store.inventory_apply("hub", [SSL], True, NOW + BINARY_GONE_S)
@@ -1641,6 +1687,19 @@ def test_grp_is_added_to_an_old_database(tmp_path):
     db.close()
     s = Store(path)
     assert s.item("cve", "hub", "a")["grp"] == ""
+    s.close()
+
+
+def test_an_older_database_gains_the_indexes_the_per_finding_lookups_use(tmp_path):
+    names = {"cases_by_ident", "cases_by_finding", "fix_codes_by_case", "items_by_group"}
+    db = tmp_path / "history.sqlite"
+    s = Store(db)
+    for name in names:
+        s._db.execute("DROP INDEX %s" % name)    # what the schema before them left on disk
+    s._db.commit()
+    s.close()
+    s = Store(db)
+    assert names <= {r[0] for r in s._query("SELECT name FROM sqlite_master WHERE type='index'")}
     s.close()
 
 

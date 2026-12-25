@@ -4,11 +4,14 @@
 // and the open offers) in the panel. Data comes from the same-origin JSON API
 // (hkcore/web.py); every POST that changes something carries the run code from /api/status.
 //
-// The page's own markup is built with DOM calls and textContent; innerHTML is only ever given the output of
-// renderMarkdown or renderChart, which escape every piece of tool text. Fix buttons exist only where those
-// renderers or this file made them, and each one confirms with the tool, host and arguments it will run (or, for a
-// tool with a `label`, the server's filled-in label, the host and the tool's description).
-import { confirmText, renderMarkdown, safeHref, Settler } from "./md.js";
+// The page's own markup is built with DOM calls, and every text it writes itself goes through el(), setText() or
+// ask() (the tab's title through bidiEscaped), which write out hkcore/blocks.py BIDI as escapes (md.js bidiEscaped),
+// as every client draws outside text; innerHTML is only ever given the output of renderMarkdown or renderChart, which
+// escape every piece of tool text (and write BIDI out the same way). Edit boxes (`.value`) and data the page sends back
+// keep the text as served. Fix buttons exist only where those renderers or this file made them, and each one confirms
+// with the tool, host and arguments it will run (or, for a tool with a `label`, the server's filled-in label, the host
+// and the tool's description).
+import { bidiEscaped, confirmText, renderMarkdown, safeHref, Settler } from "./md.js";
 import { chartMetrics, makeLimiter, renderChart } from "./chart.js";
 
 const POLL_MS = 15000;
@@ -36,6 +39,7 @@ const cardCache = new Map();    // card id -> {sig, el}
 const findingCache = new Map();    // tool|host|key -> {sig, el}: an unchanged finding keeps its DOM (focus, a tap)
 const chartCache = new Map();    // data-spec -> {at, data}
 let panelAbort = null;
+let detailShown = false;    // the panel shows a card's detail: a button in it runs in place (runAction)
 let closedCases = [];    // the cases closed in the last 24 h, from /api/cases
 let closedAt = 0;
 let openIds = new Set();    // the open case ids of the last poll: one gone means a case just closed
@@ -44,18 +48,35 @@ const promptCache = new Map();    // prompt id -> {el, linger}: Needs you's rows
 
 // -- small helpers ------------------------------------------------------------------------------------------
 
+// The page's own elements. A string child and a `title` (a tooltip) are drawn, so hkcore/blocks.py BIDI is written out
+// in them as escapes (bidiEscaped), as every client draws outside text; every other attribute is kept as it came:
+// data-*, value and href are data the page or the browser reads back; a `placeholder` is drawn, and holds the page's
+// own words today (a caller that passes server text as one escapes it first, with bidiEscaped); an `aria-label` is
+// spoken, not drawn, and some carry server text: a question's `shown` (the server wrote it out already), a card's title
+// and a host's name.
 function el(tag, attrs = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
     if (v === null || v === undefined || v === false) continue;
     if (k === "class") e.className = v;
-    else e.setAttribute(k, v === true ? "" : String(v));
+    else e.setAttribute(k, v === true ? "" : k === "title" ? bidiEscaped(v) : String(v));
   }
   for (const kid of kids.flat()) {
     if (kid === null || kid === undefined || kid === false) continue;
-    e.append(kid instanceof Node ? kid : String(kid));
+    e.append(kid instanceof Node ? kid : bidiEscaped(kid));
   }
   return e;
+}
+
+// Every text the page writes into a node itself goes through here, written out as el() writes a string child (a test
+// holds app.js to it); null and undefined reach the node as they are.
+function setText(node, text) {
+  node.textContent = text === null || text === undefined ? text : bidiEscaped(text);
+}
+
+// Every confirm the page asks goes through here, its words written out as el() writes them (a test holds app.js to it).
+function ask(words) {
+  return window.confirm(bidiEscaped(words));
 }
 
 export function ago(seconds) {
@@ -241,25 +262,29 @@ function lookTap(f) {
   return [tapButton("Look into it", "tap tap-go small", say, async () => {
     const r = await postJSON("/api/ask", { finding: f.id });
     if (r.ok) {
-      say.textContent = "";
+      setText(say, "");
       window.location.hash = `#case/${r.body.case}`;    // route() opens it
     }
     return r;
   }), say];
 }
 
-// Dismiss on an event note the server says takes it (`dismiss`): one tap, no confirm: the event, its case and its evidence
+// Dismiss on a note the server says takes it (`dismiss`): one tap, no confirm: the event, its case and its evidence
 // stay under Closed. It is a Dismiss of the note's case, or of every case of a fold (`cases`, the server's) in one request
-// (the server closes each note with its case), so the case page, hk and this row share one path; a note gone meanwhile (a
-// second tap, its day over) is an `already`, and the poll that follows at once takes the row away either way. Only what
-// goes wrong stays on the row.
+// (the server closes each note with its case), so the case page, hk and this row share one path; a tool's note with no
+// case is a Dismiss of the finding itself, which the server records on a case of its own. A second tap, or an event
+// note whose day is over, is answered as already (a fold's as closed_already), and the poll that follows at once takes
+// the row away. A tool's note with no
+// case whose row has closed meanwhile (its tool stopped reporting it) is a 404 that says it has closed: that stays on the
+// row, with the other things that go wrong, until the next poll takes the row away.
 function dismissTap(f) {
   const say = el("span", { class: "tap-say", role: "status" });
   const ids = (Array.isArray(f.cases) ? f.cases : [f.case]).map(caseId).filter(Boolean);
+  const path = ids.length ? `/api/cases/${ids.join(",")}/dismiss` : `/api/findings/${caseId(f.id)}/dismiss`;
   return [tapButton("Dismiss", "tap small", say, async () => {
-    const r = await postJSON(`/api/cases/${ids.join(",")}/dismiss`);
+    const r = await postJSON(path);
     if (r.ok) {
-      say.textContent = "";
+      setText(say, "");
       poll();
       loadClosed(true);
     }
@@ -276,7 +301,7 @@ function findingEl(f, now) {
   const text = f.text;
   const taps = actions.map((a) => actionButton(a, f));
   if (f.look === true) taps.push(...lookTap(f));
-  if (f.dismiss === true && cid) taps.push(...dismissTap(f));
+  if (f.dismiss === true && (cid || caseId(f.id))) taps.push(...dismissTap(f));
   return el("li", { class: `finding lvl-${f.level}${f.quiet ? " quiet" : ""}` },
     dotEl(f.level, f.quiet),
     el("span", { class: "ftext" }, f.host ? el("span", { class: "fhost" }, f.host) : null,
@@ -326,8 +351,8 @@ function renderSummary(s, now) {
     : need.length || own.length || prompts.length ? "amber" : notes.length ? "blue" : "green";
   $("verdict").className = `verdict t-${tone}`;
   setIcon(tone);
-  $("verdict-text").textContent = (s.verdict && s.verdict.text) || "All good";
-  $("tools-off").textContent = String(s.tools_off_line ?? "");    // the server's line: tools that are off are never quiet
+  setText($("verdict-text"), (s.verdict && s.verdict.text) || "All good");
+  setText($("tools-off"), String(s.tools_off_line ?? ""));    // the server's line: tools that are off are never quiet
   $("tools-off").hidden = !s.tools_off_line;
   const seen = new Set();
   const caseSeen = new Set();
@@ -339,15 +364,16 @@ function renderSummary(s, now) {
   const ofIdea = (idea) => open.filter((c) => c.kind === "suggestion" && c.idea === idea);    // an accepted one is a case
   const ideas = ofIdea("new");
   const tasks = ofIdea("task");
-  // One with a prompt waiting is that prompt's row, as any case is: not in its list as well.
-  renderSuggestions(s, ideas.filter((c) => !asking.has(c.id)), tasks.filter((c) => !asking.has(c.id)), now, caseSeen,
-    ideas.length);
+  // One with a prompt waiting is that prompt's row, as any case is, and one that needs you is a row there: not in its
+  // list as well.
+  const listed = (c) => !asking.has(c.id) && !c.needs_you;
+  renderSuggestions(s, ideas.filter(listed), tasks.filter(listed), now, caseSeen);
   // a fold's row stands for every case in its `cases`: none of them is listed again under Cases
   const rowCases = findings.flatMap((f) => (Array.isArray(f.cases) && f.cases.length ? f.cases : [f.case]));
   const shown = new Set([...rowCases, ...own.map((c) => c.id), ...ideas.map((c) => c.id), ...tasks.map((c) => c.id)]);
   renderCases(open.filter((c) => !shown.has(c.id)), now, caseSeen);    // each open case is listed once
   for (const id of [...caseRowCache.keys()]) if (!caseSeen.has(id)) caseRowCache.delete(id);
-  document.title = (s.verdict && s.verdict.text ? s.verdict.text + " · " : "") + "Housekeeping";
+  document.title = bidiEscaped((s.verdict && s.verdict.text ? s.verdict.text + " · " : "") + "Housekeeping");
 }
 
 // -- cases ----------------------------------------------------------------------------------------------------
@@ -445,21 +471,22 @@ function scoutLine(sc, now) {
 
 // The Suggestions section under the notes: what waits, the folded tasks, the scout's line and Look now, which needs the
 // agent and the scout's own files (`hk scout` works with no `at`). With none of these there is nothing to show.
-function renderSuggestions(s, ideas, tasks, now, seen, waiting = ideas.length) {
+function renderSuggestions(s, ideas, tasks, now, seen) {
   const sc = s.scout;
-  // "None waiting" only when none is: one at a prompt is that prompt's row, and the verdict counts it.
-  $("suggestion-list").className = waiting ? "flist" : "flist none";
+  // "None waiting" only when the verdict counts none: one at a prompt is that prompt's row and is still counted, and one
+  // that needs you is a row there and is not.
+  $("suggestion-list").className = s.verdict && s.verdict.suggestions ? "flist" : "flist none";
   syncChildren($("suggestion-list"), ideas.map((c) => cachedCase("idea", c, now, seen)));
   syncChildren($("task-list"), tasks.map((c) => cachedCase("idea", c, now, seen)));
   $("tasks").hidden = !tasks.length;
-  $("tasks-title").textContent = `Tasks (${tasks.length})`;
+  setText($("tasks-title"), `Tasks (${tasks.length})`);
   const drawn = JSON.stringify([sc.running, sc.enabled, sc.at, sc.why, sc.last_at, sc.last_line]);
   if (drawn !== scoutDrawn) {
     scoutDrawn = drawn;
     $("scout-line").replaceChildren(...scoutLine(sc, now));
     if (lookTapEl) {    // a refusal was about the look that was open: it goes when the look does
       lookTapEl[1].className = "tap-say";
-      lookTapEl[1].textContent = "";
+      setText(lookTapEl[1], "");
     }
   }
   if (!lookTapEl) {
@@ -468,7 +495,7 @@ function renderSuggestions(s, ideas, tasks, now, seen, waiting = ideas.length) {
       const r = await postJSON("/api/scout");
       if (r.ok) {
         tap.disabled = false;
-        say.textContent = "";
+        setText(say, "");
         window.location.hash = `#case/${r.body.case}`;    // route() opens it
         poll();
       }
@@ -579,19 +606,19 @@ function updateAges() {
   const now = serverNow();
   for (const span of document.querySelectorAll(".age[data-updated]")) {
     const t = Number(span.dataset.updated);
-    if (t) span.textContent = ago(now - t);
+    if (t) setText(span, ago(now - t));
   }
   for (const span of document.querySelectorAll(".since[data-since]")) {
     const t = Number(span.dataset.since);
-    if (t) span.textContent = sinceText(t, now);
+    if (t) setText(span, sinceText(t, now));
   }
   for (const span of document.querySelectorAll(".run-age[data-started]")) {
     const t = Number(span.dataset.started);
-    if (t) span.textContent = runAge(t, now);
+    if (t) setText(span, runAge(t, now));
   }
   if (lastStatus) {
     const late = Date.now() - lastAt > 2 * POLL_MS + 5000;
-    $("fresh").textContent = late ? `last update ${ago((Date.now() - lastAt) / 1000)}` : "";
+    setText($("fresh"), late ? `last update ${ago((Date.now() - lastAt) / 1000)}` : "");
     if (late) setIcon("grey");
   }
 }
@@ -630,7 +657,7 @@ async function chartData(spec, key) {
 
 function chartFailed(plot, err) {
   console.error("housekeepd chart:", err);
-  plot.textContent = `chart unavailable: ${err && err.message ? err.message : err}`;    // text, never markup
+  setText(plot, `chart unavailable: ${err && err.message ? err.message : err}`);    // text, never markup
 }
 
 // Draws every chart placeholder under `root` (a card, or a finished run: a run's charts wait for its end).
@@ -737,7 +764,7 @@ async function streamRun(box, req, signal, { quietDone = false } = {}) {
         body: JSON.stringify({ ...req, code: runCode }), signal, credentials: "same-origin" });
     } catch (e) {
       if (signal && signal.aborted) return null;
-      foot.textContent = "Could not reach housekeepd.";
+      setText(foot, "Could not reach housekeepd.");
       foot.className = "run-foot bad";
       return null;
     }
@@ -748,7 +775,7 @@ async function streamRun(box, req, signal, { quietDone = false } = {}) {
       if (signal && signal.aborted) return null;
       continue;
     }
-    foot.textContent = msg;
+    setText(foot, msg);
     foot.className = "run-foot bad";
     return null;
   }
@@ -791,7 +818,7 @@ async function streamRun(box, req, signal, { quietDone = false } = {}) {
   runId = done && done.run_id !== undefined ? done.run_id : null;
   drawFinal();
   const d = doneText(done);
-  foot.textContent = d.text;
+  setText(foot, d.text);
   foot.className = d.bad ? "run-foot bad" : "run-foot";
   if (quietDone && !d.bad) foot.remove();    // a card's detail: only a failure needs saying
   return done;
@@ -804,7 +831,8 @@ function openPanel(title) {
   panelAbort = new AbortController();
   caseShown = null;    // whoever opens a case says so after this
   caseView = null;
-  $("panel-title").textContent = title;
+  detailShown = false;    // and a card's detail
+  setText($("panel-title"), title);
   const body = $("panel-body");
   body.replaceChildren();
   const dlg = $("panel");
@@ -824,6 +852,7 @@ function openDetail(card, hosts) {
   const title = card.title || card.id;
   const one = hosts.length === 1 && (card.sections || []).length > 1;
   const { body, signal } = openPanel(one ? `${title} · ${hosts[0]}` : title);
+  detailShown = true;
   for (const host of hosts) {
     const box = el("div", { class: "run" });
     body.append(hosts.length > 1 ? el("section", { class: "prun" }, el("h3", {}, host), box) : box);
@@ -886,12 +915,34 @@ function confirmFor(a, label) {
   return words ? confirmText(a, words, t && t.description) : confirmText(a);
 }
 
-async function runAction(a) {
-  const ask = confirmFor(a);
-  if (!window.confirm(ask)) return;
-  const { body, signal } = openPanel(a.label);
+// A button's run, after its one confirm. In a card's detail it runs in place: its line and output in a box right
+// under the button's row (the action fence's own element, md.js actionBlock), which a new tap in that row replaces;
+// the panel, its title and the rest of the detail stay, so the next button is a tap away, and the box says what
+// happened. Once the detail's own run has ended nothing draws it again; a tap before then (milliseconds for the
+// shipped cards, whose tools print their whole detail as they exit) can lose its box when that run's stream draws
+// what it shows once more: drawLive's redraw of the tail replaces a button in an action fence still open, at the next
+// chunk, and drawFinal's redraw of the whole output replaces all of them at the end; the run itself happens. A button
+// in an in-place run's output, with the detail still shown, runs in place too, nested, with the same window: until
+// that first run's own stream has ended. It streams under the panel's signal, so closing the panel ends its stream,
+// as it ends the detail's own (the run goes on to its end on the server). Any other button (a finding's on the home
+// page) opens the panel for its run.
+async function runAction(a, button) {
+  const question = confirmFor(a);
+  if (!ask(question)) return;
+  const row = button.parentNode;
+  let body;
+  let signal;
+  if (detailShown && $("panel-body").contains(row)) {
+    body = el("div", { class: "run-in-place" });
+    const old = row.nextElementSibling;
+    if (old && old.classList.contains("run-in-place")) old.replaceWith(body);
+    else row.after(body);
+    signal = panelAbort.signal;
+  } else {
+    ({ body, signal } = openPanel(a.label));
+  }
   const box = el("div", { class: "run" });
-  body.append(el("p", { class: "dim" }, ask.split("\n")[0].replace(/\?$/, "")), box);
+  body.append(el("p", { class: "dim" }, question.split("\n")[0].replace(/\?$/, "")), box);
   const req = { tool: a.tool, args: a.args || {}, confirm: true };    // `for` never stands in for the confirm
   if (a.host) req.host = a.host;
   if (a.for && typeof a.for === "object") req.for = a.for;
@@ -933,19 +984,19 @@ async function postJSON(url, body = {}) {
   }
 }
 
-// A button that POSTs once when tapped (after `ask`, when given, is confirmed) and says how it went in `say`.
-function tapButton(label, cls, say, work, ask) {
+// A button that POSTs once when tapped (after `question`, when given, is confirmed) and says how it went in `say`.
+function tapButton(label, cls, say, work, question) {
   const b = el("button", { type: "button", class: cls }, label);
   b.addEventListener("click", async () => {
-    if (ask && !window.confirm(ask)) return;
+    if (question && !ask(question)) return;
     b.disabled = true;
     say.className = "tap-say";
-    say.textContent = "…";
+    setText(say, "…");
     const r = await work();
     if (!r.ok) {
       b.disabled = false;
       say.className = "tap-say bad";
-      say.textContent = r.error;
+      setText(say, r.error);
     }
   });
   return b;
@@ -969,8 +1020,8 @@ function offerEl(o, via, after) {
           safeBusy--;
         }
         if (r.ok) {
-          say.textContent = o.resume ? "Resumed: the auto-fix is on again."
-            : "Approved: housekeepd does this by itself from now on.";
+          setText(say, o.resume ? "Resumed: the auto-fix is on again."
+            : "Approved: housekeepd does this by itself from now on.");
           if (after) after(say.textContent);
         }
         return r;
@@ -986,7 +1037,7 @@ function offerEl(o, via, after) {
 function entryTap(id, verb, words, say, after, via) {
   const [label, done] = { pause: ["Pause", "Paused."], resume: ["Resume", "Resumed: the auto-fix is on again."],
     remove: ["Remove", "Removed."] }[verb];
-  const ask = `Remove this auto-fix? It will not run by itself again.${words ? "\n" + words : ""}`;
+  const question = `Remove this auto-fix? It will not run by itself again.${words ? "\n" + words : ""}`;
   return tapButton(label, "tap", say, async () => {
     safeBusy++;
     let r;
@@ -996,11 +1047,11 @@ function entryTap(id, verb, words, say, after, via) {
       safeBusy--;
     }
     if (r.ok) {
-      say.textContent = done;
+      setText(say, done);
       after(done);
     }
     return r;
-  }, verb === "remove" ? ask : null);
+  }, verb === "remove" ? question : null);
 }
 
 const VIA = { push: "from a push", case: "on the case page", home: "on the home page", list: "on the safe list",
@@ -1115,7 +1166,7 @@ function hhmm(ts, now) {
   return now - ts > DAY_S * 0.9 ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${t}` : t;
 }
 
-const LINE_PREFIX = new Set(["opened", "closed", "resolved", "attention", "opened case", "no verdict", "fix dropped", "settled", "suggestions", "joined"]);
+const LINE_PREFIX = new Set(["opened", "closed", "resolved", "attention", "opened case", "no verdict", "fix dropped", "settled", "suggestions", "joined", "again", "withdrew"]);
 
 function lineText(ln, name) {
   if (ln.kind === "verdict") return `${name} triaged`;
@@ -1139,7 +1190,8 @@ function foldEl(summary, ln) {
   return d;
 }
 
-// A fold whose body is raw text: a <pre> by textContent, so every character is as it came and nothing is markup.
+// A fold whose body is raw text: a <pre> by el(), so nothing is markup and every character is as it came but
+// hkcore/blocks.py BIDI, written out as escapes.
 function plainFold(ln, text) {
   return el("details", { class: "tl-fold", "data-fold": ln.id }, el("summary", {}, text),
     ln.detail === null || ln.detail === undefined
@@ -1412,6 +1464,8 @@ function drawLive(view, agent, now, lost = "") {
 
 // A question's form: each question's options as buttons, with an Other box beside them. A typed text and a chosen option
 // are exclusive for that question. A lone single choice answers on its tap; otherwise Send waits for every question.
+// What is drawn is the server's `shown` of a question and of an option (a bidi mark written out as an escape); what is
+// sent is its `question` and `label`, the words the server matches an answer by.
 // `send(answers)` posts; `changed()` says the form may have become ready; `warn(text)` says what is missing when Send is
 // tapped too early. Returns the elements, `ready()` and `submit()`.
 function questionsForm(p, send, changed, warn) {
@@ -1440,7 +1494,7 @@ function questionsForm(p, send, changed, warn) {
       return;
     }
     const left = rows.find((row) => answerOf(row) === null);
-    warn(`Still to answer: ${left.q.question} Pick an option, or type your own.`);
+    warn(`Still to answer: ${left.q.shown} Pick an option, or type your own.`);
     left.box.focus();
   };
   const draw = (row) => {
@@ -1449,7 +1503,7 @@ function questionsForm(p, send, changed, warn) {
   };
   const els = rows.map((row) => {
     const { q } = row;
-    row.box = el("input", { type: "text", class: "q-other", placeholder: "Other", "aria-label": `Other: ${q.question}`,
+    row.box = el("input", { type: "text", class: "q-other", placeholder: "Other", "aria-label": `Other: ${q.shown}`,
       autocomplete: "off", enterkeyhint: "send" });
     row.box.addEventListener("input", () => {
       if (row.box.value.trim()) row.picks.clear();
@@ -1462,7 +1516,8 @@ function questionsForm(p, send, changed, warn) {
     });
     for (const o of q.options) {
       const label = String(o.label ?? "");
-      const b = el("button", { type: "button", class: "q-opt", "aria-pressed": "false" }, el("span", { class: "q-label" }, label),
+      const b = el("button", { type: "button", class: "q-opt", "aria-pressed": "false" },
+        el("span", { class: "q-label" }, String(o.shown ?? "")),
         o.description ? el("span", { class: "q-desc" }, String(o.description)) : null);
       b.addEventListener("click", () => {
         row.box.value = "";
@@ -1477,7 +1532,7 @@ function questionsForm(p, send, changed, warn) {
       row.buttons.push([label, b]);
     }
     return el("div", { class: "q" }, q.header ? el("p", { class: "q-header dim" }, String(q.header)) : null,
-      el("p", { class: "q-text" }, String(q.question ?? "")),
+      el("p", { class: "q-text" }, String(q.shown ?? "")),
       el("div", { class: "q-opts" }, row.buttons.map(([, b]) => b)), row.box);
   });
   return { els, ready, submit, buttons: rows.flatMap((row) => row.buttons.map(([, b]) => b)) };
@@ -1490,7 +1545,8 @@ const INERT_MS = 600;
 // what the eye reads is what runs only when it is not cut, so only then does it get Allow; otherwise, and for a
 // question or a plan, it is a link to the case page. A prompt that `differs` (the server's door changed what would run)
 // never gets Allow: it says the server's `allow_why` and offers Deny. What is drawn is the server's text and its
-// `mark`, as sent: a character the eye can't read as it runs is already an escape in it.
+// `mark`, as sent: a character the eye can't read as it runs is already an escape in it. Under Claude's description
+// is the server's line on why Claude Code asked (`why`), on the case page and in Needs you alike.
 // The tap on Allow is the approval, so it has no confirm. Everything here is text; only a plan goes through the
 // text-only renderer. `box.arm()` makes its taps inert for INERT_MS.
 function promptEl(p, where) {
@@ -1514,11 +1570,12 @@ function promptEl(p, where) {
     // several lines get their numbers, as in the review: a wrap and a newline must not draw alike
     box.append(code.includes("\n") ? codeEl(code) : el("pre", { class: "tool-out" }, code));
   } else if (!onCase) {
-    for (const q of p.questions) box.append(el("p", { class: "q-text" }, String(q.question ?? "")));
+    for (const q of p.questions) box.append(el("p", { class: "q-text" }, String(q.shown ?? "")));
   }
   if (p.mark) box.append(el("p", { class: "prompt-mark" }, String(p.mark)));
   if (p.allow_why) box.append(el("p", { class: "prompt-differs" }, String(p.allow_why)));
   if (p.description) box.append(el("p", { class: "prompt-desc dim" }, `Claude's description: ${p.description}`));
+  if (p.why) box.append(el("p", { class: "prompt-why" }, String(p.why)));    // why Claude Code asked, as the server says it
   if (!onCase) {    // every row leads to its case, a plain one too, so there is always a way to why
     const words = p.kind === "question" ? "Answer on the case page" : p.kind === "plan" ? "Read the plan on the case page"
       : p.allow_why ? "Deny it on the case page" : toCase ? "Read the whole command on the case page" : "Open the case";
@@ -1554,17 +1611,17 @@ function promptEl(p, where) {
     busy = true;
     draw();
     say.className = "tap-say";
-    say.textContent = "…";
+    setText(say, "…");
     const r = await postJSON(`/api/prompts/${p.id}`, body);
     if (!r.ok && r.status !== 410) {
       busy = false;
       draw();
       say.className = "tap-say bad";
-      say.textContent = r.error;
+      setText(say, r.error);
       return;
     }
     const text = r.ok ? done : "already answered";
-    say.textContent = text;
+    setText(say, text);
     parts.remove();    // nothing is left to tap; on Needs you the row stays for one poll, so this can be read
     const row = onCase ? null : promptCache.get(p.id);
     if (row) row.linger = 1;
@@ -1580,7 +1637,7 @@ function promptEl(p, where) {
   if (p.kind === "question") {
     form = questionsForm(p, (answers) => answer({ allow: true, answers }, "Sent."), draw, (text) => {
       say.className = "tap-say bad";
-      say.textContent = text;
+      setText(say, text);
     });
     sendTap = el("button", { type: "button", class: "tap prompt-send" }, "Send answers");
     sendTap.addEventListener("click", form.submit);
@@ -1742,7 +1799,7 @@ function wordsBox(label, send, key) {
     if (!text.trim()) {
       tap.disabled = false;
       say.className = "tap-say bad";
-      say.textContent = "Type your words first.";
+      setText(say, "Type your words first.");
       area.focus();
       return { ok: true };
     }
@@ -1751,7 +1808,7 @@ function wordsBox(label, send, key) {
       if (area.value.startsWith(text)) area.value = area.value.slice(text.length);
       draftSet(key, area.value);
       tap.disabled = false;
-      say.textContent = "";
+      setText(say, "");
     }
     return r;
   });
@@ -1780,7 +1837,7 @@ function renderAsk(s) {
     }, "hk-draft:ask");
     askFoot = el("p", { class: "ask-foot dim" });
   }
-  askFoot.textContent = String(agent.limit_text ?? "");
+  setText(askFoot, String(agent.limit_text ?? ""));
   syncChildren(box, [askBox, askFoot]);
 }
 
@@ -1804,7 +1861,7 @@ function agentEls(c, now, say, view) {
   if (!a.enabled && !going) return [el("p", { class: "dim agent-off" }, String(a.why ?? ""))];
   const out = [view.live, view.prompts];
   if (a.enabled) {
-    // A reply box from the start: the words may say what to do, and start a conversation (in the typed mode). Look
+    // A reply box from the start: the words may say what to do, and start a conversation. Look
     // into it, with no words, is beside it until there is one.
     view.reply ||= wordsBox("Reply to Claude", async (text) => {
       const r = await postJSON("/api/ask", { text, case: c.id });
@@ -1820,7 +1877,7 @@ function agentEls(c, now, say, view) {
     taps.push(tapButton("Look into it", "tap tap-go", agentSay, async () => {
       const r = await postJSON("/api/ask", { case: c.id, look: true });
       if (r.ok) {
-        agentSay.textContent = "Claude is looking into it.";
+        setText(agentSay, "Claude is looking into it.");
         redraw(agentSay.textContent);
       }
       return r;
@@ -1830,7 +1887,7 @@ function agentEls(c, now, say, view) {
     taps.push(tapButton("Stop", "tap", agentSay, async () => {
       const r = await postJSON(`/api/ask/${c.id}/stop`);
       if (r.ok) {
-        agentSay.textContent = "Stopping.";
+        setText(agentSay, "Stopping.");
         redraw(agentSay.textContent);
       }
       return r;
@@ -1885,13 +1942,13 @@ function caseEls(c, now, message, view) {
   if (suggestions.length) out.push(suggestionsEl(suggestions, say));
   if (c.autofix_running && !closed) {    // a tap now would start a second fix for the same problem
     out.push(el("p", { class: "autofix-running" }, "An auto-fix is running for this problem."));
-  } else if (c.fix && c.fix.code && !closed) {
+  } else if (c.fix && c.fix.code) {    // on a closed case too: the server sends one only while its code works
     const a = { tool: c.fix.tool, host: c.fix.host, args: c.fix.args || {}, fix_label: c.fix.confirm_label };
     const fix = tapButton(c.fix.label || "Run the fix", "fix-run", say,
       async () => {
         const r = await postJSON(`/api/fix/${encodeURIComponent(c.fix.code)}`);
         if (r.ok) {
-          say.textContent = "Started: the result lands here and in a push.";
+          setText(say, "Started: the result lands here and in a push.");
           setTimeout(() => refreshCase(c.id, say.textContent), 3000);
           poll();
         }
@@ -1922,20 +1979,20 @@ function caseEls(c, now, message, view) {
     out.push(el("details", { class: "tl-fold ev-fold", "data-fold": "evidence" }, el("summary", {}, "Evidence"), evidence));
   }
   const taps = [];
-  const tap = (label, verb, ask) => tapButton(label, "tap", say, async () => {
+  const tap = (label, verb, question) => tapButton(label, "tap", say, async () => {
     const r = await postJSON(`/api/cases/${c.id}/${verb}`);
     if (r.ok) {
-      say.textContent = r.body && r.body.note ? `Added to the notes for ${c.host}: ${r.body.note}` : tapWords(r.body, "Done.");
+      setText(say, r.body && r.body.note ? `Added to the notes for ${c.host}: ${r.body.note}` : tapWords(r.body, "Done."));
       refreshCase(c.id, say.textContent);
       loadClosed(true).then(poll);
     }
     return r;
-  }, ask);
+  }, question);
   // Accept's turn is further down: the panel goes there, and new text is followed from then on.
   const accept = () => tapButton("Accept", "tap tap-main tap-accept", say, async () => {
     const r = await postJSON(`/api/cases/${c.id}/accept`);
     if (r.ok) {
-      say.textContent = tapWords(r.body, "Accepted: each change takes a tap.");
+      setText(say, tapWords(r.body, "Accepted: each change takes a tap."));
       await refreshCase(c.id, say.textContent);
       const panel = $("panel-body");
       panel.scrollTop = panel.scrollHeight;
@@ -2000,8 +2057,9 @@ function caseEls(c, now, message, view) {
 
 // Resolve: the user's "I fixed it". With a check behind the case (the server's `resolve_check`) it runs that check now,
 // which takes the tool's time, so the button says it is checking; the answer's words are the server's. Without one it
-// closes the case as resolved by the user. A check that finds it still there, or can't tell, keeps the case open and
-// says so in amber.
+// closes the case as resolved by the user. A check that finds it still there, or can't tell, says so in amber: it keeps
+// the case open, or closes it by their word all the same (`closed` in the answer: their own look, or a finding the
+// check could not look at).
 // The check can take about a minute and a redraw (a poll, coming back to the page) builds the button again, so the
 // case's view says it is at work (`view.checking`) and the new button draws as working, not as a tap to make twice.
 function resolveTap(c, say, view) {
@@ -2010,9 +2068,9 @@ function resolveTap(c, say, view) {
   const b = el("button", { type: "button", class: "tap tap-main tap-resolve" }, label);
   const working = () => {
     b.disabled = true;
-    b.textContent = check ? "Checking…" : "Resolving…";
+    setText(b, check ? "Checking…" : "Resolving…");
     say.className = "tap-say";
-    say.textContent = check ? `Running ${check.tool} on ${check.host}…` : "…";
+    setText(say, check ? `Running ${check.tool} on ${check.host}…` : "…");
   };
   if (view.checking) working();
   b.addEventListener("click", async () => {
@@ -2028,9 +2086,9 @@ function resolveTap(c, say, view) {
         return;
       }
       b.disabled = false;
-      b.textContent = label;
+      setText(b, label);
       say.className = "tap-say bad";
-      say.textContent = r.error;
+      setText(say, r.error);
       return;
     }
     const a = r.body || {};
@@ -2041,7 +2099,7 @@ function resolveTap(c, say, view) {
       if (a.closed) words += ` Closed: ${a.closed}.`;    // hk prints it for every check too
       if (a.check !== "fixed") view.sayTone = "warn";
     }
-    say.textContent = words;
+    setText(say, words);
     refreshCase(c.id, words);
     loadClosed(true).then(poll);
   });
@@ -2089,7 +2147,7 @@ function dismissOpener(c, view) {
     view.dismiss = { el: box, reason, send, done };
   }
   view.dismiss.done = done;    // the idea may have been accepted since the box was made
-  view.dismiss.send.textContent = done ? "Done" : "Dismiss it";
+  setText(view.dismiss.send, done ? "Done" : "Dismiss it");
   const opener = el("button", { type: "button", class: "tap" }, done ? "Done" : "Dismiss");
   opener.addEventListener("click", () => {
     view.dismiss.el.hidden = false;
@@ -2184,7 +2242,7 @@ function suggestionsEl(list, say) {
       withDates(String(s.suggestion ?? ""))),
       ex ? tapButton("Expected", "tap small", say, async () => {
         const r = await postJSON("/api/expected", { tool: ex.tool, host: ex.host, key: ex.key, expected: true });
-        if (r.ok) say.textContent = `Marked expected: ${ex.key}`;
+        if (r.ok) setText(say, `Marked expected: ${ex.key}`);
         return r;
       }, `Mark ${ex.key} as expected on ${ex.host}?`) : null));
   }
@@ -2230,12 +2288,12 @@ async function drawHostNotes(box, host, signal, draft) {
         read = r.body.notes;
       }
       save.disabled = false;
-      say.textContent = "Saved.";
+      setText(say, "Saved.");
     }
     return r;
   });
   const redraw = () => drawHostNotes(box, host, signal, { text: area.value, read });
-  const item = (i, label, expected, ask) => el("li", {},
+  const item = (i, label, expected, question) => el("li", {},
     el("span", { class: "item-text" }, el("code", {}, `${i.tool} ${i.key}`), i.text ? ` ${i.text}` : ""),
     tapButton(label, "tap small", say, async () => {
       const r = await postJSON("/api/expected", { tool: i.tool, host, key: i.key, expected });
@@ -2244,7 +2302,7 @@ async function drawHostNotes(box, host, signal, draft) {
         poll();
       }
       return r;
-    }, ask));
+    }, question));
   const known = (data.known && Array.isArray(data.known[host])) ? data.known[host] : [];
   const expected = (data.expected && Array.isArray(data.expected[host])) ? data.expected[host] : [];
   box.replaceChildren(
@@ -2322,15 +2380,15 @@ let fieldIds = 0;
 // is off, in the server's words. The list comes again after a tap, so the row shows what the server now says.
 function toolSwitches(t) {
   const say = el("p", { class: "tap-say", role: "status" });
-  const tap = (label, verb, ask) => tapButton(label, "tap", say, async () => {
+  const tap = (label, verb, question) => tapButton(label, "tap", say, async () => {
     const r = await postJSON(`/api/tools/${encodeURIComponent(t.name)}/${verb}`);
     if (r.ok) {
-      if (r.body.loaded === false) say.textContent = `Done, but ${r.body.note}`;    // not loaded: the server says why
+      if (r.body.loaded === false) setText(say, `Done, but ${r.body.note}`);    // not loaded: the server says why
       loadTools();
       poll();
     }
     return r;
-  }, ask);
+  }, question);
   const back = () => (t.replaces.length ? `, and ${t.replaces.join(", ")} turns on again` : "");
   return el("div", { class: "tool-switches" },
     t.off ? el("p", { class: "tool-off" }, `Off: ${t.off}`) : null,
@@ -2390,7 +2448,7 @@ function toolEl(t) {
     const host = hostSelect ? hostSelect.value : hosts[0];
     const req = { tool: t.name, host, args, detail: true, by_hand: true };    // the form: the user's own word
     if (t.changes || t.needs_confirm) {
-      if (!window.confirm(confirmFor({ tool: t.name, host, args }))) return;
+      if (!ask(confirmFor({ tool: t.name, host, args }))) return;
       req.confirm = true;
     }
     if (abort) abort.abort();
@@ -2464,7 +2522,7 @@ async function loadTools() {
 
 function banner(text) {
   const b = $("banner");
-  b.textContent = text || "";
+  setText(b, text || "");
   b.hidden = !text;
 }
 
@@ -2508,7 +2566,7 @@ async function poll() {
     const age = lastStatus ? ` Showing what it said ${ago((Date.now() - lastAt) / 1000)}.` : "";
     banner(`Status unavailable (${e.message}).${age}`);
     setIcon("grey");
-    if (!lastStatus) $("verdict-text").textContent = "No status";
+    if (!lastStatus) setText($("verdict-text"), "No status");
   } finally {
     polling = false;
     updateAges();
@@ -2543,7 +2601,7 @@ document.addEventListener("click", (e) => {
     } catch {
       return;
     }
-    runAction(a);
+    runAction(a, button);
     return;
   }
   if (e.target.closest("a, summary, button, input, select, label")) return;    // its own job
@@ -2565,6 +2623,7 @@ $("panel").addEventListener("close", () => {
   panelAbort = null;
   caseShown = null;
   caseView = null;
+  detailShown = false;
   safeShown = false;
   if (/^#(case\/|safe$)/.test(String(window.location.hash || "")) && window.history && window.history.replaceState) {
     window.history.replaceState(null, "", window.location.pathname + window.location.search);    // a link opens it again

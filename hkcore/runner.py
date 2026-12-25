@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import select
 import shlex
 import subprocess
@@ -16,7 +17,7 @@ import time
 from typing import Callable
 
 from hkcore.config import Host
-from hkcore.toolspec import Tool, overlay_files, tool_files
+from hkcore.toolspec import Tool, expected_list, overlay_files, tool_files
 
 OUTPUT_CAP = 1 << 20
 #   it counts a run's raw stdout, before rows and images leave the text: the largest raw output in the fleet is the
@@ -27,10 +28,29 @@ STDERR_TAIL = 4096
 SSH_SETUP_S = 25       # core-side limit = tool.timeout + this: ssh connect (10 s) + the wrapper's 5 s grace + margin
 DRAIN_S = 2            # how long the readers may take once the wrapper has exited
 #   the readers end with the pipe; no run in the measured week needed more
+READ_DATA_MAX = 1 << 30    # RLIMIT_DATA of every process of a tool without `changes`
+#   what it maps to write to (its heap, 8 MiB for each thread's stack), so a source that sends without end ends that run
+#   and nothing else. The largest of 192,630 runs to 2026-12-24 held 177 MiB in memory; what is mapped is more, and the
+#   most seen is about 640 MiB (`npm ls -g`, which the inventory tool runs, on one host), so 1 GiB is 1.6 times that; node,
+#   docker and ssh start under it too. A `changes` tool may start something big
+CONTROL_PERSIST = "5m"
+#   the host card asks each host every minute, so the shared connection lasts while housekeepd watches, and ends soon after
+ALIVE_S = 10
+#   ssh asks a silent host this often and gives up after 3 unanswered, 40 s: inside the 55 s the host card's run gets (its 30 s
+#   and SSH_SETUP_S), so a host that went away reads as unreachable and not as a timeout, which counts as an answer
+CONTROL_FOLDER = re.compile(r"/[A-Za-z0-9/._+-]*")
+CONTROL_WORD = re.compile(r"[A-Za-z0-9._+-]+")
+#   a folder, and a user or host name, that a ControlPath can hold as it is (no blank, quote, `%` or `$`)
+CONTROL_PATH_MAX = 90
+#   a socket's path ends at 107 characters, and ssh first makes it as <ControlPath>.<16 characters>
+SSH_REMARKS = ("ControlSocket ", "mux_client_", "Warning: Permanently added ")
+#   how ssh starts what it says on stderr about a shared connection it could not use and a key it has just kept, while the
+#   run goes on: never why a run failed
 RUSAGE = b"HK-RUSAGE "
 INCOMPLETE = 3         # a tool's exit when one of its sources did not answer (see hktool.INCOMPLETE)
 
-# Python 3.9 (the oldest a watched host may have). argv: timeout host tool detail(1|0) k=v ...; stdin: the tar.
+# Python 3.9 (the oldest a watched host may have). argv: timeout host tool detail(1|0) by_hand(1|0) data(bytes, 0 for no
+# limit) k=v ...; stdin: the tar.
 WRAPPER = r'''
 import io, json, os, resource, shutil, signal, subprocess, sys, tarfile, tempfile, time
 
@@ -58,7 +78,7 @@ def end_group(proc, grace):
 
 
 def main(argv):
-    timeout, host, tool, detail = float(argv[0]), argv[1], argv[2], argv[3] == "1"
+    timeout, host, tool, detail, by_hand, most = float(argv[0]), argv[1], argv[2], argv[3] == "1", argv[4], int(argv[5])
     data = sys.stdin.buffer.read()
     work = tempfile.mkdtemp(prefix="hk-")
     try:
@@ -67,8 +87,12 @@ def main(argv):
                 tar.extractall(work, filter="data")
             else:
                 tar.extractall(work)
-        env = dict(os.environ, HK_HOST=host, HK_TOOL=tool, PYTHONPATH=work, PYTHONDONTWRITEBYTECODE="1")
-        cmd = [os.path.join(work, "run")] + (["--detail"] if detail else []) + argv[4:]
+        env = dict(os.environ, HK_HOST=host, HK_TOOL=tool, HK_BY_HAND=by_hand, PYTHONPATH=work,
+                   PYTHONDONTWRITEBYTECODE="1")
+        cmd = [os.path.join(work, "run")] + (["--detail"] if detail else []) + argv[6:]
+        if most:    # on this process, before it starts run, so everything the run starts has it
+            hard = resource.getrlimit(resource.RLIMIT_DATA)[1]
+            resource.setrlimit(resource.RLIMIT_DATA, (most if hard == resource.RLIM_INFINITY else min(most, hard), hard))
         try:
             proc = subprocess.Popen(cmd, cwd=work, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
         except OSError as e:
@@ -133,6 +157,7 @@ class RunResult:
 
 
 OFF_LIMITS_FILE = "off-limits.txt"    # hktool.OFF_LIMITS_FILE
+HOSTS_LINES = "hosts.txt"    # the host card's site data: each line's first word names the host it is about
 
 
 def off_limits_text(globs) -> bytes:
@@ -140,42 +165,81 @@ def off_limits_text(globs) -> bytes:
     return "".join("%s\n" % g for g in globs).encode("utf-8")
 
 
-def bundle(files: dict[str, Path], lib_files: dict[str, Path], off_limits) -> bytes:
-    """An in-memory tar: off-limits.txt from `off_limits` (the host's globs, written even when there are none), the
-    lib files, then the tool's files (relative path -> source file, as toolspec.overlay_files gives them). A tool
-    file wins a name clash with a lib file; neither can replace off-limits.txt. Modes are kept, the owner is root."""
+def bundle(files: dict[str, Path], lib_files: dict[str, Path], off_limits, host: str) -> bytes:
+    """An in-memory tar for a run on `host`: off-limits.txt from `off_limits` (the host's globs, written even when there
+    are none), the lib files, then the tool's files (relative path -> source file, as toolspec.overlay_files gives them).
+    A tool file wins a name clash with a lib file; neither can replace off-limits.txt. What the site wrote down about
+    another host stays here: of the `expected/<host>.txt` lists only the host's own goes (toolspec.expected_list), and of
+    hosts.txt only its own lines. Modes are kept, the owner is root."""
+    def another(rel):
+        return rel.startswith("expected/") and rel.endswith(".txt") and rel != expected_list(host)
+
+    def own_lines(path):
+        return b"".join(line + b"\n" for line in Path(path).read_bytes().splitlines()
+                        if line.split()[:1] and line.split()[0].lower() == host.lower().encode())
+
     def owner(info):
         info.uid = info.gid = 0
         info.uname = info.gname = "root"
         return info
 
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w") as tar:
-        data = off_limits_text(off_limits)
-        info = owner(tarfile.TarInfo(OFF_LIMITS_FILE))
+    def put(name, data):
+        info = owner(tarfile.TarInfo(name))
         info.size, info.mode, info.mtime = len(data), 0o644, int(time.time())
         tar.addfile(info, io.BytesIO(data))
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        put(OFF_LIMITS_FILE, off_limits_text(off_limits))
         for rel, path in [*((r, p) for r, p in lib_files.items() if r not in files), *files.items()]:
-            if rel != OFF_LIMITS_FILE:
+            if rel == HOSTS_LINES:
+                put(rel, own_lines(path))
+            elif rel != OFF_LIMITS_FILE and not another(rel):
                 tar.add(path, arcname=rel, recursive=False, filter=owner)
     return buf.getvalue()
 
 
-def _tool_tar(tool: Tool, lib_dirs, off_limits) -> bytes:
-    """bundle() for a run on a host with `off_limits` globs. `lib_dirs` are the `_lib` folders pinned at start
+def _tool_tar(tool: Tool, lib_dirs, host: Host) -> bytes:
+    """bundle() for a run on `host`. `lib_dirs` are the `_lib` folders pinned at start
     (toolspec.present_dirs); they and the tool's layers are walked strictly, so a site folder that has gone away
     (an install's swap, a half-installed copy) fails the run, never quietly runs the public files alone."""
-    return bundle(tool_files(tool), overlay_files(lib_dirs), off_limits)
+    return bundle(tool_files(tool), overlay_files(lib_dirs), host.off_limits, host.name)
 
 
-def wrapper_argv(python: str, timeout: float, host: str, tool: str, detail: bool,
-                 args: dict[str, str]) -> list[str]:
-    return [python, "-c", WRAPPER, str(timeout), host, tool, "1" if detail else "0"] + [
-        "%s=%s" % (k, v) for k, v in args.items()]
+def wrapper_argv(python: str, tool: Tool, host: str, detail: bool, args: dict[str, str],
+                 by_hand: bool = False) -> list[str]:
+    # -I: nothing beside it is imported, such as a stray json.py in the folder a login starts in
+    return [python, "-I", "-c", WRAPPER, str(tool.timeout), host, tool.name, "1" if detail else "0", "1" if by_hand else "0",
+            str(0 if tool.changes else READ_DATA_MAX)] + ["%s=%s" % (k, v) for k, v in args.items()]
 
 
-def ssh_argv(host: Host, user: str, remote: list[str], ssh: str = "ssh") -> list[str]:
-    return [ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", *host.ssh_options, "-l", user, host.address,
+def _control_path(runtime, user: str, name: str):
+    """The socket of the connection that the runs on the host `name` as `user` share, or None when a ControlPath can't
+    hold it: ssh refuses one that is too long or has a blank, and reads `%` and `$` as its own. It is named by the host's
+    name in hosts.toml, which is its own: ssh's `%C` is the same for two entries that reach one address in different ways
+    (a ProxyCommand, a HostKeyAlias)."""
+    folder = str(runtime or "")
+    path = "%s/ssh-%s@%s" % (folder, user, name)
+    if (CONTROL_FOLDER.fullmatch(folder) and CONTROL_WORD.fullmatch(user) and CONTROL_WORD.fullmatch(name)
+            and len(path) <= CONTROL_PATH_MAX):
+        return path
+    return None
+
+
+def ssh_argv(host: Host, user: str, remote: list[str], ssh: str = "ssh", runtime=None) -> list[str]:
+    """The ssh command for one run. ssh takes the first value it reads of an option, so the host's own `ssh_options` win
+    over what follows them, and all of it over the person's ssh config. A host whose key changed is refused, a new one's
+    is kept (accept-new). The runs on a host share one connection per user, housekeepd's own (_control_path): its socket
+    is in `runtime`, the folder of housekeepd's own socket, since a connection someone else opened checked the key by
+    that one's options, and one housekeepd opened for others would end with it."""
+    options = ["StrictHostKeyChecking=accept-new", "ServerAliveInterval=%d" % ALIVE_S, "ServerAliveCountMax=3"]
+    shared = _control_path(runtime, user, host.name)
+    if shared:
+        options += ["ControlPath=" + shared, "ControlMaster=auto", "ControlPersist=" + CONTROL_PERSIST]
+    else:
+        options.append("ControlPath=none")
+    return [ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", *host.ssh_options,
+            *(x for o in options for x in ("-o", o)), "-l", user, host.address,
             " ".join(shlex.quote(a) for a in remote)]
 
 
@@ -233,9 +297,11 @@ def _pump(stream, sink, stop):
     """Feeds sink.piece() each line of stream (a line longer than sink.limit in sink.limit pieces) until EOF
     or `stop` is set, then closes the stream: a straggler still writing gets SIGPIPE instead of blocking."""
     fd, buf = stream.fileno(), b""
+    ready = select.poll()    # not select(), which refuses a file number of 1024 and up (the unit's LimitNOFILE is higher)
+    ready.register(fd, select.POLLIN)
     try:
         while not stop.is_set():
-            if not select.select([fd], [], [], 0.1)[0]:
+            if not ready.poll(100):    # ms
                 continue
             chunk = os.read(fd, 1 << 16)
             if not chunk:
@@ -275,23 +341,24 @@ def _feed(stdin, data):
 
 
 def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_dirs,
-             env: dict[str, str], on_output: Callable[[str], None] | None = None, ssh: str = "ssh",
-             local_python: str = "/usr/bin/python3") -> RunResult:
+             env: dict[str, str], on_output: Callable[[str], None] | None = None, by_hand: bool = False,
+             runtime=None, ssh: str = "ssh", local_python: str = "/usr/bin/python3") -> RunResult:
     """Run `tool` on `host` and wait for it. Never raises for a failing tool or host: the result says what
     happened. on_output is called from a reader thread with each line of output as it arrives, newline
     included (so the pieces join to `output`); a single line longer than 64 KiB arrives in 64 KiB pieces.
-    Output past OUTPUT_CAP is neither kept nor passed on."""
+    Output past OUTPUT_CAP is neither kept nor passed on. `by_hand` says a person asked for this run itself (the tool
+    reads it with hktool.by_hand()); `runtime` is the folder of housekeepd's own socket (ssh_argv)."""
     if host.local:
-        argv = wrapper_argv(local_python, tool.timeout, host.name, tool.name, detail, args)
+        argv = wrapper_argv(local_python, tool, host.name, detail, args, by_hand)
         if tool.user and tool.user != "root":
             argv = ["runuser", "-u", tool.user, "--"] + argv
     else:
-        argv = ssh_argv(host, tool.user, wrapper_argv("python3", tool.timeout, host.name, tool.name, detail, args), ssh)
+        argv = ssh_argv(host, tool.user, wrapper_argv("python3", tool, host.name, detail, args, by_hand), ssh, runtime)
     limit = tool.timeout + SSH_SETUP_S
     out, err = _Output(on_output), _Stderr()
     started = time.time()
     try:
-        data = _tool_tar(tool, lib_dirs, host.off_limits)
+        data = _tool_tar(tool, lib_dirs, host)
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 env={**os.environ, **env})
     except OSError as e:
@@ -318,6 +385,8 @@ def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_
     out.on_output = None
     code = None if killed else (128 - proc.returncode if proc.returncode < 0 else proc.returncode)
     tail = err.tail.decode("utf-8", errors="replace").strip()
+    if not host.local:
+        tail = "\n".join(line for line in tail.splitlines() if not line.startswith(SSH_REMARKS)).strip()
     last = tail.splitlines()[-1].strip() if tail else ""
     unreachable = not host.local and code == 255 and err.rusage is None
     timed_out = killed or bool(isinstance(err.rusage, dict) and err.rusage.get("timed_out"))
@@ -329,6 +398,8 @@ def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_
         reason = "incomplete" + (": " + last if last else " (a source did not answer)")
     elif code != 0:
         reason = "exit %d" % code + (": " + last if last else "")
+        if last == "MemoryError" and not tool.changes:
+            reason += " (a tool that only reads may hold 1 GiB)"
     else:
         reason = None
     ru = err.rusage if isinstance(err.rusage, dict) else {}

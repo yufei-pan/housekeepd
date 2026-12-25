@@ -1,5 +1,5 @@
 """The Security card tool (housekeepd/tools/security/run): the parser, the judge against each test host's expected
-list (tests/fixtures/expected) on made-up `ss -Hltnup` captures in the shape of real ones (tests/fixtures/sockets),
+list (tests/fixtures/expected) on made-up `ss -HltnupS` captures in the shape of real ones (tests/fixtures/sockets),
 and whole runs."""
 import io
 import json
@@ -14,6 +14,7 @@ import time
 import pytest
 
 from hk_testlib import HK, load_run, py39
+from hkcore import blocks
 from hkcore.blocks import strip_spans
 
 mod = load_run("security")
@@ -293,7 +294,7 @@ def test_whole_run_detail_and_no_list_host(monkeypatch, tmp_path):
 def test_ss_failing_fails_the_tool(monkeypatch, capsys):
     monkeypatch.setenv("HK_HOST", "hub")
     rc, text = go("hub", "", rc=127)
-    assert rc == 1 and text == "" and "ss -Hltnup failed" in capsys.readouterr().err
+    assert rc == 1 and text == "" and "ss -HltnupS failed" in capsys.readouterr().err
 
 
 # What `ss` printed before it failed, its last line cut before its process: read as a listing, that line would push as a
@@ -306,7 +307,7 @@ CUT_SS = ss(tcp("0.0.0.0:22", u("sshd")), tcp("0.0.0.0:10676"))
 def test_ss_failing_with_or_without_output_fails_the_run(monkeypatch, capsys, rc, ss_text):
     monkeypatch.setenv("HK_HOST", "hub")
     assert go("hub", ss_text, rc=rc) == (1, "")    # nothing printed, so no finding opens or closes
-    assert "ss -Hltnup failed (%d)" % rc in capsys.readouterr().err
+    assert "ss -HltnupS failed (%d)" % rc in capsys.readouterr().err
 
 
 def go_reads(answers, calls=None):
@@ -381,7 +382,7 @@ def test_no_socket_without_a_process_reads_ss_once(monkeypatch):
 def test_the_second_read_failing_fails_the_run(monkeypatch, capsys, proto, rc):
     monkeypatch.setenv("HK_HOST", "hub")
     assert go_reads([(0, ss(KNOWN, proto("0.0.0.0:48213"))), (rc, ss(KNOWN))]) == (1, "")
-    assert "ss -Hltnup failed (%d): ss: boom" % rc in capsys.readouterr().err
+    assert "ss -HltnupS failed (%d): ss: boom" % rc in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("rc", [1, 124])
@@ -679,6 +680,7 @@ def test_one_command_line_read_per_process_a_run(monkeypatch):
 
 # -- what a tunnel publishes -----------------------------------------------------------------------------------------
 
+from test_hk_engine import feed, kinds, make_engine, open_idents, row_of, sec_cases, wait    # noqa: E402
 from test_hk_tool_inventory import World, ctr, docker    # noqa: E402
 import hkinv    # noqa: E402
 
@@ -757,6 +759,7 @@ def test_a_target_with_a_listener_is_reviewed_and_the_finding_says_what_listens(
     assert "```log targets published by a tunnel" in text and "9999" not in text
     assert "tunnel 127.0.0.1:6543  appd listens there  NOT EXPECTED" in text
     assert hkinv.TUNNEL_NO_LIST not in text.splitlines() and mod.NO_LIST_KEY not in [f.key for f in parsed.findings]
+    assert parsed.unknown == {}    # the targets are known: one that isn't here is gone
 
 
 def test_a_target_nothing_listens_at_is_reviewed_all_the_same(tunnel_host):
@@ -1022,6 +1025,7 @@ def test_a_tunnel_config_that_cannot_be_read_is_one_security_finding_and_a_whole
     assert f.text == "tunneld's tunnel targets aren't known (config not read), so what it publishes here isn't reviewed"
     line = "Tunnel targets not known, so what it publishes isn't reviewed: tunneld (config not read)"
     assert [seg.kind for seg in blocks.segments(text) if line in seg.body] == ["markdown"]    # on the card, not a log
+    assert parsed.unknown == {"tunnel:*/*": "tunnel targets not known: tunneld (config not read)"}
 
 
 def test_the_states_finding_is_one_and_the_same_whatever_listens(tunnel_host):
@@ -1107,7 +1111,8 @@ def test_an_include_that_is_not_whole_is_the_state_like_a_config(tunnel_host):
                       root=h.container_root("c62", database=False)), "in a root of its own"),
     (lambda h: h.proc(63, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "--config-dir", "/etc/t.d", "-c", "/etc/t.toml"]),
      hkinv.TUNNEL_ARGS),
-], ids=["no -c", "a container", "options"])
+    (lambda h: h.proc(64, "/home/kim/tunneld", argv=["tunneld", "-c", "/etc/t.toml"], uid=1000), "not run by root"),
+], ids=["no -c", "a container", "options", "another user"])
 def test_a_tunnel_program_started_so_its_targets_cannot_be_told_is_the_state(tunnel_host, make, why):
     make(tunnel_host)
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP, OTHER_LOOPBACK))
@@ -1116,12 +1121,166 @@ def test_a_tunnel_program_started_so_its_targets_cannot_be_told_is_the_state(tun
     assert "(%s)" % why in next(f.text for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
 
 
+def test_an_sctp_listener_shows_wherever_it_is_bound(monkeypatch):
+    """`ss` prints one of an SCTP socket's addresses, so one on loopback may be on others too, and no text names it."""
+    monkeypatch.setenv("HK_HOST", "web1")
+    text = ('sctp LISTEN 0 5 127.0.0.1:41100 0.0.0.0:* users:(("relay",pid=9,fd=3))\n'
+            'sctp LISTEN 0 5 *:41101 *:* users:(("relay",pid=9,fd=4))\n')
+    found = mod.judge(mod.parse_ss(text), [], "web1")
+    keys = [f.key for f in found]
+    assert keys == ["listen:sctp/41100:relay", "listen:sctp/41101:relay"]
+    assert [f.text for f in found] == ["relay listens on * port %d/sctp, not on the expected list" % p for p in (41100, 41101)]
+    assert mod.detail_lines(mod.classify(mod.parse_ss(text), []))[0] == "sctp *:41100  relay  NOT EXPECTED"
+    listed = mod.parse_expected("SCTP 41100 relay  # the relay\nsctp *\n")
+    assert [(e.proto, e.port, e.process) for e in listed] == [("sctp", 41100, "relay"), ("sctp", "*", "-")]
+    assert mod.judge(mod.parse_ss(text), listed, "web1") == []
+    assert [f.key for f in mod.judge(mod.parse_ss(text), mod.parse_expected("tcp *\nudp *\n"), "web1")] == keys
+
+
+def test_two_programs_on_one_sctp_port_stay_two(monkeypatch):
+    """Their addresses aren't read, so a line of the list for one of them says nothing about the other."""
+    monkeypatch.setenv("HK_HOST", "web1")
+    socks = mod.parse_ss('sctp LISTEN 0 5 127.0.0.1:41100 0.0.0.0:* users:(("relay",pid=9,fd=3))\n'
+                         'sctp LISTEN 0 5 198.51.100.7:41100 0.0.0.0:* users:(("other",pid=10,fd=3))\n')
+    assert [f.key for f in mod.judge(socks, [], "web1")] == ["listen:sctp/41100:other", "listen:sctp/41100:relay"]
+    listed = mod.parse_expected("sctp 41100 relay\n")
+    assert [f.key for f in mod.judge(socks, listed, "web1")] == ["listen:sctp/41100:other"]
+
+
+def test_a_process_is_read_once_however_many_ports_it_holds(monkeypatch):
+    text = "".join('tcp LISTEN 0 5 0.0.0.0:%d 0.0.0.0:* users:(("sh",pid=9,fd=%d))\n' % (41000 + n, n) for n in range(300))
+    calls = []
+    for owner, name in ((mod, "script_of"), (mod.hktool, "mask_cmdline")):
+        monkeypatch.setattr(owner, name, lambda *a, name=name, real=getattr(owner, name): calls.append(name) or real(*a))
+    found = mod.judge(mod.parse_ss(text), [], "web1", cmdline=lambda pid: ["sh", "/opt/run.sh"])
+    assert len(found) == 300 and calls == ["script_of", "mask_cmdline"]
+    assert found[7].key == "listen:tcp/41007:sh+run.sh" and found[7].text.endswith("not on the expected list (sh /opt/run.sh)")
+
+
 def test_a_tap_on_the_state_covers_that_programs_state_alone(tunnel_host):
     """For any reason: the key names the program, not why."""
     tunnel_host.proc(61, "/usr/bin/tunneld", argv=["/usr/bin/tunneld"])
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), ["expected=tunnel:unknown:tunneld"])
     assert rc == 0 and unknown_keys(parsed) == []
     assert target_keys(parsed) == [TARGET]    # a real publication still shows
+    assert list(parsed.unknown) == ["tunnel:*/*"]    # expected or not, what it publishes was not looked at
+
+
+@pytest.fixture
+def engine(tmp_path):
+    """The real Engine, in a folder of its own beside the host's."""
+    e = make_engine(tmp_path / "engine")
+    yield e
+    e.close()
+    e.store.close()
+
+
+NO_SERVICE = "proxies = []\n"
+APP_SERVICE = '[[proxies]]\nlocalPort = 6543\n'
+A_TEMPLATE = '[[proxies]]\nlocalPort = {{.Envs.P}}\n'
+
+
+def runs(engine, world, count=1, expected_dir=None):
+    """`count` scheduled runs of the real card on `world`, applied by the real Engine. Returns the last run's text."""
+    for _ in range(count):
+        rc, text, _ = tunnel_go(world, ss(LOOPBACK_APP), expected_dir=expected_dir)
+        feed(engine, "security", "web1", [], extra=text, exit=rc, step=300)
+    return text
+
+
+@pytest.mark.parametrize("lost", ["a config not read whole", "no list"])
+def test_an_open_targets_finding_holds_while_the_targets_are_not_known_and_closes_once_they_are(tunnel_host, engine,
+                                                                                                monkeypatch, lost):
+    """frp may still publish it, so it is not cleared: it holds through any number of runs, and closes in the usual way
+    once the targets are read again without it."""
+    tunnel_host.put("etc/t.toml", NO_SERVICE)
+    runs(engine, tunnel_host)    # the baseline
+    tunnel_host.put("etc/t.toml", APP_SERVICE)
+    runs(engine, tunnel_host, 2)
+    wait(engine)
+    [case] = sec_cases(engine)
+    assert kinds(engine) == ["security"] and open_idents(engine) == {TARGET}
+    if lost == "no list":
+        monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: None)
+        state, why = mod.NO_LIST_KEY, hkinv.TUNNEL_NO_LIST
+    else:
+        tunnel_host.put("etc/t.toml", A_TEMPLATE)
+        state, why = "tunnel:unknown:tunneld", "tunnel targets not known: tunneld (%s)" % hkinv.SHAPE_TEMPLATE
+    text = runs(engine, tunnel_host, 5)
+    assert open_idents(engine) == {TARGET, state} and row_of(engine, "security", "web1", TARGET)["missing_streak"] == 0
+    assert blocks.parse(text).unknown == {"tunnel:*/*": why}
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
+    tunnel_host.put("etc/t.toml", NO_SERVICE)
+    runs(engine, tunnel_host)
+    assert open_idents(engine) == {TARGET, state}    # one run without it: the debounce, as ever
+    runs(engine, tunnel_host)
+    assert open_idents(engine) == set() and engine.store.case(case["id"])["closed"] is not None
+
+
+def test_resolve_ends_a_held_targets_finding_that_the_list_cannot(tunnel_host, engine, monkeypatch, tmp_path):
+    """While one program's targets stay unreadable every target holds, one the expected list has taken since included:
+    the person's Resolve ends it. Published and read again, it is a plain warn: no case, no push."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld", "tunnelc"})
+    tunnel_host.put("etc/t.toml", NO_SERVICE)
+    runs(engine, tunnel_host)    # the baseline
+    tunnel_host.put("etc/t.toml", APP_SERVICE)
+    runs(engine, tunnel_host, 2)
+    wait(engine)
+    [case] = sec_cases(engine)
+    tunnel_host.proc(61, "/usr/bin/tunnelc", argv=["/usr/bin/tunnelc"])    # no config named: its state lasts
+    accepted = lists(tmp_path, "tunnel 6543\n")
+    text = runs(engine, tunnel_host, 3, expected_dir=accepted)
+    wait(engine)    # tunnelc's own state pushes
+    assert open_idents(engine) == {TARGET, "tunnel:unknown:tunnelc"}
+    engine.runner.script[("security", "web1")] = text
+    answer = engine.resolve_case(case["id"], engine.clock.t)
+    assert (answer["check"], answer["closed"]) == ("unknown", "resolved by the user")
+    assert answer["words"].endswith("; closed on your word") and engine.store.case(case["id"])["closed"] is not None
+    assert open_idents(engine) == {"tunnel:unknown:tunnelc"} and "resolved" not in kinds(engine)
+    pushed = kinds(engine)
+    runs(engine, tunnel_host, 2)    # the list as it was
+    wait(engine)
+    assert row_of(engine, "security", "web1", TARGET)["kind"] == "" and kinds(engine) == pushed
+
+
+def test_resolve_leaves_a_held_security_case_that_has_not_pushed(tunnel_host, engine):
+    tunnel_host.put("etc/t.toml", NO_SERVICE)
+    runs(engine, tunnel_host)
+    tunnel_host.put("etc/t.toml", APP_SERVICE)
+    runs(engine, tunnel_host, 2)
+    [case] = sec_cases(engine)
+    assert case["decided"] is None
+    tunnel_host.put("etc/t.toml", A_TEMPLATE)
+    engine.runner.script[("security", "web1")] = runs(engine, tunnel_host)
+    answer = engine.resolve_case(case["id"], engine.clock.t)
+    assert (answer["check"], answer["closed"]) == ("unknown", None) and "on your word" not in answer["words"]
+    assert engine.store.case(case["id"])["closed"] is None and TARGET in open_idents(engine)
+
+
+def test_an_expected_tap_closes_a_targets_finding_that_holds(tunnel_host, engine):
+    tunnel_host.put("etc/t.toml", NO_SERVICE)
+    runs(engine, tunnel_host)
+    tunnel_host.put("etc/t.toml", APP_SERVICE)
+    runs(engine, tunnel_host, 2)
+    tunnel_host.put("etc/t.toml", A_TEMPLATE)
+    runs(engine, tunnel_host, 3)
+    [case] = [c for c in sec_cases(engine) if c["ident"] == "security/" + TARGET]
+    engine.mark_expected(case["id"], engine.clock.t)
+    runs(engine, tunnel_host, 3)
+    assert open_idents(engine) == {"tunnel:unknown:tunneld"}
+
+
+def test_a_program_whose_config_reads_again_loses_its_finding_though_anothers_state_lasts(tunnel_host, engine, monkeypatch):
+    """The held keys are the targets' alone: whether a program's targets are known is looked at on every run."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld", "tunnelc"})
+    runs(engine, tunnel_host)
+    tunnel_host.put("etc/t.toml", A_TEMPLATE)
+    tunnel_host.proc(61, "/usr/bin/tunnelc", argv=["/usr/bin/tunnelc"])    # no config named: its state lasts
+    runs(engine, tunnel_host, 3)
+    assert open_idents(engine) == {TARGET, "tunnel:unknown:tunneld", "tunnel:unknown:tunnelc"}
+    tunnel_host.put("etc/t.toml", NO_SERVICE)
+    runs(engine, tunnel_host, 2)
+    assert open_idents(engine) == {TARGET, "tunnel:unknown:tunnelc"}    # tunnelc may be what publishes the target
 
 
 def test_processes_not_read_are_still_incomplete(tunnel_host, monkeypatch):
@@ -1291,6 +1450,7 @@ def test_no_tunnel_programs_list_is_one_security_finding_and_a_line_and_the_run_
         ("warn", "security", "warn", "tunnel:no-list", "the tunnel-programs list (_lib/tunnel-programs.txt) is missing or "
          "unreadable, so what a tunnel publishes here isn't reviewed")]
     assert hkinv.TUNNEL_NO_LIST in out.getvalue().splitlines()
+    assert parsed.unknown == {"tunnel:*/*": hkinv.TUNNEL_NO_LIST}
     key = mod.NO_LIST_KEY    # no target's key (they hold a `/`), no program's (`unknown:`), and a tap names it as it is
     assert "/" not in key and not key.startswith("tunnel:unknown:") and hkinv.hktool.expected_keys(key) == {key}
     out = io.StringIO()
@@ -1298,3 +1458,128 @@ def test_no_tunnel_programs_list_is_one_security_finding_and_a_line_and_the_run_
              read_cmdline=lambda pid: None, root=str(tmp_path))
     assert not blocks.parse(out.getvalue()).findings and hkinv.TUNNEL_NO_LIST in out.getvalue()    # a tap: the line stays
 
+
+
+# -- 2026-11-26: a program's UDP ports in the ephemeral range are one key -------------------------------------------
+
+SPAN = (32768, 60999)    # the kernel's default ip_local_port_range
+GAME = ss(udp("0.0.0.0:40123", u("gamed")), udp("0.0.0.0:52011", u("gamed")), udp("[::]:52011", u("gamed")),
+          udp("192.0.2.7:33001", u("gamed")))
+
+
+def eph(text, expected=(), tapped=(), span=SPAN):
+    return mod.judge(mod.parse_ss(text), list(expected), "h", SOCKET_UNITS, tapped, span=span)
+
+
+def range_root(tmp_path, text):
+    """A host's root where systemd is the init, whose ip_local_port_range reads `text`."""
+    root = tmp_path / "root"
+    shutil.copytree(BOOTED.name, str(root))
+    f = root / "proc" / "sys" / "net" / "ipv4" / "ip_local_port_range"
+    f.parent.mkdir(parents=True)
+    f.write_text(text, encoding="utf-8")
+    return str(root)
+
+
+@pytest.mark.parametrize("text,span", [
+    ("32768\t60999\n", (32768, 60999)), (" 1024 65535 ", (1024, 65535)), ("40000 40000\n", (40000, 40000)),
+    ("60999 32768\n", None), ("32768\n", None), ("0 60999\n", None), ("32768 65536\n", None), ("32768 60999 1\n", None),
+    ("3276８ 60999\n", None), ("", None), ("a b\n", None), ("-1 60999\n", None)])
+def test_the_port_range_is_two_ports_low_first_and_anything_else_is_none(tmp_path, text, span):
+    assert mod.read_port_range(range_root(tmp_path, text)) == span
+
+
+def test_no_port_range_file_is_none(tmp_path):
+    assert mod.read_port_range(str(tmp_path)) is None
+
+
+def test_a_programs_udp_ports_in_the_range_are_one_finding_naming_the_lowest_and_the_count():
+    assert [(f.level, f.key, f.text) for f in eph(GAME)] == [
+        ("warn", "listen:udp/ephemeral:gamed", "gamed listens on 0.0.0.0, 192.0.2.7, [::] port 33001/udp and 2 more ports in "
+         "the ephemeral range 32768-60999, not on the expected list")]
+    assert [f.text for f in eph(ss(udp("0.0.0.0:40123", u("gamed"))))] == [
+        "gamed listens on 0.0.0.0 port 40123/udp in the ephemeral range 32768-60999, not on the expected list"]
+    assert [f.text for f in eph(ss(udp("0.0.0.0:40123", u("gamed")), udp("0.0.0.0:40124", u("gamed"))))] == [
+        "gamed listens on 0.0.0.0 port 40123/udp and 1 more port in the ephemeral range 32768-60999, not on the "
+        "expected list"]
+    # the range named is the host's, not the kernel's default
+    assert [f.text for f in eph(ss(udp("0.0.0.0:40150", u("gamed"))), span=(40100, 40200))] == [
+        "gamed listens on 0.0.0.0 port 40150/udp in the ephemeral range 40100-40200, not on the expected list"]
+
+
+def test_a_port_outside_the_range_tcp_or_no_range_keeps_its_number():
+    text = ss(udp("0.0.0.0:32767", u("gamed")), udp("0.0.0.0:61000", u("gamed")), udp("0.0.0.0:32768", u("gamed")),
+              udp("0.0.0.0:60999", u("gamed")), tcp("0.0.0.0:40123", u("gamed")))
+    by_number = {"listen:udp/%d:gamed" % p for p in (32767, 61000, 32768, 60999)} | {"listen:tcp/40123:gamed"}
+    assert warn_keys(eph(text)) == {"listen:udp/32767:gamed", "listen:udp/61000:gamed", "listen:udp/ephemeral:gamed",
+                                    "listen:tcp/40123:gamed"}    # both ends of the range are in it
+    assert warn_keys(eph(text, span=None)) == by_number
+    # the host's own range decides, not the kernel's default
+    assert warn_keys(eph(text + udp("0.0.0.0:40150", u("gamed")) + "\n", span=(40100, 40200))) == \
+        by_number | {"listen:udp/ephemeral:gamed"}
+
+
+def test_two_programs_in_the_range_are_two_findings_and_a_tap_covers_one_in_the_range_only():
+    text = ss(udp("0.0.0.0:40123", u("gamed")), udp("0.0.0.0:40124", u("chatd")), udp("0.0.0.0:40125", u("gamed")))
+    assert warn_keys(eph(text)) == {"listen:udp/ephemeral:gamed", "listen:udp/ephemeral:chatd"}
+    tap = {"listen:udp/ephemeral:gamed"}
+    assert warn_keys(eph(text, tapped=tap)) == {"listen:udp/ephemeral:chatd"}
+    assert warn_keys(eph(ss(udp("0.0.0.0:20123", u("gamed"))), tapped=tap)) == {"listen:udp/20123:gamed"}
+    assert warn_keys(eph(ss(tcp("0.0.0.0:40123", u("gamed"))), tapped=tap)) == {"listen:tcp/40123:gamed"}
+    # a tap on one port of the range, made before, covers nothing now: the program's key is the range's
+    assert warn_keys(eph(text, tapped={"listen:udp/40123:gamed"})) == {"listen:udp/ephemeral:gamed",
+                                                                       "listen:udp/ephemeral:chatd"}
+    assert warn_keys(eph(ss(udp("0.0.0.0:40123", u("gamed"))), tapped={"listen:udp/40123:gamed"})) == \
+        {"listen:udp/ephemeral:gamed"}    # its only port too
+
+
+@pytest.mark.parametrize("users,who", [("", "kernel"), (u("systemd"), "systemd"), (u("docker-proxy"), "docker-proxy"),
+                                       (u("frps"), "frps"), (u("rootlessport"), "rootlessport"), (u("pasta"), "pasta"),
+                                       (u("pasta.avx2"), "pasta.avx2"), (u("slirp4netns"), "slirp4netns"),
+                                       (u("gamed", "docker-proxy"), "gamed")])    # any holder of the socket counts
+def test_a_name_that_holds_ports_for_many_services_keeps_each_port_in_the_range(users, who):
+    """A tap on one container's, frp client's or WireGuard's port must not cover the next one's."""
+    text = ss(udp("0.0.0.0:40123", users), udp("0.0.0.0:40124", users))
+    assert warn_keys(eph(text)) == {"listen:udp/40123:%s" % who, "listen:udp/40124:%s" % who}
+
+
+def test_a_list_line_still_matches_by_port_in_the_range():
+    text = ss(udp("0.0.0.0:40140", u("streamd")), udp("0.0.0.0:40141", u("streamd")))
+    assert [f.text for f in eph(text, expect("udp 40140 streamd"))] == [
+        "streamd listens on 0.0.0.0 port 40141/udp in the ephemeral range 32768-60999, not on the expected list"]
+    assert eph(text, expect("udp 40140 streamd", "udp 40141 streamd")) == []
+    assert eph(text, expect("udp * streamd")) == []
+
+
+def test_the_card_counts_the_ports_one_warn_stands_for():
+    exp = expect("tcp 22 sshd")
+    text = GAME + tcp("0.0.0.0:22", u("sshd")) + "\n"
+    m = mod.classify(mod.parse_ss(text), exp, span=SPAN)
+    assert plain_line(m) == "4 listening ports beyond loopback and the tailnet, 3 not expected"
+    assert strip_spans(mod.card_line(m, {"listen:udp/ephemeral:gamed"})) == \
+        "4 listening ports beyond loopback and the tailnet, all expected"
+    assert mod.detail_lines(m, {"listen:udp/ephemeral:gamed"})[0] == "tcp 0.0.0.0:22  sshd  = tcp 22 sshd"
+    assert "udp 0.0.0.0:40123  gamed  = expected in housekeepd" in mod.detail_lines(m, {"listen:udp/ephemeral:gamed"})
+
+
+def test_a_whole_run_reads_the_hosts_range_and_a_tap_on_the_key_ends_it(monkeypatch, tmp_path):
+    monkeypatch.setenv("HK_HOST", "vm1")
+    root = range_root(tmp_path, "32768\t60999\n")
+    from hkcore import blocks
+    for argv, keys in (([], ["listen:udp/ephemeral:gamed"]), (["expected=listen:udp/ephemeral:gamed"], [])):
+        rc, text = go("vm1", fixture("vm1") + GAME, argv, root=root)
+        parsed = blocks.parse(text)
+        assert rc == 0 and [f.key for f in parsed.findings] == keys and not parsed.bad_lines
+        assert all((f.kind, f.known) == ("security", "warn") for f in parsed.findings)
+    # the card agrees with the warns: the program's ports count until its key is tapped
+    lines = [strip_spans(go("vm1", fixture("vm1") + GAME, argv, root=root)[1].split("\n")[0])
+             for argv in ([], ["expected=listen:udp/ephemeral:gamed"])]
+    assert lines[0].endswith(", 3 not expected") and ", all expected" in lines[1]
+    # the host's own range: only 40123 is in 40100-40200
+    rc, text = go("vm1", fixture("vm1") + GAME, root=range_root(tmp_path / "narrow", "40100 40200\n"))
+    assert sorted(f.key for f in blocks.parse(text).findings) == [
+        "listen:udp/33001:gamed", "listen:udp/52011:gamed", "listen:udp/ephemeral:gamed"]
+    # without the file the run keys every port by its number, as before
+    rc, text = go("vm1", fixture("vm1") + GAME)
+    assert sorted(f.key for f in blocks.parse(text).findings) == [
+        "listen:udp/33001:gamed", "listen:udp/40123:gamed", "listen:udp/52011:gamed"]

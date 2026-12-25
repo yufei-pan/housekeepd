@@ -211,6 +211,22 @@ class FakeClaude:
         """The JSON lines written to stdin, as sent. A line that isn't a JSON object reads {"unparsed": text}."""
         return self._field("stdin", n)
 
+    def user_lines(self, n=None):
+        """The user lines written to stdin, as the CLI takes them: one with `shouldQuery` false starts no turn and is merged
+        into its spawn's next one, whose content then holds both, a blank line between them. A line still waiting for
+        that one is left out: nothing has been asked yet."""
+        out, held = [], {}
+        for entry in self._log():
+            line = entry.get("stdin")
+            if n not in (None, entry["spawn"]) or not isinstance(line, dict) or line.get("type") != "user":
+                continue
+            told = [*held.pop(entry["spawn"], ()), line["message"]["content"]]
+            if line.get("shouldQuery") is False:
+                held[entry["spawn"]] = told
+            else:
+                out.append({**line, "message": {**line["message"], "content": "\n\n".join(told)}})
+        return out
+
     def signals(self, n=None):
         """The signal numbers received; a SIGKILL can't be seen."""
         return self._field("signal", n)
@@ -342,6 +358,8 @@ class FakeEngine:
                                         "prompts": [], "limit": None, "limit_text": ""},
                               "scout": {"enabled": False, "why": "no [agent] command in the config", "at": "", "running": None,
                                         "last_at": None, "last_line": ""}}
+        self.health_result = ""    # what stops it from its work, in words: /api/health answers 503 with them
+        self.events_error = ""    # set by make_servers when the loopback listener can't be had
         self.agent = FakeAgent()
         self.inventory_result = []
         self.installed_rows_result = {"rows": [], "total": 0, "capped": False, "counts": {}}
@@ -367,6 +385,9 @@ class FakeEngine:
     def _call(self, *call):
         with self._lock:
             self.calls.append(call)
+
+    def health(self, now):
+        return self.health_result
 
     def status(self, now):
         self._call("status", now)
@@ -533,6 +554,9 @@ class FakeEngine:
         run = self.runs.get(name)
         return bool(run is not None and (run.changes or run.needs_confirm))
 
+    def run_in_turn(self, case_id, *asked, **how):
+        return self.run_now(*asked, case=case_id, **how)
+
     def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, by_hand, confirm=False, case=None,
                 page=False):
         from hkcore.runner import RunResult
@@ -567,8 +591,9 @@ class FakeEngine:
 class FakeLLM(ThreadingHTTPServer):
     """A local stand-in for the triage model's OpenAI-compatible API at `url` (http://127.0.0.1:<port>/v1).
     POST /v1/chat/completions answers the next of `replies`: a string (the message content), ("status", code),
-    ("hang", seconds) (holds the request, then 200 with "{}" content) or ("redirect", url) (a 302). With no reply
-    left it answers 500. GET /v1/models answers `models` (a list of ids) or one of those tuples.
+    ("hang", seconds) (holds the request, then 200 with "{}" content), ("redirect", url) (a 302) or ("raw", pieces)
+    (bytes written as they are, the status line and headers included, until the client goes). With no reply left it
+    answers 500. GET /v1/models answers `models` (a list of ids) or one of those tuples.
     `requests`: (method, path, headers dict, body text) per request."""
 
     def __init__(self, port=0):
@@ -608,6 +633,13 @@ class _LLMHandler(BaseHTTPRequestHandler):
             self.send_header("Location", reply[1])
             self.send_header("Content-Length", "0")
             self.end_headers()
+        elif isinstance(reply, tuple) and reply[0] == "raw":
+            self.close_connection = True
+            try:
+                for piece in reply[1]:
+                    self.wfile.write(piece)
+            except OSError:
+                pass    # the client went first
         else:
             if isinstance(reply, tuple) and reply[0] == "hang":
                 server._released.wait(reply[1])
@@ -663,10 +695,14 @@ class FakeFeeds(ThreadingHTTPServer):
     `hits` overrides. `dead_pages` makes every page after the first a 500. `kev_doc` and `tracker_doc` are served as
     they stand, padded past the floor at the start.
 
-    `vulns` holds records by ID for GET /v1/vulns/<id> (replies key "/v1/vulns"); an ID it lacks is a 404 whose body is
-    the error shape OSV gives a 400: `code` and `message`. `endless` names packages /v1/query must never be asked for.
+    `vulns` holds records by ID for GET /v1/vulns/<id> (replies key "/v1/vulns"), the kernel's canary's real one
+    from the start (KERNEL_CANARY); an ID it lacks is a 404 whose body is the error shape OSV gives a 400: `code` and
+    `message`. `endless` names packages /v1/query must never be asked for.
     `ubuntu_records` holds Ubuntu's records by CVE for GET <ubuntu>/<CVE>.json (replies key "/ubuntu"); a CVE it lacks is
-    Ubuntu's 404, `{"message": ...}`.
+    Ubuntu's 404, `{"message": ...}`. `redhat_records` holds Red Hat's by CVE for GET <redhat>/<CVE>.json (replies key
+    "/redhat"), those of both kernel canaries (RHEL 8's and 9's, and the pacman host's, which is RHEL 10's) from the start;
+    a CVE it lacks is Red Hat's 404, whose body is a JSON string holding `{"message":"Not Found"}`, and a record that is
+    no object (the fixture's own 404 body) is a 404 with that body.
 
     `replies[path]` goes first, one a request: ("status", code[, body]), ("json", value), ("raw", bytes),
     ("redirect", url), ("hang", seconds), ("drip", seconds between bytes, count) for a body that trickles,
@@ -682,12 +718,14 @@ class FakeFeeds(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), _FeedsHandler)
         self.hits = {}
         self.records = {}
-        self.vulns = {}
+        self.vulns = {KERNEL_CANARY: kernel_records()[KERNEL_CANARY]}
         self.ubuntu_records = {}
+        self.redhat_records = {c: redhat_records()[c] for c in REDHAT_CANARIES}
         self.endless = set()    # package names whose /v1/query fails: a real one for a kernel never ends
         self.page_size = 1000
         self.dead_pages = False
-        self.replies = {"/v1/querybatch": [], "/v1/query": [], "/v1/vulns": [], "/kev": [], "/tracker": [], "/ubuntu": []}
+        self.replies = {"/v1/querybatch": [], "/v1/query": [], "/v1/vulns": [], "/kev": [], "/tracker": [], "/ubuntu": [],
+                        "/redhat": []}
         self.kev_doc = padded_kev()
         self.tracker_doc = padded_tracker()
         self.requests = []
@@ -709,6 +747,10 @@ class FakeFeeds(ThreadingHTTPServer):
     @property
     def ubuntu(self):
         return self.osv + "/ubuntu"
+
+    @property
+    def redhat(self):
+        return self.osv + "/redhat"
 
     def add_kev(self, cve, vendor="VendorA", product="Widget", date="2020-01-02"):
         """One more known-exploited entry, the list's count kept true."""
@@ -796,7 +838,7 @@ class _FeedsHandler(BaseHTTPRequestHandler):
         self._json(result)
 
     def _answer(self, body):
-        path = "/v1/vulns" if self.path.startswith("/v1/vulns/") else "/ubuntu" if self.path.startswith("/ubuntu/") else self.path
+        path = next((p for p in ("/v1/vulns", "/ubuntu", "/redhat") if self.path.startswith(p + "/")), self.path)
         replies = self.server.replies.get(path)
         if replies is None:
             return self._send(404)
@@ -833,6 +875,11 @@ class _FeedsHandler(BaseHTTPRequestHandler):
             cve = self.path[len("/ubuntu/"):].rsplit(".json", 1)[0]
             record = self.server.ubuntu_records.get(cve)
             return self._json(record) if record else self._json({"message": "CVE with id '%s' does not exist" % cve}, 404)
+        if path == "/redhat":
+            record = self.server.redhat_records.get(self.path[len("/redhat/"):].rsplit(".json", 1)[0])
+            if isinstance(record, dict):
+                return self._json(record)
+            return self._json(record if record is not None else '{"message":"Not Found"}', 404)    # its 404 as it came
         if path == "/kev":
             return self._json(self.server.kev_doc)
         if path == "/tracker":
@@ -859,10 +906,52 @@ def feed_fixture(name):
     return json.loads((FEED_FIXTURES / name).read_text())
 
 
+KERNEL_CANARY = "CVE-2026-31431"    # cvefeeds.KERNEL_CANARY's: the kernel entry a pacman host's run must find on the list
+
+
+def kernel_entries():
+    """KEV's real kernel entries (37) and six other entries, by CVE, as read 2026-11-28 (tests/fixtures/cve/kev-kernel.json
+    says how it was cut)."""
+    return {e["cveID"]: e for e in feed_fixture("kev-kernel.json")["vulnerabilities"]}
+
+
+def kernel_records():
+    """OSV's record of each of KEV's 37 kernel entries by CVE, None for OSV's 404, as read 2026-11-28
+    (tests/fixtures/cve/osv-kernel.json says how it was cut)."""
+    return feed_fixture("osv-kernel.json")["records"]
+
+
+REDHAT_CANARIES = ("CVE-2024-1086", "CVE-2026-31431")    # cvefeeds.REDHAT_CANARIES': 8's and 9's, then 10's
+
+
+def redhat_records():
+    """Red Hat's record of each of the list's 38 kernel entries by CVE (Red Hat's 404 body for the one it has none of,
+    CVE-2020-0041), as read 2026-12-12 (tests/fixtures/cve/redhat-kernel.json says how it was cut)."""
+    return feed_fixture("redhat-kernel.json")["records"]
+
+
+def redhat_entries():
+    """The list's kernel entries as read 2026-12-12 by CVE: kernel_entries' 37 and the one added on 2026-12-09."""
+    entries = {cve: e for cve, e in kernel_entries().items() if cve in redhat_records()}
+    entries.update((e["cveID"], e) for e in feed_fixture("redhat-kernel.json")["kev"])
+    return entries
+
+
+def rpm_vercmp():
+    """{(version-release a, version-release b): rpm's answer} from rpm 4.14, 4.16 and 4.19 alike, by the command the CVE
+    tool runs (tests/fixtures/cve/rpm-vercmp.json says how they were read: every pair on all three); a pair two of them
+    answered differently would be no pair (none was)."""
+    said = {}
+    for rows in feed_fixture("rpm-vercmp.json")["answers"].values():
+        for a, b, c in rows:
+            said.setdefault((a, b), set()).add(c)
+    return {pair: c.pop() for pair, c in said.items() if len(c) == 1}
+
+
 def padded_kev(size=1000):
-    """The captured KEV list, its three real entries first, padded to `size` entries."""
+    """The captured KEV list, its three real entries and the kernel's canary entry first, padded to `size` entries."""
     doc = feed_fixture("kev.json")
-    real = doc["vulnerabilities"]
+    real = doc["vulnerabilities"] + [kernel_entries()[KERNEL_CANARY]]
     doc["vulnerabilities"] = real + [dict(real[0], cveID="CVE-2000-%05d" % i) for i in range(size - len(real))]
     doc["count"] = len(doc["vulnerabilities"])    # the real list states its own length
     return doc
@@ -878,12 +967,14 @@ def padded_tracker(size=1000):
 
 class FakeNtfy(ThreadingHTTPServer):
     """A local stand-in for ntfy.sh. posts: (path, headers dict, body) per POST; statuses: answers for
-    successive POSTs (200 once they run out); refuse_headers: header names (any case) that ntfy answers 400 for, as it
+    successive POSTs (200 once they run out; a 3xx names /moved, where a GET is answered 200); gets: the paths of the
+    GETs that came; refuse_headers: header names (any case) that ntfy answers 400 for, as it
     does for an Actions value it can't read: a POST that carries one is answered 400 and takes no entry of `statuses`."""
 
     def __init__(self, port=0, log=None):
         super().__init__(("127.0.0.1", port), _NtfyHandler)
         self.posts = []
+        self.gets = []
         self.statuses = []
         self.refuse_headers = []
         self.log = log
@@ -917,6 +1008,13 @@ class _NtfyHandler(BaseHTTPRequestHandler):
         else:
             status = server.statuses.pop(0) if server.statuses else 200
         self.send_response(status)
+        if 300 <= status < 400:
+            self.send_header("Location", "http://127.0.0.1:%d/moved" % server.server_port)
+        self.end_headers()
+
+    def do_GET(self):
+        self.server.gets.append(self.path)
+        self.send_response(200)
         self.end_headers()
 
     def log_message(self, format, *args):

@@ -19,7 +19,7 @@ from hkcore.blocks import one_line as _line
 from hkcore.config import find_host
 from hkcore.llm import LLMError
 from hkcore.notify import clean_text
-from hkcore.toolspec import ArgError, overlay_file, resolve_args
+from hkcore.toolspec import ArgError, one_off, overlay_file, resolve_args
 
 # The level, the time limits and the run count come from the 2026-11-07 replay of real cases at each thinking level
 # (docs/design.md, Triage).
@@ -46,12 +46,13 @@ class Verdict:
     why: list
     push: object = None        # bool | None
     fix: object = None         # {"tool", "host", "args"} | None
-    settled: object = None     # bool | None
+    settled: object = None     # bool | None: a note's, never a security note's
     security: bool = False
     digest: list = field(default_factory=list)
     attention: list = field(default_factory=list)
     suggestions: list = field(default_factory=list)
     resolved: list = field(default_factory=list)    # a daily look's: [{"id": case id, "why": one line}]
+    repeats: object = None     # a capture's: the id of the case it repeats, or None. The CaseBook says whether it may
 
 
 def new_marker():
@@ -70,9 +71,10 @@ def _no_constant(name):
 
 
 # Wrappers the model was seen putting around one request (the 2026-11-07 replay), each read as the object inside.
-# A wrapper alone, such as a bare `[run]`, is still no answer.
-_WRAPS = (re.compile(r"<tool_call>\s*(.*?)\s*</tool_call>", re.S), re.compile(r"\[run\][ \t]*\n(.*)", re.S),
-          re.compile(r"\[tool:\s*(.*?)\s*\]", re.S))
+# A wrapper alone, such as a bare `[run]`, is still no answer. The blanks inside one are stripped after the match
+# (`_one_object`), so each pattern reads a reply in one pass.
+_WRAPS = (re.compile(r"<tool_call>(.*?)</tool_call>", re.S), re.compile(r"\[run\][ \t]*\n(.*)", re.S),
+          re.compile(r"\[tool:(.*?)\]", re.S))
 
 
 def _one_value(s):
@@ -302,7 +304,9 @@ def _check_fix(fix, case, tools, hosts, today, seen="", known=()):
     if tool.page_only:    # fix_tools never lists it; a model that names it anyway gets nothing
         return None, "fix dropped: %s runs only from the page" % tool.name
     if tool.person_only:    # the same
-        return None, "fix dropped: %s runs only when a person asks" % tool.name
+        return None, "fix dropped: %s is started by no automatic path (a fix code, a rule, triage)" % tool.name
+    if tool.holds_container:    # the same: a hold is no fix
+        return None, "fix dropped: %s holds an update back, which fixes nothing" % tool.name
     if not runs_on(tool, host, hosts):
         return None, "fix dropped: %s does not run on %s" % (tool.name, host)
     if named and "host" not in tool.params:
@@ -310,6 +314,8 @@ def _check_fix(fix, case, tools, hosts, today, seen="", known=()):
     args = _scalar_args(raw)
     if args is None:
         return None, "fix dropped: %s: args must be a table of plain values" % tool.name
+    if one_off(tool, args):    # a person's one-off (update-retry's `release` lifts a hold), under a plain Retry's label
+        return None, "fix dropped: %s: a value for a parameter that only a person gives" % tool.name
     try:
         resolved = resolve_args(tool, args, today)
     except ArgError as e:
@@ -319,9 +325,9 @@ def _check_fix(fix, case, tools, hosts, today, seen="", known=()):
                                                                          _cut(_line(resolved["unit"]), 60, known))
     # only what no site can allow: the site's list is not asked here but where a fix is shown or run (CaseBook.offered,
     # Engine.run_now), so the verdict keeps a listed unit's fix as the model wrote it, and it gets no code while listed
-    if tool.name == "unit-restart" and stops_host(resolved.get("unit", "")):
-        return None, "fix dropped: unit-restart %s %s" % (_cut(_line(resolved.get("unit", "")), 60, known),
-                                                          _stops_words(host))
+    never = _never_a_fix(resolved.get("unit", ""), host) if tool.name == "unit-restart" else None
+    if never:
+        return None, "fix dropped: unit-restart %s %s" % (_cut(_line(resolved.get("unit", "")), 60, known), never)
     if "unit" in resolved and not _unit_seen(resolved["unit"], (case.get("title"), case.get("evidence"), seen)):
         return None, "fix dropped: %s: unit %s is not named in the case or in what the tools returned" % (
             tool.name, _cut(_line(resolved["unit"]), 60, known))
@@ -338,11 +344,12 @@ def _unit_ok(unit):
     return not unit.startswith("-") and _UNIT_NAME.fullmatch(unit) is not None
 
 
-# Units whose restart stops, reboots, suspends or isolates the host: the model never proposes them as a fix. `hk run`
-# and the page still run them, on the user's own word.
+# Services whose restart stops, reboots, suspends or isolates the host: never offered as a fix. `hk run` and the page
+# still run them, on the user's own word. The list is for one that has failed or run since boot (a suspend, say), which
+# the tool takes for one that is meant to run: a stopped one that never ran since boot and is not enabled or generated is
+# refused by the tool itself, and so is every target (tools/unit-restart/run), whatever its name.
 HOST_STOPPING_UNITS = frozenset((
-    "poweroff", "reboot", "halt", "kexec", "shutdown", "ctrl-alt-del", "soft-reboot", "rescue", "emergency",
-    "final", "exit", "umount", "sleep", "suspend", "hibernate", "hybrid-sleep", "suspend-then-hibernate",
+    "rescue", "emergency",
     "systemd-poweroff", "systemd-reboot", "systemd-halt", "systemd-kexec", "systemd-soft-reboot", "systemd-exit",
     "systemd-suspend", "systemd-hibernate", "systemd-hybrid-sleep", "systemd-suspend-then-hibernate",
     # the reboot tool's own transient timer and service (tools/reboot/run UNIT): its ExecStart is `systemctl reboot`, so a
@@ -420,16 +427,20 @@ def site_no_fix(tool, unit):
     return not names.isdisjoint(_listable(unit))
 
 
-def _stops_words(host):
-    return "would stop or isolate %s" % _cut(_line(host), 60)
+def _never_a_fix(unit, host):
+    """Why no site can have a restart of `unit` offered as a fix, as restart_refusal's words, else None."""
+    if str(unit).strip().lower().endswith(".target"):
+        return "is a target, and unit-restart takes none"
+    return "would stop or isolate %s" % _cut(_line(host), 60) if stops_host(unit) else None
 
 
 def restart_refusal(tool, unit, host):
     """Why a restart of `unit` on `host` is no fix, as words that go after "unit-restart <unit>"; None when it may be
-    offered. `tool` is unit-restart. A unit that stops or isolates the host, one on the site's list, and any unit
-    while the site's list can't be read."""
-    if stops_host(unit):
-        return _stops_words(host)
+    offered. `tool` is unit-restart. A target, a unit that stops or isolates the host, one on the site's list, and any
+    unit while the site's list can't be read."""
+    never = _never_a_fix(unit, host)
+    if never:
+        return never
     try:
         listed = site_no_fix(tool, unit)
     except ValueError as e:    # it may have listed this unit: no restart until it can be read
@@ -456,9 +467,9 @@ def refused_restart(tools, tool_name, host, args):
 
 def button_note(tools, action, host):
     """The dim line that takes a card's `unit-restart` button out of a run's text (buttons.ButtonFilter), or None when
-    the button stays: `action` is a blocks.Action, `host` the host the run read (the button's own host, when it has
-    one, wins). A button whose arguments the tool refuses stays: the tool itself says so."""
-    refused = refused_restart(tools, action.tool, action.host or host, action.args)
+    the button stays: `action` is a blocks.Action, `host` the host the run read, where a tap would run it. A button
+    whose arguments the tool refuses stays: the tool itself says so."""
+    refused = refused_restart(tools, action.tool, host, action.args)
     return "button dropped: " + refused if refused else None
 
 
@@ -530,19 +541,19 @@ def _resolved(given, known=()):
     """(a daily look's `resolved` items kept, a note or None). Each is {"id": a case id, "why": its lines as one line};
     one object stands for a list of one. Anything else is no item: the note counts it and quotes the first three, so the
     look's case says what was left out. Whether an id names an item the look may close is the CaseBook's to say."""
-    kept, wrong = [], []
+    kept, wrong = {}, []
     for item in given if isinstance(given, list) else [] if given is None else [given]:
         cid = _case_id(item.get("id")) if isinstance(item, dict) else None
         why = " ".join(_lines(item.get("why"), WHY_LINES)) if isinstance(item, dict) else ""
         if cid is None or not why:
             wrong.append(_cut(_line(json.dumps(item, ensure_ascii=False)), 60, known))    # the suggestions note's 60
-        elif all(k["id"] != cid for k in kept):    # one id named twice (8 and "8") is one item: the first why stands
-            kept.append({"id": cid, "why": why})
+        else:    # one id named twice (8 and "8") is one item: the first why stands
+            kept.setdefault(cid, {"id": cid, "why": why})
     note = None
     if wrong:
         note = "attention: not resolved: %d without a case id and a why: %s" % (
             len(wrong), ", ".join(wrong[:3]) + (", …" if len(wrong) > 3 else ""))
-    return kept, note
+    return list(kept.values()), note
 
 
 def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
@@ -563,7 +574,7 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
     note = None
     if decides_push(case):
         verdict.push = _bool(v.get("push"))
-    if kind == "note":
+    if kind == "note" and not case.get("security"):    # a security note closes by a person's word (settle_note)
         verdict.settled = _bool(v.get("settled"))
     if deferred_note:    # a look names security per attention item (_KIND_FIELDS)
         verdict.security = v.get("security") is True
@@ -575,10 +586,15 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
         # the real-model run 30 items were about an open matter, and 25 of them named its case). The sort reads only
         # the id's shape (_case_id), not whether it names an open case (_after_verdict decides that later): an id that
         # names no open case still sorts as named, and with 4 or more items the cap can cut it though it would have
-        # opened (not seen in 27 real looks)
+        # opened (not seen in 27 real looks). A plain item naming a finding sorts as named too, by its shape alone and
+        # with the same trade-off (one naming a closed finding, another host's or one with no fix button opens as ever,
+        # and the cap can cut it); a security item's `finding` can open it all the same (_after_verdict), so it does not
+        # count there
         def rank(i):
             d = isinstance(i, dict)
-            return (not (d and i.get("security") is True), d and _case_id(i.get("case")) is not None)
+            sec = d and i.get("security") is True
+            return (not sec, d and (_case_id(i.get("case")) is not None
+                                    or not sec and _case_id(i.get("finding")) is not None))
         for item in sorted(_list(v, "attention"), key=rank):
             if not isinstance(item, dict) or not isinstance(item.get("title"), str):
                 continue
@@ -589,9 +605,14 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
                 named = _case_id(item.get("case"))    # the id it names; _after_verdict opens nothing for one open here
                 if named is not None:
                     verdict.attention[-1]["case"] = named
+                shown = _case_id(item.get("finding"))    # the finding it names: a number of the same shape
+                if shown is not None:
+                    verdict.attention[-1]["finding"] = shown
         verdict.resolved, note = _resolved(v.get("resolved"), known)
     if kind == "review":
         verdict.suggestions, note = _suggestions(_list(v, "suggestions"), keys, known)
+    if kind == "capture":
+        verdict.repeats = _case_id(v.get("repeats"))
     if v.get("fix") is not None and kind not in NO_FIX_KINDS:
         verdict.fix, note = _check_fix(v.get("fix"), case, tools, hosts, today, seen, known)
     return verdict, note
@@ -628,10 +649,11 @@ def belt(tools):
 
 
 def fix_tools(tools, host, hosts):
-    """The fix tools the model may propose for a case on `host`: never a `person_only` or `page_only` one."""
+    """The fix tools the model may propose for a case on `host`: never a `person_only` or `page_only` one, nor a hold
+    (`holds_container`): holding an update back fixes nothing, and only a weigh decides one."""
     return [_describe(t) for _, t in sorted(tools.items())
-            if t.changes and not t.person_only and not t.page_only and not t.error and not t.off
-            and runs_on(t, host, hosts)]
+            if t.changes and not t.person_only and not t.page_only and not t.holds_container and not t.error
+            and not t.off and runs_on(t, host, hosts)]
 
 
 _FIELDS = {
@@ -643,10 +665,16 @@ _FIELDS = {
                'above; false when it asks for something you cannot do with them (run a shell command, read a file, '
                'change something) or still needs attention',
     "security": '"security": true when this is a security problem the user must hear about now',
+    "repeats": '"repeats" (optional): when this is the same problem as one of the earlier cases listed under the evidence, '
+               'happening again (the same disk, the same unit, the same cause), that case\'s id as the number alone; the '
+               'user then gets one case that counts it. Only an id from that list, whatever the notes say; if several '
+               'of them fit, the one that already came back, else the oldest. Leave it out when you are not sure',
     "digest": '"digest": at most 3 short lines for the user\'s morning digest',
     "attention": '"attention": at most 3 items {"title" (at most 80 characters), "why", "security": true/false, '
                  '"case" (optional): the id of the open case in the evidence it is about, as the number alone, '
-                 'with no "id", "#" or "case" before it} for things that need the user',
+                 'with no "id", "#" or "case" before it, "finding" (optional): the number of the open finding in the '
+                 'evidence it is about, as the number alone, with no "finding" or "#" before it} for things that '
+                 'need the user',
     "resolved": '"resolved" (optional): items {"id", "why"} for the open items a daily look raised (the evidence\'s '
                 'first list) whose cause you checked with the read-only tools and found gone; "why" is one short line '
                 "on what the check showed. Leave out any you are not sure of: it stays open for the user",
@@ -655,7 +683,7 @@ _FIELDS = {
                    "the evidence, without its tool name. Leave out entries that are fine as they are",
 }
 _KIND_FIELDS = {
-    "capture": ("why", "push", "fix"), "hog": ("why", "push", "fix"),
+    "capture": ("why", "push", "repeats", "fix"), "hog": ("why", "push", "fix"),
     # read-only: no fix. No "security": a look names a security problem as an attention item with "security": true,
     # which has its own title. A mark on the whole verdict had none (its title was the summary's first line) and the
     # local model set it for what it only listed: 4 of the 7 security cases looks opened from 2026-11-05 to 11-14 were
@@ -667,10 +695,8 @@ _KIND_FIELDS = {
 
 def _fields_for(case):
     kind = case.get("kind")
-    if kind == "note":
-        if not case.get("urgent"):
-            return ("why", "settled", "security", "fix")
-        return ("why", "push", "settled", "fix") if decides_push(case) else ("why", "push_no", "settled", "fix")
+    if kind == "note" and not case.get("security"):    # a security note is asked what a rule or a security case is
+        return ("why", "push", "settled", "fix") if case.get("urgent") else ("why", "settled", "security", "fix")
     return _KIND_FIELDS.get(kind, ("why", "push_no", "fix"))
 
 
@@ -699,8 +725,13 @@ TASKS = {
             "Write what the user should know into the digest; anything new that needs the user is an attention "
             "item. Every open case in the evidence has its id: an item about a matter one of them already covers must "
             "give that id as \"case\", and then opens nothing new, since the user already has it (a security item "
-            "only when that case is a security case). An open item a daily look raised (the first list): "
-            "when the tools show that its cause is gone, name it under resolved; when you are not sure, leave it open.",
+            "only when that case is a security case). An open finding that has a number in the evidence is already "
+            "on the user's page with its own fix button: an item about a matter one of them shows must give that "
+            "number as \"finding\", and then opens nothing new (a security item opens all the same). A "
+            "non-security item that names an open case or finding is not shown to the user as a case of its own, so "
+            "what the look found out about it belongs in the digest lines. An open item a daily look raised (the first "
+            "list): when the tools show that its cause is gone, name it under resolved; when you are not sure, leave "
+            "it open.",
     "review": "This is the one-time review of %(host)s's first security baseline (the evidence lists it). Give a "
               "suggestion only for an entry that needs the user's attention: close it, move it to the tailnet, or "
               "look into it. Say nothing about entries that are fine; the why can say how many there are. The user "
@@ -817,11 +848,9 @@ class Triage:
             text = "error: %s is not a tool you may run; use one from the list" % _cut(_line(request["tool"]), 60,
                                                                                         self._known())
             return text, text, None
-        # the model's arguments leave this host (a journal's `grep` goes on an ssh command line to the host it reads):
-        # redacted like everything the model is sent, though it only ever read redacted text
-        args = scrub.redact_tree(request["args"], self._known())
-        try:
-            r = self.engine.run_now(tool.name, host, args, True, None, by_hand=False, confirm=False)
+        try:    # naming the case: run_now redacts the model's arguments, which go to the host the tool reads
+            r = self.engine.run_now(tool.name, host, request["args"], True, None, by_hand=False, confirm=False,
+                                    case=case["id"])
         except (LookupError, ArgError, PermissionError) as e:
             text = "error: %s" % _line(e)
             return text, text, None
@@ -854,7 +883,11 @@ class Triage:
         names = {t["name"] for t in belt_list}
         marker = new_marker()
         zone = getattr(getattr(self.cases, "config", None), "zone", None)
-        messages = messages_for(case, self._evidence(case), self.cases.host_note(case["host"]), belt_list,
+        evidence, earlier = self._evidence(case), self.cases.earlier_cases(case, self.clock())
+        if earlier:    # not in what a fix's unit may be named in (`seen`, below): an old case names other units
+            evidence += "\n\nEarlier cases on %s that this may be a repeat of:\n%s" % (
+                case["host"], cap_output(earlier, known=self._known()))
+        messages = messages_for(case, evidence, self.cases.host_note(case["host"]), belt_list,
                                 [] if case.get("kind") in NO_FIX_KINDS else
                                 fix_tools(tools, case["host"], self.engine.hosts), marker,
                                 now=self.clock(), zone=zone)

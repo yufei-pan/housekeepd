@@ -7,10 +7,11 @@ import time
 
 import pytest
 
-from hkcore.llm import LLM, LLMError
+from hkcore.llm import ANSWER_MAX, LLM, LLMError
 from hk_testlib import FakeLLM
 
 KEY = "k-" + "s3cr3t" * 4
+OK = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n"    # no length: the answer ends with the connection
 
 
 def test_chat_sends_key_effort_and_returns_content(fake_llm):
@@ -39,6 +40,8 @@ def test_alive(fake_llm):
     assert LLM(fake_llm.url, KEY, timeout=5).alive()
     fake_llm.models = ("status", 503)
     assert not LLM(fake_llm.url, KEY, timeout=5).alive()
+    fake_llm.models = ["m" * 1000] * 2000    # a model list over the cap: the server answers
+    assert LLM(fake_llm.url, KEY, timeout=5).alive()
 
 
 def test_hung_model_times_out_per_request(fake_llm):
@@ -55,45 +58,19 @@ def test_http_error_and_unreachable_reasons(fake_llm):
     with pytest.raises(LLMError) as e:
         LLM(fake_llm.url, KEY, "m", timeout=5).chat([], effort="low")
     assert e.value.reason == "http 500"
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    with pytest.raises(LLMError) as e:
-        LLM("http://127.0.0.1:%d/v1" % port, KEY, "m", timeout=5).chat([], effort="low")
+    with socket.socket() as s:    # bound, not listening: it refuses connects and holds the port from parallel tests
+        s.bind(("127.0.0.1", 0))
+        with pytest.raises(LLMError) as e:
+            LLM("http://127.0.0.1:%d/v1" % s.getsockname()[1], KEY, "m", timeout=5).chat([], effort="low")
     assert e.value.reason == "unreachable"
 
 
 @pytest.mark.parametrize("answer", ["not json", '{"choices": []}', '{"choices": [{"message": {"content": null}}]}'])
-def test_bad_answers(fake_llm, answer, monkeypatch):
-    g = LLM(fake_llm.url, KEY, "m", timeout=5)
-    monkeypatch.setattr(g, "_opener", _Canned(answer.encode()))
+def test_bad_answers(fake_llm, answer):
+    fake_llm.replies = [("raw", [OK, answer.encode()])]
     with pytest.raises(LLMError) as e:
-        g.chat([], effort="low")
+        LLM(fake_llm.url, KEY, "m", timeout=5).chat([], effort="low")
     assert e.value.reason == "bad answer"
-
-
-class _Canned:
-    def __init__(self, data):
-        self.data = data
-
-    def open(self, request, timeout):
-        import io
-        return _Resp(io.BytesIO(self.data))
-
-
-class _Resp:
-    def __init__(self, f):
-        self.f = f
-
-    def read(self, n):
-        return self.f.read(n)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        pass
 
 
 def test_redirect_is_refused_and_key_never_in_errors(fake_llm):
@@ -106,7 +83,7 @@ def test_redirect_is_refused_and_key_never_in_errors(fake_llm):
         assert e.value.reason == "http 302"
         assert other.requests == []    # never followed
         assert KEY not in str(e.value) and KEY not in repr(e.value) and KEY not in repr(g)
-        assert e.value.__cause__ is None and e.value.__suppress_context__
+        assert e.value.__cause__ is None and e.value.__context__ is None
     finally:
         other.stop()
 
@@ -157,12 +134,83 @@ def test_a_bad_url_is_unreachable_not_a_crash(url):
     assert e.value.reason == "unreachable"
 
 
-def test_a_deeply_nested_answer_is_a_bad_answer(fake_llm, monkeypatch):
-    g = LLM(fake_llm.url, KEY, "m", timeout=5)
-    monkeypatch.setattr(g, "_opener", _Canned(b"[" * 200000 + b"]" * 200000))
+@pytest.mark.parametrize("url", ["http:/127.0.0.1:8080/v1", "http:///v1", "https:///v1", "http://:80/v1"])
+def test_a_url_with_no_host_connects_nowhere(monkeypatch, url):
+    dialled = []
+
+    def dial(address, *args, **kwargs):    # http.client's own connect: with no host it would be this machine
+        dialled.append(address)
+        raise OSError("not in this test")
+    monkeypatch.setattr(socket, "create_connection", dial)
     with pytest.raises(LLMError) as e:
-        g.chat([], effort="low")
+        LLM(url, KEY, "m", timeout=1).chat([], effort="low")
+    assert e.value.reason == "unreachable" and dialled == []
+
+
+def test_a_deeply_nested_answer_is_a_bad_answer(fake_llm):
+    fake_llm.replies = [("raw", [OK, b"[" * 200000 + b"]" * 200000])]
+    with pytest.raises(LLMError) as e:
+        LLM(fake_llm.url, KEY, "m", timeout=5).chat([], effort="low")
     assert e.value.reason == "bad answer"
+
+
+def _of_size(size):
+    """A good answer of exactly `size` bytes, its content all "x"."""
+    empty = len(json.dumps(_answer("")))
+    return json.dumps(_answer("x" * (size - empty))).encode()
+
+
+def test_an_answer_up_to_the_cap_is_read_and_one_over_it_is_refused(fake_llm):
+    whole, over = _of_size(ANSWER_MAX), _of_size(ANSWER_MAX + 1)
+    fake_llm.replies = [("raw", [OK, whole]), ("raw", [OK, over]), ("raw", [OK] + [b"x" * 65536] * 1024)]
+    g = LLM(fake_llm.url, KEY, "m", timeout=30)
+    assert g.chat([], effort="low") == json.loads(whole)["choices"][0]["message"]["content"]
+    for _ in range(2):    # one byte over, then 64 MiB of it
+        with pytest.raises(LLMError) as e:
+            g.chat([], effort="low")
+        assert e.value.reason == "answer over 1 MiB"
+
+
+def _slowly(first, piece):
+    """`first`, then `piece` every 0.05 s for 20 s at most: each wait is short, the answer never ends in time."""
+    yield first
+    for _ in range(400):
+        time.sleep(0.05)
+        yield piece
+
+
+@pytest.mark.parametrize("first,piece", [
+    (OK, b"x"), (b"HTTP/1.1 200 OK\r\nX-Pad: ", b"x"), (b"HTTP/1.1 200 OK\r\n", b"X-Pad: x\r\n"),
+    (b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", b"0")],
+    ids=["body", "a header", "headers", "a chunk's size"])
+def test_the_limit_is_on_the_whole_request_however_slowly_the_answer_comes(fake_llm, first, piece):
+    fake_llm.replies = [("raw", _slowly(first, piece))]
+    started = time.monotonic()
+    with pytest.raises(LLMError) as e:
+        LLM(fake_llm.url, KEY, "m", timeout=0.5).chat([], effort="low")
+    # the limit is 0.5 s and the server goes on for 20: 10 is far from both, whatever the load
+    assert e.value.reason == "timeout" and time.monotonic() - started < 10
+
+
+def test_an_answer_in_chunks_is_read_whole(fake_llm):
+    body = json.dumps(_answer("hello")).encode()
+    pieces = [b"%x\r\n%s\r\n" % (len(p), p) for p in (body[:7], body[7:])]
+    fake_llm.replies = [("raw", [b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", *pieces, b"0\r\n\r\n"])]
+    assert LLM(fake_llm.url, KEY, "m", timeout=5).chat([], effort="low") == "hello"
+
+
+def test_a_requests_timer_ends_with_it_and_never_holds_a_stop_of_the_daemon(fake_llm):
+    timers = []
+
+    def seen():    # runs while the client waits for the answer
+        timers.extend(t for t in threading.enumerate() if isinstance(t, threading.Timer))
+        yield OK + json.dumps(_answer("hello")).encode()
+    fake_llm.replies = [("raw", seen())]
+    assert LLM(fake_llm.url, KEY, "m", timeout=600).chat([], effort="low") == "hello"
+    assert timers and all(t.daemon for t in timers)    # Python joins every other thread at its exit
+    for t in timers:
+        t.join(10)    # cancelled with the answer: gone at once, not after 600 s
+        assert not t.is_alive()
 
 
 def _answer(content, **choice):

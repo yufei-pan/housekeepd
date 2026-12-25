@@ -4,11 +4,14 @@ Go build info from small blobs built here."""
 import json
 import os
 from pathlib import Path
+import random
 import stat
 import subprocess
 import sys
 import textwrap
 import threading
+import time
+import timeit
 
 import pytest
 
@@ -571,6 +574,16 @@ def test_the_lists_share_one_byte_budget_and_over_it_is_not_ok(tmp_path, monkeyp
     assert hkinv.container_file_owners(root, ["/bin/late"]) == ({}, False)
 
 
+def test_a_packages_files_share_the_same_budget(tmp_path, monkeypatch):
+    lists = {"libc6:amd64": "/lib/c\n" * 100, "libc-bin": "/bin/late\n", "bash": "/bin/bash\n", "mawk": ""}
+    root, glibc, bash = dpkg_root(tmp_path, lists), ("glibc", "2.36-9+deb12u13"), ("bash", "5.2.15-2")
+    assert hkinv.container_package_files(root, {glibc}) == ({glibc: {"/lib/c", "/bin/late"}}, set(), True)
+    monkeypatch.setattr(hkinv, "LIST_BUDGET", 500)    # glibc's first list is 700 bytes
+    files, _, ok = hkinv.container_package_files(root, {glibc})
+    assert not ok and files == {}    # past the budget no list is read, the small one after it neither
+    assert hkinv.container_package_files(root, {bash}) == ({bash: {"/bin/bash"}}, set(), True)    # only what is asked
+
+
 def test_owners_match_the_path_as_a_whole_line(tmp_path):
     root = dpkg_root(tmp_path, {"bash": "/usr/bin/bash-completion\n/opt/usr/bin/bash\n", "mawk": "/usr/bin/mawk\n",
                                 "libc6:amd64": "", "libc-bin": ""})
@@ -721,7 +734,7 @@ def test_a_forged_digit_in_a_socket_or_a_binding_is_no_crash_and_no_port():
     got = hkinv.parse_ss('tcp LISTEN 0 128 0.0.0.0:80 0.0.0.0:* users:(("x",pid=\u0665,fd=3))\n')
     assert got[0].names == ["kernel"] and got[0].pids == []    # not the pid 5 that int would read
     assert hkinv._ports({"80/tcp": [{"HostPort": "\u00b2", "HostIp": ""}, {"HostPort": "81", "HostIp": ""}]}) == \
-        [("tcp", "", 0), ("tcp", "", 81)]
+        [("tcp", "", 0, 80), ("tcp", "", 81, 80)]
 
 
 class NoSearch(str):
@@ -775,7 +788,7 @@ def test_each_engines_fields_map():
     assert ok and len(got) == 4
     assert got["shop-web"] == Ctr(
         "docker", "shop-web", "example/shop:lts", "sha256:" + "8bfae45f" * 8, "2026-10-21", "always", False,
-        [("tcp", "", 8000), ("tcp", "127.0.0.1", 9443), ("udp", "", 41535)], "shop_default", 2661043, False)
+        [("tcp", "", 8000, 8000), ("tcp", "127.0.0.1", 9443, 9443), ("udp", "", 41535, 53)], "shop_default", 2661043, False)
     assert got["test_run_a"].built == "2026-09-30"    # the image's date, not the container's
 
     ctrs, ok = hkinv.containers(engine_run("podman"), "podman")
@@ -785,7 +798,7 @@ def test_each_engines_fields_map():
         "podman", "model-server", "registry.example/tools/runtime:latest", "sha256:" + "9d22aa11" * 8, "2026-11-04", "no", True,
         [], "host", 42401, False)
     assert got["scratch"].built == "2026-10-30"    # as written, with its numeric offset
-    assert got["scratch"].ports == [("tcp", "", 18080)] and got["scratch"].pid == 0
+    assert got["scratch"].ports == [("tcp", "", 18080, 8080)] and got["scratch"].pid == 0
 
 
 def test_an_engine_asks_its_own_image_store_by_the_images_id():
@@ -798,7 +811,7 @@ def test_an_engine_asks_its_own_image_store_by_the_images_id():
 
 def test_a_port_with_no_host_number_is_still_a_published_port():
     got = by_ctr(hkinv.containers(engine_run("docker"))[0])
-    assert got["kept_on_failure"].ports == [("tcp", "", 0)]
+    assert got["kept_on_failure"].ports == [("tcp", "", 0, 5000)]
 
 
 def test_containers_flags_throwaway():
@@ -936,11 +949,11 @@ def test_a_running_containers_ports_are_the_ones_it_really_publishes():
     """docker run -P and -p 80 have nothing (or a blank host port) in PortBindings, and the real number once it runs."""
     base = json.loads(fixture("docker-inspect.json"))[0]
     live = {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "32768"}], "443/tcp": None}
-    assert one_ctr(running(base, live)).ports == [("tcp", "", 32768)]
+    assert one_ctr(running(base, live)).ports == [("tcp", "", 32768, 80)]
     asked = {"80/tcp": [{"HostIp": "", "HostPort": ""}]}
-    assert one_ctr(running(base, live, asked)).ports == [("tcp", "", 32768)]
+    assert one_ctr(running(base, live, asked)).ports == [("tcp", "", 32768, 80)]
     assert one_ctr(running(base, {"80/tcp": None}, asked)).ports == []    # it says nothing is published
-    assert one_ctr(running(base, {}, asked)).ports == [("tcp", "", 0)]    # it says nothing: what was asked
+    assert one_ctr(running(base, {}, asked)).ports == [("tcp", "", 0, 80)]    # it says nothing: what was asked
 
 
 def test_any_address_is_one_entry_per_port_however_the_engine_spells_it():
@@ -950,14 +963,14 @@ def test_any_address_is_one_entry_per_port_however_the_engine_spells_it():
     live = {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "8080"}, {"HostIp": "::", "HostPort": "8080"}],
             "53/udp": [{"HostIp": "", "HostPort": "41535"}, {"HostIp": "127.0.0.1", "HostPort": "41535"},
                        {"HostIp": "0.0.0.0", "HostPort": "41535"}]}
-    assert one_ctr(running(base, live)).ports == [("tcp", "", 8080), ("udp", "", 41535), ("udp", "127.0.0.1", 41535)]
+    assert one_ctr(running(base, live)).ports == [("tcp", "", 8080, 80), ("udp", "", 41535, 53), ("udp", "127.0.0.1", 41535, 53)]
 
 
 def test_a_stopped_containers_ports_are_the_ones_it_was_asked_for():
     base = json.loads(fixture("docker-inspect.json"))[0]
     asked = {"80/tcp": [{"HostIp": "", "HostPort": "8080"}]}
     stale = {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "9999"}]}
-    assert one_ctr(running(base, stale, asked, status=False)).ports == [("tcp", "", 8080)]
+    assert one_ctr(running(base, stale, asked, status=False)).ports == [("tcp", "", 8080, 80)]
 
 
 def test_nulls_and_odd_shapes_in_an_inspect_are_empty_fields():
@@ -1091,6 +1104,23 @@ def test_go_info_never_follows_a_link_into_an_off_limits_path(tmp_path, monkeypa
     assert hkinv.go_info(str(tmp_path / "opt" / "tool")) is None
 
 
+@pytest.mark.parametrize("tree", ["proc", "sys"])
+def test_a_walk_of_the_host_never_enters_the_kernels_own_trees(tmp_path, tree):
+    """By name or through a link someone made; a container's root is another walk (`has_vpn` reads its /sys)."""
+    put(tmp_path, tree + "/kernel/x.json", "{}")
+    put(tmp_path, "home/kim/x.json", "{}")
+    link(tmp_path, "home/kim/linked", "/%s/kernel/x.json" % tree)
+    link(tmp_path, "home/kim/folder", "../../%s" % tree)
+    root = str(tmp_path)
+    assert hkinv._read(root, "/home/kim/x.json", 100, []) == b"{}"
+    for path in ("/%s/kernel/x.json" % tree, "/home/kim/linked", "/home/kim/folder/kernel/x.json"):
+        assert hkinv._read(root, path, 100, []) is None, path
+        assert hkinv.file_hash(path, root) == "" and hkinv.go_info(path, root=root) is None
+    assert hkinv.folder_names("/home/kim/folder", root) is None and hkinv.folder_names("/home/kim", root) == [
+        "folder", "linked", "x.json"]
+    assert hkinv._read(root, tree + "/kernel/x.json", 100) == b"{}"    # no off-limits list: not the host's own walk
+
+
 def test_a_missing_off_limits_list_fails_the_run(tmp_path, monkeypatch):
     """As everywhere: a tool stops rather than read without the list."""
     def gone(path=None):
@@ -1215,6 +1245,72 @@ def test_real_ss_lines_still_read_with_several_users():
     assert got[0].names == ["nginx"] and got[0].pids == [10, 11]
 
 
+def test_a_name_of_line_breaks_is_put_together_whatever_it_is_made_of():
+    """Against the plain reading (each piece added to the line before it), over names and lines of every shape."""
+    def plain(text):
+        lines = []
+        for line in text.splitlines():
+            unfinished = bool(lines) and "users:(" in lines[-1] and not lines[-1].rstrip().endswith(")")
+            fields = line.split()
+            if lines and (len(fields) < 6 or fields[0].lower() not in hkinv.PROTOS or unfinished):
+                lines[-1] += " " + line
+            else:
+                lines.append(line)
+        return lines
+    rng = random.Random(1)
+    bits = ["\n", "\r", "\x85", " ", ")", "),(", "users:(", "tcp a b c :1 e", "x", '"', ",pid=7,fd=1)"]
+    for _ in range(3000):
+        text = "".join(LINE % ('"%s",pid=%d,fd=3' % ("".join(rng.choice(bits) for _ in range(rng.randrange(6))), 90 + n))
+                       for n in range(rng.randrange(4))) + rng.choice(("", "\n \n", KERNELS, "udp"))
+        assert [l for l in hkinv._ss_lines(text) if l] == [l for l in plain(text) if l], repr(text)
+
+
+def test_a_socket_held_many_times_is_read_in_one_pass():
+    """32,000 descriptors of one listener whose process's name is line breaks: the steps go with the text's length."""
+    def text(n):
+        return "tcp LISTEN 0 5 0.0.0.0:80 0.0.0.0:* users:(%s)\n" % ",".join('("x\n\n\n",pid=77,fd=%d)' % i for i in range(n))
+
+    def cpu(n):
+        return min(timeit.repeat(lambda: hkinv.parse_ss(text(n)), number=1, repeat=3, timer=time.process_time))
+    got = hkinv.parse_ss(text(100))
+    assert [(s.port, s.pids) for s in got] == [(80, [77])]
+    assert cpu(16000) < 8 * cpu(4000) + 0.002    # four times the text: 4 when it goes with the length, 16 with its square
+
+
+def test_an_sctp_socket_is_read_as_the_others():
+    got = hkinv.parse_ss('sctp LISTEN 0 5 0.0.0.0:41100 0.0.0.0:* users:(("relay",pid=9,fd=3))\n'
+                         'dccp LISTEN 0 5 0.0.0.0:41101 0.0.0.0:*\n')
+    assert [(s.proto, s.port, s.names) for s in got] == [("sctp", 41100, ["relay"])]
+    assert hkinv.sock_flags(got[0], set(), set()) == ["exposed:sctp/41100"]
+
+
+def test_an_sctp_sockets_printed_address_is_not_taken_for_its_address():
+    """`ss` prints one of the addresses it holds, so it reads as `*`; the device it is bound to is the socket's own."""
+    line = 'sctp LISTEN 0 5 %s:41100 0.0.0.0:* users:(("relay",pid=9,fd=3))\n'
+    for printed in ("127.0.0.1", "0.0.0.0", "198.51.100.7", "*", "[::1]", "100.64.0.9"):
+        [s] = hkinv.parse_ss(line % printed)
+        assert (s.addr, hkinv.beyond(s)) == ("*", True), printed
+    [s] = hkinv.parse_ss(line % "0.0.0.0%lo")
+    assert (s.addr, s.iface, hkinv.beyond(s)) == ("*", "lo", False)
+
+
+def test_no_tunnel_target_reaches_an_sctp_listener():
+    """frp carries TCP and UDP, so a target on its port is not this listener; while the targets aren't known, every
+    listener counts."""
+    [sctp] = hkinv.parse_ss('sctp LISTEN 0 5 *:41100 *:*\n')
+    [tcp] = hkinv.parse_ss('tcp LISTEN 0 5 *:41100 *:*\n')
+    target = {("127.0.0.1", 41100)}
+    assert hkinv.sock_flags(tcp, target, set())[1:] == ["exposed:tunnel/41100"]
+    assert hkinv.sock_flags(sctp, target, set()) == ["exposed:sctp/41100"]
+    assert hkinv.sock_flags(sctp, {hkinv.EVERY_LISTENER}, set()) == ["exposed:sctp/41100", "exposed:tunnel/41100"]
+
+
+def test_an_sctp_socket_of_the_kernel_is_found_again_at_another_printed_address():
+    line = 'sctp LISTEN 0 5 %s:41100 0.0.0.0:*\n'
+    (rc, socks, _), calls = read_sockets_with((0, line % "127.0.0.1", ""), (0, line % "198.51.100.7", ""))
+    assert rc == 0 and len(calls) == 2 and [(s.addr, s.port, s.names) for s in socks] == [("*", 41100, ["kernel"])]
+
+
 def read_sockets_with(*replies):
     """hkinv.read_sockets over `replies` ((rc, text, stderr) each, one per `ss` call): its result, and the calls."""
     calls, replies = [], list(replies)
@@ -1231,9 +1327,9 @@ NAMED = 'tcp LISTEN 0 128 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=10,fd=6))\n'
 
 def test_read_sockets_reads_once_when_every_socket_has_a_process_and_twice_when_one_has_none():
     (rc, socks, _), calls = read_sockets_with((0, NAMED, ""))
-    assert rc == 0 and [s.port for s in socks] == [80] and calls == [(["ss", "-Hltnup"], hkinv.SS_TIMEOUT_S)]
+    assert rc == 0 and [s.port for s in socks] == [80] and calls == [(["ss", "-HltnupS"], hkinv.SS_TIMEOUT_S)]
     (rc, socks, _), calls = read_sockets_with((0, NAMED + KERNELS, ""), (0, NAMED, ""))
-    assert rc == 0 and [s.port for s in socks] == [80] and calls == [(["ss", "-Hltnup"], hkinv.SS_TIMEOUT_S)] * 2
+    assert rc == 0 and [s.port for s in socks] == [80] and calls == [(["ss", "-HltnupS"], hkinv.SS_TIMEOUT_S)] * 2
 
 
 def test_read_sockets_gives_the_failing_reads_exit_and_stderr_and_no_sockets():

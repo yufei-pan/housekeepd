@@ -172,11 +172,31 @@ def test_site_tool_toml_merges_key_by_key(tmp_path):
     assert t.params["n"].default == "3"
 
 
-def test_site_params_replace_the_public_table_whole(tmp_path):    # the shallow merge
+def test_a_site_param_replaces_the_public_param_of_that_name_and_the_others_stay(tmp_path):
     pub, site = two_layers(tmp_path)
+    make_tool(pub, "sec", 'title = "Security"\n[params]\nn = { type = "int", default = 3, description = "How many" }\n'
+                          'unit = { type = "text" }\n', RUN)
     (site / "sec").mkdir()
-    (site / "sec" / "tool.toml").write_text('[params]\nm = { type = "text", default = "x" }\n')
-    assert list(load_tools([pub, site], HOSTS)["sec"].params) == ["m"]
+    toml = site / "sec" / "tool.toml"
+    toml.write_text('[params]\nN = { type = "text", default = "x" }\nm = { type = "bool", default = true }\n')
+    t = load_tools([pub, site], HOSTS)["sec"]
+    assert t.error is None and list(t.params) == ["n", "unit", "m"]    # the public order, then the site's own
+    n = t.params["n"]    # whole, never field by field; its name in any case
+    assert (n.type, n.default, n.description) == ("text", "x", "")
+    assert t.params["unit"].default is None and t.params["m"].default == "true"
+    toml.write_text('params = "n"\n')
+    assert load_tools([pub, site], HOSTS)["sec"].error == "[params] must be a table"
+
+
+def test_a_params_name_in_any_case_is_one_param_through_every_folder(tmp_path):
+    folders = [tmp_path / d for d in ("pub", "site", "local")]
+    make_tool(folders[0], "sec", 'title = "S"\n[params]\nn = { type = "int", default = "three" }\n', RUN)
+    for folder, name, value in ((folders[1], "N", 1), (folders[2], "n", 2)):
+        (folder / "sec").mkdir(parents=True)
+        (folder / "sec" / "tool.toml").write_text('[params]\n%s = { type = "int", default = %d }\n' % (name, value))
+    t = load_tools(folders[:2], HOSTS)["sec"]    # the public param is replaced, so never read
+    assert t.error is None and t.params["n"].default == "1"
+    assert load_tools(folders, HOSTS)["sec"].params["n"].default == "2"    # the last folder wins
 
 
 def test_site_only_tool_loads(tmp_path):
@@ -463,6 +483,60 @@ def test_person_only_needs_changes_and_refuses_auto(tmp_path):
     assert "person_only" in tools["junk"].error
 
 
+HOLD = 'title = "Hold"\nchanges = true\nhost = "any"\n'
+HOLD_PARAMS = '[params]\ncontainer = { type = "text" }\nreason = { type = "text" }\n'
+
+
+def test_holds_container_names_a_param_in_any_case_and_defaults_to_none(tmp_path):
+    make_tool(tmp_path, "hold", HOLD + 'holds_container = " Container "\n' + HOLD_PARAMS, RUN)
+    make_tool(tmp_path, "plain", HOLD + HOLD_PARAMS, RUN)
+    tools = load_tools(tmp_path, HOSTS)
+    assert (tools["hold"].holds_container, tools["hold"].error) == ("container", None)
+    assert tools["plain"].holds_container == ""
+
+
+@pytest.mark.parametrize("toml, error", [
+    (HOLD + 'holds_container = "name"\n' + HOLD_PARAMS, "holds_container must name one of the tool's params "
+                                                         "(container, reason), not 'name'"),
+    (HOLD + 'holds_container = true\n' + HOLD_PARAMS, "holds_container must name one of the tool's params"),
+    (HOLD + 'holds_container = ""\n' + HOLD_PARAMS, "holds_container must name one of the tool's params"),
+    ('title = "Hold"\nholds_container = "container"\n' + HOLD_PARAMS,
+     "holds_container needs changes = true: a scheduled run never passes run_now's door"),
+    (HOLD + 'auto = true\nholds_container = "container"\n' + HOLD_PARAMS,
+     "holds_container can't have auto: the safe list would hold a container with nobody's word"),
+])
+def test_a_holds_container_that_cant_be_obeyed_is_a_broken_tool(tmp_path, toml, error):
+    make_tool(tmp_path, "hold", toml, RUN)
+    assert load_tools(tmp_path, HOSTS)["hold"].error.startswith(error)
+
+
+def test_a_params_auto_defaults_to_true_and_a_bad_one_is_a_broken_tool(tmp_path):
+    make_tool(tmp_path, "retry", 'title = "R"\nchanges = true\nauto = true\n[params]\nunit = { type = "text" }\n'
+                                 'release = { type = "text", default = "", auto = "no" }\n', RUN)
+    make_tool(tmp_path, "junk", 'title = "J"\n[params]\nx = { type = "text", auto = "maybe" }\n', RUN)
+    tools = load_tools(tmp_path, HOSTS)
+    assert tools["retry"].error is None
+    assert (tools["retry"].params["unit"].auto, tools["retry"].params["release"].auto) == (True, False)
+    assert tools["junk"].error == "param x: auto: expected true or false"
+
+
+@pytest.mark.parametrize("args, one", [({"unit": "u.service", "release": "bot-core"}, True),
+                                       ({"unit": "u.service", "RELEASE": "bot-core"}, True),
+                                       ({" Release ": " bot-core "}, True),
+                                       ({"release": 7}, True),
+                                       ({"unit": "u.service", "release": ""}, False),
+                                       ({"unit": "u.service", "release": "  "}, False),
+                                       ({"release": None}, False),
+                                       ({"unit": "u.service"}, False), ({}, False)])
+def test_one_off_is_a_value_for_a_param_marked_auto_false_in_any_case(tmp_path, args, one):
+    """What the safe list's offer and triage's fix check both read (a person's one-off: update-retry's `release`)."""
+    from hkcore.toolspec import one_off
+    make_tool(tmp_path, "retry", 'title = "R"\nchanges = true\nauto = true\n[params]\nunit = { type = "text" }\n'
+                                 'release = { type = "text", default = "", auto = false }\n', RUN)
+    tool = load_tools(tmp_path, HOSTS)["retry"]
+    assert tool.error is None and one_off(tool, args) is one
+
+
 def test_label_naming_an_unknown_param_is_a_spec_error(tmp_path):
     make_tool(tmp_path, "t", 'title = "T"\nchanges = true\nlabel = "Restart {x}"\n[params]\nunit = {}\n', RUN)
     make_tool(tmp_path, "pos", 'title = "T"\nlabel = "Restart {}"\n', RUN)
@@ -698,6 +772,20 @@ def test_new_keys_default_to_what_tools_do_today(tmp_path):
     t = load_tools(tmp_path, HOSTS)["plain"]
     assert (t.triage, t.needs_confirm, t.error) == (True, False, None)
     assert inventory({"plain": t})[0]["needs_confirm"] is False
+    assert t.look is True    # the daily look reads a tool's findings unless it says look = false
+
+
+def test_look_false_is_read(tmp_path):
+    make_tool(tmp_path, "quiet", 'title = "Q"\nlook = false\n', RUN)
+    t = load_tools(tmp_path, HOSTS)["quiet"]
+    assert (t.look, t.triage, t.error) == (False, True, None)
+
+
+def test_look_false_holds_on_a_tool_a_later_key_breaks(tmp_path):
+    """A broken tool keeps its open findings, so its look = false must hold too: it is read before any other key."""
+    make_tool(tmp_path, "quiet", 'title = "Q"\nlook = false\norder = "2"\n', RUN)
+    t = load_tools(tmp_path, HOSTS)["quiet"]
+    assert t.look is False and "order" in t.error
 
 
 def test_new_keys_are_read(tmp_path):
@@ -716,7 +804,7 @@ def test_needs_confirm_with_a_card_or_every_is_a_broken_tool_that_says_why(tmp_p
     assert belt({"t": t}) == []    # a broken tool is not on triage's belt, where a confirm can never be given
 
 
-@pytest.mark.parametrize("line", ['needs_confirm = "maybe"', 'triage = 3'])
+@pytest.mark.parametrize("line", ['needs_confirm = "maybe"', 'triage = 3', 'look = "maybe"'])
 def test_a_bad_key_makes_a_broken_tool_naming_it(tmp_path, line):
     make_tool(tmp_path, "t", 'title = "T"\n%s\n' % line, RUN)
     assert line.split(" ")[0] in load_tools(tmp_path, HOSTS)["t"].error

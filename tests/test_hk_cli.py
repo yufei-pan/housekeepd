@@ -532,13 +532,15 @@ class FakeTTY:
 
 
 def test_raw_on_a_tty_defuses_controls_but_a_pipe_gets_every_byte(srv):
-    planted = "ok\x1b]52;c;ZXZpbA==\x07 \x1b[2J \x9b31m tab\there\nsecond \u202e line\n"
+    planted = "ok\x1b]52;c;ZXZpbA==\x07 \x1b[2J \x9b31m tab\there\nsecond \u202e\u2028\U000e0041 line\n"
     srv.engine.runs["evil"] = FakeRun(lines=[planted[:11], planted[11:]], exit=0)
-    code, out, _ = run_hk(["run", "evil"], srv)
-    assert code == 0 and out == planted                  # not a tty: byte for byte
+    for argv in (["run", "evil"], ["run", "evil", "--raw"]):
+        code, out, _ = run_hk(argv, srv)
+        assert code == 0 and out == planted, argv        # not a tty: byte for byte, --raw or not
     base = ["--socket", srv.sock, "--token-file", srv.token_file]
     out = tty_run(base + ["run", "evil", "--raw"], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n")
-    assert out == "ok\ufffd]52;c;ZXZpbA==\ufffd \ufffd[2J \ufffd31m tab\there\nsecond \ufffd line\n"
+    assert out == ("ok\ufffd]52;c;ZXZpbA==\ufffd \ufffd[2J \ufffd31m tab\there\nsecond \\u202e\\u2028\\U000e0041 "
+                   "line\n")    # blocks.BIDI written out, as every client draws it; the pipe above keeps it
 
 
 def test_a_failing_tool_says_why_on_stderr(srv):
@@ -581,6 +583,28 @@ def test_a_tty_run_draws_a_page_only_button_without_a_command(srv):
     base = ["--socket", srv.sock, "--token-file", srv.token_file]
     out = ESCAPES.sub("", tty_run(base + ["run", "pack"], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n"))
     assert "[Answer B] (only on the page)" in out and "hk run answer" not in out
+
+
+RESTART_BUTTON = '```action\n{"label": "Restart x", "tool": "unit-restart", "args": {"unit": "x"}}\n```\n'
+
+
+@pytest.mark.parametrize("argv, drawn", [(["pack", "--host", "vps"], "--host vps"),
+                                         (["pack"], "--host '<host>'")])    # the stream names no host
+def test_a_tty_run_draws_a_buttons_command_with_the_host_typed(srv, argv, drawn):
+    srv.engine.runs["pack"] = FakeRun(lines=RESTART_BUTTON.splitlines(keepends=True), exit=0)
+    base = ["--socket", srv.sock, "--token-file", srv.token_file]
+    out = ESCAPES.sub("", tty_run(base + ["run", *argv], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n"))
+    assert "[Restart x] hk run unit-restart %s unit=x" % drawn in out
+
+
+def test_a_tty_kept_detail_draws_a_buttons_command_with_the_host_of_its_run(srv):
+    kept = {"tool": "pack", "host": "vps", "kept": True, "said": "ran at 04:00", "at": time.time() - 60,
+            "output": RESTART_BUTTON, "exit": 0, "why": None}
+    srv.engine.kept[("pack", None)] = kept
+    base = ["--socket", srv.sock, "--token-file", srv.token_file]
+    out = ESCAPES.sub("", tty_run(base + ["read", "pack", "--detail"], {"COLUMNS": "80", "TERM": "xterm"})
+                      .replace("\r\n", "\n"))
+    assert "[Restart x] hk run unit-restart --host vps unit=x" in out
 
 
 def test_a_tty_kept_detail_draws_a_page_only_button_without_a_command(srv):
@@ -804,6 +828,25 @@ def test_hk_cases_lines_and_json(srv, book):
     assert code == 0 and {c["id"] for c in json.loads(out)["cases"]} == {rule, note, gone}
     assert len(json.loads(run_hk(["cases", "--open", "--json"], srv)[1])["cases"]) == 2
 
+
+
+def test_the_api_and_json_keep_bidi_characters_as_stored_and_hk_draws_them_written_out(srv, book):
+    """Every client writes blocks.BIDI out where it draws; what is served stays as stored, so nothing a client parses,
+    matches or sends back carries the escape: the case list and a case (CaseBook.brief and detail), the status, and
+    `--json` of each."""
+    from hk_testlib import unix_request
+    odd = "a" + chr(0x202E) + "b" + chr(0x2028) + "c" + chr(0xE0041) + "d"
+    shown = "a" + chr(92) + "u202eb" + chr(92) + "u2028c" + chr(92) + "U000e0041d"
+    cid = _rule_case(book, title="restic " + odd)
+    code, out, _ = run_hk(["cases", "--json"], srv)
+    assert code == 0 and next(c for c in json.loads(out)["cases"] if c["id"] == cid)["title"] == "restic " + odd
+    code, out, _ = run_hk(["case", str(cid), "--json"], srv)
+    assert code == 0 and json.loads(out)["title"] == "restic " + odd
+    code, out, _ = run_hk(["cases"], srv)
+    assert code == 0 and "%d open hub rule 12m ago restic %s — restic could not lock the repo:" % (cid, shown) in out
+    srv.engine.status_result["findings"][0]["text"] = odd
+    code, _, body = unix_request(srv.sock, "GET", "/api/status", headers={"Authorization": "Bearer " + TOKEN})
+    assert code == 200 and json.loads(body)["findings"][0]["text"] == odd
 
 def test_hk_case_folds_tool_output(srv, book):
     cid = _rule_case(book)
@@ -1476,26 +1519,37 @@ def _as_agent(srv, extra=None):
     return {"HK_AGENT": "1", "HK_SOCKET": srv.sock, "HK_TOKEN_FILE": srv.token_file, **(extra or {})}
 
 
-@pytest.mark.parametrize("argv", [["ask", "x"], ["ask", "--finding", "5"], ["ASK", "--finding=5"],
-                                  ["prompt", "1", "allow"], ["prompts"], ["prompts", "1", "allow"],
-                                  ["tool", "approve", "1"], ["tool", "reject", "1"], ["tool", "APPROVE", "1"], ["tool", "1", "approve"],
-                                  ["tool", "--json", "approve", "1"], ["tool", "--socket=/x", "disable", "y"],
-                                  ["tool", "7", "--socket=/x", "approve"], ["tool", "7", "--socket", "/x", "approve"],
-                                  ["tool", "7", "--json", "REJECT"], ["tool", "7", "--", "approve"],
-                                  ["tool", "DISABLE", "y"], ["tool", "Off", "y"], ["tool", "ON", "y"], ["tool", "y", "off"],
-                                  ["tool", "y", "ENABLE"], ["tool", "y", "approve"], ["tool", "7", "Approve"],
-                                  ["tool", "--json", "off", "y"], ["TOOL", "off", "y"], ["RUN", "x"], ["Case", "1", "dismiss"], ["ASK", "x"],
-                                  ["--socket=/x", "run", "y"], ["--socket", "/x", "run", "y"],
-                                  ["--token-file=/x", "status"]])
-def test_refused_under_hk_agent(srv, argv):
+# The user's verbs, each line refused in its own refusal's words (the key says which): a server's error or a terminal's
+# also exits 2 with one `hk: ` line, so the shape alone would pass a line the refusal let through.
+_REFUSED_LINES = {
+    "ask": [["ask", "x"], ["ask", "--finding", "5"], ["ASK", "--finding=5"], ["ASK", "x"], ["--socket", "{sock}", "ask", "x"]],
+    "prompt": [["prompt", "1", "allow"], ["--token-file", "{token}", "PROMPT", "1", "allow"]],
+    "prompts": [["prompts"], ["prompts", "1", "allow"], ["--socket={sock}", "prompts"]],
+    "tui": [["Tui"]],
+    "tool": [["tool", "approve", "1"], ["tool", "reject", "1"], ["tool", "APPROVE", "1"], ["tool", "1", "approve"],
+             ["tool", "--json", "approve", "1"],
+             ["tool", "7", "--socket=/x", "approve"], ["tool", "7", "--socket", "/x", "approve"],
+             ["tool", "7", "--json", "REJECT"], ["tool", "7", "--", "approve"],
+             ["tool", "y", "approve"], ["tool", "7", "Approve"], ["TOOL", "7", "approve"],
+             # as `hk tool` reads the line, `--replaces propose` is an option and its value: the verb is `approve`
+             ["tool", "--replaces", "propose", "approve", "1"],
+             # an option before the verb hides nothing: the refusal reads the verb `main` dispatches
+             ["--socket", "{sock}", "--token-file={token}", "tool", "approve", "1"], ["--socket", "{sock}", "tool", "reject", "7"],
+             ["tool", "--socket", "{sock}", "approve", "1"], ["tool", "--token-file={token}", "7", "reject"]]}
+
+
+@pytest.mark.parametrize("key, argv", [(key, argv) for key, lines in _REFUSED_LINES.items() for argv in lines])
+def test_refused_under_hk_agent(srv, key, argv):
     srv.engine.runs["x"] = FakeRun(lines=["never\n"])
+    argv = [a.format(sock=srv.sock, token=srv.token_file) for a in argv]    # the real ones: a slip would reach the server
     code, out, err = run_hk(argv, head=False, env=_as_agent(srv))
     assert (code, out) == (2, "") and err.startswith("hk: ") and len(err.splitlines()) == 1
+    assert ({**cli.AGENT_REFUSED, "tool": "approves no tool"}[key]) in err    # the refusal's own words, whatever else exits 2
     assert srv.engine.calls == []
 
 
 @pytest.mark.parametrize("argv", [["ask", "x"], ["prompt", "1", "allow"], ["prompts"], ["tool", "approve", "1"],
-                                  ["tool", "reject", "1"], ["RUN", "x"], ["--socket=/x", "run", "y"]])
+                                  ["tool", "reject", "1"], ["ASK", "x"], ["tool", "1", "Reject"]])
 def test_the_same_verbs_pass_without_hk_agent(argv):
     assert cli.agent_refusal(argv, {}) is None
     assert cli.agent_refusal(argv, {"HK_AGENT": "1"})
@@ -1506,17 +1560,43 @@ def test_what_an_agent_needs_is_not_refused():
     for argv in ([], ["status"], ["show", "7"], ["read", "x", "hub"], ["settle", "ASK", "the", "user"], ["run", "x"],
                  ["case", "1", "dismiss"], ["tool", "propose", "./folder"], ["tool", "disable", "x"],
                  ["tool", "enable", "x"], ["tool", "off", "x"], ["tool", "on", "x"], ["tool", "off", "x", "a", "--why"],
-                 ["tell", "ask", "--socket=/x"], ["run", "x", "--socket=/y"], ["Gpu1"], ["--no-gpu"], ["-h"]):
+                 ["tell", "ask", "--socket=/x"], ["run", "x", "--socket=/y"], ["Gpu1"], ["--no-gpu"], ["-h"],
+                 # any other spelling: a verb not in lower case, `hk tool` with an option or the name before its verb
+                 ["RUN", "x"], ["Status"], ["Case", "1", "dismiss"], ["TOOL", "off", "y"], ["tool", "DISABLE", "y"],
+                 ["tool", "Off", "y"], ["tool", "ON", "y"], ["tool", "y", "off"], ["tool", "y", "ENABLE"],
+                 ["tool", "--json", "off", "y"], ["tool", "x", "rm"], ["tool", "x", "propose"]):
         assert cli.agent_refusal(argv, env) is None, argv
+
+
+@pytest.mark.parametrize("argv, code, said, called", [    # said: how the output starts; called: what the engine was asked
+    (["STATUS"], 1, "2 things need you", ["status", "inventory"]),    # 1: status's "needs you"
+    (["Status", "--json"], 1, '{"verdict"', ["status"]),
+    (["--socket", "{sock}", "status"], 1, "2 things need you", ["status", "inventory"]),
+    (["status", "--socket", "{sock}"], 1, "2 things need you", ["status", "inventory"]),
+    (["--socket={sock}", "--token-file={token}", "LIST"], 0, "", ["inventory"]),
+    (["--token-file", "{token}", "ls"], 0, "", ["inventory"]),
+    (["RUN", "x"], 0, "ran\n", ["run_now"]), (["--socket={sock}", "run", "x"], 0, "ran\n", ["run_now"]),
+    (["Run", "nope"], 2, "", ["run_now"])])
+def test_a_verb_in_any_case_or_after_an_option_runs_under_hk_agent_as_without_it(srv, argv, code, said, called):
+    """No ask or deny rule names an `hk` verb, so under `HK_AGENT` a verb not in lower case
+    and `--socket` or `--token-file` before the verb reach the command, which answers as it does without `HK_AGENT`."""
+    srv.engine.runs["x"] = FakeRun(lines=["ran\n"])
+    argv = [a.format(sock=srv.sock, token=srv.token_file) for a in argv]
+    answers = []
+    for env in (_as_agent(srv, {"HK_CASE": "7"}), {"HK_SOCKET": srv.sock, "HK_TOKEN_FILE": srv.token_file, "HK_CASE": "7"}):
+        srv.engine.calls.clear()
+        answers.append((*run_hk(argv, head=False, env=env), [call[0] for call in srv.engine.calls]))
+    assert answers[0] == answers[1], argv
+    assert answers[0][0] == code and answers[0][1].startswith(said) and answers[0][3] == called, answers[0]
 
 
 def test_refusals_say_why_and_what_to_do():
     env = {"HK_AGENT": "1"}
     assert "as the user" in cli.agent_refusal(["ask", "x"], env)
     assert "answers no prompt" in cli.agent_refusal(["prompt", "1", "allow"], env)
+    assert "answers no prompt" in cli.agent_refusal(["PROMPTS"], env)
+    assert "taps, runs and answers prompts as the user" in cli.agent_refusal(["tui"], env)
     assert "approves no tool" in cli.agent_refusal(["tool", "reject", "1"], env)
-    assert "hk run" in cli.agent_refusal(["RUN", "x"], env)
-    assert "after the verb" in cli.agent_refusal(["--socket=/x", "run", "y"], env)
 
 
 def test_hwstat_is_not_refused_under_hk_agent(srv):    # its own options: there is no verb to spell
@@ -1525,11 +1605,39 @@ def test_hwstat_is_not_refused_under_hk_agent(srv):    # its own options: there 
     assert code == 0 and out
 
 
-def test_run_under_hk_agent_is_not_refused(srv):    # the tap is Claude Code's rule, not hk's
+def test_run_under_hk_agent_with_its_case_is_not_refused(srv):    # the tap is Claude Code's rule, not hk's
     srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True)
-    code, out, _ = run_hk(["run", "unit-restart", "--host", "hub", "unit=smbd"], head=False, env=_as_agent(srv))
+    code, out, _ = run_hk(["run", "unit-restart", "--host", "hub", "unit=smbd"], head=False,
+                          env=_as_agent(srv, {"HK_CASE": " 7 "}))
     assert (code, out) == (0, "restarted\n")
     assert srv.engine.calls[-1] == ("run_now", "unit-restart", "hub", {"unit": "smbd"}, False, True)
+    assert srv.engine.run_cases[-1] == 7 and srv.engine.by_hand[-1] is True    # as any `hk run` sends it, with its case
+
+
+@pytest.mark.parametrize("env", [{}, {"HK_CASE": ""}, {"HK_CASE": "  "}, {"HK_CASE": "x"}, {"HK_CASE": "-1"},
+                                 {"HK_CASE": "1.5"}, {"HK_CASE": "7 8"}, {"HK_CASE": "\u0667"}],
+                         ids=["unset", "empty", "blank", "text", "negative", "decimal", "two", "an Arabic digit"])
+def test_run_under_hk_agent_with_no_case_number_is_refused_in_words_and_runs_nothing(srv, env):
+    """The server takes a run that names no case as the user's own typed command (by hand), so a turn that unset or
+    spoiled `HK_CASE` would reach the door as one. `hk run` refuses it at the source, whichever way it spoils it."""
+    srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True)
+    code, out, err = run_hk(["run", "unit-restart", "--host", "hub", "unit=smbd"], head=False, env=_as_agent(srv, env))
+    assert (code, out) == (2, "") and err == "hk: %s\n" % cli.NO_TURN_CASE
+    assert "HK_CASE" in err and "case number" in err and srv.engine.calls == []
+
+
+def test_a_run_with_no_hk_agent_is_typed_and_a_digit_hk_case_is_sent_as_its_case(srv):
+    srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True)
+    for env, case in (({}, None), ({"HK_CASE": ""}, None), ({"HK_CASE": "x"}, None), ({"HK_CASE": "7"}, 7)):
+        env = {"HK_SOCKET": srv.sock, "HK_TOKEN_FILE": srv.token_file, **env}    # a digit is sent as the case it names
+        assert run_hk(["run", "unit-restart", "--host", "hub", "unit=smbd"], head=False, env=env)[:2] == (
+            0, "restarted\n"), env
+        assert srv.engine.by_hand[-1] is True and srv.engine.run_cases[-1] == case, env
+
+
+def test_hk_run_help_is_not_refused_under_hk_agent_with_no_case(srv):
+    code, out, _ = run_hk(["run", "--help"], head=False, env=_as_agent(srv))
+    assert code == 0 and "Usage: hk run" in out
 
 
 # -- hk ask, stop and prompt, against a real Engine and the fake claude --------------------------------------------
@@ -1559,7 +1667,7 @@ def cli_agent(tmp_path):
     config = Config(db=base / "db" / "h.sqlite", user_login="owner@example.com", socket=base / "run" / "web.sock",
                     cli_token=base / "cli.token", web_dir=base / "web", out_dir=base / "out", events_listen=None,
                     timezone="UTC", tokens={"vps": SECRET_TOKEN}, tools_dirs=(base / "tools",),
-                    agent=AgentConfig(command=fake.path, path=("/opt/hk-test-bin",), typed_mode="auto"))
+                    agent=AgentConfig(command=fake.path, path=("/opt/hk-test-bin",), turn_mode="auto"))    # not the default
     config.cli_token.write_text(TOKEN + "\n")
     store = Store(config.db)
     engine = Engine(store, config, load_hosts(HOSTS_TOML), {})
@@ -1743,7 +1851,7 @@ def test_ask_on_no_such_case_is_exit_2(cli_agent):
 
 
 def test_ask_output_defuses_escape_sequences(cli_agent):
-    evil = "\x1b[31mred\x1b]0;title\x07 \x9b2J ‮gnp.exe"
+    evil = "\x1b[31mred\x1b]0;title\x07 \x9b2J \u202egnp.exe"
     cli_agent.play([{"text": evil}, {"tool": "Bash", "input": {"command": "x\x1b[2Jy"}, "output": "z"},
                     {"ask": {"tool": "Bash", "input": {"command": "rm \x1b[8mhidden"}}}, GOOD_END])
     proc = hk_popen(["ask", "go \x1b[2J"], cli_agent)
@@ -1752,7 +1860,7 @@ def test_ask_output_defuses_escape_sequences(cli_agent):
     assert run_hk(["prompt", str(row["id"]), "deny"], cli_agent)[0] == 0
     out, err = proc.communicate(timeout=30)
     text = "".join(seen) + out + err
-    assert "red" in text and not re.search("[\x00-\x09\x0b-\x1f\x7f-\x9f‮]", text)
+    assert "red" in text and not re.search("[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e]", text)
 
 
 def test_an_action_fence_prints_as_text(cli_agent):
@@ -1777,7 +1885,7 @@ def test_ask_prints_prompts_with_how_to_answer(cli_agent):
     seen = read_until(proc, "prompt ")
     first = wait_until(lambda: cli_agent.store.open_prompts())[0]["id"]
     assert seen[-1] == "prompt %d: Claude wants to run on hub `uptime` (hk prompt %d allow, or deny [reason])\n" % (first, first)
-    assert proc.stdout.readline() == "  how long is it up\n"    # the model's words, under the command
+    assert proc.stdout.readline() == "  Claude's description: how long is it up\n"    # the model's words, under the command
     assert run_hk(["prompt", str(first), "allow"], cli_agent)[0] == 0
     seen = read_until(proc, "Claude asks")
     second = wait_until(lambda: [p for p in cli_agent.store.open_prompts() if p["id"] != first])[0]["id"]
@@ -1993,12 +2101,66 @@ def test_answers_from_labels():
     assert list(cli.answers_from_labels([COLOR, SIZE], ["big"], ["a"])) == ["Which color?", "Which size?"]
 
 
+def test_answers_from_labels_takes_a_label_as_drawn_and_sends_it_as_stored():
+    # as the server sends a label with a bidi override in it (agent._questions_view): drawn as `shown`, named as `label`
+    odd = {"question": "Which\u202e?", "shown": "Which\\u202e?", "multiSelect": True,
+           "options": [{"label": "Re\u202ed", "shown": "Re\\u202ed"}, {"label": "B\u202e", "shown": "B\\u202e"},
+                       {"label": "B\\u202e", "shown": "B\\u202e"}]}
+    assert cli.answers_from_labels([odd], ["re\\u202ed"]) == {"Which\u202e?": ["Re\u202ed"]}    # copied from the screen
+    assert cli.answers_from_labels([odd], ["Re\u202ed"]) == {"Which\u202e?": ["Re\u202ed"]}    # as Claude wrote it
+    # a word that is one label as typed and another's drawn form is the one it is as typed
+    assert cli.answers_from_labels([odd], ["B\\u202e"]) == {"Which\u202e?": ["B\\u202e"]}
+    with pytest.raises(cli.Fail) as e:
+        cli.answers_from_labels([odd], [], ())
+    assert e.value.message == "no answer for: Which\\u202e?"    # the question as hk drew it
+
+
+def test_answers_from_labels_takes_options_drawn_alike_one_word_each():
+    # two options of a multiple choice that hk draws alike: one whose label is the escape's own text, one with the
+    # override itself (the server sends `shown` for both); each word typed as drawn takes the next option not taken yet
+    drawn, rlo = chr(92) + "u202e", chr(0x202E)
+    alike = {"question": "Which?", "shown": "Which?", "multiSelect": True,
+             "options": [{"label": "B" + drawn, "shown": "B" + drawn}, {"label": "B" + rlo, "shown": "B" + drawn}]}
+    assert cli.answers_from_labels([alike], ["B" + drawn, "B" + drawn]) == {"Which?": ["B" + drawn, "B" + rlo]}
+    assert cli.answers_from_labels([alike], ["b" + drawn, "B" + rlo]) == {"Which?": ["B" + drawn, "B" + rlo]}
+    with pytest.raises(cli.Fail) as e:    # the third word has no option left
+        cli.answers_from_labels([alike], ["B" + drawn] * 3)
+    assert e.value.code == 2 and "no question left takes B" in e.value.message
+
+
+def test_answers_from_labels_takes_a_label_as_stored_in_a_later_question_before_as_drawn_in_an_earlier_one():
+    # the first question's option is drawn like the word typed; the second's label is that word as stored: stored wins
+    # across every question, and the first question gets the free text
+    drawn, rlo = chr(92) + "u202e", chr(0x202E)
+    first = {"question": "First?", "shown": "First?", "multiSelect": False, "options": [{"label": "B" + rlo, "shown": "B" + drawn}]}
+    second = {"question": "Second?", "shown": "Second?", "multiSelect": False,
+              "options": [{"label": "B" + drawn, "shown": "B" + drawn}]}
+    assert cli.answers_from_labels([first, second], ["B" + drawn], ["free"]) == {"First?": {"text": "free"},
+                                                                               "Second?": ["B" + drawn]}
+
+
 @pytest.mark.parametrize("labels,others", [(["green"], ()), ([], ()), (["red", "blue"], ()), (["red"], ("too",)),
                                            ([], ("",)), ([], ("  ",)), ([], ("a", "b"))])
 def test_answers_from_labels_refuses(labels, others):
     with pytest.raises(cli.Fail) as e:
         cli.answers_from_labels([COLOR], labels, others)
     assert e.value.code == 2
+
+
+def test_hk_shows_a_questions_bidi_characters_as_escapes_and_takes_its_label_as_drawn_or_as_stored(cli_agent):
+    odd, shown = "\u202e\u2028\U000e0041", "\\u202e\\u2028\\U000e0041"    # a bidi override, a separator, a tag
+
+    def question(words):
+        return {"question": words + odd, "header": "", "multiSelect": False,
+                "options": [{"label": "Red" + odd, "description": "warm" + odd}, {"label": "Blue", "description": ""}]}
+    cid, row = start_prompt(cli_agent, [{"question": [question("Which color"), question("Which size")]}, GOOD_END])
+    code, out, _ = run_hk(["prompts"], cli_agent)
+    assert code == 0 and "\n  Which color%s (pick one)\n    Red%s: warm%s\n    Blue\n" % (shown, shown, shown) in out
+    # one label copied from the screen, one as Claude wrote it: each names its option, and Claude gets its own words
+    assert run_hk(["prompt", str(row["id"]), "answer", "red" + shown, "Red" + odd], cli_agent)[0] == 0
+    idle(cli_agent, cid)
+    assert control_responses(cli_agent)[0]["updatedInput"]["answers"] == {"Which color" + odd: "Red" + odd,
+                                                                          "Which size" + odd: "Red" + odd}
 
 
 def test_stale_prompt_is_exit_2(cli_agent):
@@ -2025,6 +2187,19 @@ def test_prompts_lists_what_waits(cli_agent):
     cid, row = start_prompt(cli_agent, [BASH_ASK, GOOD_END])
     code, out, _ = run_hk(["prompts"], cli_agent)
     assert code == 0 and out.startswith("prompt %d: Claude wants to run on hub `uptime` " % row["id"])
+    assert run_hk(["prompt", str(row["id"]), "deny"], cli_agent)[0] == 0
+    idle(cli_agent, cid)
+
+
+def test_every_listing_of_a_prompt_says_why_claude_code_asked(cli_agent):
+    why = "  Why Claude Code asked: Path is outside allowed working directories; source: workingDir\n"
+    ask = {"ask": {**BASH_ASK["ask"], "decision_reason": "Path is outside allowed working directories",
+                   "decision_reason_type": "workingDir"}}
+    cid, row = start_prompt(cli_agent, [ask, GOOD_END])
+    for argv in (["prompts"], ["ask", "--case", str(cid), "--no-wait"], ["status"]):    # status: exit 1, it needs you
+        assert why in run_hk(argv, cli_agent)[1], argv
+    out = run_hk([], cli_agent)[1]    # the dashboard: one line each, cut to the terminal's 80 columns
+    assert "\n" + why[:79] + "\u2026\n" in out
     assert run_hk(["prompt", str(row["id"]), "deny"], cli_agent)[0] == 0
     idle(cli_agent, cid)
 
@@ -2501,6 +2676,12 @@ def test_tool_verbs_run_under_hk_agent(cli_agent):    # the tap is Claude Code's
     assert (code, out) == (0, "app is off\n")
     code, out, _ = run_hk(["tool", "on", "app"], head=False, env=_as_agent(cli_agent))
     assert (code, out) == (0, "app is on\n")
+    # any spelling hk takes: a verb in another case, the name first, an option before the verb
+    for argv, said in ((["TOOL", "Off", "app"], "app is off\n"), (["tool", "app", "ON"], "app is on\n"),
+                       (["tool", "--json", "disable", "app"], '{"ok": true, "changed": true}\n'),
+                       (["--socket", cli_agent.sock, "tool", "app", "enable"], "app is on\n")):
+        code, out, err = run_hk(argv, head=False, env=_as_agent(cli_agent))
+        assert (code, out) == (0, said), (argv, err)
 
 
 def test_tool_list_shows_off_and_layer(srv):
@@ -2686,10 +2867,29 @@ def test_tool_approve_is_refused_under_hk_agent(cli_agent, tmp_path):
     run_hk(["tool", "propose", str(_folder(tmp_path))], cli_agent)
     for argv in (["tool", "approve", "1"], ["tool", "1", "approve"], ["tool", "reject", "1"], ["tool", "1", "Reject"],
                  ["tool", "1", "--replaces", "x", "approve"], ["tool", "1", "--replaces=x", "reject", "no"],
-                 ["tool", "1", "--json", "approve"], ["tool", "1", "--", "approve"]):
+                 ["tool", "1", "--json", "approve"], ["tool", "1", "--", "approve"], ["tool", "--replaces", "propose", "approve", "1"]):
         code, _, err = run_hk(argv, head=False, env=_as_agent(cli_agent))
         assert code == 2 and "approves no tool" in err, argv
+    # the word as the value of `--socket` is no verb: `hk tool` itself refuses the line, and nothing is approved
+    code, _, err = run_hk(["tool", "1", "--socket", "approve"], head=False, env=_as_agent(cli_agent))
+    assert code == 2 and "approves no tool" not in err and "Usage: hk tool" in err
     assert cli_agent.store.proposal(1)["state"] == "open"
+
+
+def test_a_word_that_is_no_verb_runs_under_hk_agent_as_without_it(cli_agent, tmp_path):
+    """`approve` as a one-word reason, as a `--replaces` value or as a tool's name is no verb: the refusal reads the line
+    as `hk tool` does, so each runs as it does without `HK_AGENT`."""
+    _install(cli_agent, "app")
+    _install(cli_agent, "approve")
+    code, out, err = run_hk(["tool", "off", "app", "approve"], head=False, env=_as_agent(cli_agent))    # a one-word reason
+    assert (code, out) == (0, "app is off\n"), err
+    assert cli_agent.store.tool_state("app")["why"] == "approve"
+    code, out, err = run_hk(["tool", "--replaces", "approve", "propose", str(_folder(tmp_path))], head=False,
+                            env=_as_agent(cli_agent))    # the option's value, as `hk tool` reads it
+    assert code == 0 and out.startswith("proposal 1 waits for the user"), (out, err)
+    assert cli_agent.store.proposal(1)["state"] == "open"
+    code, out, err = run_hk(["tool", "off", "approve"], head=False, env=_as_agent(cli_agent))    # a tool of that name
+    assert (code, out) == (0, "approve is off\n"), err
 
 
 def test_what_a_tool_verb_means_under_hk_agent():
@@ -2698,11 +2898,26 @@ def test_what_a_tool_verb_means_under_hk_agent():
                  ["tool", "propose", "./approve-tool"], ["tool", "rm", "x"], ["tool", "remove", "x"], ["tool", "delete", "x"],
                  ["tool", "off", "x", "don't", "approve-it"], ["tool", "-h"], ["tool", "--help"], ["tool", "foo"]):
         assert cli.agent_refusal(argv, env) is None, argv
-    for argv in (["tool", "x", "rm"], ["tool", "x", "propose"], ["tool", "x", "--replaces", "y", "delete"]):
-        assert "verb comes first" in cli.agent_refusal(argv, env), argv
+    for argv in (["tool", "x", "rm"], ["tool", "x", "propose"], ["tool", "x", "--replaces", "y", "delete"],
+                 ["tool", "--json", "x", "off"], ["tool", "--replaces", "y", "propose", "./x"]):    # as hk tool <verb> <name>
+        assert cli.agent_refusal(argv, env) is None, argv
+    # as `hk tool` reads the line (`_tool_words`): the verb is the first word that is no option or option's value, or
+    # the second when the first is no verb word and the second is (the name first), so a reason, a name or a
+    # `--replaces` value that is `approve` or `reject` is no verb
     for argv in (["tool", "off", "x", "approve", "it"], ["tool", "off", "x", "REJECT"], ["tool", "rm", "x", "reject"],
-                 ["tool", "-h", "approve"], ["tool", "7", "-h", "reject"]):    # a reason holding the word: the agent rewords it
+                 ["tool", "off", "approve"], ["tool", "--replaces", "approve", "propose", "./x"],
+                 ["tool", "--replaces=reject", "propose", "./x"], ["tool", "propose", "./x", "approve"]):
+        assert cli.agent_refusal(argv, env) is None, argv
+    for argv in (["tool", "-h", "approve"], ["tool", "7", "-h", "reject"], ["tool", "--replaces", "propose", "approve", "1"],
+                 ["tool", "7", "approve"], ["tool", "APPROVE", "7"], ["tool", "approve", "reject"],
+                 ["tool", "--replaces", "x", "reject", "7"], ["tool", "--", "approve", "7"]):
         assert "approves no tool" in cli.agent_refusal(argv, env), argv
+    # a line `hk tool` refuses as a usage error, whatever the words: nothing runs, so nothing is refused here
+    for argv in (["tool", "--bogus", "approve", "1"], ["tool", "approve", "--bogus"], ["tool", "--replaces"],
+                 ["tool", "7", "--socket", "approve"], ["tool", "approve", "--json=maybe"]):
+        with pytest.raises(cli.UsageError):
+            cli._tool_words(argv[1:])
+        assert cli.agent_refusal(argv, env) is None, argv
 
 
 @pytest.mark.parametrize("argv, rest, sock", [
@@ -2727,7 +2942,9 @@ def test_what_a_tool_verb_means_under_hk_agent():
     (["prompts", "--socket", "b"], ["prompts"], "b"),
     (["prompt", "1", "answer", "x", "--socket", "b"], ["prompt", "1", "answer", "x"], "b"),
     (["prompt", "--other", "--socket", "1", "answer", "--socket", "b"],
-     ["prompt", "--other", "--socket", "1", "answer"], "b")])
+     ["prompt", "--other", "--socket", "1", "answer"], "b"),
+    (["suggest", "--withdraw", "5", "--socket", "b", "gone", "--socket", "that"],
+     ["suggest", "--withdraw", "5", "gone", "--socket", "that"], "b")])
 def test_for_ask_settle_and_a_prompts_reason_the_global_options_end_at_the_first_word(argv, rest, sock, monkeypatch):
     monkeypatch.delenv("HK_SOCKET", raising=False)
     got, found, _ = cli.take_globals(argv)
@@ -2754,7 +2971,7 @@ def test_ask_finding_opens_its_case_and_prints_the_turn(cli_agent):
     cid = case_of(out)
     assert cli_agent.store.case(cid)["kind"] == "finding" and cli_agent.store.finding(fid)["case_id"] == cid
     assert "claude: it died at 03:00" in out.splitlines() and lines_of(cli_agent, cid, "you") == []
-    assert cli_agent.fake.mode(0) == "default"
+    assert cli_agent.fake.mode(0) == "auto"    # `turn_mode`
     cli_agent.play([], [{"text": "and again"}, GOOD_END])    # the fake counts spawns across plays: this is spawn 1
     code, out, err = run_hk(["ask", "--no-wait", "--finding=#%d" % fid], cli_agent)    # the same case again
     assert code == 0 and case_of(out) == cid and len(cli_agent.store.cases()) == 1
@@ -2764,10 +2981,19 @@ def test_ask_finding_opens_its_case_and_prints_the_turn(cli_agent):
     assert "--resume" in cli_agent.fake.spawns()[1]["argv"]
 
 
+@pytest.mark.parametrize("typed", ["12", "#12", "finding/12", "finding 12", "Finding #12", " [finding 12] ", "[12]", "[#12]"])
+def test_a_findings_id_is_read_as_hk_status_prints_it(typed):
+    """hk ask --finding and hk dismiss --finding share the reading: what hk status shows after a note is `[finding 12]`."""
+    assert cli._finding_id(typed) == 12
+
+
 def test_ask_finding_refusals(cli_agent):
     fid = _a_finding(cli_agent)
     code, _, err = run_hk(["ask", "--finding", "x"], cli_agent)
     assert code == 2 and "a finding's id is a number" in err
+    for typed in ("[case %d]" % fid, "[]", "finding 1 2", "finding"):    # a case's tag is no finding's
+        code, _, err = run_hk(["ask", "--finding", typed], cli_agent)
+        assert code == 2 and "a finding's id is a number" in err, typed
     code, _, err = run_hk(["ask", "--finding", str(fid), "--case", "1"], cli_agent)
     assert code == 2 and "not both" in err
     code, _, err = run_hk(["ask", "--finding", "99999"], cli_agent)
@@ -2794,6 +3020,41 @@ def test_hk_status_numbers_what_can_be_looked_into_and_says_how(cli_agent):
     assert "[finding" not in out and "hk ask --finding" not in out and "[case " in out
 
 
+def test_hk_dismiss_a_tools_note_by_its_finding(cli_agent):
+    """hk status names a tool's note with no case by its finding and says how to dismiss it; `hk dismiss --finding N`
+    takes it off until its tool says other words, keeping the reason; a second one is closed already; a warn, a bare
+    number and a missing finding are refused, and nothing opens for them."""
+    fid = _a_finding(cli_agent, level="note")
+    os.unlink(cli_agent.fake.path)    # the agent off: no Look into it, so the number is there for the Dismiss alone
+    code, out, _ = run_hk(["status"], cli_agent)
+    assert code == 0 and "[finding %d]" % fid in out and "hk dismiss --finding N" in out and "hk ask" not in out
+    code, out, err = run_hk(["dismiss", "--finding", "#%d" % fid, "kept", "on", "--purpose"], cli_agent)
+    [case] = cli_agent.store.cases()
+    assert (code, out, err) == (0, "finding %d on hub: dismissed (case %d): smbd.service failed\n" % (fid, case["id"]), "")
+    assert case["close_reason"] == "dismissed: kept on --purpose"    # every word after the options is the reason
+    code, out, _ = run_hk(["status"], cli_agent)
+    assert code == 0 and "smbd" not in out and "[finding" not in out
+    code, out, err = run_hk(["dismiss", "--finding=%d" % fid, "again"], cli_agent)
+    assert (code, out) == (0, "finding %d on hub: closed already (case %d: dismissed: kept on --purpose; the reason wasn't "
+                              "kept): smbd.service failed\n" % (fid, case["id"]))
+    for typed in ("[finding %d]" % fid, "finding %d" % fid, "finding/%d" % fid, "#%d" % fid):    # as hk status prints it
+        code, out, _ = run_hk(["dismiss", "--finding", typed], cli_agent)
+        assert code == 0 and out.startswith("finding %d on hub: closed already" % fid), typed
+    code, out, _ = run_hk(["dismiss", "--json", "--finding", str(fid)], cli_agent)
+    assert code == 0 and json.loads(out)["already"] is True
+    warn = cli_agent.store.upsert_finding("host", "hub", "unit:x", key="unit:x", level="warn", text="x failed",
+                                          now=time.time(), seen_streak=1, missing_streak=0, expires=None)
+    code, out, err = run_hk(["dismiss", "--finding", str(warn)], cli_agent)
+    assert code == 2 and out == "" and "a warn finding has no Dismiss" in err
+    for argv, why in ((["dismiss", str(fid)], "--finding N"), (["dismiss"], "--finding N"),
+                      (["dismiss", "--finding", "x"], "a finding's id is a number")):
+        code, out, err = run_hk(argv, cli_agent)
+        assert code == 2 and out == "" and why in err and "Usage: hk dismiss" in err, argv
+    code, _, err = run_hk(["dismiss", "--finding", "99999"], cli_agent)
+    assert code == 2 and "no finding 99999" in err
+    assert len(cli_agent.store.cases()) == 1
+
+
 def test_hk_status_doesnt_offer_it_with_the_agent_off(cli_agent):
     _a_finding(cli_agent)
     os.unlink(cli_agent.fake.path)
@@ -2807,22 +3068,22 @@ def test_hk_run_sends_the_case_from_hk_case(srv):
                       ({"HK_CASE": "-1"}, None), ({"HK_CASE": "1.5"}, None)):
         for verb in ("run", "read"):    # every hk run of a tool sends the case
             assert run_hk([verb, "t"], srv, env=env)[0] == 0, (verb, env)
-            # a run that names its case (a turn's, digits in HK_CASE) is never by hand; any other HK_CASE names no case, so
-            # `hk run` is by hand
-            assert srv.engine.by_hand[-1] is (verb == "run" and want is None), (verb, env)
+            # `hk run` says by hand with or without a case (a turn's run names its case: the door reads both, and
+            # `Engine.run_now`'s tests hold what it does); `hk read` never does
+            assert srv.engine.by_hand[-1] is (verb == "run"), (verb, env)
             assert srv.engine.run_cases[-1] == want, (verb, env)
 
 
 def test_a_turns_hk_run_of_a_restart_the_door_refuses_exits_2_with_its_words_and_runs_nothing(srv):
-    """Pick 4: a Claude turn's `hk run unit-restart` of a unit on the site's list. The turn names its case, so the
-    server never takes the run as by hand and the door (Engine.run_now) refuses it: a 400 that hk turns into exit 2
-    and the door's words, which is what Claude reads and tells the user. (The door itself: test_hk_buttons.py.)"""
+    """A Claude turn's `hk run unit-restart` of a unit on the site's list. The turn names its case, and the door
+    (Engine.run_now) refuses a restart that is no fix for a run that names one: a 400 that hk turns into exit 2 and the
+    door's words, which is what Claude reads and tells the user. (The door itself: test_hk_buttons.py, test_hk_web.py.)"""
     words = ("not run: unit-restart night.service is on your site's list of units whose restart is no fix "
              "(unit-restart/no-fix.txt)")
     srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True, error=ValueError(words))
     code, out, err = run_hk(["run", "unit-restart", "unit=night.service"], srv, env={"HK_CASE": "7"})
     assert (code, out, err) == (2, "", "hk: " + words + "\n")
-    assert srv.engine.by_hand[-1] is False and srv.engine.run_cases[-1] == 7
+    assert srv.engine.by_hand[-1] is True and srv.engine.run_cases[-1] == 7
 
 
 def test_hk_read_says_it_takes_a_confirm(srv):
@@ -3071,7 +3332,7 @@ def test_a_cut_changes_answer_counts_all_of_them_in_its_header(real_inv):
 
 def test_a_name_with_control_characters_is_safe_on_a_terminal(srv):
     srv.engine.hosts = load_hosts(HOSTS_TOML)
-    bad = "\x1b]0;owned\x07/opt/\x1b[31mx\nfake row\x9b1m‮\u2028 and more\U000e0041"
+    bad = "\x1b]0;owned\x07/opt/\x1b[31mx\nfake row\x9b1m\u202e\u2028 and more\U000e0041"
     row = {**INV_ROW, "name": bad, "version": "1\x1b[2J", "flags": "\x07running", "source": "pr\roc"}
     srv.engine.installed_rows_result = {**INV_ANSWER, "rows": [row], "counts": {"h\x1bost": {"binary": 1}}}
     srv.engine.installed_changes_result = [{"host": "h\x1bub", "kind": "binary", "source": "proc", "name": bad,
@@ -3080,7 +3341,7 @@ def test_a_name_with_control_characters_is_safe_on_a_terminal(srv):
     for argv in (["inv"], ["inv", "--changes", "1d"]):
         code, out, _ = run_hk(argv, srv)
         assert code == 0 and "�" in out
-        assert not re.search("[\x00-\x09\x0b-\x1f\x7f-\x9f‮\u2028\u2029\U000e0000-\U000e007f]", out)
+        assert not re.search("[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e\u2028\u2029\U000e0000-\U000e007f]", out)
         assert len(out.splitlines()) == len(out.split("\n")) - 1    # str.splitlines() sees the lines `\n` makes
         assert "fake row" in [l for l in out.splitlines() if "fake row" in l and "�" in l][0]    # on the row's line
     assert json.loads(run_hk(["inv", "--json"], srv)[1])["rows"][0]["name"] == bad    # --json stays raw
@@ -3258,6 +3519,26 @@ def test_a_send_cut_with_no_answer_is_down(tmp_path):
     assert e.value.code == 3 and "not answering" in str(e.value)
 
 
+def test_hk_suggest_withdraw_takes_one_back_with_its_reason(srv, book):
+    scout = _scout(srv)
+    cid, other = (srv.engine.cases.suggest(scout, key=key, title="t", body="b", now=time.time()) for key in ("a", "c"))
+    assert _suggest(srv, ["--withdraw", str(cid), "it", "was", "--done", "today"], scout) == (0, "case %d: withdrawn\n" % cid, "")
+    assert book.case(cid)["close_reason"] == "withdrawn: it was --done today"
+    code, out, _ = _suggest(srv, ["--json", "--withdraw=#%d" % other, "-"], scout, input="moot: `x` is gone\n")
+    assert (code, json.loads(out)) == (0, {"case": other})
+    assert book.case(other)["close_reason"] == "withdrawn: moot: `x` is gone"
+    code, out, err = _suggest(srv, ["--withdraw", str(cid), "again"], scout)
+    assert code == 2 and out == "" and "still waiting as it was filed" in err and "Usage" not in err
+
+
+@pytest.mark.parametrize("argv, word", [(["--withdraw", "5"], "reason"), (["--withdraw", "x", "why"], "case id"),
+                                        (["--withdraw", "5", "--key", "a", "why"], "not with --key"),
+                                        (["--security", "--withdraw", "5", "why"], "not with --security")])
+def test_hk_suggest_withdraw_says_what_is_wrong(srv, book, argv, word):
+    code, out, err = _suggest(srv, argv)
+    assert code == 2 and out == "" and word in err and "Usage: hk suggest" in err
+
+
 def test_hk_suggest_help_needs_no_case(srv):
     code, out, _ = run_hk(["suggest", "-h"], srv)
     assert code == 0 and "hk suggest --key KEY --title TITLE" in out
@@ -3410,6 +3691,18 @@ def test_hk_show_suggestions(real_inv):
 
 
 def test_hk_show_suggestions_says_when_there_are_none(real_inv):
+    assert run_hk(["show", "--suggestions"], real_inv)[:2] == (0, "No suggestions waiting.\n")
+
+
+@pytest.mark.parametrize("kept", [False, True])
+def test_hk_show_suggestions_leaves_out_one_that_needs_you(real_inv, kept):
+    """One that counts a problem that came back is a row under Needs you in `hk status`, so it is not listed as
+    waiting too, as on the page and in the verdict."""
+    cases = real_inv.engine.cases
+    cid = cases.suggest(_scout(real_inv), key="stall", title="A disk has stalled", body="b", now=time.time())
+    if kept:
+        cases.make_task(cid, time.time())
+    real_inv.store.add_line(cid, time.time(), "again", "case 9: a short stall")    # what a counted repeat writes
     assert run_hk(["show", "--suggestions"], real_inv)[:2] == (0, "No suggestions waiting.\n")
 
 

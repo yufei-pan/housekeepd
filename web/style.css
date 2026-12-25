@@ -359,6 +359,11 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 .prun h3 { margin: 14px 0 0; font-size: 1em; }
 .run-foot { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
 .run-foot.bad { color: var(--red); }
+/* A button's run in a card's detail, right under its row: a line at its left (3px and 10px, as a safe offer's) sets it
+   apart from the detail around it; 6px over it, as over an offer's row, and 10px under it, as over a detail's heading.
+   Its output is a .md inside the detail's own, so it keeps the detail's size, not 0.92 of it again. */
+.run-in-place { border-left: 3px solid var(--line); padding: 0 10px; margin: 6px 0 10px; }
+.run-in-place .md { font-size: 1em; }
 
 /* -- cases ------------------------------------------------------------------------------------------- */
 
@@ -535,6 +540,7 @@ textarea.words-text {
 .prompt-say { font-weight: 600; }
 .prompt-title { font-size: 13px; color: var(--muted); }
 .prompt-sub, .prompt-desc, .q-header { font-size: 13px; }
+.prompt-why { font-size: 13px; overflow-wrap: anywhere; }    /* a path in it has no space to wrap at */
 .prompt-differs, .prompt-mark { color: var(--amber); font-size: 13px; }
 .prompt-plan { min-width: 0; overflow-wrap: anywhere; }
 .q { margin: 8px 0; }
@@ -615,7 +621,7 @@ textarea.notes-text {
 /* -- tools ------------------------------------------------------------------------------------------- */
 
 .tools h2 { font-size: 1.15em; margin: 28px 0 8px; }
-#tools { display: grid; gap: 8px; }
+#tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }    /* a long log line scrolls in its box, not the page */
 details.tool {
   background: var(--surface);
   border: 1px solid var(--line);

@@ -12,11 +12,17 @@ mod = load_run("unit-restart")
 class Fake:
     """A systemctl stand-in. `show` is the property dict systemctl show answers with."""
 
-    def __init__(self, show=None, restart_rc=0):
+    def __init__(self, show=None, restart_rc=0, before=None):
         self.calls = []
-        self.show = {"ActiveState": "active", "SubState": "running", "Result": "success", "Type": "simple"}
+        self.show = {"LoadState": "loaded", "ActiveState": "active", "SubState": "running", "Result": "success",
+                     "Type": "simple", "UnitFileState": "enabled", "InactiveEnterTimestamp": ""}
+        self.before = {**self.show, **(before or {})}    # what it answers until the restart
         self.show.update(show or {})
         self.restart_rc = restart_rc
+
+    def restarted(self):
+        """The units it was asked to restart."""
+        return [c[-1] for c in self.calls if c[1] == "restart"]
 
     def __call__(self, argv, timeout=10):
         self.calls.append(list(argv))
@@ -25,7 +31,7 @@ class Fake:
         if argv[1] == "status":
             return 0, "● smbd.service - Samba\n   Active: active (running)\n", ""
         if argv[1] == "show":
-            return 0, "".join("%s=%s\n" % kv for kv in self.show.items()), ""
+            return 0, "".join("%s=%s\n" % kv for kv in (self.show if self.restarted() else self.before).items()), ""
         return 127, "", ""
 
 
@@ -51,22 +57,67 @@ def test_unit_restart_adds_service_suffix_and_uses_double_dash():
     fake = Fake()
     rc, out = go(["unit=smbd"], fake)
     assert rc == 0
-    assert fake.calls[0] == ["systemctl", "restart", "--", "smbd.service"]
+    assert ["systemctl", "restart", "--", "smbd.service"] in fake.calls
     assert ["systemctl", "status", "--no-pager", "-n", "20", "--", "smbd.service"] in fake.calls
-    assert ["systemctl", "show", "-p", "ActiveState,SubState,Result,Type", "--", "smbd.service"] in fake.calls
+    show = ["systemctl", "show", "-p", "LoadState,ActiveState,SubState,Result,Type,UnitFileState,InactiveEnterTimestamp",
+            "--", "smbd.service"]
+    assert fake.calls[0] == fake.calls[-1] == show    # before, and after
     assert "```log" in out and "ok [restart] smbd.service is active" in out
 
 
 def test_other_unit_suffixes_are_kept_and_bare_argument_works():
     fake = Fake()
     go(["foo.timer"], fake)
-    assert fake.calls[0][-1] == "foo.timer"
+    assert fake.restarted() == ["foo.timer"]
     fake = Fake()
     go(["unit=my@inst.service"], fake)
-    assert fake.calls[0][-1] == "my@inst.service"
+    assert fake.restarted() == ["my@inst.service"]
     fake = Fake()
     go(["unit= smbd "], fake)
-    assert fake.calls[0][-1] == "smbd.service"
+    assert fake.restarted() == ["smbd.service"]
+
+
+@pytest.mark.parametrize("unit", ["reboot.target", "app.target", "app.TARGET", " multi-user.target "])
+@pytest.mark.parametrize("asked", ["0", "1"])
+def test_a_target_is_never_restarted_not_even_by_hand(unit, asked, monkeypatch, capsys):
+    monkeypatch.setenv("HK_BY_HAND", asked)
+    fake = Fake()
+    assert go(["unit=" + unit], fake) == (2, "") and fake.calls == []
+    assert capsys.readouterr().err == "unit-restart: %s is a target, and unit-restart takes none\n" % unit.strip()
+
+
+@pytest.mark.parametrize("before", [
+    {"ActiveState": "active", "UnitFileState": "static"}, {"ActiveState": "failed", "UnitFileState": "static"},
+    {"ActiveState": "failed", "UnitFileState": "disabled"}, {"ActiveState": "activating", "UnitFileState": "disabled"},
+    {"ActiveState": "deactivating", "UnitFileState": ""}, {"ActiveState": "inactive", "UnitFileState": "enabled"},
+    {"ActiveState": "inactive", "UnitFileState": "enabled-runtime"},
+    {"ActiveState": "inactive", "UnitFileState": "generated"},    # a quadlet's service, an fstab mount
+    # one that was stopped after it ran: a timer's or a socket's service, one another unit starts
+    {"ActiveState": "inactive", "UnitFileState": "static", "InactiveEnterTimestamp": "Thu 2026-12-24 10:00:00 UTC"},
+    {"ActiveState": "inactive", "UnitFileState": "disabled", "InactiveEnterTimestamp": "Thu 2026-12-24 10:00:00 UTC"}])
+def test_a_unit_that_is_meant_to_run_is_restarted(before):
+    fake = Fake(before=before)
+    rc, out = go(["unit=x"], fake)
+    assert rc == 0 and fake.restarted() == ["x.service"] and "ok [restart] x.service is active" in out
+
+
+@pytest.mark.parametrize("before, why", [
+    # as systemd shows a static unit that never ran, `systemd-poweroff.service` among them
+    ({"ActiveState": "inactive", "SubState": "dead", "UnitFileState": "static", "InactiveEnterTimestamp": ""},
+     "it is inactive, static and has not run since boot"),
+    ({"ActiveState": "inactive", "UnitFileState": "disabled"}, "it is inactive, disabled and has not run since boot"),
+    ({"ActiveState": "inactive", "UnitFileState": ""}, "it is inactive, not enabled and has not run since boot"),
+    ({"LoadState": "not-found", "ActiveState": "inactive", "UnitFileState": ""}, "there is no such unit"),
+    ({"ActiveState": "", "UnitFileState": "enabled"}, "systemctl did not say what state it is in")])
+def test_a_unit_nobody_runs_is_started_only_by_hand(before, why, monkeypatch, capsys):
+    fake = Fake(before=before)
+    assert go(["unit=x"], fake) == (2, "") and fake.restarted() == []
+    assert capsys.readouterr().err == ("unit-restart: x.service: %s; a restart is for a unit that is meant to run "
+                                       "(hk run unit-restart starts it by hand)\n" % why)
+    monkeypatch.setenv("HK_BY_HAND", "1")
+    fake = Fake(before=before)
+    rc, out = go(["unit=x"], fake)
+    assert rc == 0 and fake.restarted() == ["x.service"] and "ok [restart] x.service is active" in out
 
 
 def test_failed_restart_is_a_fail_finding():
@@ -108,7 +159,7 @@ def test_reloading_is_ok():
 def test_flags_are_not_taken_for_the_unit():
     fake = Fake()
     rc, _ = go(["--detail", "smbd"], fake)
-    assert rc == 0 and fake.calls[0] == ["systemctl", "restart", "--", "smbd.service"]
+    assert rc == 0 and fake.restarted() == ["smbd.service"]
     assert go(["--detail"], Fake())[0] == 2
     assert go(["--detail", "unit=-x"], Fake())[0] == 2
 

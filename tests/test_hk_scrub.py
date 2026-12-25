@@ -798,6 +798,61 @@ def test_a_bounded_gap_counts_each_hit_as_one_character():
         assert len(text) > 250 and pw not in redact(text, known), text[:20]
 
 
+def test_mysql_p_as_the_first_argument_is_hidden():
+    """claude-scrub's change of 2026-12-07 to `short-flag`, copied: mysql's `-p` as the command's first argument is
+    hidden; a later `-p` on the line whose value starts `$ { < * [` no longer hides a first value, nor (its change of
+    the same day, PLACEHOLDER_VALUE) one whose value is a placeholder word or a run of `x` and `*`; find's print and
+    prune primaries after a path or name ending in mysql are no value. The flag is split in this file's text, so no rule
+    reads it as one."""
+    import time
+    p = "-" "p"
+    pw, short = "Zq7" "Kx2mW9aP", "hunt" "erx"    # made up; the second under 8 characters, letters only
+    first = ("mysql " + p + "{} db", "mysqldump " + p + "{} db > d.sql", "mariadb " + p + "{}",
+             "mysqladmin " + p + "{} status", "mysql\t" + p + "{} db", "/usr/bin/mysql " + p + "{} -h db",
+             "mysql " + p + "'{}' db", "mysql " + p + '"{}" db', "x\\nmysql " + p + "{} db",
+             '{{"command": "mysql ' + p + '{} -e \\"show tables\\""}}', "cd x && mysqldump " + p + "{} db",
+             # a later `-p$X` or `-p<x>` on the line, whose match not_placeholder dropped, hid the first value
+             "mysql " + p + "{} app   # or mysql " + p + "$MYSQL_PWD app",
+             "Run `mysqldump " + p + "{} app > a.sql` then `mysql -u app " + p + "<password> app < a.sql`.",
+             "mysql " + p + "{} -u root " + p + '"$MYSQL_PWD" db',
+             # nor a later word placeholder or run of `x` and `*`, in any case, quoted or not
+             "mysql " + p + "{} app   # or mysql " + p + "PASSWORD app", "mysql " + p + "{} db; mysql " + p + "xxxx db",
+             "mysql " + p + "{} -u root " + p + "'****' db", "mysqldump " + p + "{} db && mysql " + p + "Secret db",
+             "mysql " + p + "{} db  # mysql " + p + "pass123")
+    for shape in first:
+        for value in (pw, short):
+            out = redact(shape.format(value))
+            assert value not in out and "[redacted]" in out, shape
+    # Left as before: `-p` alone or before a blank (mysql then asks); a placeholder; under 4 characters; a longer word
+    # holding the command's name; `-P` (the port). And find's primaries after a path or name ending in mysql.
+    for text in ("mysql " + p, "mysql " + p + " db", "mysqldump " + p + " -u root db", "mysql " + p + "\t-h db",
+                 "mysql " + p + "$PW db", "mysql " + p + '"$PW" db', "mysql " + p + "${PW}",
+                 "mysql " + p + "$(cat pw) db", "mysql " + p + "xxxx", "mysql " + p + "<password>",
+                 "mysql " + p + "PASSWORD", "mysql " + p + "********", "mysql " + p + "…", "mysql " + p + "\n" + pw,
+                 "mysql " + p + "ab1 db", "mysql-shell " + p + pw, "x.mysql " + p + pw,
+                 "mysql -P3306 -h db", "find /var/lib/mysql " + p + "rint", "find / -name mysql " + p + "rint0",
+                 "find /var/lib/mysql " + p + "rune", "find / -name mysql " + p + "rintf '%p\\n'",
+                 "find /var/lib/mysql " + p + "rune -o -name x " + p + "rint"):
+        assert redact(text) == text, text
+    # A value that only starts as a placeholder word or an `x` run is a value (the word must end the value)
+    for value in ("Secret" "Q7z", "pass" "word9x", "xxxx" "Zq7K"):
+        out = redact("mysql " + p + value + " db")
+        assert value not in out and "[redacted]" in out, value
+    # A value that starts as a find primary does but goes on with a letter, a digit or `_` is a value.
+    for text, value in (("mysql " + p + "rint" "Abc12", "rint" "Abc12"),
+                        ("mysqldump " + p + "rune" "_x7 db", "rune" "_x7")):
+        assert value not in redact(text), text
+    # Linear time: the options part is tried first, then the flag right after the command word, one more try per
+    # command word. claude-scrub measured 0.19 to 1.16 s of CPU for this rule alone on such 100k-unit lines (in Docker,
+    # 2026-12-07, at load ~10 with 24 copies at once); 10 s is 8.6x the slowest, and a gap with no bound is minutes.
+    rx = next(re.compile(pattern) for name, pattern, _ in scrub.VALUE_RULES if name == "short-flag")
+    for unit in ("mysql ", "mysql " + p + " ", "mysql " + p + "ab1 ", "mariadb mysql mysqladmin ",
+                 "mysql -u r " + p + "$PASS ", "find /var/lib/mysql " + p + "rune "):
+        start = time.process_time()
+        assert not any(True for _ in rx.finditer(unit * 100_000)), unit
+        assert time.process_time() - start < 10, unit
+
+
 def test_a_token_right_after_a_colour_code_is_hidden_in_redact_the_view_and_the_stream():
     """R44 (claude-scrub's S19): a colour code's last letter (`m`, `K`) glued to a token failed the token's
     `(?<![A-Za-z0-9])`. Each ANSI CSI sequence, raw or JSON-escaped, is one space to the rules, positions mapped back,
@@ -1775,6 +1830,38 @@ def test_the_public_header_list_is_closed_and_each_header_belongs_to_a_token_rul
             for n in range(8, len(t)):
                 out = redact("cut " + t[:n] + "...", known)
                 assert out == "cut [redacted]...", (n, out[:4])
+
+
+def test_a_key_that_names_its_vendor_after_sk_shows_that_start_alone():
+    """The start every key of a product has (`sk-`, a lower-case word, a dash), which its docs print, was hidden as a cut
+    piece of the stored key. It shows, whole or cut, as any writer encodes it; one character more of the key hides all
+    of it (made-up keys, claude-scrub's 373cb23)."""
+    rng, hexd = _random.Random(34), "0123456789abcdef"    # its own draws
+    for pre, body in (("sk-madeup-", "Zq7" + _r(40, rng=rng)), ("sk-acme-", _r(47, hexd, rng) + "7"),
+                      ("sk-madeup-", "q" + _r(40, _ALNUM + "-_", rng) + "7")):
+        key = pre + body
+        assert scrub.key_shaped(key) and scrub.public_len(key) == 0 and scrub.vendor_len(key) == len(pre)
+        for shown in {pre, pre[:-1], pre[:8]}:
+            for t in (f"a key starts with `{shown}`", f"startswith('{shown}')", f"{shown}...", f"{shown}\nnext", shown,
+                      f"{shown}<your key>", '"key": "%s"' % shown.replace("-", chr(92) + "u002d"),
+                      shown.replace("-", "%2D") + "&x=1"):
+                assert redact(t, (key,)) == t, (pre, t)
+        for n in range(len(pre) + 1, len(key)):
+            assert redact("cut " + key[:n] + "...", (key,)) == "cut [redacted]...", (pre, n)
+        assert redact("k " + key + " z", (key,)) == "k [redacted] z", pre
+        for n in (8, 20, len(key) - 4):    # a tail cut is as before, one that starts inside the word too
+            assert redact("..." + key[-n:] + " end", (key,)) == "...[redacted] end", (pre, n)
+    # with a second word, hidden from one character past the first; hidden from 8 characters as before: words with no
+    # `sk-` first (a password made of them), upper case, a digit in the word, `_`, a word with no dash after it; and a
+    # key of a listed format from 8 past its header, as before
+    rest = "Zq7" + _r(30, rng=rng)
+    for pre, start, first in (("sk-madeup-live-", 10, 11), ("correct-horse-battery-", 0, 8), ("mk-madeup-", 0, 8),
+                              ("sk-Madeup-", 0, 8), ("sk-made4up-", 0, 8), ("sk_madeup_", 0, 8),
+                              ("sk-madeuplive", 0, 8), ("xsk-madeup-", 0, 8), ("sk-proj-", 8, 16)):
+        key = pre + rest
+        assert scrub.vendor_len(key) == start, pre
+        for n in range(first, len(key)):
+            assert redact("cut " + key[:n] + "...", (key,)) == "cut [redacted]...", (pre, n)
 
 
 # ---- dotted keys and short token-rule keys have pieces (claude-scrub's S96, S97) ----

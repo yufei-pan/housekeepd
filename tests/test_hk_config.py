@@ -402,20 +402,19 @@ def write_config(tmp_path, text):
 
 def test_agent_defaults_mean_off():
     a = config_mod.Config().agent
-    assert (a.command, a.cwd, a.path, a.typed_mode, a.max_running, a.notes, a.settings) == ("", "", (), "default", None, "", "")
-    assert a.turn_mode == "default"
+    assert (a.command, a.cwd, a.path, a.turn_mode, a.max_running, a.notes, a.settings) == ("", "", (), "default", None, "", "")
 
 
 def test_agent_keys_are_read_tolerantly(tmp_path):
-    c = load_config(write_config(tmp_path, '[agent]\ncommand = " /opt/claude "\ncwd = "/srv/a"\ntyped_mode = "AUTO"\n'
+    c = load_config(write_config(tmp_path, '[agent]\ncommand = " /opt/claude "\ncwd = "/srv/a"\nturn_mode = "AUTO"\n'
                                            'path = "/a:/b"\nmax_running = 5\nnotes = "/n.md"\nsettings = "/s.json"\n'))
     a = c.agent
-    assert (a.command, a.cwd, a.typed_mode, a.path, a.max_running, a.notes, a.settings) == (
+    assert (a.command, a.cwd, a.turn_mode, a.path, a.max_running, a.notes, a.settings) == (
         "/opt/claude", "/srv/a", "auto", ("/a", "/b"), 5, "/n.md", "/s.json")
     for word, want in (("manual", "default"), ("MANUAL", "default"), ("acceptedits", "acceptEdits"),
                        ("accept-edits", "acceptEdits"), (" dontask ", "dontAsk"), ("Plan", "plan"),
                        ("bypasspermissions", "bypassPermissions"), ("default", "default")):
-        assert load_config(write_config(tmp_path, '[agent]\ntyped_mode = "%s"\n' % word)).agent.typed_mode == want, word
+        assert load_config(write_config(tmp_path, '[agent]\nturn_mode = "%s"\n' % word)).agent.turn_mode == want, word
     for value, want in (('["/a", "/b:/c"]', ("/a", "/b", "/c")), ('" /a : :/b "', ("/a", "/b")), ('""', ()), ("[]", ())):
         assert load_config(write_config(tmp_path, "[agent]\npath = %s\n" % value)).agent.path == want, value
     assert load_config(write_config(tmp_path, '[agent]\nmax_running = "2"\n')).agent.max_running == 2
@@ -424,15 +423,24 @@ def test_agent_keys_are_read_tolerantly(tmp_path):
 @pytest.mark.parametrize("line, key", [
     ("max_running = 0", "agent.max_running"), ("max_running = -1", "agent.max_running"),
     ("max_running = 1.5", "agent.max_running"), ("max_running = true", "agent.max_running"),
-    ('max_running = "many"', "agent.max_running"), ('typed_mode = "yolo"', "agent.typed_mode"),
-    ('turn_mode = "yolo"', "agent.turn_mode"),
-    ("typed_mode = 3", "agent.typed_mode"), ("path = 3", "agent.path"), ("command = []", "agent.command"),
+    ('max_running = "many"', "agent.max_running"), ('turn_mode = "yolo"', "agent.turn_mode"),
+    ("turn_mode = 3", "agent.turn_mode"), ("path = 3", "agent.path"), ("command = []", "agent.command"),
     ("cwd = []", "agent.cwd"), ("notes = []", "agent.notes"), ("settings = []", "agent.settings"),
 ])
 def test_bad_agent_value_names_its_key(tmp_path, line, key):
     with pytest.raises(ValueError) as e:
         load_config(write_config(tmp_path, "[agent]\n%s\n" % line))
     assert key in str(e.value)
+
+
+@pytest.mark.parametrize("value", ['"auto"', '"dontAsk"', '"yolo"', "3"])
+def test_typed_mode_still_loads_and_changes_nothing(tmp_path, value):
+    """`typed_mode` set the mode of typed turns until 2026-12-13; every turn now runs in `turn_mode`. A config that still
+    has it loads as one without it, whatever its value."""
+    for rest, want in (("", "default"), ('turn_mode = "plan"\n', "plan")):
+        with_it = load_config(write_config(tmp_path, "[agent]\ntyped_mode = %s\n%s" % (value, rest)))
+        assert with_it.agent == load_config(write_config(tmp_path, "[agent]\n%s" % rest)).agent, rest
+        assert with_it.agent.turn_mode == want and not hasattr(with_it.agent, "typed_mode")
 
 
 def test_agent_that_is_no_table_is_named(tmp_path):
@@ -511,7 +519,7 @@ def test_a_bad_value_is_never_echoed_in_the_error_since_it_is_logged_before_the_
     hosts = write(tmp_path, "hosts.toml", '[web]\nlocal = "%s"\n' % secret)
     for body in ('digest_at = "%s"', 'look_at = "%s"', 'events_listen = "%s"', 'timezone = "%s"', 'page_devices = "%s"',
                  'fix_buttons = "%s"', 'secret_paths = ["%s"]', 'secret_paths = ["/x/%s*"]', 'user_login = ["%s"]',
-                 '[paths]\ndb = ["%s"]', '[agent]\ntyped_mode = "%s"', '[agent]\nmax_running = "%s"',
+                 '[paths]\ndb = ["%s"]', '[agent]\nturn_mode = "%s"', '[agent]\nmax_running = "%s"',
                  '[scout]\nat = "%s"', '[scout]\nreads = ["%s"]', '[scout]\nreads = ["/%s?"]'):
         with pytest.raises(ValueError) as e:
             load_config(write(tmp_path, "hk.toml", body % secret + "\n"))

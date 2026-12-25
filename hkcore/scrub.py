@@ -47,8 +47,9 @@ hourly scrub can repair a block an older version of it split; housekeepd never w
 set aside instead, _hidden), so this copy leaves that alternative out. Changes both repos made together, so they are
 not differences: a JSON escape (`\n`, `\r`, `\t`) taken as the edge for every rule that refuses a letter or digit before
 its match (S13, R33), any run of backslashes before a password value's quote (S78: JSON inside JSON), a head piece
-counted past a vendor's public header (S75, S95, S111), and a token rule's whole match as key-shaped, asked first (S96,
-S97, S110). Terminal codes (ANSI: CSI, charset
+counted past a vendor's public header (S75, S95, S111), a token rule's whole match as key-shaped, asked first (S96,
+S97, S110), and each SSH key-type header as its blob's whole fixed start (SSH_HEADER_REST), public at a tail piece's
+own start too (_piece_spans, R101). Terminal codes (ANSI: CSI, charset
 designators, OSC, raw, JSON-escaped, spelled out or in caret form) are read two ways besides the text as it is, as in
 claude-scrub: each code one space on the lines that hold one (S19, R44), and the text with its codes out (S48, S79,
 S90, S98, S104, S107: the strip pass). How the rules are applied is housekeepd's own: the union of every rule's hits (_hidden),
@@ -337,6 +338,14 @@ def not_placeholder(v):
     return v[:1] not in '${<*[' and v.lower() not in PLACEHOLDERS and set(v) - set('x*')
 
 
+# A short-flag value that not_placeholder drops, refused inside the rule too (claude-scrub's change of 2026-12-07): a
+# word of PLACEHOLDERS in any case, or a run of `x` and `*`, then the value's end (no character of the value's class
+# follows). Built from PLACEHOLDERS, so the two can't drift; sorted, so the pattern's text is the same in every process
+# (a set's order is not).
+PLACEHOLDER_VALUE = ('(?i:' + '|'.join(re.escape(w) for w in sorted(PLACEHOLDERS)) + r''')(?![^\s"'\\`…])'''
+                     r'''|[x*]+(?![^\s"'\\`…])''')
+
+
 def nc_app_password(v):
     return all(re.search(c, v) for c in ('[a-z]', '[A-Z]', '[0-9]'))
 
@@ -386,7 +395,11 @@ TOKEN_RULES = [  # (name, pattern); the whole match is the secret
     # It holds dots and tildes, so without a rule 15% of stored ones had no pieces (no 12-run, or a name's end).
     ('azure-client-secret', r'(?:(?<![A-Za-z0-9_~.\-])|(?<=\\[nrt]))[A-Za-z0-9_~.]{3}[0-9]Q~[A-Za-z0-9_~.\-]{31,34}'),
     ('sendgrid-key', r'SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}'),
-    ('jwt', r'eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}'),
+    # A header that holds a second `eyJ` with 8 characters or more after it is read from that one, so a text is read in
+    # one pass: what shows of such a header is its public start, never the payload or the signature. The `+` after the
+    # header's count is possessive (Python 3.11 on; this runs on the hub alone): the `\.` after it is no character of the
+    # header's, so there is nothing to go back to, and nothing is kept for it.
+    ('jwt', r'eyJ(?:(?!eyJ[A-Za-z0-9_\-]{8})[A-Za-z0-9_\-]){8,}+\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}'),
     # One rule for a private key in any shape (P1, K19): a block, plain or with a prefix, a quote mark or a colour code on
     # every line (a journal, `> `, a repr, git diff, bat, grep -n), in journalctl's JSON, verbose and export forms, wrapped
     # at 48 or more, cut short, or with no head (PRIVATE_KEY says how). _hits_once adds its mirror's hits, a key with no
@@ -455,10 +468,21 @@ VALUE_RULES = [  # (name, pattern, check); group 1 is the secret
     ('bearer-token', r'''(?i:bearer|basic)(?:[ \t+]|%20)++((?:[A-Za-z0-9_\-.~+/]|%(?!20)[0-9A-Fa-f]{2}){16,}+=*)''',
      mixed),
     ('sshpass', r'''sshpass[ \t]+-p[ \t]*(?:\\*["'])?([^\s"'\\`…]{4,})''', not_placeholder),
-    # The command as a word (not "*/mysql'" in a find), and the flag before any | ; & that ends it.
-    ('short-flag', r'''(?:(?<![\w.\-])|(?<=\\[nrt]))(?:(?:mysql|mariadb|mysqldump|mysqladmin)[ \t][^\n|;&]{0,200}?[ \t]-p(?=[^\s-])|'''
+    # The command as a word (not "*/mysql'" in a find), and the flag before any | ; & that ends it. mysql's `-p` may be
+    # the first argument (claude-scrub's change of 2026-12-07): the options before it are optional and tried first, so
+    # a command the rule took before is taken the same way; only when no later `-p` on the line matches is the first one
+    # tried. A value not_placeholder drops is refused in the regex too: one whose first character is a placeholder's
+    # (`$ { < * [`), one of its words or a run of `x` and `*` (PLACEHOLDER_VALUE). not_placeholder still decides, but a
+    # match it drops has used up its text, so a later `-p$PW`, `-pPASSWORD` or `-pxxxx` on the line hid a first `-p`
+    # value; refused in the regex, the first one is tried.
+    # `-p` before find's print and prune primaries as whole words (`rint`, `rint0`, `rintf`, `rune`) is no value, so
+    # a find after a path or name ending in mysql is no false hit, and a password of those letters is shown; one going
+    # on with a letter, a digit or `_` is a value.
+    ('short-flag', r'''(?:(?<![\w.\-])|(?<=\\[nrt]))(?:(?:mysql|mariadb|mysqldump|mysqladmin)[ \t]'''
+                   r'''(?:[^\n|;&]{0,200}?[ \t])?-p(?=[^\s-])(?!(?:rint[f0]?|rune)\b)|'''
                    r'''(?:docker|podman)[ \t]+login[ \t][^\n|;&]{0,200}?(?<=[ \t])-p[ \t]+|'''
-                   r'''redis-cli[ \t][^\n|;&]{0,200}?(?<=[ \t])-a[ \t]+)(?:\\*["'])?([^\s"'\\`…]{4,})''',
+                   r'''redis-cli[ \t][^\n|;&]{0,200}?(?<=[ \t])-a[ \t]+)(?:\\*["'])?(?![${<*\[]|''' + PLACEHOLDER_VALUE
+                   + r''')([^\s"'\\`…]{4,})''',
      not_placeholder),
     ('curl-user', r'''curl[^\n]{0,300}?(?:[ \t]-u|--user)[ \t]+(?:\\*["'])?[^\s:"'\\/]+:([^\s"'\\@]{4,})''',
      not_placeholder),
@@ -725,9 +749,10 @@ def public_pieces(text):
 # piece must hold PIECE_MIN characters past it, or scrub's own rule and test lines (`'sk-or-v1-['`) read as a cut key.
 # A list and not a pattern: a pattern over lower-case words took the first characters of random base64url tokens (an
 # 8-character cut showed 8 characters of 1.7% of them) and all of a token over [a-z0-9_-] (a cut showed up to 39 of
-# 40), and Slack's team and user ids (claude-scrub's S95); a header that is not listed is not public, so its cut is
-# hidden from 8 characters, the safe side. One header is not fixed: a Telegram bot token's `<digits>:` is the bot's id,
-# which every chat sees (`from.id`, getMe's `"id":7123456789`), so it is public too (claude-scrub's S119, S133).
+# 40), and Slack's team and user ids (claude-scrub's S95); a header that is not listed is not public (SK_VENDOR's start
+# apart), so its cut is hidden from 8 characters, the safe side. One header is not fixed: a Telegram bot token's
+# `<digits>:` is the bot's id, which every chat sees (`from.id`, getMe's `"id":7123456789`), so it is public too
+# (claude-scrub's S119, S133).
 # A password hash's parameter head is public too: the algorithm, version and costs, the same in every hash a system
 # writes (`$argon2id$v=19$m=65536,t=3,p=4$`, bcrypt's `$2b$12$`, sha-crypt's `$6$rounds=656000$`, yescrypt's `$y$j9T$`),
 # so a doc quoting the parameters is no cut piece and a stored hash's pieces start at its salt. Each form of the
@@ -753,31 +778,55 @@ def _pem_value(v):
     return re.search(PEM_HEAD, v) is not None and any(re.search(p, v) for n, p in TOKEN_RULES if n == "private-key")
 
 
-# An SSH key's blob starts with its key type: a 4-byte length, then the name (RFC 4251's string). That header's base64
-# is the same in every key of the type, so it is public too (claude-scrub's R63): a head piece must run PIECE_MIN past
-# the longest start of the value that ends one (ssh_head), and a tail piece PIECE_MIN before the longest end that starts
-# one (ssh_tail). Without it, ssh-keygen's default RSA key (3072 bits), stored line by line, hid 14 characters of every
-# other RSA-3072 public key: its 9th body line ends `...AAAAB3NzaC1yc2`, the start of its private section's `ssh-rsa`.
-# Such a start or end counts from PIECE_MIN (8) characters: a shorter header part can't make a piece alone, so it never
-# hides other keys' public material, and counted, a chance match would let a cut show 1 to 3 more characters: a line
-# starts with 1, 2 or 3 characters that end a header's base64 by chance on 30%, 1.15% and under 0.1% of lines, and
-# never with more (over every body line of 200 keys of each of 23 types; the 2-character figure over 25 types, 2.7-4.5%
-# of OpenSSH RSA lines and 0.1-0.6% of the rest). A real header split by the wrap is 12 to 25 characters at the end of
-# an OpenSSH line, or 18 at its start.
+# An SSH key's blob starts with its key type: a 4-byte length, then the name (RFC 4251's string), then for most types
+# bytes that every key of the type has (SSH_HEADER_REST). That header's base64 is the same in every key of the type, so
+# it is public too (claude-scrub's R63): a head piece must run PIECE_MIN past the longest start of the value that ends
+# one (ssh_head), and a tail piece PIECE_MIN before the longest end that starts one (ssh_tail) and past the longest
+# start of its own that ends one (R101, _piece_spans). Without it, ssh-keygen's default RSA key (3072 bits), stored line
+# by line, hid 14 characters of every other RSA-3072 public key: its 9th body line ends `...AAAAB3NzaC1yc2`, the start
+# of its private section's `ssh-rsa`. And an OpenSSH P-256 key's 4th body line holds, from its 3rd character, its
+# private section's copy of the blob on a `.pub` line's alignment: stored up to a `/` at the blob's 55th character
+# (1 key in 64), its tail piece hid the first 54 characters of 1 in 16 other P-256 public keys while a header was its
+# name alone and a tail piece's own start was not counted (R101). Such a start or end counts from PIECE_MIN (8)
+# characters: a shorter header part can't make a piece alone, so it never hides other keys' public material, and
+# counted, a chance match would let a cut show up to 6 more characters: a line starts with 1, 2 or 3 characters that end
+# a header's base64 by chance on 22%, 1.1% and 0.01% of lines, and with more only where a P-256 key's 6th body line
+# starts with its point's last 4 bits and its scalar's length, 6 characters on 10 of 200 keys: 2 of the 16 values of
+# those bits, with a 32-byte scalar, 1 key in 16 (over every body line of 200 keys of each of 23 types, R63's probe run
+# again for R101 on 2026-12-04; the 2-character figure over 25 types, 2.5-4.3% of OpenSSH RSA lines, 1.4% of RSA-512's
+# and 0-0.6% of the rest). A real header split by the wrap is 12 to 47 characters at the end of an OpenSSH line, or 4
+# to 6 at the end of an RSA-3072 or P-521 key's line, and 12 to 40 at its start, or 6 at the start of a P-521 key's 6th
+# body line (its point's length and form byte); one under PIECE_MIN is not counted.
 SSH_HEADER_NAMES = (b"ssh-rsa", b"ssh-dss", b"ssh-ed25519", b"ssh-ed448", b"ecdsa-sha2-nistp256", b"ecdsa-sha2-nistp384",
                     b"ecdsa-sha2-nistp521", b"sk-ssh-ed25519@openssh.com", b"sk-ecdsa-sha2-nistp256@openssh.com")
+# What every key of the type has right after its name (R101): for ECDSA the curve's string, then the point's length and
+# form byte, uncompressed: 0x04 then x and y of 32, 48 or 66 bytes, 65, 97 or 133 in all (RFC 5656 3.1 allows a
+# compressed point too, but OpenSSH reads no other form: get_ec in its sshbuf-getput-crypto.c; a compressed key from
+# another program counts no header where a value or a piece starts, the safe side); for EdDSA the key's length (RFC
+# 8709 4: 32 bytes for Ed25519, 57 for Ed448); the -sk types' blobs start the same (PROTOCOL.u2f). RSA's exponent and
+# DSA's p come next and can differ, so those names stand alone.
+SSH_HEADER_REST = {
+    b"ssh-ed25519": b"\0\0\0\x20", b"sk-ssh-ed25519@openssh.com": b"\0\0\0\x20", b"ssh-ed448": b"\0\0\0\x39",
+    b"ecdsa-sha2-nistp256": b"\0\0\0\x08nistp256\0\0\0\x41\x04",
+    b"sk-ecdsa-sha2-nistp256@openssh.com": b"\0\0\0\x08nistp256\0\0\0\x41\x04",
+    b"ecdsa-sha2-nistp384": b"\0\0\0\x08nistp384\0\0\0\x61\x04",
+    b"ecdsa-sha2-nistp521": b"\0\0\0\x08nistp521\0\0\0\x85\x04"}
 # Each header at the three byte alignments base64 can put it at (3 bytes are 4 characters), kept to the characters its
 # own bytes decide: a character holds 6 bits, so after k bytes the header's whole characters run from index ceil(8k / 6)
 # to floor((8k + 8 * its length) / 6).
 SSH_HEADER_B64 = tuple(sorted({
     binascii.b2a_base64(bytes(k) + h, newline=False).decode()[-(-8 * k // 6):(8 * k + 8 * len(h)) // 6]
-    for h in (len(n).to_bytes(4, "big") + n for n in SSH_HEADER_NAMES) for k in range(3)}))
+    for h in (len(n).to_bytes(4, "big") + n + SSH_HEADER_REST.get(n, b"") for n in SSH_HEADER_NAMES)
+    for k in range(3)}))
 
 
 def ssh_head(v):
-    """The length of v's longest start that ends a key-type header's base64 (SSH_HEADER_B64), from PIECE_MIN; else 0."""
-    return max((n for h in SSH_HEADER_B64 for n in range(PIECE_MIN, min(len(h), len(v)) + 1) if h.endswith(v[:n])),
-               default=0)
+    """The length of v's longest start that ends a key-type header's base64 (SSH_HEADER_B64), from PIECE_MIN; else 0.
+    Only a header that holds v's first PIECE_MIN characters can end such a start, so only those are tried: asked of
+    every tail piece a text holds and of every `/`-part of a secret file (R101), trying each header at every length
+    made a `cat` of 308 throwaway key files take 1.8 s, not 1.0 s, and their values_of 0.39 s, not 0.14 s."""
+    return max((n for h in SSH_HEADER_B64 if v[:PIECE_MIN] in h for n in range(PIECE_MIN, min(len(h), len(v)) + 1)
+                if h.endswith(v[:n])), default=0)
 
 
 def ssh_tail(v):
@@ -809,6 +858,23 @@ def public_len(v):
         n = next((len(h) for h in PUBLIC_HEADER_LIST if v.startswith(h)), 0)
     a_run = A_RUN.match(v)
     return max(n, ssh_head(v), a_run.end() if a_run else 0)
+
+
+# A key that starts `sk-`, a lower-case word and a dash names its vendor or product there, as servers with an
+# OpenAI-style API write theirs: every key of the product starts so and its docs print it, so that start alone is no
+# cut piece (claude-scrub's 373cb23). One character more is, whole: counted as a header of PUBLIC_HEADERS is, a cut
+# would show up to 7 random characters more. Only the first word, and only after `sk-`: a wider pattern takes the first
+# characters of random keys for words (PUBLIC_HEADERS' comment), and a password made of words has them all. What it can
+# get wrong: a key that is `sk-` and then random base64url starts with 4 or more lower-case letters and a dash once in
+# 1,400 (26 of 64 characters each, then 1 of 64), and a cut of 8 or more characters that ends at that dash or before it
+# shows them.
+SK_VENDOR = re.compile(r"sk-[a-z]+-")
+
+
+def vendor_len(v):
+    """The length of v's start that names its vendor (SK_VENDOR); else 0."""
+    m = SK_VENDOR.match(v)
+    return m.end() if m else 0
 
 
 def pem_breaks_before(v, at, floor):
@@ -1178,12 +1244,14 @@ def _piece_spans(s, pieces):
     for m in _overlapping(heads, s):
         for v in by_head.get(m.group()) or [v for v in values if _anchor(v[:PIECE_MIN]).fullmatch(m.group())]:
             end, n = _grow(s, m.end(), v, PIECE_MIN)
-            if public_len(v) + PIECE_MIN <= n < len(v) and (end == len(s) or not _TOKEN_CHAR.match(s[end])):
+            if (public_len(v) + PIECE_MIN <= n < len(v) and n > vendor_len(v)
+                    and (end == len(s) or not _TOKEN_CHAR.match(s[end]))):
                 spans.append((m.start(), end))
     for m in _overlapping(tails, s):
         for v in by_tail.get(m.group()) or [v for v in values if _anchor(v[-PIECE_MIN:]).fullmatch(m.group())]:
             start, n = _grow_back(s, m.start(), v, PIECE_MIN)
-            if public_tail(v) + PIECE_MIN <= n < len(v):
+            # a tail piece's own start is public as a value's start is when it ends an SSH key-type header (R101)
+            if public_tail(v) + ssh_head(v[-n:]) + PIECE_MIN <= n < len(v):
                 start = _after_remnant(s, start, v[-n - 1])
                 if start == 0 or not _TOKEN_CHAR.match(s[start - 1]) or _JSON_BREAK.fullmatch(s, max(0, start - 2), start):
                     spans.append((start, m.end()))

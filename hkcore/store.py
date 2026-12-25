@@ -38,6 +38,10 @@ INVENTORY_BASE = "inventory_base:"    # meta key + host: the time of the host's 
 INVENTORY_READ = "inventory_read:"    # meta key + host: the time of its latest whole inventory run
 INVENTORY_COLUMNS = "host, kind, source, name, version, flags, first_seen, last_seen"    # what a row of the API holds
 
+# A run's findings open, stay and close one at a time, and each asks for its case (by ident, or by finding_id), for its
+# case's fix code and, a group's, for its members: every such lookup has an index (cases_by_ident, cases_by_finding,
+# fix_codes_by_case, items_by_group; set_group and group_items name the last, as SQLite would not take it by itself), so a
+# run with many findings costs their number.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS samples (metric TEXT, host TEXT, ts INTEGER, value REAL, PRIMARY KEY (metric, host, ts)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS rollup (metric TEXT, host TEXT, ts INTEGER, vmin REAL, vavg REAL, vmax REAL, n INTEGER, PRIMARY KEY (metric, host, ts)) WITHOUT ROWID;
@@ -51,17 +55,20 @@ CREATE TABLE IF NOT EXISTS pushes (id INTEGER PRIMARY KEY, created REAL, kind TE
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS cases (id INTEGER PRIMARY KEY, host TEXT, source TEXT, kind TEXT, title TEXT, ident TEXT, finding_id INTEGER, event_id INTEGER, evidence TEXT, opened REAL, closed REAL, close_reason TEXT, priority INTEGER, deadline REAL, triage TEXT, tries INTEGER DEFAULT 0, verdict TEXT, decided TEXT, decided_at REAL, push_id INTEGER, always_notify INTEGER DEFAULT 0, urgent INTEGER DEFAULT 0, security INTEGER DEFAULT 0, after TEXT, sender TEXT, needs_claude INTEGER DEFAULT 0, card TEXT, actions TEXT, autofix TEXT, agent_session TEXT DEFAULT '', agent_state TEXT DEFAULT '', agent_continued INTEGER DEFAULT 0, agent_held TEXT, agent_why TEXT DEFAULT '', agent_last TEXT DEFAULT '', agent_resume_at REAL, agent_push_result INTEGER DEFAULT 0, idea TEXT DEFAULT '', agent_reply INTEGER DEFAULT 0, listed TEXT);
 CREATE INDEX IF NOT EXISTS cases_by_closed ON cases (closed);
+CREATE INDEX IF NOT EXISTS cases_by_ident ON cases (ident, host, closed);
+CREATE INDEX IF NOT EXISTS cases_by_finding ON cases (finding_id);
 CREATE TABLE IF NOT EXISTS timeline (id INTEGER PRIMARY KEY, case_id INTEGER, ts REAL, kind TEXT, text TEXT, detail TEXT, run_id INTEGER);
 CREATE INDEX IF NOT EXISTS timeline_by_case ON timeline (case_id);
 CREATE TABLE IF NOT EXISTS host_notes (host TEXT PRIMARY KEY, text TEXT, updated REAL);
 CREATE TABLE IF NOT EXISTS items (tool TEXT, host TEXT, key TEXT, state TEXT, first_seen REAL, text TEXT, changed REAL, grp TEXT DEFAULT '', PRIMARY KEY (tool, host, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS fix_codes (code TEXT PRIMARY KEY, case_id INTEGER, tool TEXT, host TEXT, args TEXT, label TEXT, created REAL, expires REAL, used REAL, id INTEGER, kind TEXT DEFAULT 'fix', source TEXT DEFAULT '', finding_tool TEXT, finding_key TEXT, finding_text TEXT, card TEXT, run_id INTEGER, entry_id INTEGER, void TEXT);
+CREATE INDEX IF NOT EXISTS fix_codes_by_case ON fix_codes (case_id);
 CREATE TABLE IF NOT EXISTS safe_entries (id INTEGER PRIMARY KEY, host TEXT, tool TEXT, key TEXT, fix_tool TEXT, fix_args TEXT, card TEXT, finding_text TEXT, label TEXT, proposed_case INTEGER, proposed_run INTEGER, proposed_at REAL, approved_at REAL, approved_via TEXT, approved_device TEXT, state TEXT, paused_at REAL, pause_reason TEXT, resumed_at REAL, resumed_via TEXT, resumed_device TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS safe_entries_rule ON safe_entries (host, tool, key, fix_tool, fix_args);
 CREATE TABLE IF NOT EXISTS safe_runs (id INTEGER PRIMARY KEY, entry_id INTEGER, host TEXT, key TEXT, finding_id INTEGER, finding_first_seen REAL, case_id INTEGER, run_id INTEGER, started REAL, ended REAL, deadline REAL, result TEXT, reason TEXT, judged REAL);
 CREATE INDEX IF NOT EXISTS safe_runs_by_entry ON safe_runs (entry_id);
 CREATE INDEX IF NOT EXISTS safe_runs_by_problem ON safe_runs (host, key);
-CREATE TABLE IF NOT EXISTS agent_prompts (id INTEGER PRIMARY KEY, case_id INTEGER, kind TEXT, tool TEXT, shown TEXT, differs INTEGER, description TEXT, subagent TEXT, questions TEXT, code TEXT UNIQUE, opened REAL, state TEXT DEFAULT 'open', answer TEXT, who TEXT, answered REAL, push_id INTEGER);
+CREATE TABLE IF NOT EXISTS agent_prompts (id INTEGER PRIMARY KEY, case_id INTEGER, kind TEXT, tool TEXT, shown TEXT, differs INTEGER, description TEXT, subagent TEXT, questions TEXT, code TEXT UNIQUE, opened REAL, state TEXT DEFAULT 'open', answer TEXT, who TEXT, answered REAL, push_id INTEGER, why TEXT);
 CREATE INDEX IF NOT EXISTS agent_prompts_by_case ON agent_prompts (case_id);
 CREATE TABLE IF NOT EXISTS agent_tools (name TEXT PRIMARY KEY, digest TEXT, who TEXT, at REAL, case_id INTEGER, proposal_id INTEGER);
 CREATE TABLE IF NOT EXISTS tool_states (name TEXT PRIMARY KEY, off INTEGER, why TEXT, replaced_by TEXT, who TEXT, at REAL);
@@ -84,6 +91,9 @@ ADDED_COLUMNS = {
               ("agent_push_result", "INTEGER DEFAULT 0"), ("idea", "TEXT DEFAULT ''"), ("agent_reply", "INTEGER DEFAULT 0"),
               ("listed", "TEXT")),
     "proposals": (("notes", "TEXT"),),
+    # NULL in a row from before it (the start voids its open prompt; one it could not void shows no line); '' is a
+    # request that gave no reason
+    "agent_prompts": (("why", "TEXT"),),
     "timeline": (("run_id", "INTEGER"),),
     "items": (("changed", "REAL"), ("grp", "TEXT DEFAULT ''")),
     "fix_codes": (("id", "INTEGER"), ("kind", "TEXT DEFAULT 'fix'"), ("source", "TEXT DEFAULT ''"),
@@ -122,7 +132,7 @@ CASE_FIELDS = frozenset(("host", "source", "kind", "title", "ident", "finding_id
                          "agent_continued", "agent_held", "agent_why", "agent_last", "agent_resume_at",
                          "agent_push_result", "idea", "agent_reply", "listed"))
 PROMPT_FIELDS = frozenset(("case_id", "kind", "tool", "shown", "differs", "description", "subagent", "questions", "code",
-                           "opened", "state", "answer", "who", "answered", "push_id"))
+                           "opened", "state", "answer", "who", "answered", "push_id", "why"))
 PROPOSAL_FIELDS = frozenset(("name", "digest", "state", "case_id", "parent_case", "replaces", "created", "decided", "who",
                              "reason", "notes"))
 ENTRY_FIELDS = frozenset(("host", "tool", "key", "fix_tool", "fix_args", "card", "finding_text", "label",
@@ -165,6 +175,7 @@ class Store:
                         db.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, name, decl))
             # Here, not in SCHEMA: a database from before the column has none to index when SCHEMA runs.
             db.execute("CREATE INDEX IF NOT EXISTS runs_by_case ON runs (case_id, tool) WHERE case_id IS NOT NULL")
+            db.execute("CREATE INDEX IF NOT EXISTS items_by_group ON items (tool, host, grp)")
             db.commit()
         except BaseException:
             db.rollback()
@@ -420,6 +431,10 @@ class Store:
         rows = self._dicts("SELECT * FROM events WHERE id=?", (event_id,))
         return rows[0] if rows else None
 
+    def events_of(self, client: str, since: float) -> int:
+        """How many events the client has sent since then."""
+        return self._query("SELECT count(*) FROM events WHERE client=? AND ts >= ?", (client, since))[0][0]
+
     def events(self, since: float) -> list:
         return self._dicts("SELECT * FROM events WHERE ts >= ? ORDER BY ts, id", (since,))
 
@@ -445,12 +460,27 @@ class Store:
         rows = self._query("SELECT status FROM pushes WHERE id=?", (push_id,))
         return rows[0][0] if rows else None
 
+    def overtaken(self, push_id: int, title: str) -> bool:
+        """Whether a fail's push queued after push `push_id` has gone out (alone or in a summary) with the title that
+        `title`, a "Resolved: <title>", ends."""
+        return bool(self._query("SELECT 1 FROM pushes WHERE kind='fail' AND status IN ('sent', 'merged') AND id > ? "
+                                "AND 'Resolved: ' || title = ? LIMIT 1", (push_id, title)))
+
     def update_push(self, push_id: int, **fields) -> None:
         _check_fields("update_push", fields, PUSH_FIELDS)
         if not fields:
             return
         sets = ", ".join("%s=?" % name for name in fields)
         self._write("UPDATE pushes SET %s WHERE id=?" % sets, (*fields.values(), push_id))
+
+    def last_sent(self):
+        """When a push last went out, or None."""
+        return self._query("SELECT max(sent) FROM pushes WHERE status='sent'")[0][0]
+
+    def unsent_pushes(self) -> list:
+        """The pushes ntfy didn't take, oldest first: queued ones tried at least once, and those given up."""
+        return self._dicts("SELECT * FROM pushes WHERE (status='queued' AND attempts > 0) "
+                           "OR status IN ('refused', 'failed') ORDER BY id")
 
     def last_created(self, kind: str):
         """When the newest push of this kind was made (whatever became of it), or None."""
@@ -514,6 +544,10 @@ class Store:
                            "ORDER BY id DESC LIMIT 1", (source, host, ident))
         return rows[0] if rows else None
 
+    def safe_cases(self, finding_id: int) -> list:
+        """The open cases of source `safe` (the safe list's own) about this finding."""
+        return self._dicts("SELECT * FROM cases WHERE finding_id=? AND source='safe' AND closed IS NULL", (finding_id,))
+
     def last_closed_case(self, host: str, kind: str, ident: str, reason: str = None):
         """The case of this host, kind and ident that closed last (with this close reason, when one is given), or None."""
         rows = self._dicts("SELECT * FROM cases WHERE host=? AND kind=? AND ident=? AND closed IS NOT NULL%s "
@@ -557,6 +591,11 @@ class Store:
     def last_line_ts(self, case_id: int):
         """The time of the case's latest line, or None when it has none."""
         return self._query("SELECT max(ts) FROM timeline WHERE case_id=?", (case_id,))[0][0]
+
+    def came_back(self, case_id: int):
+        """(how often, first time, last time) of the case's `again` lines; (0, None, None) with none."""
+        return tuple(self._query("SELECT count(*), min(ts), max(ts) FROM timeline WHERE case_id=? AND kind='again'",
+                                 (case_id,))[0])
 
     def agent_cases(self, states: tuple) -> list:
         """The cases whose agent_state is in `states`, open or closed, oldest first."""
@@ -648,8 +687,8 @@ class Store:
         it didn't name leaves. An expected member stays for Undo, and a member's memory is the item's own."""
         with self._lock, self._db:
             if whole:
-                self._db.execute("UPDATE items SET grp='' WHERE tool=? AND host=? AND grp=? AND state='seen'",
-                                 (tool, host, group))
+                self._db.execute("UPDATE items INDEXED BY items_by_group SET grp='' WHERE tool=? AND host=? AND grp=? "
+                                 "AND state='seen'", (tool, host, group))
             self._db.executemany("UPDATE items SET grp=? WHERE tool=? AND host=? AND key=?",
                                  [(group, tool, host, key) for key in keys])
 
@@ -657,7 +696,9 @@ class Store:
         """The items of `group`, by key; [] for the empty word, which is no group."""
         if not group:
             return []
-        return self._dicts("SELECT * FROM items WHERE tool=? AND host=? AND grp=? ORDER BY key", (tool, host, group))
+        # the index is named: left to choose, SQLite takes the primary key, which knows the tool and host alone
+        return self._dicts("SELECT * FROM items INDEXED BY items_by_group WHERE tool=? AND host=? AND grp=? ORDER BY key",
+                           (tool, host, group))
 
     def items(self, host=None, state=None) -> list:
         where, args = [], []
@@ -938,8 +979,9 @@ class Store:
         """One run's rows (kind, source, name, version, flags), in one transaction. The same version updates last_seen
         and flags, with no history; another version closes the open row and opens a new one; a key with no open row
         reopens the key's newest gone row if that has the same version and went within INVENTORY_KEEP_S, first_seen
-        kept, or opens a new one. With `whole`, an open row this run doesn't have goes, a `binary` only once unseen for BINARY_GONE_S, and
-        the host's first such run takes its baseline, and each such run is the host's latest read (inventory_reads). Without
+        kept, or opens a new one. With `whole`, an open row this run doesn't have goes, a `binary` only once unseen for
+        BINARY_GONE_S (until then it loses `running` and `exposed:*`, since it wasn't running at this run, and last_seen
+        stays), and the host's first such run takes its baseline, and each such run is the host's latest read (inventory_reads). Without
         it nothing goes and nothing is read, and a row seen again, replaced by another version or reopened takes the
         union of the flags it had and the run's, so new exposure shows at once, nothing is dropped and the stale
         words clear on the next whole run; a new row takes what the run gave. A key twice in a run (several versions
@@ -976,8 +1018,14 @@ class Store:
                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (host, kind, source, name, version, flags, now, now))
             if whole:
                 for key, row in current.items():
-                    if key not in wanted and (key[0] != "binary" or now - row["last_seen"] >= BINARY_GONE_S):
+                    if key in wanted:
+                        continue
+                    if key[0] != "binary" or now - row["last_seen"] >= BINARY_GONE_S:
                         db.execute("UPDATE inventory SET gone=? WHERE id=?", (now, row["id"]))
+                        continue
+                    flags = _not_running(row["flags"])    # a program waiting out BINARY_GONE_S: not running now
+                    if flags != row["flags"]:
+                        db.execute("UPDATE inventory SET flags=? WHERE id=?", (flags, row["id"]))
                 db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)", (INVENTORY_BASE + host, str(now)))
                 db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (INVENTORY_READ + host, str(now)))
 
@@ -1087,6 +1135,12 @@ def _has_words(row, words):
     and LIKE know only ASCII."""
     name, source = row["name"].casefold(), row["source"].casefold()
     return all(w in name or w in source for w in words)
+
+
+def _not_running(flags):
+    """The flags without the words a run saw of a live process (the inventory tool's `running` and `exposed:*`), for a
+    row the latest whole run didn't see: the rest (`service`) says what the row is, and stays."""
+    return " ".join(w for w in flags.split() if w != "running" and not w.startswith("exposed:"))
 
 
 def _flag_union(had, gave):

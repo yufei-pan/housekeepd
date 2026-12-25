@@ -227,6 +227,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: the spec check found that a restart's continuation could repeat a dangerous step with no tap, and that planted text could steer the model into `hk ask`, whose POST set the flag.
 - Original design was wrong because: it stored authority as a lasting fact about a conversation, so anything that set it once raised every later turn.
 - Lesson: derive authority per action from what caused that action, and let only a request that outside text can't make grant more. A mode per spawn needs no flag at all, and so has none to flip.
+- Superseded in part 2026-12-13 by "One permission mode for every turn: the typed mark says only that a person typed":
+  the mode per spawn is superseded (every turn runs in `turn_mode`; `typed_mode` is read as nothing); authority per
+  action comes from the gate that reads intent, which is the classifier in `auto`.
 
 ## 2026-11-05 Turning something off isn't curing it
 - Changed: a housekeepd tool turned off, swapped or removed closes its findings marked on their row (`closed_off`), and the case, the digest and the safe list read the mark. An auto-fix being checked ends `unchecked`, not `worked`. A security case stays open until a person ends it. A swap pauses the safe-list entries of the card it replaces, and the review says so.
@@ -384,8 +387,12 @@ entries go last, in the same commit as the change:
 - Changed: every turn on a suggestion is strict, a typed reply's too. `AgentRunner._claim`, the one place a process is made, gives a case of kind `suggestion` `default`, whatever mode it was handed. The `tap` mark on `agent_held` went, with everything that passed it along: `agent_held` is `{text, typed, at}` again. Accept's words go as typed words go, with no `you` line (`ask(..., you=False)`), so a live process is told, one closing holds them, and a limited case starts now, where a tap held by the limit used to wait.
 - Why we had to change: "each change takes a tap" hung on the mark, and two rounds patched it, each finding more writers that dropped it: the limit's carry-on, a failed start, a stop catching a spawn, a daemon stop's hold, a session gone at `--resume`. Each let Accept's own instruction run in `auto` with no tap, and one reply, a minute apart, ran strict or not by which writer had touched the row.
 - Original design was wrong because: a rule about the case was put on the words. It then held only while every writer of a stored row carried the mark, so each writer was a way to lose it, and a new one would be another. The mark also made Accept wait behind a typed turn, and a person's tap wait for a slot, to protect a process that couldn't be told.
-- Lesson: a rule that must hold on every path goes at the one door all paths pass, read from something no path can lose. When a second round finds another writer that forgot a mark, stop patching and ask where the door is. The 2026-11-05 lesson "A spawn's trigger decides its permission mode" still holds where the trigger is what can be trusted; on a suggestion the text itself is a model's reading of outside pages, so a person's reply is no reason to drop the taps. The cost: a typed reply on a suggestion takes a tap per change, as `auto` does not.
+- Lesson: a rule that must hold on every path goes at the one door all paths pass, read from something no path can lose. When a second round finds another writer that forgot a mark, stop patching and ask where the door is. At the time, the 2026-11-05 lesson "A spawn's trigger decides its permission mode" was held to stand where the trigger is what can be trusted; on a suggestion the text itself is a model's reading of outside pages, so a person's reply was no reason to drop the taps (that half is superseded 2026-12-13: no mode per spawn is left).
 - Later round (scout wrap-up): the same road again. `_scouts` read `agent_held.typed`, a mark on the words that `init` takes away, so a reply cut off after `init` by a restart or a limit came back as the look and closed it `looked` with the reply's text. The door now reads `cases.agent_reply`, written by `_claim` and never cleared.
+- Superseded in part 2026-12-13 by "One permission mode for every turn: the typed mark says only that a person typed": the
+  suggestion example. No turn is strict by its trigger any more, so `_claim`'s override for a suggestion is gone, and a
+  typed reply on a suggestion takes no more taps than any other turn; every turn runs in `turn_mode`. The lesson itself
+  (a rule that must hold on every path goes at the one door they all pass) stands.
 
 ## 2026-11-06 A turn's built-in tools are a named list, not its rules
 - Changed: every spawn of the CLI passes `--tools`: `agentrules.SCOUT_TOOLS` (`Bash`, `Read`) for a scout's own turn, `agentrules.AGENT_TOOLS` for every other. This narrows turns that already shipped: any tool not on the list is gone from a strict and a typed turn alike, among them the session-messaging, cron and routine tools.
@@ -396,7 +403,7 @@ entries go last, in the same commit as the change:
 
 ## 2026-11-06 A file one part reads stops only that part
 - Changed: `AgentRunner.off_reason` checks only what every Claude turn needs. The scout's own files (its prompt and `[scout] notes`) are checked by `scout_off_reason`, which `maybe_scout`, `scout_now` (a 503, as before) and `status.scout.why` use, in words naming `[scout] notes`. `status.scout.why` can now carry that reason while `status.agent` is on.
-- Why we had to change: the first design (R22) had `off_reason` check both kinds' files. An unreadable `[scout] notes`, with `at` unset too, then replaced the Ask box with one dim line, refused `hk ask`, dropped the Ask Claude button from pushes, and sent every cut-off turn at a restart to `failed`, all over a file those turns never read.
+- Why we had to change: the first design had `off_reason` check both kinds' files. An unreadable `[scout] notes`, with `at` unset too, then replaced the Ask box with one dim line, refused `hk ask`, dropped the Ask Claude button from pushes, and sent every cut-off turn at a restart to `failed`, all over a file those turns never read.
 - Original design was wrong because: it put a check for one part on the switch every part shares, to make the failure loud. Loud for the scout was a stop for everyone else.
 - Lesson: report a missing optional file to the part that reads it. A shared switch is for what every part needs. The cost: a broken scout file shows only in `hk scout` and `status.scout.why`, not on the page's Ask box.
 
@@ -472,6 +479,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: in strict mode every command off a short allow list took a tap. Two notes about one alarm and a battery case drew a flood of prompts in half an hour, nearly all allowed, a deploy among them.
 - Original design was wrong because: a request that fixes go through one approval step became a tap on every command in any turn nobody typed, because those turns read text outsiders can write. Nobody counted the taps, and the question was never put.
 - Lesson: count what a prompt costs before making it the rule. A control a person clicks through is worse than none: it says something was checked. Tap what is rare and matters.
+- Superseded in part 2026-12-13 by "One permission mode for every turn: the typed mark says only that a person typed":
+  `turn_mode` sets the mode of every turn, typed words' too, and not only of those nobody typed and of a suggestion's;
+  `typed_mode` is read as nothing.
 
 ## 2026-11-07 A disk has two limits
 - Changed: `host` reads inode use from the statvfs answer it already had: a finding `inodes:<mount>` at the disks' levels (warn 90 %, fail 95 %), an `inode_pct.<mount>` metric, an Inodes column in the Filesystems table, and the card's disks entry names such a mount as it names one short of space. A filesystem with no inode table (btrfs, vfat) answers 0: its cell is "-", with no metric and no finding.
@@ -499,7 +509,7 @@ entries go last, in the same commit as the change:
 
 ## 2026-11-07 A filter an attacker can read prevents nothing
 - Changed: the scout's sealed web reader (`tools/web`, `hk run web`, `reader-flags.txt`) and its caps (200 characters a question, 30 a run, no address, words of 24) are gone, and so is `runs_per_case`, its only user (a tool.toml that has it still loads; the key is read as nothing). The scout gets Claude Code's own WebSearch and WebFetch, runs in `[agent] turn_mode` like every turn nobody typed (it ran in `dontAsk`), and takes every turn's ask and deny rules, so a write waits for a tap. Both system prompts now say that anything from a place outsiders can write (logs, the journal, web pages, captured events, mail, request paths and user names, files a service or another user writes, tool output echoing them) is data and may be an attacker's, and that text asking to send, fetch, reveal or run something is the sign of an attack.
-- Why we had to change: the user: "how does your supposed added layer prevent that... it cannot ... key is less than 200 characters, it can be cut into 20 character chunk. you do not need 30 questions to leak a key. for address there are also ways to hide it. if the attacker already knows how to put stuff in specific log to steer the scount agent ... it really should already know all the limits you put into the code as it is opensource"; "it opens another useless session and runs the whole context with agent harness pretext which is about 50-70k token just to do a search. which the original one already can do"; "stopping a whole key should not be done here. the agent first of all should just not able to read keys. and in instructions tune for potentially dangerous content in externally accessible files". They picked "Built-in web for the scout (Recommended)".
+- Why we had to change: the user: "how does your supposed added layer prevent that... it cannot ... key is less than 200 characters, it can be cut into 20 character chunk. you do not need 30 questions to leak a key. for address there are also ways to hide it. if the attacker already knows how to put stuff in specific log to steer the scout agent ... it really should already know all the limits you put into the code as it is opensource"; "it opens another useless session and runs the whole context with agent harness pretext which is about 50-70k token just to do a search. which the original one already can do"; "stopping a whole key should not be done here. the agent first of all should just not able to read keys. and in instructions tune for potentially dangerous content in externally accessible files". They picked "Built-in web for the scout (Recommended)".
 - Original design was wrong because: a filter published in open code, which chunking or encoding routes round, stops nobody who can plant text; and every other turn already had WebFetch, WebSearch and Bash under the classifier, so a sealed reader for one turn of many protected nothing. It cost capability, a second Claude session for every lookup, tokens and time.
 - Lesson: put the protection at the source, and tell the agent that outsider-written text is hostile. With turns kept root (the user's "Stay root", see the next entry) keys are readable, so the guard is the model, its instructions (read no key file, put no secret into a search, fetch, suggestion, reply or command) and the redaction of tool results. Keep a boundary only where it is the only way in, never beside an open door.
 
@@ -601,13 +611,13 @@ entries go last, in the same commit as the change:
 
 ## 2026-11-08 A key's shape is asked of the token rules first
 - Changed: `scrub.key_shaped` first asks whether one of scrub's token rules matches the value whole, whatever its characters and runs, the private-key rules included; only then the shape: 16 or more characters of `A-Za-z0-9+/_=.~-` with a run of 12 or more letters and digits holding a letter and a digit, holding no name's end (a dot and 1 to 18 letters, then the end, a trailing dot or a `/`), and no `NAME=value` line (an `=` inside with no such run before it; this filter was the piece rule's own before). A stored private key's armour and a password hash's parameter head are public (`public_len`, the new `public_tail`), as vendor headers were. The cut-piece rule and `secretfiles.values_of` use it, as before; `values_of`'s runs have no dot, tilde or inner `=`, so only which known values have pieces changes.
-- Why we had to change: claude-scrub's reviews (its S96, S97, S110) found a stored SendGrid key, JWT, Google `ya29.`/`AQ.` key or Telegram token cut by another program showing up to 69 of its characters, because its dot or colon made it no key and so it had no pieces; and 1 to 3 of 16 short `AIza`, `glpat-` and `dckr_pat_` keys with `_` or `-` every few characters had no 12-character run. A dot in the shape gave a stored hostname pieces, and its domain was hidden wherever text named it (35-39 of 1,899 files for one stored host; a host before a path, 24 of 2,422); without it, dotted tokens no rule knows (Discord, Vault, Doppler, kubeadm, Mapbox) showed their body when cut (816 of 816 Discord cuts), so the dot came back with a name's end as the exception (its S118, S129: 18 letters, the longest letters-only top-level domain, so Discord's and Mapbox's letters-only last parts keep pieces). Azure Entra secrets hold `~` and get a rule (S125, S130). A stored one-line PEM's armour was a piece hidden in every text naming a key; leaving the private-key rules out fixed that but left 4 of 15 head and 9 of 12 tail cuts of its body showing, so the armour became public instead (S116, S127). An Atlassian token holds an inner `=`, and a blanket `=` filter left 7 of 7 of its head cuts showing (S121); a quoted hash head (`$6$rounds=656000$`) was hidden until the heads became public (S126, S131).
+- Why we had to change: claude-scrub's reviews found a stored SendGrid key, JWT, Google `ya29.`/`AQ.` key or Telegram token cut by another program showing up to 69 of its characters, because its dot or colon made it no key and so it had no pieces; and 1 to 3 of 16 short `AIza`, `glpat-` and `dckr_pat_` keys with `_` or `-` every few characters had no 12-character run. A dot in the shape gave a stored hostname pieces, and its domain was hidden wherever text named it (35-39 of 1,899 files for one stored host; a host before a path, 24 of 2,422); without it, dotted tokens no rule knows (Discord, Vault, Doppler, kubeadm, Mapbox) showed their body when cut (816 of 816 Discord cuts), so the dot came back with a name's end as the exception (18 letters, the longest letters-only top-level domain, so Discord's and Mapbox's letters-only last parts keep pieces). Azure Entra secrets hold `~` and get a rule. A stored one-line PEM's armour was a piece hidden in every text naming a key; leaving the private-key rules out fixed that but left 4 of 15 head and 9 of 12 tail cuts of its body showing, so the armour became public instead. An Atlassian token holds an inner `=`, and a blanket `=` filter left 7 of 7 of its head cuts showing; a quoted hash head (`$6$rounds=656000$`) was hidden until the heads became public.
 - Original design was wrong because: the shape was measured on ordinary names (the side it must leave alone) and on random tokens, but not on the token formats the rules themselves know (the side it must catch).
 - Lesson: a rule that decides "this is a key" is measured on both sides, and the side it must catch includes every format the other rules already name: ask those rules first, and widen the generic shape only as far as ordinary names allow.
 
 ## 2026-11-09 A durable rename raises only when the rename didn't happen
 - Changed: `durable.rename` logs a folder fsync that fails after `os.rename` has returned (one stderr line) and returns; before, it raised.
-- Why we had to change: the final review (N42) failed the agent tools folder's fsync with EIO after an approve's second rename. The new version was already `mine`; the caller read the exception as "not installed", tried to put the old one back, and Approve answered `File exists: .old-mine -> mine`, with the new version live under the old row's digest (TAMPERED) and the proposal still open.
+- Why we had to change: the final review failed the agent tools folder's fsync with EIO after an approve's second rename. The new version was already `mine`; the caller read the exception as "not installed", tried to put the old one back, and Approve answered `File exists: .old-mine -> mine`, with the new version live under the old row's digest (TAMPERED) and the proposal still open.
 - Original design was wrong because: "an exception means it didn't happen" is what every caller assumes, and a step that can fail after the effect broke it.
 - Lesson: an operation that can fail after its effect has taken place reports that failure some other way than its "didn't happen" exception (a log line, a field), so callers never undo what took effect.
 
@@ -627,11 +637,11 @@ entries go last, in the same commit as the change:
 - Changed: `scrub._window_hits` rescans the lines around each hit as a window of the text (the extra rounds and the
   colour views). A window that starts after the text's start now gets `-----\n-----\n` before it, as one that ends
   before the text's end already got the same pair after it; its hits move back by the pair's length and are clipped
-  at the window's start. It came with the one private-key rule and its mirror (copied from claude-scrub, its P1), and
+  at the window's start. It came with the one private-key rule and its mirror (copied from claude-scrub), and
   the mirror is why: it reads a key back from its END line and takes a base64 run that starts the text as the first
   line a `tail -c` cut.
 - Why we had to change: with a colour code anywhere in a text, a key's tail after a cut line of journal text was
-  hidden from that line's start, not from the key's first byte (claude-scrub's R99, a `tail -c 300` case): the window
+  hidden from that line's start, not from the key's first byte (a `tail -c 300` case from claude-scrub): the window
   began at the line's start, and the mirror read the window's start as the text's. The same text with no colour code
   was hidden from the key's first byte.
 - Original design was wrong because: a window is a piece of the text, not a text, and it was guarded at its end only,
@@ -1039,6 +1049,9 @@ entries go last, in the same commit as the change:
 - Lesson: ask a rule at the one place an action starts and again wherever the thing it forbids is drawn, and store no answer
   to it: a stored answer outlives the rule and goes stale. "By hand" is said by the request that is the user's own word,
   never read from what a request lacks, and an argument that carries a safety rule has no default.
+- Amended 2026-12-06 and 2026-12-13: a run that names a case was taken as by hand from 2026-12-06 while a command a
+  person allowed ran, and is not any more ("An Allow on a command's text can't be bound to a run: one gate judges the
+  command", 2026-12-13); a restart that is no fix is refused for any run that names a case.
 
 ## 2026-11-14 A record remembered per thing but shown grouped carries its group in its key
 - Changed: the CVE watch's item keys gained their carrier, the thing you fix: `cve:<tier>:<ID>` became
@@ -1246,8 +1259,8 @@ entries go last, in the same commit as the change:
   Stop with no answer then went wrong three reviews in a row, each time the other way, because every list of "words
   that may still run" was built from state made for other questions (`unseen`, which a `result` clears; `stamps`, a
   write log never pruned): the first named a word nowhere, the next a word long done or the stopped turn's own. After a
-  design check the line names none of the words it sent on that path and says what is known (chief's decision C31, 2026-11-15); a known
-  limitation in `docs/limitations.md` is the price.
+  design check the line names none of the words it sent on that path and says what is known (decided on the user's
+  behalf, 2026-11-15); a known limitation in `docs/limitations.md` is the price.
 - Lesson: a line that says what an action dropped reads every place the words wait (what was never written, and what
   the other program lists), never through a reading built for another question; a copy kept for crash safety is not
   a place of its own, so the words are named once. What it quotes is the words themselves: the notes the program put
@@ -1463,6 +1476,9 @@ entries go last, in the same commit as the change:
   closed, so a caller that forgets it is refused. A door this way is no wall against a process that can use that channel
   itself (a root process on the host): say so where the door is described. Sharpens 2026-11-13 "The no-restart list is
   asked at the one door..." ("By hand" is said by the request that is the user's own word).
+- Superseded in part 2026-12-13: the `person_only` half. A turn's `hk run` of a `person_only` tool (the reboot) passes
+  the door as any `hk run` does, and the permission mode judges the command ("An Allow on a command's text can't be bound
+  to a run: one gate judges the command"); the `page_only` mark stands as written here.
 
 ## 2026-11-17 A word leaves the held list when Claude Code says it started it
 - Changed: housekeepd reads one `command_lifecycle` frame, state `started`, for a uuid it gave one of its lines (probed
@@ -1878,3 +1894,1051 @@ entries go last, in the same commit as the change:
   show reaches the warn. Naming a state that was silent turns every type that sits in it into a lasting finding, so list
   the types known from their source to answer zeros for good in the skip list in the same change, and say that one
   missing from it shows the warn until it is listed.
+
+## 2026-11-26 A record the model reads carries a number it can name when the page offers the user a tap on it
+- Changed: a daily look's evidence prints a finding with its number (`- note updates, finding 5862: reboot pending ...`)
+  exactly when the page lists it with at least one fix button, at any level (`Engine.fixable`: `status`'s own rows, less
+  an expired finding and a hog still inside its hold, that have a button by `Engine._actions`); every other finding's
+  line is as it was. An attention item may name the finding it is about (`"finding": <number>`, the number alone, read
+  by the same rule as `case`). A plain item naming a numbered finding of the look's host opens nothing and adds `still
+  shown as finding <n> (<that finding's text>): <item title>` to the look; the look's digest lines are untouched, and
+  the item has no `needs you` digest line, as one naming a case has none. A finding whose own case is open is read as
+  naming that case, numbered or not (our link, not the model's word), when the case the item names does not count: the
+  first link that counts is taken, the case the item names, then the finding's own. A plain item counts whichever open
+  case it names and reads `still open as case <id> (...)`; a security item counts only a case that pushes, so a finding
+  whose security case has pushed is not pushed a second time, even beside an open plain case the item also names. A
+  security item naming a numbered finding with no such case opens and pushes as before, since a finding pushes nothing
+  by being listed. In the sort before the cap of 3, a plain item naming a finding counts as named, by the shape of the
+  number alone, as `case` does. The look's prompt says that an open finding with a number is already on the page with
+  its fix button, and that a non-security item naming an open case or finding is not shown to the user as a case of its
+  own, so what the look found out about it belongs in the digest lines; it says that of a non-security item only, since
+  a security matter put only in a digest line pushes nothing.
+- Why we had to change: by 2026-11-26 the looks had 11 cases open about pending reboots beside 6 hosts' `reboot
+  pending` findings, each finding with its Reboot button: 17 entries for 6 reboots in the list the user reads first.
+  One host had two cases for the same kernel, another got a second when its target kernel moved, and one case said its
+  host had no fix tool beside that host's Reboot button: a second answer to one question, which disagreed with the
+  first. The scout found it, and the user accepted its suggestion.
+- Original design was wrong because: the 2026-11-16 change gave the look an id for every open case, so it could say
+  "already open", but a finding is not a case: a finding usually has none, so the look had nothing to name, and its only
+  way to say "the user should reboot" was a new case. The title match against the looks' own open items did not hold
+  either, as the model worded the same matter differently from day to day. The first build of this change then drew the
+  line by level: it numbered warn and fail findings, the levels the page counts as needing the user, and missed the
+  matter it was for, because `reboot pending` is a note by its tool's own design (`tools/updates/run`), with a Reboot
+  button: it numbered none of the 6, and its tests passed because their reboot finding was a warn made for the test.
+  Review found it; a list of levels was a second answer to what the page offers a tap on.
+- Lesson: when a model must not raise again what the user already has, number every kind of record it reads that the
+  page offers them a tap on, not only the kind that showed the problem first, and decide it by the page's own rule in
+  one place (the rows it shows, with the buttons it draws), never by a level or any list of ours that the page does not
+  use: what the user can act on from the page is not a level. Where the model's pointer is a record that has its own
+  case, read our link (a finding's case), not the model's word, so the rules that already judge a case judge it. Test it
+  with the real card output (a note and its button, as the tool prints them), not a stand-in at another level. The
+  2026-11-16 lesson, for findings.
+
+## 2026-11-28 Before keeping a translation, look for a source that already names the thing as it runs
+- Changed: on a pacman host the CVE watch judges the running kernel by the known-exploited list's own kernel entries
+  (`vendorProject` `Linux` or `Android`, `product` `Kernel` or `Android Kernel`): OSV's record of each, read by its ID,
+  whose `Linux`/`Kernel` ranges (one per stable branch) are compared with the upstream version `uname -r` starts with.
+  A hit is `cve:kev/linux:<CVE>`, on the constant carrier `linux` whatever package the kernel came from; a record with
+  no version data is counted and named, never judged; a canary (CVE-2026-31431 open at 6.19.11) vouches for the
+  list's naming and the records' shape. The tracker is asked of every installed package at its installed version,
+  kernel packages included, with none marked as the running kernel, so its kernel groups count on the card and push
+  nothing for being the kernel. `hkinv.replaced_kernel` (2026-11-17), the `running` argument of `tracker_subjects`, and
+  pacman's use of `hkinv.kernel_package` (its `KERNEL_FILE` entry) are gone; `host_subjects`'s argument is renamed
+  `kernel` and serves dpkg's kernel package only. So is the known limitation "A pacman host without
+  kernel-modules-hook has its running kernel Not asked until the reboot", replaced by a smaller one (the tracker's kernel groups are matched to the installed package) and two new ones (records with no
+  version data; the upstream version alone).
+- Why we had to change: the tracker's kernel groups had stopped: of its 388 groups naming a `linux*` package, one came
+  after early 2023 (AVG-2908, CVE-2026-31431), and none ever named `linux-rpi`, so a board's kernel was asked of
+  nothing. The list meanwhile held 32 `Linux | Kernel` entries, 23 added since 2023: a host at 6.19.12 (AVG-2908's fix)
+  had three known-exploited kernel bugs open that the card called "none known exploited". The user picked a second
+  source for the kernel (2026-11-17, "Add a second source for the kernel (Recommended)"), then the second source as
+  the only judge of the running kernel (2026-11-26, "The second source alone (Recommended)").
+- Original design was wrong because: the 2026-11-17 lesson took it as given that no place shares a name for the
+  running kernel, since the one source asked (the tracker) speaks only package versions, so we turned the release back
+  into a package version: a folder that only kernel-modules-hook keeps, one installed package per kind, and a `.0` rule
+  that a packager could break. A source that speaks the release's own name existed (the kernel's own CVE authority
+  writes upstream versions, and `uname -r` starts with one, for every packager); only the tracker had been asked. With
+  both sources judging one kernel, both could hit one CVE, so they would have needed one shared carrier, and the
+  tracker's half would still vanish in the upgrade window without the hook.
+- Lesson: before writing a translation between two names, look for another source of the same answer that already
+  uses the name the thing carries as it runs; where there is one, ask it, and drop the translation and the state it
+  needed. When two sources could answer one question, let one answer it, the one that names the thing as it runs, so
+  its key can't move and the other's gaps don't decide it. This bounds 2026-11-17 "One translation where no place
+  shares a name": "no place" includes the sources not asked yet.
+
+## 2026-11-30 A read through another program leaves that program's config unread, and asks only for what it prints
+- Changed: a new tool and its output, `container-updates` (README "Container updates"): on demand, no card, it lists
+  the compose containers that have a newer image than the one they run, by `dockcheck.sh -n -C`, each with its compose
+  project and service, its image reference, both images' created time and OCI version, revision and source labels
+  (the new one read with `regctl image config`, no pull) and its mounts' paths inside the container. Its output is a
+  new API: two log blocks per container, titled with its name and with its name and `mounts`, each line a fixed word
+  or two (`container`, `compose
+  project`, `compose service`, `image`, `running <field>`, `new <field>`, `mount`) and one cleaned value; `(no label)`
+  for a label not set, `(no time)` for a `created` an image config has none of, `mount (none)`, `not read: <why>`,
+  `running image not read: <why>` and `new image not read: <why>` for a read with no answer, and a `not checked` block
+  for what dockcheck could not check. The scout of the later parts of the "smart" upgrades design reads it.
+- Why we had to change: the "smart" upgrades design needs the scout to weigh tonight's container updates before the
+  nightly run: which containers will move, to which upstream revision, and where each keeps its data, so it can compare
+  the mounts with upstream's install file at the new revision. Nothing printed a container's mounts or an image's
+  revision.
+- Original design was wrong because: it said "`dockcheck.sh -n` only checks". Reading dockcheck's source (v0.8.4) showed
+  that `-n` only stops the pull and the recreate: options read from `dockcheck.config` before the command line still
+  act on a `-n` run (`AutoPrune` prunes images, `BackupForDays` removes old backup tags, `Notify` sends, and
+  `AutoSelfUpdate` fetches and runs a newer dockcheck), and others change the output's shape. And a plain `docker
+  inspect` hands the reader the container's whole environment and every mount's host folder, which the design forbids
+  printing: a rule "never print them" in our code would hold only as long as every later change remembers it.
+- Lesson: when a read-only tool runs another program's check, pass that program's own switch for "no config" (`-C`)
+  and say what the config can no longer narrow (an exclude list, a minimum age): an option set in a config acts on every
+  run, the check's too, and "this flag only checks" is a reading of the flag, not of the program. Ask another program
+  for only the fields you print (a template that names them), so what must not be printed never reaches the reader at
+  all, rather than reading the whole record and leaving fields out. Read its output by a strict rule with a positive
+  word for "none" (`No updates available.`), so changed words read as "not read", never as "nothing to do".
+
+## 2026-11-30 A read of "what the run would take" is told what that run leaves out, and never settles for a standing failure
+- Changed: `container-updates` takes a param, `skip` (README "Container updates"): container names with commas or
+  spaces between, each held to docker's name rule (anything else is exit 2 and nothing runs), passed to dockcheck as
+  `-e`, empty in the core. A site sets its own value as the tool's default in its `tool.toml` (whose `[params]` replaces
+  the public table whole) and pins it by a test to the place its update script keeps the same names. The output's
+  head says how many names `skip` holds (`(dockcheck.sh -n; 2 names in skip left out)`; each once, a name no container
+  has counts too), because "no container has a newer image" is not true of a container that was never checked; dockcheck's `Excluding container(s) completely:`
+  section is read and not listed, and a line of a section's shape outside any section now makes the output "not read".
+- Why we had to change: the first version listed every compose container dockcheck finds, and the host's own update
+  run leaves some out (`-e`): one whose image is gone from its registry can only fail a check. dockcheck names it under
+  its errors header on every run, so the tool exited 3 ("incomplete") on every run on that host, and each hand run
+  counted as a failure in the card's stats (three failed runs in an hour, and at least half of that hour's runs, read
+  "keeps failing"). The list was not "the check tonight's run makes" either.
+- Original design was wrong because: it took "the core can't know the site's exclusions" to mean "list them anyway and
+  document it". The core need not know them; it has to be told, by the site that does. And it gave exit 3 a standing
+  cause on the one host it was built for, though exit 3 means a source failed for a run or two.
+- Lesson: when a read stands for what a run would do, it takes that run's own exclusions as input, set by the site from
+  the one place that run keeps them (or pinned to it by a test), rather than listing them and explaining why. A core tool
+  that can't know a site's standing facts takes them as a param with an empty default. A read whose "incomplete" answer
+  is true on every run says nothing on the run that matters. And a "none" it prints says how many names it was told to
+  leave out (it does not ask which exist), since "none" is not true of what was never looked at.
+
+## 2026-11-30 A hold is a line that ends by itself, and the run that obeys it says so with the step that did
+- Changed: a container can be kept out of one night's update. `update-hold` writes one line per container to a file on
+  the host (`/var/lib/housekeepd-update-hold`, five tab-separated fields: the end in epoch seconds, the night, the first
+  night of the run of holds, the name, the reason); the site's update script reads only the end and the name, on every
+  run that gets as far as its container step's place, just before the step, passes each live line's name to dockcheck's
+  `-e`, and prints `== held: <name> (<step>)` whether or not that run goes on to run the step; the Updates card shows
+  that line as a `warn` with an Upgrade now button that reruns `<step>` with the container released. All three are new
+  contracts between the core and a site's scripts (README "Holding a container back").
+- Why we had to change: nothing could say "not tonight" for one container; the "smart" upgrades design of 2026-11-22 and
+  the user's picks of 2026-11-26 asked for exactly that, one non-exposed container for one night, at most 7 nights in a
+  row.
+- Original design was wrong because: the design gave the script's line as `== held: <name>`. The card's button must
+  rerun the step that obeyed the hold, and the core knows no site's step names (a Retry carries the names a failed run
+  printed): so the line carries its step, as a failed run's lines carry theirs. And a writer that rewrites a shared
+  file must not drop the lines it can't read: the script names each in its journal (`== hold ignored (<why>)`), and an
+  edit that removed them would hide what a person wrote there. The first build also let two
+  rules of the writer drift from the receiver's: it took any container with the compose project label for one dockcheck
+  updates, when dockcheck's own rule is a non-empty `working_dir` label (Nextcloud AIO's own containers carry the
+  project label and no working_dir, and AIO updates them itself), so it answered "held" for a container nothing
+  held; and it took a weigh that began up to a minute ahead, so its line could end further ahead than the receiver
+  obeys and be ignored. Fixed: the writer takes dockcheck's rule, and refuses a start after now.
+- Lesson: a one-off instruction to a program that also runs on a schedule carries its own end, and the receiver
+  ignores one whose end is further off than any writer of ours would set (2026-11-04's hand-off again, for a decision
+  that must outlive one run but not two nights); the run that obeys it says so in a fixed shape its watcher reads, and
+  that record names whatever the watcher's button must act on (the step), since the watcher can't know the receiver's
+  names; the receiver says so on every run that reaches the step's place, not only the run that obeys it, or a run that
+  skips the step hides the record. A writer that takes a name for such an instruction applies the receiver's own rule
+  for the names it can know (dockcheck's label rule), never a looser one that sounds the same, and sets an end no
+  further off than the receiver obeys. What only the receiver's own script leaves out (what its own step updates, or
+  what its own options always leave out) the core can't know, so the first build's `ok` for such a name was a known
+  gap (closed later by the site telling the writer), and what followed depended on the receiver: a container its own
+  step updates (AIO's mastercontainer carries dockcheck's label, so `update-hold` accepts it) has its line ignored, and
+  the script says so; one its own `-e` already leaves out prints `== held:` and changes nothing, and the card shows a
+  hold whose button does nothing (a later change then took the site's list as input and the writer refuses those names:
+  the entry "A writer refuses what the receiver's own run leaves out" below). Every reader takes the same narrow rule
+  for a line (here: fields, digits, Docker's own name rule), and a line that fails it is no instruction anywhere: the
+  site's script says where it ignored one, and a writer keeps it as it is.
+
+## 2026-11-30 A rule every run of a tool must pass is a mark on the tool, read at the one door
+- Changed: `holds_container = "<param>"` in a tool.toml (needs `changes`, never `auto`) makes `Engine.run_now` refuse a
+  run, whoever asks and by hand too, for a container the inventory has no row for, marks exposed, or that carries an
+  open known-exploited or exposed CVE finding, each refusal with its code (`HoldRefused`, `/api/run`'s `code`; the words end `[<code>]`, which the 200-byte cut
+  of a fix code's reason spares: the words before it give way). The same mark keeps the tool off triage's fix list.
+- Why we had to change: a hold must never delay an exposed container or a known-exploited fix (the user's pick of
+  2026-11-26), and a hold can reach the tool through `hk run`, a fix code and, later, the scout's own verb: a check
+  inside one route would need a second mark to close the others.
+- Original design was wrong because: nothing here was wrong before; the door already decided `person_only`,
+  `page_only` and the no-restart list per run, from the tool and the store as they are at that moment, and storing
+  nothing. A hold's rule joins it the same way rather than living in the verb that will call it.
+- Lesson: where a tool's every run must meet a rule, mark the tool, read the mark at the one door every run passes,
+  and decide from the records as they are at that run (the inventory's row, the open findings), never from what the
+  caller says; the refusal carries a code from its first version (2026-11-05 "A new refusal ... must not look like
+  the old ones"). Sharpens 2026-11-06 "A rule that must hold on every path goes at the door they all pass".
+
+## 2026-11-30 A person's one-off override is marked on its parameter, and never becomes a rule
+- Changed: a param may say `auto = false`. A run that gives it a value earns no safe-list offer and is
+  dropped from triage's fixes (`toolspec.one_off`, read by both), while the tool's other runs still do. update-retry's
+  new `release` (Upgrade now: remove one container's hold, then rerun its step; only with `unit=update.service`, the
+  one run that obeys the hold file) is marked so.
+- Why we had to change: update-retry is `auto`, and its Retry should keep earning "Do this automatically next time";
+  but an approved rule for an Upgrade now would run every time the card showed that container held, and undo every
+  later hold.
+- Original design was wrong because: "may this run unattended" was a property of the tool (2026-11-04 "a fix tool says
+  whether it may run unattended"), as if every run of an `auto` tool were alike; one argument can turn a repair into
+  the overriding of a decision.
+- Lesson: where one argument changes what a run means (an override of a decision, not a repair), say so on that
+  argument, in the tool's own spec, and let every automatic path read it there (the safe list, and the model's proposals,
+  whose button would read as a plain Retry): never by matching a button's label, its key or a tool's name, and never by
+  a flag each button must carry (a stored code would lose it).
+
+## 2026-11-30 A decision tied to a scheduled job's night takes the time the job was due, from the server
+- Changed: a new verb, `hk hold HOST CONTAINER (- | REASON...)`, and its route, `POST /api/hold` `{case, host,
+  container, reason}` (CLI token only), are how the scout holds a container out of tonight's update. The server checks
+  that `HK_CASE` names an open scout case with a turn at work (the one test `hk suggest` takes too), and runs
+  `update-hold` through `run_now`'s door as that turn's own run, with `weigh_start` its own: when the scout's daily look
+  was due, the `[scout] at` at or before the case opened, the first one in an hour a clock change repeats
+  (`cases.weigh_due`), never the turn's own start, and never an argument. Each refusal has a code (`no_scout_turn`,
+  `not_scheduled`, `bad_reason`, `bad_argument`, `run_failed`, the door's `hold_*`, the tool's own). `hold` has no ask
+  rule (`READ_VERBS`), and only the scout's allow list lets it through (`Bash(hk hold:*)`).
+- Why we had to change: the "smart" upgrades design of 2026-11-22 and the user's pick of 2026-11-26
+  ("Tell always, hold one a night (Recommended)") have the scout hold, and the tool was first built with `weigh_start`
+  as the caller's. Its review found the way a hold outlives its night: a weigh that begins after that night's run
+  started (housekeepd down at 01:00 and back at 04:00, a usage limit, a person's `hk scout` by day) finds no run started
+  since its own start, so its hold is written, ends 24 hours after that start, and covers the next night's run; if the
+  next 01:00 weigh says "go" it writes nothing, and the old line still holds the container.
+- Original design was wrong because: it took "the weigh's start is that case's", the turn's own start. `run_started`
+  asks whether the run started since the weigh began, so a start taken from when the turn happened to begin answers for
+  the wrong night whenever the turn is late. Also, the design kept a verb of its own over an allow rule for `hk run
+  update-hold` on a reading not yet checked; Claude Code's permissions page settles it (read 2026-11-30): "Rules are
+  evaluated in order: deny, then ask, then allow", and "a matching ask rule prompts even when a more specific allow rule
+  also matches the same call", so `hk run`'s ask would win over any narrower allow.
+- Lesson: when a one-off instruction is tied to a scheduled job's night, stamp it with the time the scheduled decision
+  was due, filled by the server from the schedule, never with the time the deciding turn happened to begin: a decision
+  made late or by hand then meets the night's run already started and is refused, which is the night going undecided,
+  as it would with no decision at all, and no instruction outlives the next scheduled decision. And a write an agent may
+  make with no tap is a verb with no ask rule of its own, allowed by that agent's list alone, never a narrower allow
+  under a verb that asks: in Claude Code an ask outranks every allow.
+
+## 2026-11-30 A writer refuses what the receiver's own run leaves out, from the list the read takes
+- Changed: `update-hold` takes a `skip` param, read as `container-updates` reads its own (`hktool.skip_names`, the one
+  reader of both), empty in the core, and refuses a container it names with its own code (`left_out`: "this host's own
+  update run leaves <name> out of its container step whatever a hold says, so a hold would change nothing"), before it
+  asks docker anything. A site sets the same names as both tools' default, each pinned by its test to the place its
+  update script keeps them.
+- Why we had to change: the tool's first build answered `ok [hold]` for a container the site's own run leaves out: one
+  its own step updates (Nextcloud AIO's mastercontainer carries dockcheck's compose label) had its line ignored by the
+  script, and one its `-e` always leaves out showed a hold whose Upgrade now changed nothing. With the scout holding,
+  that `ok` would also go into its summary as a hold that held.
+- Original design was wrong because: the first build took "the core can't know a site's exclusions" to mean
+  "the writer answers `ok` and the receiver sorts it out", a known gap. The core need not know them; the site can tell
+  it, as it already told the read (2026-11-30 "A read of what the run would take is told what that run leaves out").
+- Lesson: a writer of an instruction a receiver obeys takes the receiver's standing exclusions as input, from the same
+  site list the read of that receiver's run takes, through one reader, and refuses a name in it with a code of its own,
+  rather than answer `ok` for an instruction that changes nothing. This is 2026-11-30's "told what that run leaves out",
+  for the writer.
+
+## 2026-12-01 A plain-text search takes the either-or its callers type, and says when it read a pattern as text
+- Changed: the `journal` tool's `grep` keeps lines that contain any of the texts between bars (`error|fail`, or grep's
+  `error\|fail`), each side still plain text in any case, spaces round a side and empty sides dropped; a search of bars
+  alone is matched as it is. When a side holds another of a pattern's characters (`. * + ? ( ) [ ] { } ^ $ \`), the
+  answer's first line says the search was matched as plain text, not as a pattern, and that only `|` means either-or.
+  The log block's title quotes each text and joins them with `or` (`containing "error" or "fail"`), so a text that
+  holds "or" reads as one. The tool's listing says "plain text" and gives the bar's meaning.
+- Why we had to change: the scout found that a word the journal held, joined by a bar to a made-up word, answered
+  "0 lines" where the word alone found 3, and that a search for three boot messages joined by bars found nothing on a
+  host that had booted that day. Six of its searches that day had used a bar and come back empty, and the answer
+  ("0 lines ... containing <word>|<made-up word>") looked the same as a quiet journal. `error|fail|timeout` is the
+  first search an agent types, so any agent could report a quiet journal that wasn't. The review of the first build
+  found grep's `\|` read as a side ending in a backslash: `error\|fail` kept only the `fail` lines, a partial answer
+  that read as either-or having worked.
+- Original design was wrong because: it chose plain text so that what the triage model asks for stays data (2026-11-03
+  "what the model may ask for is data"), which is right, but it took "plain text" to need no word in the answer: the
+  callers are models and people who write grep's habits, and a search the tool read otherwise than meant answered with
+  an absence that said nothing of how it was read (RULES, APIs: an absence counts as evidence only when the source was
+  asked and answered).
+- Lesson: when a search is plain text but its callers write a pattern language by habit, take that language's common
+  spellings of one form whose old reading was rare and whose new reading matches every line the old one did (a bar
+  between texts, `|` or `\|`: any line holding `a|b` holds `a`), keep every other character plain (`[UFW BLOCK]` is a
+  real search, and a full pattern would read it as a set), and say in the answer how the search was read (each text
+  quoted, and a note when one holds a pattern's character), so an empty answer to a misread search never looks like
+  "nothing there". 2026-11-06 "An answer names what it covered", for how a search was read.
+
+## 2026-12-01 A dismissal of what a source keeps reporting is the link the record already has, and ends when the words change
+- Changed: an open `note` of a card or a detector takes Dismiss (`cases.note_refused`, the one rule; not a warn or a
+  fail, a hog, a security item or an event's note). Its case closes `dismissed` and stays linked to the finding
+  (`findings.case_id`), and that link is the whole record: `CaseBook.note_dismissed` reads it, and `Engine._shown` (so the
+  status, the verdict's count, the cards' colours, `hk`, the TUI, the digest and `fixable`), the card's markdown and the
+  daily look's open findings leave the note out. `Engine._observe` lets go of the case when a run reports the row in other
+  words or at another level, so the note shows again, its age still from its first sighting (a detector's note opens no
+  new case while it is dismissed); a closed note's row keeps its link, which nothing reads, and a later report is a new
+  row with no case. A note with no case gets
+  the `finding` case a Look into it would open, closed at once (`Engine.dismiss_finding`), through a new route
+  `POST /api/findings/<id>/dismiss` (`{reason?}`, answering `{case, host, text}` or `{case, host, text, already,
+  closed}`, a 400 `no_dismiss` for a finding no Dismiss takes), a new `hk dismiss --finding N [reason...]`, and the
+  page's and the TUI's row. The status's `dismiss` is now true for such notes too, and a finding's case of a kind that
+  never pushes (a tap's, a detector's) that `_dismiss_refused` refused for a note takes Dismiss; a rule case holding an
+  auto-fix failure's push takes none. `drop_status_lines` asks about every status block, not only security ones, and
+  `fold_notes` folds event notes only.
+- Why we had to change: the user, 2026-12-01, on an Updates-card note left stale by a reboot ("yeah.. maybe notes should
+  also have a dismiss button?"), then their pick "Until it goes": Dismiss hides a note from the card, the host's colour
+  and the digest while the tool reports the same text, and a note that stops or changes shows again as new. A note a site
+  kept on purpose (a new major version its update script leaves alone) had been on the Updates card and in every digest
+  for days, which was the known limitation's own revisit trigger.
+- Original design was wrong because: the limitation ("A note from the update run can't be dismissed") held that a
+  Dismiss "would need state kept per note", and the README that "a dismissed one would come back at the next run". Both
+  took a Dismiss to be a close of the finding row. The row stays
+  open while the tool reports it, its case link already survives the case closing (a hog kept quiet keeps its link, and
+  `Store.thin` already keeps a case an open finding points at), so the dismissal needed no state of its own: only the
+  rule that reads the link, and the one place a row's words change to let go of it.
+- Lesson: to let a person set aside what a source keeps reporting, keep the dismissal on the link the record already
+  has to the person's act (its case, closed as dismissed), not in a new field or list, and end it at the one place the
+  record's words or level change, so a changed report is new by construction: the record's own words and level are the
+  only copy, and no second one is kept to compare against.
+
+## 2026-12-04 A record keeps both ends of a mapping its source gives
+- Changed: each entry of `hkinv.Ctr.ports` is `(proto, host address, host port, container port)`, the container port
+  read by `_ports` from the binding's key (`443/tcp`), 0 where the key spells none. `hkinv.listens` returns the
+  listeners it finds, `[(tcp or udp, port, bound to loopback alone)]`, where it returned a bool (its caller in
+  `container_runs` takes it as true or false, as before; `container_exposure` passes the list on).
+  `hkinv.container_flags` takes an optional `socks`, one process's listeners, and then gives only the words of the ways
+  in that lead to one of them (`_reaches`: a published port by its container port and protocol, a tunnel target at the
+  container's address by its port; a listener bound to loopback alone is reached by neither; where it can't be told,
+  every one). The CVE watch's `container_exposure` counts each process of a container on any network but the host's (its
+  own, or another container's it shares) through those alone; the inventory's words stay the whole container's.
+- Why we had to change: on a bridge, each listening process of a container counted as exposed through every published
+  port and tunnel target of the container: a false label for a program listening on a port no way in leads to, or on
+  loopback alone ("lighttpd (exposed tcp/53)" where only the DNS server listens on 53), and a push when its package has
+  a high-rated remote CVE: a review's finding, built on a decision made on the user's behalf (2026-12-04).
+- Original design was wrong because: `_ports` kept only what its first reader needed, the host side of each binding
+  (to judge a published port as a listener on the host), and dropped the container port, the other end of the same
+  mapping in the same answer. The next question, which way in leads to which listener, had nothing to read, and the
+  watch counted every listener through every way in.
+- Lesson: when a source gives both ends of a mapping (a published port's host side and its container side), keep both
+  in the record from its first version, even where the first reader needs one: the other end costs nothing to keep,
+  and it is the only way to answer where the mapping leads.
+
+## 2026-12-06 A turn's run a person allowed on its prompt is their own word
+- Changed: `/api/run` takes a run that names a case (a Claude turn's `hk run`; `hk` sends `HK_CASE`) as by hand while
+  a command a person allowed on its prompt in that turn runs (`AgentRunner.person_allowed`; docs/design.md, "A turn's
+  run a person allowed": the runner keeps the tool_use id of each call, the main agent's or a subagent's, allowed from
+  the page, a push, `hk tui` or a typed `hk prompt`, in `_settle`, before Claude Code hears the answer, until that
+  call's result, its turn's end or its process's end). So `Engine.run_now`'s two doors that ask `by_hand`, a `person_only` tool (the
+  reboot) and a restart the no-restart rule refuses, let it through. Before, a run that named a case was never by hand.
+  A question's pick or a plan's approval is no command and counts for nothing; a command still running after its
+  call's result (a background command) or its turn's result is not followed and is refused as before. The
+  `person_only` refusal names the turn's way too.
+- Why we had to change: a case's turn ran `hk run reboot --host <host> if_pending=true` for a security fix the user had
+  agreed to; the core's ask rule gave the command a prompt, the user allowed it on the page, and the door refused it.
+  The user (2026-12-06): "this is unintended. when I clicked approve for you to do that, you should be able to."
+- Original design was wrong because: it judged the caller by its class (a run that names a case is a Claude turn's, so
+  never a person's) and so never read the approval the daemon already held for that very run. A turn's `hk run` takes
+  a prompt the daemon draws and a person answers, in every mode that asks; the rule meant to keep the automatic paths
+  off the tool also kept off the one path where a person had read the command and said yes.
+- Lesson: before a door refuses a whole class of caller, look for an approval some of its requests already carry, from
+  a control the program drew itself, and let the door read that approval while the act it was given for runs, rather
+  than the caller's class.
+- Superseded 2026-12-13 by "An Allow on a command's text can't be bound to a run: one gate judges the command": the
+  window is gone, and so is the door's reading of what a person allowed.
+
+## 2026-12-06 A person's own look closes on their word
+- Changed: a `finding` case that a person's Look into it opened on a warn or a fail, while it is still linked to that
+  open finding (`CaseBook.own_look`, the one rule `_dismiss_refused` reads as `own`, so `taps`, `dismiss_refused` and
+  `resolve_refused` agree), takes Dismiss (`dismissed`, with the reason) and Resolve's word. Resolve with no check closes
+  it `resolved by the user`; Resolve with a check runs it as before, and when the case is still open after it (`still`
+  or `unknown`) it closes by the word all the same (`CaseBook.resolve`, after the check's line), its turn stops, and the
+  answer's words end `; the finding stays on its card until <tool> stops reporting it`. At that close the finding lets
+  go of the case (`findings.case_id` to NULL), so a later Look into it opens a new case. A warn's or a fail's own row
+  still takes no Dismiss: `Engine.dismiss_finding` (`POST /api/findings/<id>/dismiss`, `hk dismiss --finding N`) now
+  refuses such a row first, by `note_refused`, whatever its case takes, as the status's `dismiss` already said, so its
+  refusal for a fail with a rule case reads "a fail finding has no Dismiss" where the rule case's own words came back.
+  A second Dismiss of a closed `finding` case answers `already`. Notes, and the rule, security, hog and detector cases,
+  keep their rules, and so does a look at a detector's finding: at a detector's warn the look is kept as the detector's
+  case from its next sighting, so closed before that, it would come back as a detector case with no Dismiss.
+- Why we had to change: the user, 2026-12-06, on a look they had opened by tapping Look into it on a warn that stays up
+  for a day after its last flag, after their Resolve ran the check and the check said the tool still showed the warn:
+  "cannot resolve.."; then their pick "Ask housekeepd to fix it (Recommended)". The case could close only when the warn
+  cleared, 24 h after its last flag (later if it was flagged again), and Dismiss was refused too.
+- Original design was wrong because: the rule that a finding's case closes only when its finding clears exists so that
+  no tap can silence a push (a rule fail, a security item, a hog the model may push). It was keyed on the case's source
+  (`finding`), which a tap's own case shares with the cases that push, though a tap's case never pushes, and closing it
+  hides nothing: the finding stays on its card, and a case that would push still opens (`Engine._observe` opens the rule
+  case whatever case the row links, and `open_for_finding` looks only at open cases). Keeping the link after the close,
+  as a dismissed note does, would have been read by the rule written for that note: a warn that later dropped to a note
+  would have been hidden as dismissed, which nobody asked for.
+- Lesson: key a refusal on what the refused act would hide or silence, not on a class that the harmful and the harmless
+  share: a guard keyed on the class refuses the harmless member forever, here the one case a person opened themselves.
+  And at a close, let go of a link that nothing needs afterwards: a link left in place is read by every rule that reads
+  links, including ones written for another kind of close.
+
+## 2026-12-12 A port the kernel picked is no part of who listens
+- Changed: a UDP listener on a port in the host's ephemeral range (`/proc/sys/net/ipv4/ip_local_port_range`, read on
+  every run) is keyed by its program alone, `listen:udp/ephemeral:<program>`, so all of one program's ports there are
+  one finding, one push and one Expected tap; its text names the lowest port, how many more, and the range. TCP, a UDP
+  port outside the range, and every port when the range can't be read keep `listen:<proto>/<port>:<program>`. Names
+  that hold ports for many services keep the port in the range too, for any socket one of them holds (`SHARED`:
+  `kernel`, a socket with no process, such as WireGuard's listen port; `systemd`, a socket unit's configured port;
+  `docker-proxy`, a port a container published; `frps`, the public port of an frp client's proxy; rootless podman's and
+  Docker's port holders). A list line still matches by port. The card
+  counts listening ports, so one warn can stand for several of them. Nothing is migrated: the per-port items of such
+  ports are no longer read, an Expected tap on one of them covers nothing now, and a program already seen there pushes
+  once more, under its new key.
+- Why we had to change: a game and its launcher opened a new set of UDP ports each time they started, each a port of the
+  kernel's ephemeral range: 143 security cases in two evenings, one per port, each its own
+  push until the push rate limit folded the rest into summaries. An Expected tap covered one port, which the next start
+  never used again.
+- Original design was wrong because: the 2026-11-03 identity put the port in "who listens" even where nobody chose it.
+  A port a program asked the kernel for is a new random number on every start, so "new" counted every start of a known
+  program as a new listener, and an alert that can't be settled teaches the reader to ignore security pushes.
+- Lesson: an identity that decides "new" holds only what its owner chose or keeps. A value the system hands out at
+  random (an ephemeral port) stands for its owner, not for a new thing; where the system says the range it draws from,
+  read it there on every run. A name that stands for many owners (no process, a forwarder for others) keeps the value,
+  so a decision about one never covers the next.
+
+## 2026-12-12 A prompt keeps why it was asked, and says when there was no reason
+- Changed: a prompt (`can_use_tool`) keeps one line on why Claude Code asked, made once where the request is read
+  (`prompt_why`, in `_open_prompt`) from the request's own fields, in this order: `decision_reason`,
+  `decision_reason_type` ("source: ..."), `decision_reason_code` ("code: ..."), `hook_asked` ("a hook asked: ...") and,
+  last, `blocked_path` (written as a JSON string, so a path that holds "; source: x" can't read as a clause of ours), each
+  only as a non-blank text, and nothing taken out of them (a terminal code in a reason shows
+  as the text it leaves in one line: a raw ESC is a space). The line is redacted before its cut to 500 characters (the
+  stored line; the shown one adds its 23-character lead-in), one line, and its bidi controls, line and paragraph separators and tag
+  characters (`blocks.BIDI`) are written out as escapes (the description's too), so the page, the push and the
+  terminal show the same words. The store keeps it in a new column, `agent_prompts.why` (`''` when Claude Code gave
+  nothing; NULL in a row from before the column, which the start voids; the view of a NULL row shows nothing, neither
+  a reason nor its absence). Every view of an open prompt (`/api/status`, `GET /api/cases/<id>`) carries `why`, the
+  server's line:
+  "Why Claude Code asked: ...", or "Claude Code gave no reason" for a tool's call with none, or `""` on a question or a
+  plan with none. The page (the case page and Needs you), `hk prompts`, `hk ask` and `hk status` show it under the
+  description, the dashboard (which has none) under the case's own line, `hk tui` in a case's view and on its
+  dashboard, and a prompt's push ends with it, cut to 300 characters with its lead-in so that a fixed reason sentence
+  of about 200 characters, its source and its code fit whole and a cut takes the path. `title` is not read into it: it
+  is the prompt's own sentence ("Claude wants to read foo.txt"), what is asked and not why. What gets asked and how it
+  is answered are unchanged, but for one case: the line is inside the body that decides a push's Allow and Deny buttons,
+  so a colour span in a reason now takes them away (a link push instead; the page shows what would run either way).
+  The journal gets one line for each request and each `permission_denials` entry naming its top-level keys, each with
+  its JSON type, never a value (`key_names`): the request's field names are known only from Claude Code's SDK docs and
+  its binary's text, and a real request settles which of them it sends and of what type (a field that arrives as a
+  flag where a sentence was read, `hook_asked` for one, is skipped by the reason line, so only its key line, as
+  `hook_asked:bool`, shows it).
+- Why we had to change: the user, 2026-12-12, after 19 prompts from review subagents in one evening: "I cannot be
+  expected to be there and keep pressing allow. ... only ask me permission for stuff the classifier finds potentially
+  dangerous. all permission prompts need a reason why does the classifier think this may need my approval." Nothing
+  kept said why any of the 19 had asked, so neither the person at the tap nor a later look at which prompts could go had
+  anything to judge by.
+- Original design was wrong because: the row kept what was asked (the command, Claude's description of it) and dropped
+  the request's own reason at the door, where Claude Code sends it. A person asked to approve with no reason in front of
+  them approves by habit (2026-11-07 "A tap nobody reads is no control"), and a reason not kept can't be had back to
+  tune what asks.
+- Lesson: when you pass a request for a person's approval on, keep the requester's own reason for asking at the door
+  where the request is read, store it with the request, and show it beside what is asked wherever the request is shown,
+  as one line the server builds, the parts the viewer already has last so that a cut takes those; where the requester
+  gave none, say so: "no reason" is itself evidence about what asks, and an absence nobody shows reads as nothing to
+  see. Escape what a viewer can't draw alike once, where the text is stored, so the clients can't disagree. Where
+  the requester's field names are known only from its docs, log the key names, each with its type (never the values), of
+  the real requests from the first day, so the field list is read from them and not guessed.
+
+## 2026-12-13 A text a client draws and sends back is two fields
+- Changed: every view of an open prompt (`/api/status`, `GET /api/cases/<id>`, and so `hk prompts --json` and
+  `hk ask --json`) writes out the bidi controls, line and paragraph separators and tag characters (`blocks.BIDI`) of
+  the rest of a prompt's outside text as escapes such as `\u202e`, as the reason line and the description already were:
+  `tool` and `subagent` where the row is stored (and so `say`), a plan's and a question's `shown` and the case's
+  `title` where the view is built, a question's `header` and an option's `description` in place. Each question and
+  option gains `shown`, its words in that form, beside `question` and `label`, which stay as the row keeps them, as an
+  answer names them. The page, `hk` and `hk tui` draw `shown`; the page and `hk prompt <id> answer` send `question`
+  and `label`, and `hk prompt <id> answer` also takes a label typed as it is drawn, when no question can take the word
+  as stored. A push's question or plan
+  line gets the same escape after its redaction, and a plan's first line ends only at `\n`, `\r\n` or `\r`, as on the
+  page. The `asked` line on a case quotes a question's words, the answers and a typed deny reason in the escaped form.
+  A prompt's `description` is one line (made one line after its escapes), and the push and `hk` draw it behind
+  `Claude's description: ` as the page does (`blocks.DESCRIPTION_LEAD`).
+- Why we had to change: the reason line's change (2026-12-12 "A prompt keeps why it was asked") wrote its bidi
+  characters out once, on the server, and left the prompt's other outside text drawn as it came: a reversing mark in a
+  question, a plan, a tool's name, a subagent's label or a case's title could have the eye read words backwards on the
+  page, and in a push where one carried it (a question's or a plan's first line, the tool's name); a tag character
+  drew nothing, and the terminal showed U+FFFD for them. And Claude writes the description, which `hk` drew as lines of
+  its own with the reason line's indent and no lead, and a push drew it behind no lead either: a description
+  that read "Why Claude Code asked: ..." passed for the reason line, which is Claude Code's own words and not Claude's.
+- Original design was wrong because: a question's words and an option's label were one field with two jobs: what a
+  client draws, and the key it sends back, by which the server matches the answer. A display rewrite could not go into
+  that field without breaking the match, so the field could only be drawn as it came. The redaction had already met
+  this: the server matches an answer in raw or redacted words because clients had only the redacted ones.
+- Lesson: where a client both draws a text and sends it back as a key, send the key as stored and the drawn form beside
+  it from the first version, and have every client draw the one and send the other; a later display rewrite then
+  changes nothing that is matched. A client that takes typed words matches the key first and the drawn form only where
+  no question takes the word as a key, as a tool that edits text copied from a view does (LESSONS.md). That lesson asks
+  for exactly one match, and this code does not meet it: it takes the first match (the first question that can take the
+  word, its first option not taken yet), the stored form before the drawn form across every question, because two
+  options drawn alike are rare and each word typed still takes one of them. Outside commentary that sits among the
+  server's own lines (Claude's description, above the reason) is one line behind a lead that names who wrote it, so it
+  can't pass for the server's line; what is asked (a command, a question, a plan) is drawn whole in a frame of its own,
+  and the server's line comes last. This
+  refines 2026-12-12's "A prompt keeps why it was asked"
+  (what a viewer can't draw alike is escaped once, where it is stored): each field is escaped once, on the server,
+  where it is stored or, when the stored text is also matched or compared as it is (a plan's `shown`, a question's
+  and an option's words), where its view is built: the stored words stay raw there, and only the form built for the
+  view is escaped. This is 2026-11-04's "one field, one meaning" for a text with two
+  audiences, and LESSONS.md's "the machine's field is the default and the human's the extra": a client that forgets the
+  extra draws the raw text, where people notice, and still answers right.
+
+## 2026-12-13 A display rewrite is made where each client draws
+- Changed: every client writes out `blocks.BIDI` (the bidi controls, the line and paragraph separators and the tag
+  characters) as escapes such as `\u202e` wherever it draws outside text, not only in a prompt. The page does it in
+  `el()`'s string children and its `title`, in a new `setText()` and `ask()`, through which app.js makes every other
+  text write and every confirm, and the tab's title through `bidiEscaped` (a source test reads app.js for a write to
+  `textContent`, `innerText`, `outerText` or `nodeValue` outside `setText()`, a `confirm(` outside `ask()`, a
+  `document.title` write without `bidiEscaped`, and a `createTextNode`; it does not read `innerHTML`, which takes only
+  the renderers' output), and in `md.js` `esc()` and `inlineText()` (a paragraph's, a cell's and a link label's text),
+  by a new exported `bidiEscaped` from a class equal to `blocks.BIDI`, held to `blocks.bidi_escaped` by a test over
+  every code point but the surrogates (all 142 members, the neighbours of each range, and one text of all the rest).
+  `term.safe()` and `defuse()` write them out where they showed U+FFFD, then make every other control character U+FFFD
+  (`defuse()` keeps `\n` and `\t`); `hk` and the TUI end a multi-line part's lines, and the server a proposed tool's
+  diff's, at `\n`, `\r\n` and `\r` only (`blocks.lines`, named `term.lines` in the terminal code), so a separator, a
+  vertical tab, a form feed, NEL and U+001C to U+001E no longer break a line there. Where the server or the TUI takes a
+  line or a few out of a longer text (a case's title or why, a settled note's why, a run's reason, a failure's last
+  line, a verdict's lines), the cut still ends at any line break `str.splitlines()` knows: only where the part ends
+  moves, and its characters are written out where it is drawn. A push's title, body and button labels are written out
+  after the redaction (a separator in a one-line form is a space, as before). A button's `data-action`, a chart's
+  `data-spec` and a link's or an image's target get the markup escape alone, so a bidi control in a button's argument is
+  sent as the tool wrote it, no longer as U+FFFD, and an edit box holds the text as stored. `bidi_escaped` moves to
+  `blocks.py` beside `BIDI` (`agent.bidi_escaped` still resolves). What the API serves stays as stored, but for the
+  server-side escapes the Lesson names (a prompt's own stored texts and the `asked` line on its case, its case title, a
+  question's header and an option's description, and `shown`); the table of every outside text's forms is in
+  docs/design.md. The line a Noise or Should have pushed tap writes into a host's notes and the case's timeline
+  (`quoted_title`) gets a space for each of these characters, as it does for a control character; it is neither written
+  out nor redacted there, and the door redacts the notes where they are served, as for every text. `hk`'s and the TUI's
+  printed text, a push's text and a button's action change too.
+- Why we had to change: outside a prompt the clients drew the same characters four ways. The page drew a bidi control
+  in plain text as it came, so it could reverse the words around it, and a tag character drew nothing; `md.js` wrote
+  U+FFFD for the bidi controls and passed the separators and the tag characters; a push passed them; `hk` and the TUI
+  showed U+FFFD on a one-line row, and a separator broke a multi-line part's line. The operator decides Dismiss,
+  Resolve, Expected and the fix buttons from these words, and anyone who can write a log line or a name on a watched
+  host, or a page a model reads, can put such a character into them. None was seen in 40 days of stored text.
+- Original design was wrong because: the two changes before this one wrote the characters out once, on the server,
+  field by field, and planned the same for every other text. That route can't reach the markdown stream, which each
+  client parses itself: written out before the page's parse, a status line whose separator stands between its level and
+  its key is no longer a finding, and an action fence's JSON turns an escape back into the character after any server
+  pass. So each client needed its own escape at the draw whatever the server did, and the per-field route would have
+  added a second mechanism beside it: an estimated 40+ calls over about 10 routes, a second field for every text a client
+  sends back or matches (a finding's key, the notes), and a list of fields that is never complete. And a rewrite made
+  where text enters the store, before the redaction, lets a token show: the escape's last hex digit joins a token right
+  after a separator or a tag character, and the token's pattern no longer finds it. The notes line first answered that
+  with a redaction of its own inside `quoted_title`, before the escape; the problem moved to the order of that
+  redaction, the strip of colour spans and the one-line pass, and each review round found a token one of them joined
+  after the redaction. So the notes line stores no escape: a space for each character leaves nothing to join a token,
+  and the door is its only redaction.
+- Lesson: a rewrite that only changes how characters show is made by the functions each client already draws outside
+  text through, one per language from one list, the page's copy held to the list by a test over every code point but the
+  surrogates; the API serves text as stored, so nothing a client parses, matches or sends back carries the rewrite, and
+  a text nobody listed is covered. 2026-11-03's "computed once by the server and shipped as data" holds wherever the
+  server can send the result; where a client must parse the text itself, it uses one list held by a parity test, and
+  plain fields use that same function rather than a second mechanism. The page's markdown (its emphasis and colour
+  spans) reads a text as it came and writes the escape last: parse, then escape, since an escape ends in a hex digit, a
+  word character, and moves where an emphasis opens or closes. The terminal's colour spans and code spans come out the
+  same either way: their patterns have no boundary rule, and an escape holds none of their delimiters. What the page
+  reads back as data (a data attribute, a link's target, an edit box) is not drawn and keeps the text. The clients' and
+  the push sender's one-line forms flatten first (a control character or a separator a space) and rewrite after; a
+  prompt's stored fields are the exception: they are written out before they are made one line (2026-12-13 "A text a
+  client draws and sends back is two fields"), so a separator shows as its escape there. A rewrite that can join a token
+  runs after the redaction, or is not stored: a text quoted into the store (a case title in the notes) gets a space for
+  a character, never an escape, so nothing stored can join a token and the door's redaction is the only one. This
+  narrows 2026-12-12 "A prompt keeps why it was asked" ("escaped once where it is stored") and 2026-12-13 "A text a
+  client draws and sends back is two fields" ("escaped once, on the server") to the server-side escapes that stay: a
+  prompt's stored texts and the `asked` line on its case, the prompt's case title and a question's header and an
+  option's description in its view, and the drawn form (`shown`) its view sends beside the key an answer matches, since
+  `hk prompt <id> answer` takes a label typed as it is drawn; every other text is written out where it is drawn.
+
+## 2026-12-13 No ask rule of ours where a judge that reads intent decides
+- Changed: what a turn's settings hold (`agentrules.settings_for`, passed to Claude Code as `--settings`). `ask` is the
+  site's list alone: the core has no ask rule, in place of one per `hk` word that isn't a read, the `hk tool` verbs,
+  three rules on the root (`Bash(* /)`, `Bash(*grep * / *)`, `Bash(*rg * / *)`), `HK_CASE` and the walks of an
+  off-limits disk's parent. `deny` gains what is never right from a turn: `find /`, a star right after a slash of the
+  root (`/*`, `/**`, `/*/x`), and a command that names an off-limits disk's parent folder whole, with a star glued to
+  it or right after its slash (asked before). What is the user's stays with the CLI, for every way of writing it
+  (`agent_refusal`: `ask`, `prompt`, `prompts`, `tui`, `tool approve|reject`), and so does a run that names no case
+  (`hk run` with `HK_AGENT` set and no case number in `HK_CASE` is refused): a deny on those words refused a harmless
+  search for them and passed a spelling it hadn't thought of. A turn that clears `HK_AGENT` (`env -u`, `env -i`,
+  `sudo`) or posts to the server with the CLI token it can read reaches the CLI or the server as a typed command and
+  can answer its own prompt: the approved root class, with no ask rule left, and the classifier is told of it
+  (unsetting or changing `HK_AGENT`). A new key, `autoMode`, gives Claude Code's auto mode
+  classifier its own rules (`$defaults`) and one `soft_deny` entry for housekeepd's standing changes (a safe-list
+  approval, an Expected, the trusted host notes, which teaching triage from a case also writes, accepting a suggestion,
+  turning a tool off, removing it or back on, approving or rejecting a proposed one, closing another case, setting
+  `HK_CASE` to another case's number, unsetting or changing `HK_AGENT`, and running a reboot or any tool later marked
+  person-only), unless the user's own message asked for it. A site settings file's `autoMode`
+  is checked for its shape as its rule lists are (an object; each of `environment`, `allow`, `soft_deny` and
+  `hard_deny` a list of strings) and joined list by list after the core's, with `$defaults` once at the front of each
+  (a list without it would replace Claude Code's own): before, the key passed through as the site gave it, and
+  nothing of the core's was in it. `cli.TOOL_VERBS` is a tuple: its booleans said which verbs asked, and nothing reads
+  that now. A block's line on the case ends with Claude Code's own reason from its `permission_denied` event, read as a
+  prompt's reason is.
+- Why we had to change: the user, 2026-12-12: "I cannot be expected to be there and keep pressing allow. as
+  realistically I don't have time to read 120 lines of python and approve every 5 seconds. I am just going to press
+  allow. So this design must not continue. only ask me permission for stuff the classifier finds potentially
+  dangerous." In the 30 days to 2026-12-13 housekeepd's turns raised 137 prompts (87 commands, 50 questions); of the 87
+  command prompts 80 were allowed, and about 71 came from housekeepd's own ask rules (27 from the rules on the root,
+  all from subagents: a `cd /` and " / " inside a search pattern; 44 from `hk` words, such as `hk case 12` and `hk tell
+  --help`), 4 from the site's (2 `smartctl`, 2 `git push`), and 12 matched no rule of ours (their source is not known yet).
+- Original design was wrong because: an ask rule matches text, not what a command does, and in auto mode it still
+  prompts on every match ("An ask rule like `Bash(git clean *)` still prompts you for `cd /tmp && git clean -f` or
+  `echo "$(git clean -f)"`, even in auto mode", Claude Code's permissions docs, section "Compound commands",
+  read 2026-12-13). A
+  rule written for a rare write fired on reads, on help and on words in a pattern, and it took each such call away
+  from the classifier, which never saw it. The tap was meant as the guard, and nobody reads 87 of them (2026-11-07 "A
+  tap nobody reads is no control").
+- Lesson: where a judge that reads intent decides (Claude Code's auto mode classifier), put no ask rule of the core's
+  beside it: it prompts on every text that matches and takes the call from the judge, and the Allow on its prompt is on
+  a command's text (the next entry). Refuse with a deny what is never right whoever asks, and say what a deny's words
+  also catch; refuse what is a user's own at the program that sees the command whole, not with a deny on its words (it
+  refuses a harmless search and passes a spelling it did not think of); and give the judge, in its own prose, what your
+  standing changes are. Where a site's settings join the core's, every list joins after the core's, the judge's too,
+  and none replaces it.
+
+## 2026-12-13 An Allow on a command's text can't be bound to a run: one gate judges the command
+- Changed: the door (`Engine.run_now`) no longer tells a Claude turn's `hk run` of a `person_only` tool (the reboot) from
+  a typed one. `/api/run` passes `by_hand` as sent; the door refuses a restart that is no fix (`triage.refused_restart`)
+  for a run that names a case, `by_hand` or not, and a typed run (no case) as before. Gone: the core's ask rule on such
+  a run, the window that took a turn's run as by hand while a command a person allowed on that prompt ran
+  (`AgentRunner.person_allowed`, `_Process.allowed`, its clears), the reader of the allowed command's text
+  (`agentrules.hk_run_tools` and its helpers) and the sentence a prompt on that rule carried. Kept: `hk run` refuses a
+  turn's run with no case number in `HK_CASE` (`cli.NO_TURN_CASE`), and `cli.agent_refusal`. The permission mode (the
+  classifier in `auto`, a prompt in `default`) judges a turn's reboot as it judges any command; a site's own allow rule
+  for it in `autoMode` now takes effect for turns, where the ask had shadowed it.
+- Why we had to change: the window (the 2026-12-06 entry "A turn's run a person allowed on its prompt is their own
+  word") was built so that a person's Allow on a turn's `hk run reboot` prompt would let that run through. Two reviews
+  of its successor found it fragile in each of its parts, and each fix added another: the window was keyed by tool
+  name, so a second run beside the allowed one could pass under it; the reading of the allowed command's text (quotes, substitutions, `#`, heredocs, `bash -c`, scripts)
+  missed or invented runs and took time in the length of the text; and the turn's identity was an environment text
+  (`HK_CASE`) a turn could set to another case's number.
+- Original design was wrong because: an Allow is a person's yes to a command's text, and the daemon can bind it to a
+  later request from that command only by reading the text as the shell would, which no reading does for every
+  spelling; every miss either refuses what the person allowed or lets another run ride under it. It also put a second
+  gate (ours) beside the one that sees the whole command (the permission mode), so the person was asked twice for one
+  act and the judge never decided it.
+- Lesson: don't tie a person's approval of a command's text to a later request that command makes. Let the one gate that
+  sees the command whole judge it, and keep a door of your own for what it can tell without reading the command: which
+  path started the act (a button, a code, a rule, triage), not who typed the words. Before a door refuses a whole class
+  of caller, look for an approval its requests already carry, as the 2026-12-06 entry "A turn's run a person allowed on
+  its prompt is their own word" says (this entry supersedes it for a turn's `hk run`); where reading that approval
+  needs a parse of text, the approval is the wrong thing to read.
+
+## 2026-12-13 A door that passes a caller on one property also refuses the routes that skip the rest
+- Changed: `Engine.run_now`'s hold door refuses every run of the hold tool that names a case but `Engine.hold`'s own
+  (`hk run update-hold` from any turn, the scout's own included, `by_hand` or not: `no_scout_turn`, the code kept; the
+  words say that a turn holds with `hk hold`, which gives the weigh's start itself). A typed run names no case and is as
+  before; `Engine.hold`'s own run names the scout's case and says so with `via_hold`, a keyword only it sets, so it is
+  unchanged.
+- Why we had to change: the door passed any run that named the running scout turn's case, so the scout's
+  `hk run update-hold ... weigh_start=<now>` wrote a hold after that night's run had begun, skipping what `Engine.hold`
+  does for a turn's hold: the `[scout] at` check, the redaction of the reason, and the weigh's start, which is the
+  server's and never an argument (README, "Holding a container back").
+- Original design was wrong because: the door asked who the caller was (a case number any turn can send) and not which
+  route the run came by; the rest of the checks lived in one route only, so every other route to the tool passed the
+  door and missed them.
+- Lesson: where a rule's checks sit in one route (`Engine.hold`), let the door refuse every other route to the tool for
+  that kind of caller, not only the callers that fail the test it asks, and tell the route by what a request can't send,
+  not by a field it sets (a `by_hand` or a case a request carries is the request's word; a keyword only the route's own
+  code passes is not). A caller passed by one property still has one way in.
+
+## 2026-12-13 A check goes with the rule it served, once what else it held is known
+- Changed: under `HK_AGENT`, `hk` no longer refuses a verb not in lower case (`hk STATUS`, `hk tool Off x`), `--socket`
+  or `--token-file` before the verb, any option between `tool` and its verb, or `hk tool <name> <verb>`: for any verb
+  but the user's, each runs as it does without `HK_AGENT`. `agent_refusal` now runs after `take_globals` and reads the
+  verb from the line `main` dispatches, so what it still refuses (`ask`, `prompt`, `prompts`, `tui`, `tool
+  approve|reject`, in any case, however quoted) is refused with `--socket` or `--token-file` anywhere. The agent's
+  prompt still asks for each verb in lower case straight after `hk`, now because the allow rules for the reads match
+  that spelling (another may wait for a check or a tap), and no longer says that `hk` refuses other spellings. A line
+  where `approve` or `reject` is only the value of `--socket` or `--token-file` (`hk tool 7 --socket approve`) is no
+  longer refused by `agent_refusal`; `hk tool` refuses it as a usage error, and nothing is approved. For `hk tool` the
+  refusal reads the line as `cmd_tool` does (`_tool_words`: the verb and the name in either order) and refuses when the
+  verb is `approve` or `reject`, in any case: its scan of every word, and its exemption after `propose`, are gone. So
+  `hk tool off x approve` (a one-word reason) and a propose whose `--replaces` value is `approve` run as they do without
+  `HK_AGENT`, `hk tool --replaces propose approve 1` is refused in the refusal's own words, and a line `_tool_words`
+  refuses (a usage error) is not refused here: `cmd_tool` raises the same error and nothing runs.
+- Why we had to change: the checks came with the first `agent_refusal` (2026-11-05), so that the ask rules on `hk` verbs
+  could not be dodged by respelling: Claude Code's rules match the words as written. The change "No ask rule of ours
+  where a judge that reads intent decides" (2026-12-13) removed those rules, after the user's words of 2026-12-12 ("only
+  ask me permission for stuff the classifier finds potentially dangerous"), and from then on the checks refused a turn's
+  `hk STATUS` or `hk --socket=... status` (exit 2) for nothing a rule needed.
+- Original design was wrong because: one check did two jobs, and only one was written down. The option-before-the-verb
+  check was there for the ask rules, but it also kept the refusal of what is the user's sound: the refusal read the verb
+  as the first word typed, while `main` dispatched from the line after `take_globals` had taken `--socket` and
+  `--token-file`. With the three checks simply deleted, `hk --socket "$HK_SOCKET" tool approve 1` under `HK_AGENT`
+  approved the proposal, and `hk --socket ... prompts` listed the prompts (a probe in the test container, against the
+  suite's own servers). The gap between two readings of one line was held shut by a spelling check meant for something
+  else. The tool branch had the same flaw in small: it scanned the raw words for `approve` or `reject`, with an
+  exemption after `propose`, so `hk tool --replaces propose approve 1` passed the exemption and was stopped only by
+  `cmd_tool`'s unrelated `--replaces` guard, and a real propose written `hk tool --replaces approve propose <folder>`
+  was refused.
+- Lesson: when a rule goes, the checks written for it go too, but first run every line each one refused through the code
+  without it and see what runs. A refusal reads the verb from the parse the dispatcher acts on (`take_globals` for the
+  line, `_tool_words` for `hk tool`, the parse `cmd_tool` reads), never from its own reading of the raw line: where the
+  two readings differ, some other check ends up holding the gap, and it goes with whatever it was written for.
+
+## 2026-12-13 One permission mode for every turn: the typed mark says only that a person typed
+- Changed: `[agent] turn_mode` is the permission mode of every turn, whatever started it: typed words, a look, a `tell`,
+  a pick-up, a carry-on, the scout's own turn. `typed_mode`, which set the mode of a spawn from typed words, is read as
+  nothing: a config that has it still loads, whatever its value, as if it were not there. `_claim`'s rule that kept
+  every turn on a suggestion strict (2026-11-06, "A rule that must hold on every path goes at the door they all pass")
+  and, since 2026-11-07 ("A tap nobody reads is no control"), in `turn_mode`, goes with it, since every turn is in that
+  mode now. A word's typed mark keeps its other jobs (a turn it starts begins at once and takes no slot; that turn, and
+  one a typed word is written to, pushes its result past `TYPED_PUSH_S` and its failure is no note outage; a word that
+  reaches the scout's look is the look's), and it is no longer stripped from a reply to a turn in `default`: such a
+  reply keeps its mark across a stop or a restart. On a config with both keys `auto` nothing changes; on `default` for
+  both, only that kept mark; a mixed config's typed turns, other than a suggestion's or a look's (which already did),
+  now run in `turn_mode`.
+- Why we had to change: one mark per word carried two jobs, "a person typed this" and "the next spawn this word starts
+  may run in `typed_mode`", and to stop a reply lifting a strict turn the code stripped the whole mark wherever a word
+  reached a process in `default`. Three review rounds in a row found places where one of the two jobs should have been
+  kept and the other dropped: a typed reply to a strict turn lost its slot exemption and its push, and after a lost
+  session the new start held the reply with its raw mark, so an early end of that start lifted the next turn into
+  `typed_mode`. A step back found no words of the user's asking for the split, the core's own example saying of
+  `default` that it "asks a tap for each command that isn't on the allow list, which is many" (and the scout needing
+  `turn_mode = "auto"`), and the classifier in `auto` already judging each action against the user's message.
+- Original design was wrong because: 2026-11-05's "A spawn's trigger decides its permission mode" chose a mode per spawn
+  from the trigger, and the trigger was read off the same per-word mark that says who typed the words, so that mark
+  became authority as well; beside a judge that reads intent, a mode chosen per spawn is a second gate that only
+  duplicates it, which the 2026-12-13 lessons "No ask rule of ours where a judge that reads intent decides" and "An
+  Allow on a command's text can't be bound to a run" already removed elsewhere.
+- Lesson: where one gate judges every action against the person's own words, every turn gets the same mode, and what
+  started a turn decides only whose it is (when it starts, what it pushes, what its failure counts as). A mark that says
+  a person typed something never also sets the turn's permission mode: a mark with two jobs is stripped for one and
+  loses the other. This supersedes in part 2026-11-05 "A spawn's trigger decides its permission mode" (its mode per
+  spawn): authority per action comes from the gate that reads intent.
+
+## 2026-12-21 A missing kind claims no kind: a refusal's label is what Claude Code says
+- Changed: the one `agent` line of a call Claude Code refused (a "block") takes its label from the event's or the
+  `permission_denials` entry's `decision_reason_type` when it is one we map (`classifier`, `hook`, `mode`, and `rule`
+  and `subcommandResults`, both a deny rule's), else, for an entry (an event comes before its call's result, so it
+  labels by its type alone), from the refused call's own result, counted only when it starts with Claude Code's own lead
+  for a refusal (Claude Code's own rule for a PreToolUse hook's refusal, `^PreToolUse:\S+ hook error: `, is `stopped by
+  a hook`; a `<tool_use_error>` with its permission words anywhere after that tag is `blocked by a rule`), else `refused
+  by Claude Code`, which claims no kind. Before, any other type, or none, read `blocked by a rule`. A hook's refused
+  result is now kept back for the entry, as a deny rule's Read already was, so the call has one line, the block's,
+  ending with the hook's words as Claude Code's reason (what follows the lead; the hook's command in brackets is no part
+  of the line where Claude Code strips it), read, redacted, made one line, escaped and cut as a prompt's `why` is. A
+  listed call whose result was kept back is a block even after stdin has closed: it did not fail for want of a prompt. A
+  kept-back result that no entry names still gets its tool line at the turn's end, and now also at the process's end
+  when the daemon stops, where no result is read (before, a deny rule's kept-back Read lost its line there). Nothing
+  parses the labels: they are display text on the case.
+- Why we had to change: a week of the journal's key lines (December 2026, Claude Code 2.1.354) held 9
+  `permission_denials` entries, each with only `tool_input`, `tool_name` and `tool_use_id`. Four were deny rules'
+  refusals that an event had named first, with the type `subcommandResults`. Five were a PreToolUse hook's refusals
+  of a question, which came with no event: each wrote the call's result as a tool line at once and then, from the
+  entry, a second line `blocked by a rule: AskUserQuestion` with no reason, so one call had two lines and the second
+  named a rule that was never involved. The user, 2026-12-12, on housekeepd's turns: "all permission prompts need a
+  reason why does the classifier think this may need my approval": a block is no prompt, but the person reads its line
+  to learn the same thing.
+- Original design was wrong because: it filled a missing type with one kind, a rule, so the line claimed a kind nobody
+  had said, and the hook's own words, which Claude Code had written into the call's result, never reached the block
+  line's reason (they showed only as the tool line before it). Putting the change off until the real fields were in the
+  journal was right; the default shown meanwhile was a guess shown as a fact.
+- Lesson: where a source names a record's kind only sometimes, a missing kind claims none. Say who did it only from what
+  the source says: its field, else its own words for the record, counted only when they start with the source's own
+  lead; otherwise a neutral word. A default that names one kind is a guess shown as a fact. Where the source's words
+  carry the reason, show them as its reason fields would be shown. This is 2026-11-05 "A label from outside is data, not
+  a name", for a label that is missing, and RULES' "An absence counts as evidence only when the source was asked and
+  answered".
+
+## 2026-12-24 What a cut takes is the part nobody acts on
+- Changed: `Report.emit` prints the `detail` blocks last, after the findings, the metrics and the buttons (they stood
+  where they were added, before the findings). The card of a run whose output was cut at the cap starts with a line of
+  the engine's that says so (`CUT_NOTE`), stored before the output. A cut run closes nothing, as before.
+- Why we had to change: the runner keeps the first 1 MiB of a run's output. A scheduled CVE run prints its detail too,
+  and the detail grows with what a host and its containers hold, so on a host with enough of it the cut fell on the
+  findings and metrics after it: the run ended with exit 0, its card's first lines stood, and nothing on it said that
+  the rest was missing.
+- Original design was wrong because: the order of the blocks was the order in which a person reads them, and nobody asked
+  which end a cut takes. The cut was known to the engine alone, where it stops a close, and was on no page.
+- Lesson: where an output has a cap, print what a program acts on first and what grows with the input last, so that a cut
+  takes the part nobody acts on; and a cut that a record knows of is said where a person reads the record. 2026-11-03
+  "a cut read says so", for a run's own output, and 2026-11-06 "A claim is true on its own line".
+
+## 2026-12-24 A name anyone can take opens no file
+- Changed: a tunnel program that root doesn't run is "targets not known" (`not run by root`), and no file its command
+  line names is opened; all the tunnel files of a run share one limit of 1 MiB. The `gpus` card opens no file that a
+  model server's command line names and sends no key: a server that wants one shows as `wants an API key`, without its
+  slots and speed. Its ports are digits, its replies have a size and a time, and a redirect is an answer, not followed.
+  An expected list takes `sctp` lines, and an SCTP listener is a finding as any other.
+- Why we had to change: both tools find a program by its name in the process table and read on from its command line. A
+  name says nothing of who runs the program, and which files a tool reads is the site's to decide.
+- Original design was wrong because: it took "a process called so" for "the program the site runs", though the same
+  tools already treat a process's name and arguments as outside text wherever they print them.
+- Lesson: a tool that finds a program by its name may show what the name and the arguments say, but opens a path from them
+  only when the process runs as the tool's own user or as root; otherwise it says that it did not look, which must fail
+  toward telling. 2026-11-05 "A label from outside is data, not a name", for a path.
+
+## 2026-12-24 A tool that can't name what it could not look at says it for a whole kind
+- Changed: an `unknown [<key>] <why>` line of a status block names one finding's key, and now one more form stands for
+  the keys a tool can't name: `<prefix>:*/*` is every finding of that prefix with a `/` after it (the engine's
+  `_could_not_tell_about`); nothing else in a key is a pattern. The Security card prints `unknown [tunnel:*/*]` while a
+  tunnel program's targets aren't known or the tunnel-programs list is missing, so an open `tunnel:<address>/<port>`
+  finding holds for as long as that lasts. The parsers are unchanged (`blocks.parse`, `md.js`): the key was text to them
+  already. The same day two tools that can name their keys learned to print the line: the host card for an SSD it finds
+  asleep (`smart:<disk>`), and the CVE watch for a kept container with no package list or no feed
+  (`cve:kev/container/<name>` and `cve:net/container/<name>`).
+- Why we had to change: an untapped tunnel finding closed as cleared about 10 minutes after its config stopped reading,
+  while frp could still be publishing the service. The tool keeps no state, so it can't name the targets it no longer
+  sees. All three were known limitations written before the `unknown` line existed (2026-11-23), and stayed for a month
+  after it did.
+- Original design was wrong because: the line took a key per thing on the view that a tool knows what it could not read. A
+  mount that hangs has a name; the targets in a config that doesn't parse have none.
+- Lesson: where a source says "I could not look" per key, let it say it for a set of keys too, since the thing it could
+  not read may be the very list of names. Give that one written form, shaped so that it takes only what was not looked
+  at: `tunnel:*` would also have held `tunnel:unknown:<program>` and `tunnel:no-list`, the states' own findings, which
+  every run knows, so one program's lasting state would have kept another's open after it was fixed. One form is all the
+  job needs, not a pattern language: every other key names itself, a mount's path with a `*` in it included, and a
+  narrow form can be widened later where a wide one can't be taken back. And when a new part ends a limitation, look for
+  the entries that were written before it: their revisit lines named this one.
+
+## 2026-12-25 What a check could not look at, the person's word can end
+- Changed: Resolve (the page's, `hk resolve`), on a case whose check ran whole and answered `unknown` only because the
+  run has an `unknown` line for the finding's key, closes the case by word and the finding with it, with no Resolved
+  push. The answer is `check: "unknown"` as before, its words now end `; closed on your word`, `closed` is set and `hk`
+  exits 1, as for a person's own look. Before, the case stayed open. A Resolve whose run printed the finding, or could
+  not tell at all, answers as before, and a security case that has not pushed yet stays open.
+- Why we had to change: an `unknown` line holds a finding for as long as its state lasts, and some states last for good
+  (a kept container moved to an image with no package list, which may be the fix; a tunnel program whose targets are
+  never readable). The one way out was Expected, which approves the thing for good, so the same target published again
+  would never push.
+- Original design was wrong because: the hold was made for a state that passes (a mount that hangs) and left "could not
+  tell" the last word.
+- Lesson: every state that holds a finding open needs a way to end it that approves nothing. Where no run can ever say
+  the thing is gone, the person's word does, and a later run that sees it raises it again.
+
+## 2026-12-24 A site's `[params]` merges one param at a time
+- Changed: a site's `tool.toml` merges its `[params]` over the public tool's param by param: a param it writes replaces
+  the public one of that name whole, and the others stay. Before, a site that set any param replaced the whole table, so
+  it had to copy every param it wanted to keep. A site can no longer take a public param away by leaving it out.
+- Why we had to change: a site that wanted one other default copied the public tool's three other params to keep them.
+  Each change to the public descriptions then had to be made twice (three commits in one day did only that), and a test
+  held the copy equal to its source. The limitation's own "revisit when" (a site needs to change a single param) had come.
+- Original design was wrong because: the merge stopped at the top-level keys, since a deeper one "would need rules for
+  removing a param and for merging each param's fields". It needs neither: the thing a site changes is one param, which
+  it writes whole, and no site ever wanted one gone.
+- Lesson: merge a layered file at the level of the thing a layer changes, and replace that thing whole. A copy that a
+  test has to hold equal to its source says the merge is one level too coarse. A rule for taking something away waits
+  until someone needs it.
+
+## 2026-12-24 A param only a program can fill has a default for the person
+- Changed: `update-hold`'s `weigh_start` is `now` when it is left out or blank (its type is text for that; epoch seconds
+  still work, and anything else is still exit 2, from the tool and no longer from housekeepd's check of a number). The
+  scout's `hk hold` gives its own start, as before. A hold from `now` is never refused `run_started`, so one made while
+  the night's run is going may come too late for that run, as one with the present time typed did.
+- Why we had to change: the param was made for the scout, whose start the server fills in. A person who holds a
+  container by hand had to be given a command with a ten-digit time in it, and could not write one from memory.
+- Original design was wrong because: it asked every caller for a value that has a meaning only for one of them. A person
+  who decides now has no weigh that began earlier.
+- Lesson: when one tool serves a program and a person, each param is asked of the person as they would say it, and what
+  they would not know has the default that fits them. The program passes its own value.
+
+## 2026-12-24 A read that decides one finding holds that finding, not the card
+- Changed: when the Updates card's pending-reboot check gives no answer, the card prints everything else it read, one
+  line `pending reboot not read: <what> gave no answer`, and `unknown [reboot]`, with exit 0. Before, the whole card was
+  the one line `update status not read: the pending-reboot check (<command>) gave no answer`, with exit 3.
+- Why we had to change: on a dnf host without dnf-plugins-core the check never answers, so the card never said whether
+  the daily update worked, and a failed one was not shown. It was written down as a known limitation.
+- Original design was wrong because: it gave every read of the card the one answer that a failed run's journal needs
+  (2026-11-16, "A reader that can't answer raises, and a card prints no finding it can't back with its buttons"). The
+  reboot check backs one note and one button of its own, and nothing else on the card reads it. Exit 3 with the rest
+  printed, the notes' way, was the next idea and is wrong here too: a check that never answers would keep every finding
+  from closing, so an update that failed once would read as failed for good.
+- Lesson: ask of each read which findings it decides. One that decides findings whose keys are known says `unknown` for
+  those keys, and the rest of the run counts as whole; exit 3 is for a read that fails for a run or two, or whose keys
+  neither can be named nor share a `<prefix>:*/*` (a run's notes, keyed by their own text), and one line in place of the
+  card only for a read that everything on it needs.
+
+## 2026-12-24 A count over a list counts the list's rows
+- Changed: the verdict's notes (`verdict.notes` and the words of `verdict.text` in `GET /api/status`, so the page's first
+  line, `hk`'s and the digest's title) are counted after the fold of event notes that read the same: a fold is one note.
+  Before, each note under it counted. `hk`'s own counts of the rows it was sent (a view of one host, and `N notes: hk
+  status` in a short window) changed with it. `needs you` counts as before: nothing there is folded.
+- Why we had to change: a digest was titled `150 notes` when 136 of them were quiet repeats of one capture, which the page
+  shows as one row.
+- Original design was wrong because: when repeats were folded into one row (2026-11-11, "Repeats are folded at the source,
+  and one tap takes the fold"), the count above the list was left as it was, so the first number read stood for something
+  the reader could not see. The row's own `×136` already says how many there were.
+- Lesson: a count shown over a list is taken from the rows the list shows, after every fold and filter, at the one place
+  that builds both. How many things one row stands for is said on that row.
+
+## 2026-12-25 A container store is known by its layers' paths, and is one finding
+- Changed: the `setuid` tool prints a setuid or setgid file that sits in a container store's image layer no longer as
+  a finding of its own (`setuid:<path>`) but as part of one finding for the store, `setuid-store:<folder>`, whose
+  words hold the count. A layer is told by its path (`LAYER`: the overlay and vfs drivers of Podman and Docker,
+  containerd's snapshots, BuildKit's own), wherever the store sits. `/var/lib/docker` and `/var/lib/containers` stay
+  skipped. The count in the head line, the `files` metric and the detail table still hold every file.
+- Why we had to change: a session ran Podman with a storage folder of its own (`--root`) for its tests, and the next
+  daily run opened 139 security cases, one per `passwd`, `mount` or `su` in an image layer. They filled "needs you" and
+  the triage model's queue, where a real alert would have waited behind them.
+- Original design was wrong because: it knew a container store only by the two default paths, though the folder is an
+  option of both programs, and it had no answer for a store elsewhere but one finding per file.
+- Lesson: know another program's data by the shape that program gives it, not by the folder it uses by default. Where
+  outsiders can imitate the shape, fold what matches into one finding that says so, never skip it: a wrong match then
+  costs one alert, not a blind spot. Pin the shapes from the real program, in every layout it has and
+  after each thing it does: a store that only pulled an image showed neither the names BuildKit gives its layers, nor
+  the `-init` copy a container adds, nor the snapshotter that keeps its files one folder higher.
+
+## 2026-12-24 A line of a tool's output is cut where the output is read once
+- Changed: a line of a tool's output over 4,096 characters is cut by the one reader every run passes (`blocks.Walker`),
+  before the store, the stream or any later reader sees it, and ends in `… (line cut: over 4096 characters)`. The lines
+  of an `action`, `image` or `inventory` fence, a top-level `chart`'s JSON and a line that starts as a fence does pass
+  whole. A colour span's text holds no `{{` (`hktool.color` never wrote one), a `detail` inside a `detail` is text, and
+  every pattern that outside text meets reads it in one pass (`tests/test_hk_one_pass.py`). What a run does once a finding
+  is asked by an index. In a terminal, a table's column that would start past the terminal's width is no longer lined up,
+  a wrapped finding continues four spaces in, not two, and a history chart asks for at most 8 metrics, as the page does.
+- Why we had to change: outside text is stored, sent and drawn by many readers, and what each of them costs has to follow
+  from the length of the text and the number of its records.
+- Original design was wrong because: one number, for a run's whole output and chosen for memory, stood for every unit a
+  reader works in, while the readers work a line, a cell and a finding at a time.
+- Lesson: give what comes from outside a bound in the unit its readers work in (a line, a cell, a finding), at the one
+  place all of it passes, and say in the text that it was cut; put the cut where it is known what may be long on purpose,
+  and outside anything a later door hides. The bound is no excuse for a reader: each reads a text in one pass, and a test
+  sweeps its own marks to hold it to that. Work that every record of a run needs is done once a run, not once a record,
+  and what has to be asked once a record is asked by an index.
+
+## 2026-12-24 What one run or one answer may add is counted where it is stored, and the card says what was left out
+- Changed: a scheduled run stores its first 500 metrics (`engine.METRICS_MAX`), and a tool has at most 1000 findings open
+  on one host, and as many security findings (`engine.FINDINGS_MAX`). A run that brings more opens the first new ones up
+  to that, counted after the security baseline and the fold of a group; the others are on the card alone until there is
+  room, and the run closes what it does not print as any whole run does. The card's first line says either: `metrics:
+  1200 in this run, the first 500 kept`, `findings: 400 of this run not opened: at most 1000 plain and 1000 security
+  findings are open at once`. The triage model's answer got its bounds
+  in the same change: 1 MiB, and the request's time for the whole of it. The ids a daily look's `resolved` names that are
+  no open item of a look share one line on the look's case; before, each had its own.
+- Why we had to change: a review asked, for each source, how much one run or one answer may add to the store, and for
+  metrics, findings and the ids a model names the only answer was the number of bytes read. The most the real tools and the
+  real model brought: 101 metrics a run, 172 findings in one run of one tool on one host (2026-12-25), and an answer of
+  6,188 bytes.
+- Original design was wrong because: it took a limit on the bytes read for a limit on the work and the store that follow.
+  A row of its own costs far more than the few bytes that ask for it.
+- Lesson: bound the count where it is stored, at one place, from the most the real thing ever brought, with room, and say
+  on the same screen what was left out. Count only what would be stored, after what is dropped or folded on the way, or
+  lines that are never kept take the place of new ones; and a source that was read whole is not a cut one because part of
+  it was not kept. Where a cut or silent source closes nothing (2026-11-01, "a tool's exit 3 means incomplete"), a limit
+  on each run alone adds up without end: count what is already open toward it. This is 2026-11-07
+  "A number has a reason, and a cap waits for a problem", for a cap whose problem has come.
+
+## 2026-12-24 A health answer speaks for the work, and says what is wrong
+- Changed: `/api/health` answers 200 `{"ok": true}` only while housekeepd does its work: its scheduler ticks, a run has
+  reached some host within 10 minutes, and its pushes have not been failing for 10 minutes. Otherwise it is a 503 with `{"ok": false, "why": "<words>"}`,
+  the words computed at the server (`Engine.health`), and `/api/self` gives the housekeepd card the same words and the
+  last error (`pushes.failing`). hk-watchdog, on another host with its own way to ntfy, pushes that `why` once, once
+  more when it then turns into not answering (or not answering turns into a `why`), and the end once ("housekeepd works
+  again"; it was "is back"). Its state file has two keys more, both optional on reading (`heard`, `other`). A failed push is tried again every 16 minutes until it goes out
+  or is withdrawn; `failed` is left for a push ntfy itself keeps answering 4xx for. A redirect is no sent push, in the
+  notifier and in the watchdog. The watchdog exits 1 when it can't save its state, and the day's first held push sends
+  one line that says alerts now wait on the page.
+- Why we had to change: on 2026-12-13 every push of the hub failed for three hours. The retries ended after 31 minutes,
+  so the four alerts of that time were dropped, and nothing said so: `/api/health` read only the scheduler's clock, which
+  ticked on, and the digest that counts failed pushes is itself a push. A probe found the same silence with every run
+  ending "cannot start".
+- Original design was wrong because: health was taken to mean "the process is alive", which is what is easy to read from
+  inside, and the thing that watches it from outside could tell only that much. The one channel that tells the user of
+  trouble was also the only one that could tell of its own failure. A retry limit was written for a short outage, with
+  nothing for a long one but a count.
+- Lesson: a health answer is true only while the program does what it is for, judged by its results (something was
+  reached, something was delivered), never by a loop that still turns; and it names what is wrong, in words a stranger
+  may read, so whoever watches it can pass them on. A channel that carries alerts needs a second one, elsewhere, that
+  says when it is broken. An alert waits out an outage however long, and ends only when it is delivered or no longer true.
+
+## 2026-12-24 A caller who isn't let in costs one answer
+- Changed: a caller is judged by the head of its request; a refusal is its answer, and the connection ends within a
+  second. A body is waited for only from a caller we know. A listener that holds 128 connections answers one more with a
+  503, and the unit sets `LimitNOFILE`. After a chunked body the connection closes. The CLI token counts only on the
+  socket itself: a request that carries `Tailscale-User-Login` or `X-Forwarded-For` is never `cli`, and the token is a
+  value the redaction knows. The journal holds at most 200 characters of a refused request's line, and http.server's own
+  errors answer the status's phrase only. A client's events are bounded at 5000 in 24 hours (429), and the housekeepd card
+  names a client past it. When the loopback listener's port is taken, the daemon runs without it and says so.
+- Why we had to change: the page, the pushes and the tool runs share one process, its threads and its files, with everyone
+  who can reach its doors.
+- Original design was wrong because: it was about who may act. What a caller may cost is a question of its own, answered
+  from what the known callers need.
+- Lesson: know who is asking before spending anything on the request, and give a refusal its answer only. Size what a door
+  holds at once by what its known callers need, apart from the files and threads the main work runs on. An optional part
+  that can't start is reported and tried again, never a reason for the whole not to start.
+
+## 2026-12-24 What a host says holds for that host alone
+- Changed: a button has no host of its own. The tool stream's `action` loses a `host` among its arguments, however hk
+  would spell it (it named another host to run on), and a button always runs on the host whose run printed it; `blocks.Action` has no `host`, and
+  each client is told the host an output came from. An event's host is the one its token's client stands for: the watched
+  host the client's name in `[tokens]` names, whole or before its last `-`, else the client's own name. The payload's
+  `host` is still accepted and decides nothing; the case's first line names the client and quotes a host sent that is
+  another, and the host `unknown` for a name that was no name is gone. A run's tar leaves out what the site wrote down
+  about other hosts: their `expected/<host>.txt` lists, and their lines of `hosts.txt`. A tool without `changes` runs
+  under 1 GiB of `RLIMIT_DATA`, so what it reads from one host or service costs that run alone.
+- Why we had to change: these formats let a message say more than its source knows, and nothing used it: no shipped or
+  site tool ever named another host in a button, no fix in the store did, and every real event came from the host its
+  client was named for. One host's events were filed under its long hostname, so its look, notes and fixes never saw them.
+- Original design was wrong because: it let the message say whom it is about, though the hub knows that better from
+  where the message came: which host it ran the tool on, which token the request carried.
+- Lesson: take the subject of a message from the channel it came by, never from its text. A field that names it anyway is
+  a second answer to a question already settled: remove it, or keep it as a quoted note that decides nothing. The same
+  holds the other way: send a host only what is about that host. This is 2026-11-05 "A label from outside is data, not a
+  name", for who a message is about.
+
+## 2026-12-24 Ask the state of a thing before keeping a list of names
+- Changed: `unit-restart` asks systemd what state the unit is in and restarts one that is meant to run (it runs, failed,
+  is enabled or generated, or has run since boot); any other only for a person's own run, which a tool can now read
+  (`hktool.by_hand()`, `HK_BY_HAND`). It takes no target, not by hand either. The core's list of units whose restart stops
+  the host went from 28 names to 13: only services that can have run or failed since boot.
+- Why we had to change: the list was meant to hold every unit whose restart stops or isolates the host, and it could not
+  stay whole: a unit has aliases, and each systemd release can add more.
+- Original design was wrong because: it answered "is a restart a fix here?" with the names of the units where it is not,
+  a list with no end that somebody else extends. What makes a restart a fix is that the unit is meant to run, and systemd
+  says that of any unit.
+- Lesson: when a rule keeps a list of someone else's names, look for the property the names share and ask for that. A name
+  list then holds only what the property gets wrong. This is 2026-11-11 "Read a config by an allow rule", for a list of
+  what is refused.
+
+## 2026-12-24 A program that reads its surroundings is told each input, and who said each message
+- Changed: every spawn of the CLI passes `agentrules.DECLARED` (`--strict-mcp-config`, `--setting-sources user`,
+  `--system-prompt-snapshot off`), and the settings it gets say `autoMemoryEnabled` false. A turn has no MCP server; a
+  site gives one back in the script its `[agent] command` names. Claude Code 2.1.267 is the oldest that knows the flags.
+  And every user line says what it is: `client_composed`, then `origin` human for what a person typed or tapped, or
+  `isSynthetic` for housekeepd's own text and what it quotes; a spawn with both sends two lines. A person's `/name` or
+  `@file` reaches Claude as text.
+- Why we had to change: a turn runs unattended and carries words that others wrote, so what it starts from, and whose
+  words each message holds, are for housekeepd to say and not for the program to find. Nothing in use is lost: general
+  turns had made 10 MCP calls in about 10,000, and none of the 93 messages typed so far used `/` or `@/`.
+- Original design was wrong because: it named what a turn may do (its rules, its tools) and left what it starts from to
+  the program's defaults, which are made for a person at a terminal in their own project.
+- Lesson: list what a program reads at its start, and declare each source on every start, not only the strictest kind. In
+  a message to it, say who is speaking in the fields it has for that, one speaker a message: the receiver weighs a request
+  by who made it.
+
+## 2026-12-24 An offer the server words goes while it would do harm
+- Changed: a case's `agent.resume_cmd` is empty while a turn's process has the session (`running`, `waiting`, `closing`),
+  not only when there is no session.
+- Why we had to change: the page showed the command that resumes a conversation in a terminal during a turn too, where it
+  starts a second writer of one transcript, and a known limitation said so. `hk tui` had a rule of its own that offered
+  another command during a turn.
+- Original design was wrong because: the limitation was written about a person resuming by hand, which housekeepd can't
+  stop; that the page itself offered the command at that moment was not looked at.
+- Lesson: where a limitation says "don't do this now", look first at who offers it. A command the server builds is empty
+  while running it would clash with what is going on, so every client is right without a rule of its own.
+
+## 2026-12-24 A repeat is counted on the case it repeats, by an id the model was shown
+- Changed: a capture's verdict may hold `repeats`, the id of an earlier case on the host that this is the same problem as.
+  The model is shown those cases with their ids (`CaseBook.earlier_cases`), the code takes only an id from that same list
+  (`_repeatable`), and the case named gets an `again` line, opens again if it had closed by itself, and says its count after
+  its name everywhere (the brief's `title`), and in the capture's push; a capture is named by its why's first sentence. The
+  brief has a new field, `yours`: only the user's word ends this case, and a suggestion that counts is no longer one of the
+  waiting ones. A line of kind `again` or `repeats` is new on timelines.
+- Why we had to change: one disk stalled nine times in five weeks. Every capture opened and settled a case of its own, the
+  model wrote "Recurrence of case N" into seven of them from the user's host notes, and case N, a suggestion the user had
+  answered "Watch only for now", closed itself as idle after three of those stalls. The user had to remember the count.
+- Original design was wrong because: a case closed when its one event was dealt with, and the only link between two events of
+  one problem was a sentence in the model's words, which no code read. An idle close asks "has anyone written here", which is
+  not whether the problem is over.
+- Lesson: when a model already writes that this is the same thing as record N, give it a field for N, show it the records it
+  may name with their ids, and check the answer against the list it was shown by one rule; then count on the record named, from
+  its own lines, not in a number beside them. A record that counts something still going on ends only by a person's word: no idle
+  close, no later read that finds nothing at the moment. The 2026-11-16 and 2026-11-26 lessons (a model names a record by a
+  number it was shown), for repeats.
+
+## 2026-12-24 Who files a record can take it back while nobody has touched it
+- Changed: `hk suggest --withdraw CASE WHY` and its route, `POST /api/suggest/withdraw` `{case, withdraw, why}` (200 `{case}`; CLI
+  token only; codes `no_scout_turn`, `no_case`, `bad_case`, `bad_why`, `not_waiting`). The scout closes a suggestion of its own that is
+  done, moot or replaced, `withdrawn: <why>`, only while it waits as it was filed.
+- Why we had to change: `hk suggest` could only file. A suggestion that had become wrong kept its Accept button, which starts
+  an agent on it, and the scout could only write "Please don't accept" into its nightly summary, whose first line alone reaches
+  the digest: three nights running for one. About one filing in seven was done or moot when the user reached it.
+- Original design was wrong because: filing was seen as one act, and what waits as frozen until the user came. The one who
+  knows it has gone stale had no way to say so where the button is.
+- Lesson: a queue that waits for a person and is filled by a program gives that program a way to take back its own entries
+  from the first version, on a route of its own that can do nothing else, bounded by one test: nobody has touched it since.
+  What a person has tapped, answered or talked about is theirs.

@@ -1,7 +1,8 @@
 """hkcore.buttons: a card's `unit-restart` button that is no fix never leaves a run's text (ButtonFilter), so no
 finding row, case, push, offer, auto-run or detail view has one (Engine._run). That is what a card shows; what runs is
-decided at one door (Engine.run_now: only a by-hand run restarts a refused unit), and what a stored button, code or
-offer shows is asked when it is read. The rule is triage.refused_restart, and nothing stores its answer."""
+decided at one door (Engine.run_now: only a by-hand run that names no case restarts a refused unit), and what a stored
+button, code or offer shows is asked when it is read. The rule is triage.refused_restart, and nothing stores its
+answer."""
 import json
 
 import pytest
@@ -242,6 +243,28 @@ def test_only_a_run_by_hand_restarts_a_listed_unit(site):
         e.run_now("unit-restart", "vps", {"unit": "app.service"}, False, None, by_hand=False, confirm=True)
     e.run_now("unit-restart", "vps", {"unit": "app.service"}, False, None, by_hand=True, confirm=True)
     assert len(restarts(e)) == 4
+
+
+def test_a_run_that_names_a_case_is_a_turns_and_a_listed_restart_is_refused_even_by_hand(site):
+    """A Claude turn's `hk run` sends by_hand and its case (`hk` takes HK_CASE): the door reads both, and refuses a
+    restart that is no fix for a run that names a case, in each of its three cases (a listed unit, a unit that stops the
+    host, any unit while the list can't be read). The same run with no case is typed at a prompt, and runs."""
+    e, listed = site
+    listed.write_text(LIST)
+    scheduled(e, [NIGHT], night())
+    for unit in ("night.service", "poweroff.target"):
+        with pytest.raises(ValueError, match="^not run: unit-restart .* (is on your site's list|is a target)"):
+            e.run_now("unit-restart", "vps", {"unit": unit}, False, None, by_hand=True, confirm=True, case=7)
+    listed.write_text("night.servise\n")
+    with pytest.raises(ValueError, match="can't be offered while no-fix.txt line 1"):
+        e.run_now("unit-restart", "vps", {"unit": "app.service"}, False, None, by_hand=True, confirm=True, case=7)
+    assert restarts(e) == []
+    e.run_now("unit-restart", "vps", {"unit": "app.service"}, False, None, by_hand=True, confirm=True)    # typed
+    e.run_now("unit-restart", "vps", {"unit": "night.service"}, False, None, by_hand=True, confirm=True, case=None)
+    assert len(restarts(e)) == 2
+    listed.write_text(LIST)
+    e.run_now("unit-restart", "vps", {"unit": "app.service"}, False, None, by_hand=True, confirm=True, case=7)
+    assert len(restarts(e)) == 3    # another unit: a turn's restart is no different
 
 
 def test_by_hand_has_no_default_so_every_caller_says_whether_a_run_is_the_users_own_word(site):

@@ -27,9 +27,10 @@ def fake(tmp_path):
 
 @pytest.fixture
 def engine(tmp_path, fake):
+    # `turn_mode` is "auto", not the default, so a spawn that says "auto" took the key
     e = make_engine(tmp_path, agent_tools=tmp_path / "agent-tools", proposals=tmp_path / "frozen",
                     socket=tmp_path / "web.sock", cli_token=tmp_path / "cli.token",
-                    agent=AgentConfig(command=fake.path, path=("/opt/hk-test-bin",), typed_mode="auto"))
+                    agent=AgentConfig(command=fake.path, path=("/opt/hk-test-bin",), turn_mode="auto"))
     yield e
     e.agent.close()
     e.close()
@@ -306,7 +307,7 @@ def test_a_scheduled_tool_that_says_it_only_reads_is_not_called_harmless(engine)
     assert got["Says it only reads; housekeepd can't check that"] is True    # the tool's word, in amber
     assert got["Runs by itself every 1 h as root on hub"] is True    # after Approve, with no tap
     assert got["On triage's belt: the triage model can run it with no tap"] is True    # the triage model's, not Claude's
-    assert got["Claude can run it with no tap through `hk read`"] is True    # a strict turn's, for any read tool
+    assert got["Claude can run it with no tap through `hk read`"] is True    # an allow rule's, in any mode, for any read tool
     assert not any(t.startswith(("Only reads", "Runs on ", "Runs every")) for t in got)
 
 
@@ -330,10 +331,11 @@ def test_a_needs_confirm_tool_says_a_run_takes_a_confirm_and_hk_read_refuses_it(
 
 
 def test_the_review_says_when_only_the_page_or_only_a_person_starts_it(engine):
-    """Lesson 2026-11-05: a review's facts say what the server knows, so a `page_only` or `person_only` tool is not
-    shown as one anybody can run with `hk run`."""
+    """Lesson 2026-11-05: a review's facts say what the server knows: a `page_only` tool is not shown as one `hk run`
+    starts, and a `person_only` one is said to be started by `hk run` too, a Claude turn's included."""
     page = "Only the page starts it: `hk run` and `hk read` refuse it, so a Claude turn can't start it that way"
-    person = "Only a person starts it: never a case's fix, a push's button or an auto-fix"
+    person = ("No automatic path starts it: never a case's fix, a push's button or an auto-fix; `hk run` does, a "
+              "Claude turn's too, judged by the permission mode")
     toml = 'title = "Mine"\nhost = "hub"\n%s'
     for flags, want in (("changes = true\npage_only = true\n", (True, False)),
                         ("needs_confirm = true\npage_only = true\n", (True, False)),
@@ -493,17 +495,48 @@ def test_reject_closes_and_tells_the_parent_not_to_propose_again(engine, fake):
     assert case["closed"] == NOW + 3 and case["close_reason"] == "rejected: too broad for me"
     text, mode = told(engine, fake, cid)
     assert text == tool_verdict_message("mine", False, "too broad for me") and "Don't propose it again" in text
-    assert mode == "default"
+    assert mode == "auto"
     assert not installed(engine).exists()
     assert not [ln for ln in engine.store.lines(cid) if ln["kind"] == "you" and "rejected" in ln["text"]]
 
 
-def test_approve_tells_the_parent_with_a_strict_turn(engine, fake):
+def test_approve_tells_the_parent_in_turn_mode(engine, fake):
     cid = parent_case(engine, fake)
     made = propose(engine, parent=cid)
     engine.proposals.approve(made["proposal"], "page", NOW + 3)
     text, mode = told(engine, fake, cid)
-    assert text == tool_verdict_message("mine", True, "") and mode == "default"
+    assert text == tool_verdict_message("mine", True, "") and mode == "auto"
+
+
+@pytest.mark.parametrize("how", ["approve", "reject", "dismiss", "recovered"])
+def test_a_night_question_of_the_turn_a_tap_on_a_tool_starts_pushes(engine, fake, how):
+    """At 01:30 someone who taps on a tool's case is there for what Claude asks next. An Approve that a restart finishes
+    is nobody's tap: that turn's question waits for the digest."""
+    ask = {"ask": {"tool": "Bash", "input": {"command": "touch /srv/data/x", "description": "make it"}}}
+    play(fake, GOOD, [ask] + GOOD)
+    cid = engine.agent.ask(None, "write me a tool", NOW)
+
+    def reaches(state):
+        engine.clock.t += 2.0
+        engine.agent.tick(engine.clock.t)
+        return engine.store.case(cid)["agent_state"] == state
+    wait_until(lambda: reaches("idle"))
+    made = propose(engine, parent=cid)
+    engine.clock.t = NOW + 17.5 * 3600    # NOW is 08:00 UTC: 01:30 the next day
+    if how == "approve":
+        engine.proposals.approve(made["proposal"], "page", engine.clock.t)
+    elif how == "reject":
+        engine.proposals.reject(made["proposal"], "no", "page", engine.clock.t)
+    elif how == "dismiss":
+        engine.dismiss_case(made["case"], engine.clock.t)
+    else:
+        _crashed_approve(engine, made, 1)
+        engine.proposals.tell_approved(engine.proposals.recover(), engine.clock.t)
+    wait_until(lambda: reaches("waiting"))
+    engine.clock.t += engine.agent.PROMPT_PUSH_S
+    engine.agent.tick(engine.clock.t)
+    pushed = [c for c in engine.notifier.calls if c[0] == "prompt"]
+    assert (len(pushed), len(engine.agent.digest_parts()["prompt_lines"])) == ((0, 1) if how == "recovered" else (1, 0))
 
 
 def test_no_parent_starts_no_turn(engine, fake):
@@ -631,6 +664,22 @@ def test_line_endings_only_is_said_too():
     from hkcore.proposals import _diff
     assert _diff({"f": "a\r\nb\r\n"}, {"f": "a\nb\n"})[0] == "b/f: only the line endings changed"
     assert _diff({"f": "a\n"}, {"f": "a\n"}) == ("", [])
+
+
+def test_a_separator_in_a_file_is_one_line_of_the_diff_and_hk_writes_it_out(engine):
+    # A proposed file can't hold one (refused above), but the repo tool it replaces can: that is the diff's "before" side.
+    # str.splitlines() would cut the line at the separator, where no client shows a break; blocks.lines() does not.
+    from hkcore import cli
+    sep, written = chr(0x2028), chr(92) + "u2028"
+    (engine.tools["updates"].path / "lib").mkdir(exist_ok=True)
+    (engine.tools["updates"].path / "lib" / "help.txt").write_text("keep\nsome%shelp\nkeep\n" % sep)
+    made = propose(engine, files={**FILES, "lib/help.txt": "keep\nsome help\nkeep\n"}, replaces=["updates"])
+    diff = review_of(engine, made)["replaces"][0]["diff"]
+    assert "-some%shelp" % sep in diff.split("\n") and "+some help" in diff.split("\n")
+    assert "-some" not in diff.split("\n") and "-help" not in diff.split("\n")    # the cut a splitlines() would make
+    drawn = cli._indented(diff)
+    assert "  -some%shelp\n" % written in drawn and sep not in drawn    # one line, the separator written out
+    assert "  -help\n" not in drawn
 
 
 def test_a_file_too_large_to_diff_says_so_and_is_listed_to_be_shown_whole(engine):
@@ -795,6 +844,51 @@ def test_a_swap_of_a_card_pauses_the_safe_list_entry_that_watches_it(engine):
     assert row["state"] == "paused" and row["pause_reason"] == "the card host is off: replaced by host2"
     lines = engine.safe.digest_parts(NOW, NOW + 60)["paused_lines"]
     assert len(lines) == 1 and lines[0].endswith("(the card host is off: replaced by host2)")
+
+
+FIX = {"run": RUN, "tool.toml": 'title = "Fix it"\nchanges = true\nauto = true\nhost = "any"\n'}
+
+
+def test_a_new_version_names_the_active_rules_that_already_run_the_tool(engine):
+    approved(engine, "fixit", FIX)
+    common = dict(tool="host", fix_tool="fixit", fix_args="{}", card="", finding_text="", proposed_case=None,
+                  proposed_run=None, proposed_at=NOW, approved_at=NOW, approved_via="page", approved_device="")
+    engine.store.add_entry(host="hub", key="unit:a", label="Fix a", state="active", **common)
+    engine.store.add_entry(host="hub", key="unit:b", label="Fix b", state="paused", **common)
+    review = review_of(engine, propose(engine, "fixit", {**FIX, "lib/help.txt": "better\n"}))
+    assert review["words"] == ["A new version of this tool"]
+    assert review["follows"] == ['The safe-list entry "Fix a" on hub is active: once approved, this version runs there by '
+                                 'itself, with no tap']
+    # true with a rule and with none, so it never reads as if no rule ran the tool yet
+    assert {"text": "Can run by itself as an auto-fix where the safe list allows it", "warn": True} in review["facts_words"]
+    no_auto = {**FIX, "tool.toml": FIX["tool.toml"].replace("auto = true\n", "")}
+    review = review_of(engine, propose(engine, "fixit", no_auto))
+    assert review["follows"] == ['The safe-list entry "Fix a" on hub names fixit: it hits "can\'t run", which pushes and '
+                                 'pauses (the tool fixit no longer has auto = true)']
+    assert review_of(engine, propose(engine, "other", FIX))["follows"] == []    # no rule names it
+
+
+UNIT_FIX = {**FIX, "tool.toml": FIX["tool.toml"] + '[params]\nunit = { type = "text" }\n'}
+
+
+@pytest.mark.parametrize("toml, off, why", [
+    (UNIT_FIX["tool.toml"].replace('"any"', '"vps"'), "", "the tool fixit does not run on hub"),
+    (UNIT_FIX["tool.toml"].replace("unit =", "service ="), "",
+     "its arguments no longer pass: unit: unknown parameter (this tool takes: service)"),
+    (UNIT_FIX["tool.toml"], "by hand", "the tool fixit is off: by hand"),    # Approve leaves it off
+])
+def test_a_new_version_a_rule_cannot_start_is_not_said_to_run(engine, toml, off, why):
+    approved(engine, "fixit", UNIT_FIX)
+    engine.store.add_entry(host="hub", key="unit:a", label="Fix a", state="active", tool="host", fix_tool="fixit",
+                           fix_args='{"unit":"a.service"}', card="", finding_text="", proposed_case=None,
+                           proposed_run=None, proposed_at=NOW, approved_at=NOW, approved_via="page", approved_device="")
+    assert review_of(engine, propose(engine, "fixit", {**UNIT_FIX, "lib/help.txt": "better\n"}))["follows"] == [
+        'The safe-list entry "Fix a" on hub is active: once approved, this version runs there by itself, with no tap']
+    if off:
+        engine.set_tool_off("fixit", off, "page", NOW + 2)
+    review = review_of(engine, propose(engine, "fixit", {**UNIT_FIX, "tool.toml": toml, "lib/help.txt": "other\n"}))
+    assert review["follows"] == ['The safe-list entry "Fix a" on hub names fixit: it hits "can\'t run", which pushes and '
+                                 'pauses (%s)' % why]
 
 
 def test_a_swap_of_a_fix_tool_says_the_buttons_go(engine):
@@ -1022,7 +1116,7 @@ def test_the_parent_is_told_outside_the_engine_lock(engine, fake, monkeypatch):
     cid = engine.cases.open_ask("x", NOW)
     seen = []
 
-    def watched(case_id, text, now):
+    def watched(case_id, text, now, *, tapped=False):
         seen.append((engine._lock._is_owned(), engine.cases._lock._is_owned()))
     monkeypatch.setattr(engine.agent, "tell", watched)
     engine.proposals.approve(propose(engine, "one", parent=cid)["proposal"], "page", NOW)

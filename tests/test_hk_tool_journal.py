@@ -70,7 +70,7 @@ def test_journal_kernel_reads_the_kernel_transport(word):
     assert re.search(r"^`{3,}log kernel$", out, re.M) and log_body(out)[0].endswith("callbacks suppressed")
     rc, out = go(["unit=kernel", "grep=warn_alloc"], fake)
     assert rc == 0 and fake.calls[-1][-3:] == ["-n", "20000", "_TRANSPORT=kernel"]
-    assert re.search(r"^`{3,}log kernel, containing warn_alloc$", out, re.M)
+    assert re.search(r'^`{3,}log kernel, containing "warn_alloc"$', out, re.M)
 
 
 def test_journal_a_kernel_unit_with_a_suffix_is_still_a_unit():
@@ -100,6 +100,38 @@ def test_journal_grep_is_a_plain_substring():
     assert "searched only" not in out    # journalctl gave fewer than it was asked for: the whole window was read
     rc, out = go(["grep=nothing here"], fake)
     assert rc == 0 and out.startswith("0 lines from all units since ") and log_body(out) == ["(no lines)"]
+    assert "plain text" not in out    # no pattern's character in it: nothing to say
+
+
+def test_journal_grep_bar_is_either_or_of_plain_texts():
+    """`error|fail` read as one text with a bar in it, and answered "0 lines" like a quiet journal (2026-11-30)."""
+    lines = ["x a[1]: webapp_site up", "x b[2]: zzzzqq", "x c[3]: other", "x d[4]: pipe | here", "x e[5]: WEBAPP again"]
+    fake = Fake(lines)
+    rc, out = go(["grep=webapp|zzzzqq"], fake)
+    assert rc == 0 and fake.calls[0][-2:] == ["-n", "20000"]
+    assert log_body(out) == [lines[0], lines[1], lines[4]]    # each side in any case, lines kept in order
+    assert out.startswith("3 lines from all units since ") and "plain text" not in out
+    assert re.search(r'^`{3,}log journal, containing "webapp" or "zzzzqq"$', out, re.M)
+    rc, out = go(["grep= webapp | | zzzzqq |"], fake)    # spaces round a side and empty sides are dropped
+    assert log_body(out) == [lines[0], lines[1], lines[4]]
+    rc, out = go(["grep=webapp\\|zzzzqq"], fake)    # grep's `\|` is the same bar, not a side ending in `\`
+    assert log_body(out) == [lines[0], lines[1], lines[4]] and "plain text" not in out
+    rc, out = go(["grep=|"], fake)    # bars alone: matched as they are
+    assert log_body(out) == [lines[3]] and re.search(r'^`{3,}log journal, containing "\|"$', out, re.M)
+    rc, out = go(["grep=webapp or zzzzqq"], fake)    # one text holding "or", told apart from two by the quotes
+    assert log_body(out) == ["(no lines)"]
+    assert re.search(r'^`{3,}log journal, containing "webapp or zzzzqq"$', out, re.M)
+    rc, out = go(["grep=webapp.site|zzzzqq"], fake)    # each side is still plain text, and the answer says so
+    assert log_body(out) == [lines[1]]
+    assert out.splitlines()[0].endswith("; the search was matched as plain text, not as a pattern "
+                                        "(only | means either-or)")
+
+
+@pytest.mark.parametrize("text", ["a.c", "a*", "a+", "a?", "(a)", "[a]", "{1}", "^a", "a$", "a\\d"])
+def test_journal_grep_with_a_patterns_character_says_plain_text(text):
+    rc, out = go(["grep=" + text], Fake(["x abc"]))
+    assert rc == 0 and out.startswith("0 lines from all units since ")
+    assert "; the search was matched as plain text, not as a pattern (only | means either-or)" in out.splitlines()[0]
 
 
 def test_journal_no_entries_line_is_not_a_line():
@@ -124,6 +156,10 @@ def test_journal_grep_cut_by_the_read_cap_says_so():
     assert out.splitlines()[0].endswith("; searched only the last 20000 lines, back to 2026-11-02T00:00:00+0000; "
                                         "name a unit or a shorter since to reach further")
     assert out.startswith("0 lines from all units since ")
+    rc, out = go(["grep=oom.kill|oom_reaper", "since=7d"], Fake(lines))    # both notes, the cut's last
+    head = out.splitlines()[0]
+    assert "; the search was matched as plain text, not as a pattern (only | means either-or); searched only" in head
+    assert head.endswith("name a unit or a shorter since to reach further")
     rc, out = go(["grep=oom"], Fake(lines[:19999] + ["-- Boot abc --"]))    # boot markers are not entries
     assert "searched only" not in out
 

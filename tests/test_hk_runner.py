@@ -1,9 +1,13 @@
 import io
 import os
+from pathlib import Path
 import re
+import resource
 import shutil
 import signal
+import subprocess
 import tarfile
+import threading
 import time
 
 import pytest
@@ -85,12 +89,12 @@ def kill_pids(pids):
             pass
 
 
-def kill_sleepers(seconds):
-    for pid in sleepers(seconds):
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+def kill_recorded(pidfile):
+    """SIGKILL each PID the test's own script wrote to pidfile (`echo $! >> pidfile`, `echo $$ >> pidfile`). Never a
+    process found by its name or argv (sleepers() and procs() only look): on a shared host another session's `sleep`
+    of the same length is none of ours."""
+    if pidfile.exists():
+        kill_pids([int(word) for word in pidfile.read_text().split()])
 
 
 @pytest.fixture(params=["local", "remote"])
@@ -140,12 +144,12 @@ def test_tool_imports_hktool(tmp_path, host):
 
 def test_remote_tool_runs_through_fake_ssh_on_python_39(tmp_path):
     t = tool_of(tmp_path, ECHO)
-    r = run_on(VPS, t, tmp_path)
+    r = run_on(VPS, t, tmp_path, runtime=Path("/run/hk"))    # as the engine passes it
     assert r.ok, r
     assert "Python 3.9" in r.output
     assert r.cpu_s is not None and r.maxrss_kb > 0
     log = (tmp_path / "ssh" / "ssh.log").read_text()
-    assert '"-l", "root", "vps"' in log and '"BatchMode=yes"' in log
+    assert '"-l", "root", "vps"' in log and '"BatchMode=yes"' in log and '"ControlPath=/run/hk/ssh-root@vps"' in log
 
 
 def test_arguments_with_shell_characters_are_passed_literally(tmp_path, host):
@@ -158,8 +162,10 @@ def test_arguments_with_shell_characters_are_passed_literally(tmp_path, host):
 
 
 def test_timeout_kills_process_group_and_is_124(tmp_path, host):
-    n = uniq(7)
-    t = tool_of(tmp_path, "#!/bin/sh\nsleep %d &\nsleep %d\n" % (n, n), 'timeout = "1s"\n')
+    n, pids = uniq(7), tmp_path / "pids"
+    # both sleeps in the background, the tool waiting for them: only `$!` tells the script a child's PID
+    t = tool_of(tmp_path, "#!/bin/sh\nsleep %d &\necho $! >> %s\nsleep %d &\necho $! >> %s\nwait\n" % (n, pids, n, pids),
+                'timeout = "1s"\n')
     try:
         r = run_on(host, t, tmp_path)
         assert r.timed_out and r.exit == 124 and not r.ok
@@ -167,7 +173,7 @@ def test_timeout_kills_process_group_and_is_124(tmp_path, host):
         assert r.wall_s < FAR_UNDER_THE_SLEEPERS
         assert sleepers(n) == []
     finally:
-        kill_sleepers(n)
+        kill_recorded(pids)
 
 
 def test_tool_exiting_124_by_itself_is_not_a_timeout(tmp_path, host):
@@ -180,23 +186,24 @@ def test_tool_exiting_124_by_itself_is_not_a_timeout(tmp_path, host):
 def test_leftover_ignoring_sigterm_is_killed_after_2_s(tmp_path):
     # the tool exits only once the leftover ignores TERM (the leftover opens the fifo after `trap`; the tool waits to read it), so the
     # runner's TERM can never land before the trap is set
-    n, fifo = uniq(0), tmp_path / "trap-set"
+    n, fifo, pids = uniq(0), tmp_path / "trap-set", tmp_path / "pids"
     os.mkfifo(fifo)
-    t = tool_of(tmp_path, "#!/bin/sh\n( trap '' TERM; : > %s; exec sleep %d ) >/dev/null 2>&1 &\nread _ < %s\necho started\n"
-                % (fifo, n, fifo))
+    t = tool_of(tmp_path, "#!/bin/sh\n( trap '' TERM; : > %s; exec sleep %d ) >/dev/null 2>&1 &\necho $! >> %s\n"
+                "read _ < %s\necho started\n" % (fifo, n, pids, fifo))
     try:
         r = run_on(HUB, t, tmp_path)
         assert r.ok and "started" in r.output, r
         assert 1.8 <= r.wall_s < FAR_UNDER_THE_SLEEPERS
         assert sleepers(n) == []
     finally:
-        kill_sleepers(n)
+        kill_recorded(pids)
 
 
 def test_straggler_outside_the_group_cannot_hold_run_tool(tmp_path, host):
     # setsid takes it out of the run's process group, so only closing the pipes stops it
-    marker = "hk-straggler-%d" % os.getpid()
-    t = tool_of(tmp_path, "#!/bin/sh\nsetsid sh -c 'sleep 1; while :; do echo x; done' %s &\necho started\n" % marker)
+    marker, pids = "hk-straggler-%d" % os.getpid(), tmp_path / "pids"
+    t = tool_of(tmp_path, "#!/bin/sh\nsetsid sh -c 'echo $$ >> %s; sleep 1; while :; do echo x; done' %s &\necho started\n"
+                % (pids, marker))
     mine = lambda: procs(lambda a: marker.encode() in a)
     try:
         r = run_on(host, t, tmp_path)
@@ -204,14 +211,14 @@ def test_straggler_outside_the_group_cannot_hold_run_tool(tmp_path, host):
         wait_until(lambda: not mine(), timeout=60)    # its pipes were closed, so its next echo got SIGPIPE
         assert r.wall_s < FAR_UNDER_THE_SLEEPERS    # the straggler loops for ever
     finally:
-        kill_pids(mine())
+        kill_recorded(pids)
 
 
 def test_core_side_timeout_kills_a_hung_wrapper(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "SSH_SETUP_S", 0.5)
     hung = tmp_path / "hung-python"
-    n = uniq(9)
-    hung.write_text("#!/bin/sh\nexec sleep %d\n" % n)
+    n, pids = uniq(9), tmp_path / "pids"
+    hung.write_text("#!/bin/sh\necho $$ >> %s\nexec sleep %d\n" % (pids, n))
     hung.chmod(0o755)
     t = tool_of(tmp_path, ECHO, 'timeout = "1s"\n')
     try:
@@ -220,19 +227,19 @@ def test_core_side_timeout_kills_a_hung_wrapper(tmp_path, monkeypatch):
         assert r.reason == "timed out after 1.5 s" and r.wall_s < FAR_UNDER_THE_SLEEPERS
         assert sleepers(n) == []
     finally:
-        kill_sleepers(n)
+        kill_recorded(pids)
 
 
 def test_detached_child_is_killed_after_a_normal_exit(tmp_path, host):
     # the subshell exits at once, so its sleep is re-parented to init: only the process-group kill finds it
-    n = uniq(8)
-    t = tool_of(tmp_path, "#!/bin/sh\n( sleep %d >/dev/null 2>&1 & )\necho started\n" % n)
+    n, pids = uniq(8), tmp_path / "pids"
+    t = tool_of(tmp_path, "#!/bin/sh\n( sleep %d >/dev/null 2>&1 & echo $! >> %s )\necho started\n" % (n, pids))
     try:
         r = run_on(host, t, tmp_path)
         assert r.ok and "started" in r.output, r
         assert sleepers(n) == []
     finally:
-        kill_sleepers(n)
+        kill_recorded(pids)
 
 
 def test_temp_dir_is_removed(tmp_path, host):
@@ -350,7 +357,7 @@ def test_bundle_keeps_modes_skips_pycache_and_adds_hktool(tmp_path):
     (folder / "__pycache__").mkdir()
     (folder / "__pycache__" / "run.pyc").write_bytes(b"pyc")
     t = load_tools(tmp_path, ["hub"], local="hub")["t"]
-    members = tar_members(bundle(tool_files(t), overlay_files([LIB]), []))
+    members = tar_members(bundle(tool_files(t), overlay_files([LIB]), [], "hub"))
     tomli = {"tomli/" + n for n in ("__init__.py", "_parser.py", "_re.py", "_types.py", "LICENSE")}    # the parser the
     #   tunnel reader ships with, for hosts below Python 3.11
     assert set(members) == {"run", "data/x.txt", "hktool.py", "hkinv.py", "tunnel-programs.txt", "off-limits.txt"} | tomli
@@ -369,7 +376,7 @@ def two_layers(tmp_path):
     (pub / "_lib" / "__pycache__" / "hktool.pyc").write_bytes(b"pyc")
     make_tool(site, "sec", 'host = "hub"\n', "#!/bin/sh\necho site\n")
     (site / "sec" / "expected").mkdir()
-    (site / "sec" / "expected" / "a.txt").write_text("a\n")
+    (site / "sec" / "expected" / "hub.txt").write_text("a\n")
     (site / "sec" / ".git").mkdir()
     (site / "sec" / ".git" / "HEAD").write_text("x")
     (site / "_lib").mkdir()
@@ -379,24 +386,44 @@ def two_layers(tmp_path):
 
 def test_bundle_carries_the_overlaid_files_and_the_lib_files(tmp_path):
     pub, site, t = two_layers(tmp_path)
-    members = tar_members(bundle(tool_files(t), overlay_files([pub / "_lib", site / "_lib"]), []))
+    members = tar_members(bundle(tool_files(t), overlay_files([pub / "_lib", site / "_lib"]), [], "hub"))
     names = set(members)
-    assert {"run", "expected/a.txt", "hktool.py", "site.txt", "off-limits.txt"} <= names and "tool.toml" not in names
+    assert {"run", "expected/hub.txt", "hktool.py", "site.txt", "off-limits.txt"} <= names and "tool.toml" not in names
     assert not [n for n in names if "__pycache__" in n or n.startswith(".") or "/." in n]
     assert members["run"][1] == b"#!/bin/sh\necho site\n" and members["run"][0].mode & 0o111
+
+
+def test_a_host_gets_what_the_site_wrote_down_about_itself_alone(tmp_path):
+    """The expected lists and hosts.txt say what each host runs and listens on: a run carries its own host's part."""
+    pub, site, _ = two_layers(tmp_path)
+    (site / "sec" / "expected" / "vps.txt").write_text("vps's\n")
+    (site / "sec" / "expected" / "nas.txt").write_text("nas's\n")
+    (site / "sec" / "expected" / "notes.md").write_text("no host's list\n")
+    (site / "sec" / "hosts.txt").write_text("# the vps is outside\nhub purpose  storage\nvps purpose web\n\n"
+                                            "HUB core smbd.service\nvps core frps.service")
+    t = load_tools([pub, site], ["hub", "vps", "router"], local="hub")["sec"]
+
+    def carried(host):
+        members = tar_members(runner._tool_tar(t, (pub / "_lib",), host))
+        return sorted(n for n in members if n.startswith("expected/")), members["hosts.txt"][1]
+    assert carried(HUB) == (["expected/hub.txt", "expected/notes.md"], b"hub purpose  storage\nHUB core smbd.service\n")
+    # a name with a capital and a dot: its list is named by its first label, in lower case, as `security` opens it
+    assert carried(Host("NAS.lan", False, "nas", [], False, []))[0] == ["expected/nas.txt", "expected/notes.md"]
+    assert carried(VPS) == (["expected/notes.md", "expected/vps.txt"], b"vps purpose web\nvps core frps.service\n")
+    assert carried(DOWN) == (["expected/notes.md"], b"")    # it has no list, and the tool says so
 
 
 def test_tool_file_wins_a_name_clash_with_a_lib_file(tmp_path):
     pub, site, t = two_layers(tmp_path)
     (site / "sec" / "hktool.py").write_text("# the tool's own\n")
-    members = tar_members(bundle(tool_files(t), overlay_files([pub / "_lib", site / "_lib"]), []))
+    members = tar_members(bundle(tool_files(t), overlay_files([pub / "_lib", site / "_lib"]), [], "hub"))
     assert members["hktool.py"][1] == b"# the tool's own\n"
     assert list(members).count("hktool.py") == 1
 
 
 def test_overlaid_tool_runs_the_site_run_with_the_site_lib_file(tmp_path):
     pub, site, t = two_layers(tmp_path)
-    (site / "sec" / "run").write_text("#!/bin/sh\ncat site.txt expected/a.txt\n")
+    (site / "sec" / "run").write_text("#!/bin/sh\ncat site.txt expected/hub.txt\n")
     r = run_on(HUB, t, tmp_path, lib_dirs=(pub / "_lib", site / "_lib"))
     assert r.ok and r.output == "site lib\na\n", r
 
@@ -426,7 +453,7 @@ def test_site_folder_swapped_away_mid_run_fails_the_run(tmp_path, monkeypatch):
 
     monkeypatch.setattr(runner, "tool_files", swapped)
     with pytest.raises(FileNotFoundError, match=re.escape(str(site / "_lib"))):
-        runner._tool_tar(t, (pub / "_lib", site / "_lib"), [])
+        runner._tool_tar(t, (pub / "_lib", site / "_lib"), HUB)
     os.rename(tmp_path / "site.old-install", site)
     r = run_on(HUB, t, tmp_path, lib_dirs=(pub / "_lib", site / "_lib"))
     assert not r.ok and r.reason == "cannot start: %s: No such file or directory" % (site / "_lib")
@@ -448,10 +475,10 @@ print(repr(hktool.off_limits()))
 
 def test_bundle_always_writes_the_hosts_off_limits_file(tmp_path):
     t = tool_of(tmp_path, "#!/bin/sh\n")
-    members = tar_members(bundle(tool_files(t), overlay_files([LIB]), ["/srv/pool*", "/srv/parity"]))
+    members = tar_members(bundle(tool_files(t), overlay_files([LIB]), ["/srv/pool*", "/srv/parity"], "hub"))
     assert members["off-limits.txt"][1] == b"/srv/pool*\n/srv/parity\n"
     assert members["off-limits.txt"][0].uid == 0 and members["off-limits.txt"][0].mode == 0o644
-    assert tar_members(bundle(tool_files(t), overlay_files([LIB]), []))["off-limits.txt"][1] == b""
+    assert tar_members(bundle(tool_files(t), overlay_files([LIB]), [], "hub"))["off-limits.txt"][1] == b""
 
 
 def test_no_lib_or_tool_file_can_replace_the_hosts_off_limits_file(tmp_path):
@@ -460,7 +487,7 @@ def test_no_lib_or_tool_file_can_replace_the_hosts_off_limits_file(tmp_path):
     (site / "_lib" / "off-limits.txt").write_text("")
     (site / "sec" / "off-limits.txt").write_text("# nothing\n")
     with tarfile.open(fileobj=io.BytesIO(bundle(tool_files(t), overlay_files([pub / "_lib", site / "_lib"]),
-                                                ["/srv/pool*"]))) as tar:
+                                                ["/srv/pool*"], "hub"))) as tar:
         names = tar.getnames()
         assert names.count("off-limits.txt") == 1
         assert tar.extractfile("off-limits.txt").read() == b"/srv/pool*\n"
@@ -477,15 +504,145 @@ def test_a_tool_reads_its_hosts_off_limits_list(tmp_path, where):
     assert r.ok and r.output == "[]\n", r
 
 
-def test_wrapper_argv_shape():
-    argv = wrapper_argv("python3", 30.0, "vps", "disk", True, {"day": "2026-11-01"})
-    assert argv[:2] == ["python3", "-c"] and argv[3:] == ["30.0", "vps", "disk", "1", "day=2026-11-01"]
-    assert wrapper_argv("p", 5, "h", "t", False, {})[3:] == ["5", "h", "t", "0"]
+def test_wrapper_argv_shape(tmp_path):
+    reads = tool_of(tmp_path / "a", ECHO, 'timeout = "30s"\n', name="disk")
+    argv = wrapper_argv("python3", reads, "vps", True, {"day": "2026-11-01"})
+    assert argv[:3] == ["python3", "-I", "-c"]
+    assert argv[4:] == ["30.0", "vps", "disk", "1", "0", str(1 << 30), "day=2026-11-01"]
+    changes = tool_of(tmp_path / "b", ECHO, 'timeout = "5s"\nchanges = true\n')
+    assert wrapper_argv("p", changes, "h", False, {}, by_hand=True)[4:] == ["5.0", "h", "t", "0", "1", "0"]
+
+
+def test_a_stray_module_where_the_run_starts_is_not_imported(tmp_path, host, monkeypatch):
+    """A login starts in the user's folder, and `python3 -c` would import from it before the standard library."""
+    here = tmp_path / "login"
+    here.mkdir()
+    for name in ("json", "tarfile"):
+        (here / (name + ".py")).write_text("raise SystemExit('a stray module ran')\n")
+    monkeypatch.chdir(here)
+    r = run_on(host, tool_of(tmp_path, "#!/usr/bin/env python3\nimport json, hktool\nprint(json.dumps(hktool.host()))\n"),
+               tmp_path)
+    assert r.ok and r.output == '"%s"\n' % host.name, r
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_a_tool_can_read_whether_a_person_asked_for_the_run(tmp_path, host, asked):
+    t = tool_of(tmp_path, "#!/usr/bin/env python3\nimport hktool\nprint(hktool.by_hand())\n")
+    r = run_on(host, t, tmp_path, by_hand=asked, env={"HK_BY_HAND": "1"})    # what the caller's environment says is nothing
+    assert r.ok and r.output == "%s\n" % asked, r
+
+
+HOLDS = """#!/usr/bin/env python3
+import os, resource, subprocess, sys
+print("limit", resource.getrlimit(resource.RLIMIT_DATA)[0], flush=True)
+subprocess.run([sys.executable, "-c", "import resource; print('child', resource.getrlimit(resource.RLIMIT_DATA)[0])"])
+held = bytes(1200 << 20)    # mapped, never written to: over the limit, it is refused before it costs anything
+print("held")
+"""
+
+
+def test_a_tool_that_only_reads_may_hold_1_gib_and_one_that_changes_things_what_it_needs(tmp_path, host):
+    r = run_on(host, tool_of(tmp_path / "a", HOLDS), tmp_path)
+    limit = 1 << 30
+    assert r.output == "limit %d\nchild %d\n" % (limit, limit) and r.exit == 1 and not r.unreachable and not r.timed_out
+    assert r.reason == "exit 1: MemoryError (a tool that only reads may hold 1 GiB)"
+    r = run_on(host, tool_of(tmp_path / "b", HOLDS, "changes = true\n"), tmp_path)
+    assert r.ok and r.output.endswith("held\n"), r
+    r = run_on(host, tool_of(tmp_path / "c", ECHO), tmp_path)    # the next run is as before
+    assert r.ok, r
+    r = run_on(host, tool_of(tmp_path / "d", "#!/usr/bin/env python3\nraise MemoryError\n", "changes = true\n"), tmp_path)
+    assert r.reason == "exit 1: MemoryError"    # it had no limit, so the reason claims none
 
 
 def test_kvm_ssh_argv():
     kvm = {h.name: h for h in load_hosts(HOSTS_TOML)}["kvm"]
-    assert ssh_argv(kvm, "root", ["true"]) == [
+    assert ssh_argv(kvm, "root", ["true"], runtime="/run/housekeepd") == [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "HostKeyAlias=kvm",
-        "-o", "StrictHostKeyChecking=yes", "-l", "root", "100.64.0.7", "true"]
+        "-o", "StrictHostKeyChecking=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ServerAliveInterval=10",
+        "-o", "ServerAliveCountMax=3", "-o", "ControlPath=/run/housekeepd/ssh-root@kvm", "-o", "ControlMaster=auto",
+        "-o", "ControlPersist=5m", "-l", "root", "100.64.0.7", "true"]
     assert ssh_argv(VPS, "u", ["echo", "a b", "$x"], ssh="/f/ssh")[-1] == "echo 'a b' '$x'"
+
+
+def test_output_is_read_from_a_file_number_past_1024():
+    """The daemon's unit lets it hold more than 1,024 files, which select() can't watch."""
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < 3000:
+        pytest.skip("needs a hard limit of 3,000 open files")
+    resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 3000), hard))
+    try:
+        r, w = os.pipe()
+        os.dup2(r, 2500)
+        os.close(r)
+        os.write(w, b"one\ntwo\n")
+        os.close(w)
+        out = runner._Output(None)
+        runner._pump(os.fdopen(2500, "rb"), out, threading.Event())
+        assert "".join(out.parts) == "one\ntwo\n"
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+def test_a_run_shares_no_connection_when_its_socket_would_not_fit():
+    """A socket's path ends at 107 characters, and ssh refuses a longer ControlPath, and one with a blank, whole."""
+    def shared(folder, name="vps", user="u"):
+        h = Host(name, False, "vps", [], False, [])
+        return [o for o in ssh_argv(h, user, ["true"], runtime=folder) if o.startswith("Control")]
+    longest = "n" * (90 - len("/run/hk/ssh-u@"))
+    assert shared("/run/hk", longest) == ["ControlPath=/run/hk/ssh-u@%s" % longest, "ControlMaster=auto",
+                                          "ControlPersist=5m"]
+    assert len("/run/hk/ssh-u@" + longest) + len(".") + 16 == 107    # ssh makes it as <path>.<16> first
+    for folder, name, user in (("/run/hk", longest + "n", "u"), ("/run/a b", "vps", "u"), ("/run/%h", "vps", "u"),
+                               ("", "vps", "u"), (None, "vps", "u"), ("/run/hk", "my nas", "u"),
+                               ("/run/hk", "a/b", "u"), ("/run/hk", "%h", "u"), ("/run/hk", "vps", "a b")):
+        assert shared(folder, name, user) == ["ControlPath=none"], (folder, name, user)
+
+
+def test_each_host_and_user_has_a_connection_of_its_own():
+    """Two entries may reach one address in different ways, and a tool may run as another user."""
+    def socket_of(name, user="root"):
+        h = Host(name, False, "192.0.2.7", ["-o", "HostKeyAlias=" + name], False, [])
+        return next(o for o in ssh_argv(h, user, ["true"], runtime="/run/hk") if o.startswith("ControlPath="))
+    assert len({socket_of("a"), socket_of("b"), socket_of("a", "backup")}) == 3
+
+
+@pytest.mark.parametrize("ends", ["1", "255"])
+def test_what_ssh_says_about_the_connection_is_never_why_a_run_failed(tmp_path, ends):
+    """OpenSSH's own words on stderr when a shared connection could not be used, or as it keeps a new key: a run that
+    failed or never reached the host says why without them."""
+    ssh = tmp_path / "chatty-ssh"
+    ssh.write_text("#!/bin/sh\n"
+                   "printf 'ControlSocket /run/hk/ssh-u@vps already exists, disabling multiplexing\\r\\n' >&2\n"
+                   "printf 'mux_client_request_session: session request failed: Session open refused by peer\\r\\n' >&2\n"
+                   "printf \"Warning: Permanently added 'vps' (ED25519) to the list of known hosts.\\r\\n\" >&2\n"
+                   + ("printf '\\nHK-RUSAGE {}\\n' >&2\n" if ends == "1" else "") + "exit %s\n" % ends)
+    ssh.chmod(0o755)
+    r = run_tool(tool_of(tmp_path, ECHO), VPS, {}, False, lib_dirs=(LIB,), env={}, ssh=str(ssh))
+    assert r.reason == ("exit 1" if ends == "1" else "unreachable: ssh exit 255") and r.stderr_tail == "", r
+
+
+@pytest.mark.skipif(shutil.which("ssh") is None, reason="no ssh client")
+def test_ssh_reads_the_hosts_own_options_first_and_ours_before_a_persons_config(tmp_path):
+    """The real client says what it would do (`ssh -G` connects to nothing): it takes the first value of an option."""
+    mine = tmp_path / "config"
+    mine.write_text("Host *\n  StrictHostKeyChecking no\n  ControlMaster no\n  ControlPath /tmp/shared-%h\n"
+                    "  ControlPersist 3600\n  ServerAliveInterval 300\n")
+
+    def told(*options):
+        h = Host("vps", False, "vps", ["-F", str(mine), *options], False, [])
+        out = subprocess.run(["ssh", "-G"] + ssh_argv(h, "root", ["true"], runtime="/run/hk")[1:], capture_output=True,
+                             text=True, timeout=60, check=True).stdout
+        said = dict(line.split(" ", 1) for line in out.splitlines() if " " in line)
+        return (said["stricthostkeychecking"], said["controlmaster"], said.get("controlpath", "none")[:12],
+                said["controlpersist"], said["serveraliveinterval"])    # it leaves out a path of `none`
+    assert told() == ("accept-new", "auto", "/run/hk/ssh-", "300", "10")
+    assert told("-o", "StrictHostKeyChecking=yes", "-o", "ControlPath=none")[:3] == ("true", "auto", "none")
+
+
+def test_a_host_whose_key_changed_is_unreachable_and_the_reason_is_sshs_own(tmp_path):
+    ssh = tmp_path / "refusing-ssh"
+    ssh.write_text("#!/bin/sh\necho '@  WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!  @' >&2\n"
+                   "echo 'Host key verification failed.' >&2\nexit 255\n")    # what OpenSSH 10.0 prints, shortened
+    ssh.chmod(0o755)
+    r = run_tool(tool_of(tmp_path, ECHO), VPS, {}, False, lib_dirs=(LIB,), env={}, ssh=str(ssh))
+    assert r.unreachable and r.reason == "unreachable: Host key verification failed."

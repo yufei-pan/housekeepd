@@ -12,7 +12,7 @@ def test_every_public_tool_folder_is_valid():
     tools = load_tools(HK / "tools", HOST_NAMES, local="hub")
     assert {n: t.error for n, t in tools.items() if t.error} == {}
     assert {"host", "updates", "security", "guests", "gpus", "housekeepd", "unit-restart", "journal", "unit-status",
-            "setuid", "logins", "disk-trend", "inventory", "cve", "reboot"} <= set(tools)
+            "setuid", "logins", "disk-trend", "inventory", "cve", "reboot", "container-updates"} <= set(tools)
     assert "web" not in tools    # the scout's web reader is gone (2026-11-07): the scout has WebSearch and WebFetch
     # with no host given, gpus and guests run on the local host; a site overlay names other hosts or a user
     assert (tools["gpus"].hosts, tools["gpus"].user) == (["hub"], "root")
@@ -68,7 +68,7 @@ def test_example_config_documents_every_agent_key():
     assert "[agent]" in lines
     agent = lines[lines.index("[agent]"):]
     agent = agent[:next(i for i, ln in enumerate(agent) if ln == "[paths]")]
-    for key in ("command", "cwd", "path", "typed_mode", "max_running", "notes", "settings"):
+    for key in ("command", "cwd", "path", "turn_mode", "max_running", "notes", "settings"):
         assert any(ln.startswith("# %s = " % key) for ln in agent), key
     paths = lines[lines.index("[paths]"):]
     for key in ("agent_tools", "proposals"):
@@ -86,6 +86,7 @@ def test_unit_file_keys():
     assert s["StateDirectory"] == "housekeepd"
     assert s["StateDirectoryMode"] == "0700"    # the history database and run outputs are root's alone
     assert s["Environment"] == "HOME=/root" and s["Nice"] == "5"
+    assert s["LimitNOFILE"] == "4096:524288"    # one number alone would lower the hard limit of all it starts
     assert cp["Install"]["WantedBy"] == "multi-user.target"
     assert cp["Unit"]["After"] == "network-online.target tailscaled.service"
 

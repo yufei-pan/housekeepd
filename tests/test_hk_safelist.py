@@ -172,17 +172,15 @@ def test_tool_without_auto_gets_no_offer(plain):
     assert actions is None and offers(plain) == []
 
 
-def test_button_for_another_host_gets_no_offer(engine):
+def test_a_button_is_its_own_hosts_and_a_fix_on_another_host_gets_no_offer(engine):
     other = ('```action\n{"label": "Restart it", "tool": "unit-restart", '
              '"args": {"unit": "app.service", "host": "web1"}, "for": "unit:app.service"}\n```\n')
     cid, code = new_case(engine, extra=other)
     row = engine.store.fix_code(code)
-    assert (row["host"], row["source"], row["finding_key"]) == ("web1", "card", "unit:app.service")
-    engine.runner.script[("unit-restart", "web1")] = ""
-    n = len(fixresults(engine))
-    engine.run_fix(code, engine.clock.t)
-    assert wait_for(lambda: len(fixresults(engine)) > n)
-    assert engine.notifier.extras[fixresults(engine)[-1]]["actions"] is None and offers(engine) == []
+    assert (row["host"], row["source"], row["finding_key"]) == ("vps", "card", "unit:app.service")
+    fix = engine._fix_of_code(row, engine.store.case(cid))
+    assert engine.safe.offer_for_fix({**fix, "fix_host": "web1"}, engine.clock.t) is None and offers(engine) == []
+    assert engine.safe.offer_for_fix(fix, engine.clock.t) is not None
 
 
 def test_no_offer_while_an_active_entry_has_the_rule(engine):
@@ -365,6 +363,54 @@ def test_home_run_with_for_not_matching_the_button_gets_no_offer(engine):
                                    {**FOR, "key": "unit:other.service"}, confirm=True)
     assert o is None
     assert len([c for c in engine.runner.calls if c[0] == "unit-restart"]) == 2
+    assert offers(engine) == []
+
+
+def turn_run(e, cid, args=None, host="vps", tool="unit-restart"):
+    return e.run_in_turn(cid, tool, host, args or {"unit": "app.service"}, False, None, by_hand=True, confirm=True)
+
+
+def look_case(e, line=WARN):
+    """A look the user opened at the finding, on whose case Claude's turn runs."""
+    feed(e, "host", "vps", [line], extra=button("app.service"))
+    return e.finding_case(e.store.open_finding("host", "vps", "unit:app.service")["id"], e.clock.t)
+
+
+def test_a_turns_run_of_the_cards_own_button_makes_the_same_offer_as_a_tap(engine):
+    cid = look_case(engine)
+    r = turn_run(engine, cid)
+    [o] = offers(engine)
+    assert (o["words"], o["case"], o["run"], o["button"]) == (WORDS, cid, r.run_id, "Do this automatically next time")
+    assert engine.cases.detail(cid, engine.clock.t)["offer"]["words"] == WORDS
+    assert engine.store.entries() == []    # it is an offer: the user's tap makes the rule
+    clear(engine)    # fixed: the finding goes and its case closes, and the offer is still on it
+    assert engine.store.case(cid)["closed"] is not None
+    entry = engine.safe.approve(code=o["code"], via="case", device="100.64.0.9", now=engine.clock.t)
+    assert (entry["state"], entry["proposed"]["case"]) == ("active", cid)
+
+
+@pytest.mark.parametrize("how", ["another unit", "another host", "failed", "not confirmed", "a case with no finding",
+                                 "the finding has closed", "the card has no such button", "a rule already"])
+def test_a_turns_run_that_is_not_the_open_findings_button_or_did_not_work_gets_no_offer(engine, how):
+    cid = look_case(engine)
+    args, host = None, "vps"
+    if how == "another unit":
+        args = {"unit": "b.service"}
+    elif how == "another host":
+        host = "web1"
+    elif how == "failed":
+        restart_script(engine, "no such unit\n", exit=1, reason="exit 1")
+    elif how == "not confirmed":
+        restart_script(engine, "x", truncated=True)
+    elif how == "a case with no finding":
+        cid = engine.cases.open_ask("restart app", engine.clock.t)
+    elif how == "the finding has closed":
+        clear(engine)
+    elif how == "the card has no such button":
+        feed(engine, "host", "vps", [WARN])
+    elif how == "a rule already":
+        add_entry(engine)
+    assert turn_run(engine, cid, args, host).tool == "unit-restart"    # it runs all the same
     assert offers(engine) == []
 
 
