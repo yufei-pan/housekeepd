@@ -10,7 +10,7 @@ import pytest
 
 from hkcore import blocks, engine as engine_module, scrub, term, triage
 from hkcore.blocks import LINE_CUT, LINE_MAX, Walker
-from test_hk_engine import NOW, make_engine, status_block
+from test_hk_engine import NOW, engine, feed, findings, make_engine, status_block    # noqa: F401 (engine: a fixture)
 
 LARGE = 16_384    # characters: enough for how the time grows to show over NOISE_S (one pass takes about 0.001 s)
 NOISE_S = 0.02    # CPU seconds: a reading under it counts as one pass, since the clock and a busy host blur the rest
@@ -274,3 +274,31 @@ def test_a_cut_never_leaves_half_a_secret(tmp_path):
     finally:
         e.close()
         e.store.close()
+
+
+# -- one run's findings -----------------------------------------------------------------------------------------------
+
+def test_a_run_is_read_once_however_many_findings_it_prints(engine, monkeypatch):    # noqa: F811
+    lines = ["fail [u%d] unit %d failed" % (i, i) for i in range(40)]
+    fix = '```action\n{"label": "Restart it", "tool": "unit-restart", "args": {"unit": "u7"}, "for": "u7"}\n```\n'
+    reads = []
+    parse = engine_module.parse
+    monkeypatch.setattr(engine_module, "parse", lambda text: reads.append(1) or parse(text))
+    for _ in range(3):    # first seen, then a case each, then a case with its buttons read again
+        reads.clear()
+        feed(engine, "host", "hub", lines, extra=fix)
+        assert len(reads) == 1
+    monkeypatch.undo()
+    shown = {f["key"]: [a["label"] for a in f["actions"]] for f in findings(engine)}
+    assert shown["u7"] == ["Restart it"] and shown["u8"] == [] and len(shown) == 40
+    [case] = [c for c in engine.store.cases(limit=50) if c["ident"] == "host/u7"]
+    assert "unit-restart" in (case["actions"] or "") and case["closed"] is None
+
+
+def test_a_grey_card_still_has_the_fixes_of_its_last_good_output(engine):    # noqa: F811: no run to take them from
+    fix = '```action\n{"label": "Restart it", "tool": "unit-restart", "args": {"unit": "a"}, "for": "hk:grey"}\n```\n'
+    feed(engine, "host", "hub", ["fail [a] a failed"], extra=fix)
+    for _ in range(40):
+        feed(engine, "host", "hub", [], exit=1, reason="exit 1")
+    grey = next(f for f in findings(engine) if f["key"] == "hk:grey")
+    assert [a["label"] for a in grey["actions"]] == ["Restart it"]
