@@ -226,7 +226,8 @@ def settled(text):
 
 
 LINE_MAX = 4096    # characters of a line that passes the walker; a longer one is cut
-#   over four times the longest line in any stored output of the fleet (1,000 in a kept detail, 436 on a card, 2026-12-24)
+#   about twice the longest real line seen, 2,091 characters in a unit's journal over 40 days (2026-12-24; 1,000 in any
+#   stored output)
 LINE_CUT = " … (line cut: over %d characters)" % LINE_MAX    # no count of what went: a finding's words stay the same run to run
 
 
@@ -238,7 +239,8 @@ class Walker:
 
     A line over LINE_MAX passes as `cut(line)` gives it, and is read so here too, so every reader after this one sees the
     same line; without `cut` it passes whole. A block gets its lines whole (an image's base64, a button's JSON), and a
-    top-level `chart` keeps its own: its JSON is one line.
+    top-level `chart` keeps its own: its JSON is one line. A line that starts as a fence does passes whole too: the line
+    that closes a fence has at least as many of its marks as the one that opened it, so a cut would leave it open.
 
     A block has four methods: open(info, raw), when its fence opens (`info` is the info string after the word, leading
     spaces dropped; `raw` the opening line with its line ending); line(line, raw), for each line of its body;
@@ -280,7 +282,8 @@ class Walker:
 
     def _line(self, line, raw):
         """What one line (`raw` with its line ending) turns into."""
-        if len(line) > LINE_MAX and self._cut is not None and self._block is None and self._word != "chart":
+        if (len(line) > LINE_MAX and self._cut is not None and self._block is None and self._word != "chart"
+                and not _OPEN.match(line)):
             short = self._cut(line)
             line, raw = short, short + raw[len(line):]
         if self._fence is None:

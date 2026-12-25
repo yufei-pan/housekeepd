@@ -2,15 +2,17 @@
 copies of the readers are held to the same in tests/web/md.test.mjs.
 
 The readers are swept with every short piece of their own marks, repeated: no list of texts to keep up as they change."""
+import io
 import itertools
 import re
 import time
 
+from hktool import Report
 import pytest
 
 from hkcore import blocks, engine as engine_module, scrub, term, triage
 from hkcore.blocks import LINE_CUT, LINE_MAX, Walker
-from test_hk_engine import NOW, engine, feed, findings, make_engine, status_block, wait    # noqa: F401 (engine: a fixture)
+from test_hk_engine import NOW, engine, feed, findings, host_of, make_engine, status_block, wait    # noqa: F401 (engine: a fixture)
 
 LARGE = 16_384    # characters: enough for how the time grows to show over NOISE_S (one pass takes about 0.001 s)
 NOISE_S = 0.02    # CPU seconds: a reading under it counts as one pass, since the clock and a busy host blur the rest
@@ -235,11 +237,25 @@ def test_a_charts_line_and_a_blocks_own_lines_pass_whole():
     assert passed("```log\n```chart\n" + long + "\n```\n") == "```log\n```chart\n" + long[:LINE_MAX] + LINE_CUT + "\n```\n"
 
 
-def test_a_cut_fence_line_reads_the_same_to_every_reader_after():
-    text = "```log " + "t" * LINE_MAX + "\nin\n```\n```" + " " * LINE_MAX + "\nin too\n```\nout\n"
-    out = passed(text)
-    assert [s.kind for s in blocks.segments(out)] == ["log", "code", "markdown"]
-    assert all(len(line) <= LINE_MAX + len(LINE_CUT) for line in out.split("\n"))
+def test_a_fence_line_passes_whole_however_long():
+    """Cut short it would open or close another block than it did: the backtick after the cut keeps the first line text."""
+    for text in ("```log " + "t" * LINE_MAX + "\nin\n```\n```" + " " * LINE_MAX + "\nin too\n```\nout\n",
+                 "`" * (LINE_MAX + 1) + "log\nfail [x] in the log\n" + "`" * (LINE_MAX + 1) + "\n",
+                 "```" + "t" * LINE_MAX + "`\n~~~" + "t" * LINE_MAX + "\nin\n~~~\n"):
+        assert passed(text) == text, text[:20]
+
+
+def test_a_finding_after_a_log_of_many_backticks_is_still_read(engine):    # noqa: F811
+    report = Report()
+    report.log("a name of " + "`" * 5000)    # the log's fence is longer than the longest run in it
+    report.status("fail", "the disk is full", key="disk")
+    report.metric("used", 1)
+    out = io.StringIO()
+    report.emit(out)
+    engine.runner.script["host", "hub"] = out.getvalue()
+    r = engine.run_now("host", "hub", {}, False, None, by_hand=True)    # its output as the walker passes it
+    engine.apply(engine.tools["host"], host_of("hub"), r.run_id, r, engine.clock.t)    # as a scheduled run is
+    assert [f["key"] for f in findings(engine)] == ["disk"] and blocks.parse(r.output).metrics == {"used": 1.0}
 
 
 def test_an_output_line_is_cut_before_anything_reads_it(tmp_path):    # the stream, the store and the finding alike

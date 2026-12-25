@@ -1220,11 +1220,12 @@ when the daemon starts.
 A run's output is read once on the way through, by one reader (`blocks.Walker`, in `Engine._run`): it finds the fences
 and hands each `action`, `image` and `inventory` fence to that kind's block (`buttons.ButtonFilter`,
 `images.ImageFilter`, `inventory.InventoryFilter`), which says what stands in its place; any other text passes as it
-came. The same reader cuts a line over 4,096 characters (`blocks.LINE_MAX`, over four times the longest real one, 1,000
-in a kept detail) and ends it in `… (line cut: over 4096 characters)`, so the stream, the store and every reader after it
-see the same line, a cut fence line too. The cut is here and not in the runner, since only here is it known what the line
+came. The same reader cuts a line over 4,096 characters (`blocks.LINE_MAX`, about twice the longest real one, 2,091 in
+a unit's journal) and ends it in `… (line cut: over 4096 characters)`, so the stream, the store and every reader after it
+see the same line. The cut is here and not in the runner, since only here is it known what the line
 is in: the lines of an `action`, an `image` or an `inventory` fence are the block's own, and the JSON of a `chart` is one
-line, so those pass whole (a chart inside a `detail` does not). What is left is redacted at each door later, so the cut
+line, so those pass whole (a chart inside a `detail` does not), and so does a line that starts as a fence does (three or
+more backticks or tildes), since a fence cut short would no longer close. What is left is redacted at each door later, so the cut
 moves back out of anything a door would hide (`Engine._cut_line`, `scrub.cut_back`): no half of a key is left that no rule
 knows. The words carry no count, since a finding without a key is known by its text. A block's fence inside another
 fence, a `log` or another block, is text, as `segments()` reads it. A stream that
