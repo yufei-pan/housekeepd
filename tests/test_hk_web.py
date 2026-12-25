@@ -1941,6 +1941,18 @@ def offered(srv):
     return o
 
 
+def test_a_turns_run_through_the_api_earns_the_offer(safe_srv):
+    """`/api/run` naming a case, as a Claude turn's `hk run` does: the fix it made can be learned as a tapped one can."""
+    from test_hk_safelist import WORDS, look_case, offers
+    cid = look_case(safe_srv.engine)
+    turn = {"tool": "unit-restart", "host": "vps", "args": {"unit": "app.service"}, "case": str(cid), "by_hand": True,
+            "confirm": True}
+    status, _, _ = unix_request(safe_srv.sock, "POST", "/api/run", turn, user(safe_srv))
+    assert status == 200
+    [offer] = offers(safe_srv.engine)
+    assert (offer["words"], offer["case"]) == (WORDS, cid)
+
+
 def test_safe_code_route_approves_once(safe_srv):
     o = offered(safe_srv)
     status, body = post(safe_srv, "/api/safe/" + o["code"], code=False)    # the push button: no via
