@@ -10,7 +10,7 @@ import time
 from hktool import Report
 import pytest
 
-from hkcore import blocks, engine as engine_module, scrub, term, triage
+from hkcore import agent, blocks, engine as engine_module, scrub, term, triage
 from hkcore.blocks import LINE_CUT, LINE_MAX, Walker
 from test_hk_engine import NOW, engine, feed, findings, host_of, make_engine, status_block, wait    # noqa: F401 (engine: a fixture)
 
@@ -66,6 +66,7 @@ READERS = {
     "bold": (term.plain, ["**", "__", "a", " ", "."], [("", "")]),
     "code spans": (term._mark, ["`", "{{", "a", ":", " "], [("{{", "")]),
     "a table's line": (lambda t: term._TABLE_SEP.match(t), ["|", "-", ":", " "], [("", "x"), ("|-", "x"), ("", "|x")]),
+    "a command for the eye": (agent.visible, [" ", "x", "\n", "\t"], [("", ""), ("", "x")]),
 }
 
 
@@ -90,6 +91,7 @@ def test_the_readers_still_read_what_they_did():
     assert triage._one_object('[tool: {"run": {"tool": "x"}} ]') == {"run": {"tool": "x"}}
     assert blocks.strip_spans("{{warn:a {{ok:b}} c") == "{{warn:a b c"    # a span's text holds no marker of another
     assert term.plain("**a** b ** c **d** __e__ __f") == "a b ** c d e __f" and term.plain("**a ** b**") == "a ** b"
+    assert agent.visible("a  b \t \n  \n c  ") == "a  b \\t\\x20\n\\x20\\x20\n c\\x20\\x20"
     for line, sep in (("|---|:-:|", True), ("  --- | ---", True), ("| - ", True), ("||---|", False), ("|---||", False), ("|", False)):
         assert bool(term._TABLE_SEP.match(line)) is sep, line
     marked = term._mark("`{{ok:a}}` {{ok:b}} ``{{ok:c}}` {{ok:d}}`` ``` {{ok:e}}")

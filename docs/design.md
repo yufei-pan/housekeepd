@@ -1208,8 +1208,8 @@ one's characters as written: `{{warn:a {{fail:b}} c}}` reads `{{warn:a b c}}`, i
 plain in a push, the digest and a title quoted into the notes.
 
 Text from outside is read in one pass, so that reading it costs its length: every pattern that a tool's output, a
-finding's words or the model's reply meets (`blocks.py`, `term.py`, `triage.py`, `engine.py`, `web/md.js`) has one way to
-read each character. `tests/test_hk_one_pass.py` and `tests/web/md.test.mjs` hold them to it with every short piece of
+finding's words or the model's reply meets (`blocks.py`, `term.py`, `triage.py`, `engine.py`, `web/md.js`), and the one
+that escapes a turn's command for the eye (`agent.visible`), has one way to read each character. `tests/test_hk_one_pass.py` and `tests/web/md.test.mjs` hold them to it with every short piece of
 their own marks, repeated; a new pattern goes into their lists.
 
 What a run does once a finding (it asks for its case, its case's fix code and, a group's, its members) is asked by an

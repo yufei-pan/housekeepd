@@ -330,7 +330,8 @@ def _key_lines(key, value):
     return "%s:\n%s" % (key, "\n".join("    " + line if line else line for line in value.split("\n")))
 
 
-_NOT_PLAIN = re.compile(r"[^\n -~]| (?= *(?:\n|\Z))")    # anything but printable ASCII, and a space at a line's end
+# anything but printable ASCII, and the spaces that end a line: a run of them is looked at from its first, once
+_NOT_PLAIN = re.compile(r"[^\n -~]|(?<! ) +(?=\n|\Z)")
 ESCAPED_MARK = ("Not printable ASCII (a tab, a bidi mark, a look-alike letter) or a space at a line's end is shown as an "
                 "escape such as \\u202e or \\x20.")
 
@@ -339,7 +340,8 @@ def visible(text):
     """`text` as every client draws what would run: printable ASCII and newline as they are, anything else (a tab too)
     as a Python escape (`\\t`, `\\x1b`, `\\u202e`), and so is a space that ends a line, `\\x20`: after a backslash it
     makes `echo \\ ` and the next line two commands that read as one. Built here once; the page and hk show it as sent."""
-    return _NOT_PLAIN.sub(lambda m: "\\x20" if m.group() == " " else m.group().encode("unicode_escape").decode(), text)
+    return _NOT_PLAIN.sub(lambda m: "\\x20" * len(m.group()) if m.group()[0] == " "
+                          else m.group().encode("unicode_escape").decode(), text)
 
 
 def _questions_of(tool_input):
