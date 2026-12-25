@@ -3170,8 +3170,8 @@ follows is no padding, so `Version=OpenSSL` is two short words. And the same way
 line. Any other armour line ends the reach, so a certificate after a key stays readable. The walk reads the text once
 each way. What it costs: a word of 12 or more letters with both cases (`NetworkManager`) behind a line that names a
 BEGIN line, or behind a key cut short, is hidden, and a path of 48 or more there carries the reach on from itself. Measured on throwaway keys of 23 types in every shape the tests print
-them in (17 shapes, 6 narrower wraps, CRLF, JSON, JSON in JSON): 6 of 70,872 lines at most showed 12 or more characters,
-short ends of lines folded at 40 columns.
+them in (17 shapes, 6 narrower wraps, CRLF, JSON, JSON in JSON), 3 keys of each type: none of 104,350 lines showed 12 or
+more characters.
 
 Every rule that refuses a letter or digit before its match (`hf_`, `xai-`, `r8_`, `AQ.`, `sk_live`, the Nextcloud app
 password, `pass`/`password` words, the `mysql -p` command) also takes a JSON escape there (`\n`, `\r`, `\t`), and the
