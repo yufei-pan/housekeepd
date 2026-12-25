@@ -1137,6 +1137,16 @@ def test_an_sctp_listener_shows_wherever_it_is_bound(monkeypatch):
     assert [f.key for f in mod.judge(mod.parse_ss(text), mod.parse_expected("tcp *\nudp *\n"), "web1")] == keys
 
 
+def test_two_programs_on_one_sctp_port_stay_two(monkeypatch):
+    """Their addresses aren't read, so a line of the list for one of them says nothing about the other."""
+    monkeypatch.setenv("HK_HOST", "web1")
+    socks = mod.parse_ss('sctp LISTEN 0 5 127.0.0.1:41100 0.0.0.0:* users:(("relay",pid=9,fd=3))\n'
+                         'sctp LISTEN 0 5 198.51.100.7:41100 0.0.0.0:* users:(("other",pid=10,fd=3))\n')
+    assert [f.key for f in mod.judge(socks, [], "web1")] == ["listen:sctp/41100:other", "listen:sctp/41100:relay"]
+    listed = mod.parse_expected("sctp 41100 relay\n")
+    assert [f.key for f in mod.judge(socks, listed, "web1")] == ["listen:sctp/41100:other"]
+
+
 def test_a_process_is_read_once_however_many_ports_it_holds(monkeypatch):
     text = "".join('tcp LISTEN 0 5 0.0.0.0:%d 0.0.0.0:* users:(("sh",pid=9,fd=%d))\n' % (41000 + n, n) for n in range(300))
     calls = []
