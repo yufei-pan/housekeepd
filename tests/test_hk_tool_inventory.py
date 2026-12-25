@@ -1056,10 +1056,10 @@ def assert_exposure_not_known(r, program="tunnelc"):
 
 
 STAND_IN = ["running", "exposed:tunnel/41020"]    # the listener's flags while a tunnel's targets aren't known: every
-#   listener counts as exposed through it, as on the CVE watch (the user's pick, 2026-11-11), whatever the file names
+#   listener counts as exposed through it (the user's pick, 2026-11-11), whatever the file names
 
 
-def test_while_a_tunnels_targets_are_not_known_every_listener_is_flagged_as_the_cve_watch_counts_it(tool, world, monkeypatch):
+def test_while_a_tunnels_targets_are_not_known_every_listener_is_flagged_exposed(tool, world, monkeypatch):
     """The user's pick B (2026-11-11), "Every listener exposed": each listening program's row says it is exposed through
     a tunnel, the run stays whole, and the real flags come back once the config reads again. Nothing is stored."""
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
@@ -1712,8 +1712,8 @@ def test_the_inventory_flags_a_bridge_container_while_a_tunnels_targets_or_the_l
 
 
 def test_an_address_the_host_holds_is_never_a_containers(world):
-    """The Security card says "nothing listens there now" for it (`here` first); the CVE watch and the inventory must not
-    name a container for it, or two cards name two owners for one target."""
+    """The Security card says "nothing listens there now" for it (`here` first); the inventory must not name a container
+    for it, or two cards name two owners for one target."""
     docker(world, [bridge_ctr()])
     [c] = hkinv.containers(world)[0]
     targets = {("198.51.100.5", 80)}

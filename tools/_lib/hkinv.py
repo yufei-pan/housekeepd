@@ -1367,8 +1367,7 @@ _RUNS_SCRIPTS = re.compile(r"(python|perl|ruby|node|nodejs|php|lua|tclsh|sh|bash
 def script_path(exe, argv):
     """The absolute path of the script a process was started with, or "": only when `exe` is an interpreter, its first
     argument that is no option, when that is an absolute path (`python3 -u /usr/bin/x` is /usr/bin/x; `python3 -m foo` has
-    none), without a closing slash, which the package managers don't spell. A pattern character is no path to ask a
-    package manager about."""
+    none), without a closing slash, which no package's file list spells. A path with a pattern character is left out."""
     base = os.path.basename(exe)
     if not _RUNS_SCRIPTS.fullmatch(base):
         return ""
@@ -1764,7 +1763,7 @@ def tunnel_programs(path=None):
 
 TUNNEL_NO_LIST = ("The tunnel-programs list (_lib/%s) is missing or unreadable, so no tunnel here is looked at and "
                   "a tunnel may publish any listener (an empty list says none runs)"
-                  % TUNNEL_PROGRAMS_FILE)    # the words every card gives the state, so the three say one thing
+                  % TUNNEL_PROGRAMS_FILE)    # the words both cards give the state, so they say one thing
 
 CMDLINE_MAX = 160    # the longest a command line is shown in a finding or a card line (masked, hktool.mask_cmdline)
 #   it bounds one long command (an `sh -c` script) taking a whole line; the cut is at the end, so the program and its

@@ -148,7 +148,7 @@ it has just kept, is taken out of a run's stderr (`runner.SSH_REMARKS`), so it i
 
 Exit codes: 0 is a whole run; 3 means one of the tool's sources did not answer (findings it printed count, but
 none closes for being missing); 124 is a timeout; 255 from ssh is an unreachable host. Anything else fails the run.
-A run can also say, per key or pattern of keys, that it could not look at one thing (`unknown [<key>] <why>`, "The
+A run can also say, per key or for a whole kind of keys, that it could not look (`unknown [<key>] <why>`, "The
 markdown stream"): that key's open finding holds, and the rest of the run counts as whole.
 
 **The host card's disks** (`tools/host/run`, `collect_disks`). Each measured mount's fill is read by a child process
@@ -458,8 +458,9 @@ it doesn't know:
   of its
   own that is neither a folder of the host's tree nor a kept container's, such as a bwrap sandbox's, or one whose root
   can't be read: `name:port`; or a socket the kernel holds: `kernel:<port>`), and for a tunnel program whose targets aren't known, whatever the reason (by program
-  name): it names no config or more than the one config flag, it runs off the host's root, or a config the reader
-  doesn't fully read (a store, YAML, JSON or INI, a template, a key from a newer frp, a plugin with no `localAddr`).
+  name): it names no config or more than the one config flag, it runs off the host's root, root doesn't run it, or a
+  config the reader doesn't fully read (a store, YAML, JSON or INI, a template, a key from a newer frp, a plugin with no
+  `localAddr`).
   While that lasts, every listener on the host is flagged `exposed:tunnel/<port>`
   (`hkinv.read_exposure` gives it `EVERY_LISTENER`; the user's pick of 2026-11-11, "Every listener exposed
   (Recommended)"), and the real flags come back when the config reads again; nothing is stored for it. The run stays

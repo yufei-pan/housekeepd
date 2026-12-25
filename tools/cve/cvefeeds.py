@@ -55,7 +55,7 @@ CANARIES = {
 
 CANARY_MIN = {"Ubuntu": 2}    # hits a canary needs, by family; 1 for the rest
 # Every request also carries this family's canary, whatever it is asked: its ecosystem has no releases, so only OSV being
-# down or Go's data changing silences it. Every request of a run carries the canaries of all the run's ecosystems, so a
+# down or Go's data changing silences it. Every request of one question carries the canaries of all its ecosystems, so a
 # request is not answered only when every one of them is silent: OSV itself is not answering. An answer its own canary
 # vouches for always stands. So in a request about one release, that release silent beside a control that answers is the
 # release's own silence, and both silent can't be told from OSV not answering.
@@ -371,7 +371,7 @@ class Feeds:
 
     def _batch_once(self, wires, asked):
         """[(IDs, token)] for `wires`, or None for each query of an ecosystem whose canary was silent: that ecosystem
-        alone is not answered. One request with a canary for each ecosystem in `asked` (all the run's, so no request
+        alone is not answered. One request with a canary for each ecosystem in `asked` (all one question's, so no request
         is silent on its own while another answers) after them, taken out here. Every canary silent is no answer at all
         (OSV failing). What answered beside a silent control stands."""
         queries = wires + [_canary(e) for e in asked]

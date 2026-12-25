@@ -1372,8 +1372,7 @@ class Engine:
         key marks every member not yet expected. A member's key marks that one, and its group stands with one fewer, unless
         it was the last: then the group goes as an item does. The tool and host are matched in any case, a listener's
         old port-only key names its one item on that port, and `cve:kev:<ID>` names every carrier's member of that CVE.
-        Returns the key, the item's
-        when it names one. LookupError when there is no such baseline item."""
+        Returns the key, the item's when it names one. LookupError when there is no such baseline item."""
         tool_name, host_name = self._item_names(tool, host)
         with self._lock:
             members = self.store.group_items(tool_name, host_name, str(key).strip())

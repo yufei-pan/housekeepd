@@ -74,8 +74,9 @@ DNF_STALE_S = 3 * 86400
 RECENT_DAYS = 14
 #   a fortnight of KEV entries, the scout design's line (a call)
 LINE_MAX = 8    # what one line lists before it sums the rest
-CONTAINERS_S = 240    # seconds for the questions about all the kept containers together. The tool has 600: the longest whole
-#   run took 57 (2026-11-07), and an answer begun at the last moment may run out its own 150 (a 30 s step, ANSWER_S)
+CONTAINERS_S = 240    # seconds for the questions about all the kept containers together. The tool has 600: the longest run
+#   of a host with containers took 79 (2026-12-24), and an answer begun at the last moment may run out its own 150 (a 30 s
+#   step, ANSWER_S). The longest run of all, 281 once (2026-12-19), was on a host with none
 NAME_MAX = 60
 ORIGINS_NOT_READ = "package origins not read"    # the split of packages by repository failed: every package went to the question
 UNHELD_IN_CONTAINERS = "what no package holds inside containers (an image's own programs), and language packages"
@@ -120,7 +121,6 @@ def plural(count, one, many=None):
 @dataclasses.dataclass
 class Vuln:
     """One CVE, or an ID that names none, on one subject. `read` says a record or the distribution was read for it."""
-    key: str
     fix: bool = False
     fixed: set = dataclasses.field(default_factory=set)    # the versions its sources name as its fix; a text names only one
     read: bool = False
@@ -151,7 +151,7 @@ class Subject:
     whole: bool = False    # the records its IDs need were read too
 
     def vuln(self, key):
-        return self.vulns.setdefault(key, Vuln(key))
+        return self.vulns.setdefault(key, Vuln())
 
     def query(self):
         return {"ecosystem": self.ecosystem, "name": self.name, "version": self.version}
