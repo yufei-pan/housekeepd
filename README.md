@@ -1601,7 +1601,7 @@ Each is explained in `docs/limitations.md`.
   is on the card alone, with no push, until there is room), and a run stores its first 500 metrics; the card's first line
   says so for either of these (not in `docs/limitations.md`: `docs/design.md`, "Closing", explains it).
 - A line of a tool's output longer than 4,096 characters is cut, and ends in `… (line cut: over 4096 characters)`. A
-  chart's JSON, a button's and an image pass whole (`docs/design.md`, "The markdown stream").
+  chart's JSON, a button's, an image and a fence's own line pass whole (`docs/design.md`, "The markdown stream").
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port (unless
   its package counts as live another way: a setuid or setgid file, scripts or architecture-independent files, or a file

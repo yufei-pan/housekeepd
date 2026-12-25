@@ -5,9 +5,12 @@ The readers are swept with every short piece of their own marks, repeated: no li
 import io
 import itertools
 import re
+import secrets
+import string
 import time
 import tracemalloc
 
+import hktool
 from hktool import Report
 import pytest
 
@@ -55,8 +58,10 @@ def group_head(info):
 
 
 JWT = re.compile(dict(scrub.TOKEN_RULES)["jwt"])
+SPAN_MARKS = (["{{", "}}", "ok", ":", "a", " "], [("", ""), ("fail [x] ", "")])
 READERS = {
-    "a colour span": (blocks.strip_spans, ["{{", "}}", "ok", ":", "a", " "], [("", ""), ("fail [x] ", "")]),
+    "a colour span": (blocks.strip_spans, *SPAN_MARKS),
+    "a colour span, in a tool": (hktool._strip_spans, *SPAN_MARKS),
     "a status fence's words": (status_info, [" ", "=", "hold", "x", "\t"], [("", ""), ("", "x")]),
     "a group's fence": (group_head, [" ", "group", "x"], [("", ""), ("", "x")]),
     "a status line": (lambda t: blocks.parse("```status\n" + t + "\n```\n"), ["warn", " ", "[", "]", ":", "x"],
@@ -82,6 +87,16 @@ def test_a_listener_items_words_are_read_once():
     said = "cron listens on 0.0.0.0 port 25, not on the expected list (cron -f) "
     assert engine_module._listen_who(said.strip()) == "cron"
     assert one_pass(engine_module._listen_who, said * 8)
+    opened = "cron listens on x, " + "not on the expected list (" * 8192 + "x"    # 200 KB, and no list that closes
+    assert _cpu(engine_module._listen_who, opened) < 0.5    # one pass takes under 0.001 s
+
+
+def test_runs_of_backticks_that_all_differ_in_length_are_read_in_one_pass():
+    """No run closes another, which a repeated piece can't build (the sweep above)."""
+    text, k = "{{", 1
+    while len(text) < 1 << 20:    # the output cap's length
+        text, k = text + "`" * k + " a ", k + 1
+    assert _cpu(term._mark, text) < 0.5    # one pass takes 0.001 s
 
 
 def test_a_key_shaped_tokens_first_part_is_read_with_no_memory_of_its_own():
@@ -248,6 +263,7 @@ def test_a_charts_line_and_a_blocks_own_lines_pass_whole():
     image = "```image a.png\n" + long + "\n```\n"
     assert passed(image, kinds={"image": Kept()}) == image and passed(image) != image    # no block of that kind: text
     assert passed("```log\n```chart\n" + long + "\n```\n") == "```log\n```chart\n" + long[:LINE_MAX] + LINE_CUT + "\n```\n"
+    assert passed(chart + long + "\n") == chart + long[:LINE_MAX] + LINE_CUT + "\n"    # past the chart, as before it
 
 
 def test_a_fence_line_passes_whole_however_long():
@@ -300,6 +316,18 @@ def test_a_cut_never_leaves_half_a_secret(tmp_path):
         body = "MIIEow" "IBAAKCAQEA" + "Zq7xT2" * 1000    # a made-up key's lines run together: longer than a line may be
         key = "-----BEGIN RSA " "PRIVATE KEY-----\n" + e._cut_line(body) + "\n-----END RSA " "PRIVATE KEY-----\n"
         assert "Zq7xT2" not in scrub.redact(key)
+    finally:
+        e.close()
+        e.store.close()
+
+
+def test_a_cut_never_splits_a_configured_value(tmp_path):
+    """A value from the config has no shape a rule knows: the cut goes before it only as long as it is told the value."""
+    value = "".join(secrets.choice(string.ascii_lowercase) for _ in range(40))
+    e = make_engine(tmp_path, tokens={"web1": value})
+    try:
+        line = "y " * ((LINE_MAX - 20) // 2) + value + " and more words"
+        assert value[:8] not in e._cut_line(line)
     finally:
         e.close()
         e.store.close()
@@ -382,8 +410,9 @@ def _work_of_a_life(tmp_path, n):
 
 
 def test_many_findings_of_one_host_cost_their_number(tmp_path, monkeypatch):
-    """Counted, not timed. Four times the findings may cost six times the work: one lookup each costs 4, and a read of
-    every case or item for each costs about 16. 100 (10,000 instructions) is under any step's work at 1,000."""
+    """Counted, not timed. Four times the findings may cost six times the work: a cost that grows with their number is
+    about 4 of those times, one that grows with its square about 16. 100 (10,000 instructions) is under any step's work
+    at 1,000."""
     monkeypatch.setattr(engine_module, "FINDINGS_MAX", 10000)    # so that all of the 4,000 open
     small, large = _work_of_a_life(tmp_path / "small", 1000), _work_of_a_life(tmp_path / "large", 4000)
     assert {step: (small[step], n) for step, n in large.items() if n > 6 * max(100, small[step])} == {}

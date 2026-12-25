@@ -40,7 +40,8 @@ INVENTORY_COLUMNS = "host, kind, source, name, version, flags, first_seen, last_
 
 # A run's findings open, stay and close one at a time, and each asks for its case (by ident, or by finding_id), for its
 # case's fix code and, a group's, for its members: every such lookup has an index (cases_by_ident, cases_by_finding,
-# fix_codes_by_case, items_by_group), so a run with many findings costs their number.
+# fix_codes_by_case, items_by_group; set_group and group_items name the last, as SQLite would not take it by itself), so a
+# run with many findings costs their number.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS samples (metric TEXT, host TEXT, ts INTEGER, value REAL, PRIMARY KEY (metric, host, ts)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS rollup (metric TEXT, host TEXT, ts INTEGER, vmin REAL, vavg REAL, vmax REAL, n INTEGER, PRIMARY KEY (metric, host, ts)) WITHOUT ROWID;
@@ -690,7 +691,7 @@ class Store:
         """The items of `group`, by key; [] for the empty word, which is no group."""
         if not group:
             return []
-        # the index is named, since SQLite would take the primary key and read every item of the tool and host
+        # the index is named: left to choose, SQLite takes the primary key, which knows the tool and host alone
         return self._dicts("SELECT * FROM items INDEXED BY items_by_group WHERE tool=? AND host=? AND grp=? ORDER BY key",
                            (tool, host, group))
 

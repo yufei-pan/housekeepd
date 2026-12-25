@@ -817,7 +817,7 @@ def _pump_of(n, store):
 @pytest.mark.parametrize("make_act", [_digest_of, _summary_of, _pump_of])
 def test_the_digest_the_summary_and_the_pump_cost_their_lines(make_act, store):
     """Past what a body can hold, more lines add only their own reading: four times as many cost under eight times the
-    CPU time (work done over again for each line left out, or for each push merged, costs about sixteen)."""
+    CPU time (a cost that grows with the lines is about 4 of those times, one that grows with their square about 16)."""
     small = _cpu(make_act(5000, store))    # over BODY_MAX lines
     act = make_act(20000, store)
     assert _cpu(act) <= 8 * max(small, 0.02)    # 0.02 s: under it a reading is the clock's blur (test_hk_one_pass.py)

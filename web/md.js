@@ -123,35 +123,38 @@ export function segments(text) {
 export class Settler {
   constructor() {
     this.held = "";
-    this.pos = 0;    // where the next unscanned line starts in held
+    this.tail = "";    // its unfinished last line: with the piece that comes, all of it that is read again
     this.fence = null;
   }
 
   feed(piece) {
-    this.held += piece;
-    const stop = this.held.endsWith("\r") ? this.held.length - 1 : this.held.length;    // "\r" may be half of "\r\n"
+    const data = this.tail + piece;
+    const base = this.held.length - this.tail.length;    // where data starts in held
+    this.held += piece;    // added unread: reading held at each piece would cost its whole length each time
+    const stop = data.endsWith("\r") ? data.length - 1 : data.length;    // "\r" may be half of "\r\n"
     const re = /\r\n|\r|\n/g;
-    re.lastIndex = this.pos;
+    let start = 0;
     let settled = 0;
     let m;
-    while ((m = re.exec(this.held)) && m.index < stop) {
-      const line = this.held.slice(this.pos, m.index);
-      this.pos = m.index + m[0].length;
+    while ((m = re.exec(data)) && m.index < stop) {
+      const line = data.slice(start, m.index);
+      start = m.index + m[0].length;
       if (this.fence === null) {
         const o = OPEN.exec(line);
         if (o && !(o[1][0] === "`" && o[2].includes("`"))) this.fence = o[1];
-        else settled = this.pos;
+        else settled = base + start;
       } else {
         const c = CLOSE.exec(line);
         if (c && c[1][0] === this.fence[0] && c[1].length >= this.fence.length) {
           this.fence = null;
-          settled = this.pos;
+          settled = base + start;
         }
       }
     }
+    this.tail = data.slice(start);
+    if (!settled) return "";
     const out = this.held.slice(0, settled);
     this.held = this.held.slice(settled);
-    this.pos -= settled;
     return out;
   }
 
@@ -159,7 +162,7 @@ export class Settler {
   rest() {
     const h = this.held;
     this.held = "";
-    this.pos = 0;
+    this.tail = "";
     this.fence = null;
     return h;
   }
@@ -478,7 +481,7 @@ function actionBlock(body, ctx) {
   const items = [];
   const bad = [];
   if (whole !== undefined) {
-    items.push(...(Array.isArray(whole) ? whole : [whole]));
+    for (const item of Array.isArray(whole) ? whole : [whole]) items.push(item);    // no spread: 100k+ arguments throw
   } else {
     for (const line of body.split(LINES)) {
       if (!pyStrip(line)) continue;
