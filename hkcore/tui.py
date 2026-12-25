@@ -294,7 +294,7 @@ def card_lines(f, status, width, history=None):
         out += hard_wrap([(term.safe("○ " + str(sec["grey"])), "grey")], width)
     if sec.get("markdown"):
         here = history and (lambda metric, spec, h=sec.get("host"): history(metric, {"host": h, **spec}))
-        out += [line for line in term.stream_lines(sec["markdown"], width, here, wrap_to=width)
+        out += [line for line in term.stream_lines(sec["markdown"], width, here, wrap_to=width, host=sec.get("host"))
                 if term.unmark(line[0]).strip()]
     return out
 
@@ -1022,7 +1022,7 @@ class RunView(View):
         width = app.screen.size()[0]
         self.title, self.lines, self.done, self.failed = title, [], None, None
         self.live = term.LiveStream(width, app.color, render=lambda text: term.stream_lines(
-            text, width, app.history, keep_blank=True))
+            text, width, app.history, keep_blank=True, host=request.get("host")))
 
         def work(emit):
             for event in app.client.stream_run(request):

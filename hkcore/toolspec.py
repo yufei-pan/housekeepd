@@ -1,7 +1,8 @@
 """Tool specs: one folder per tool with tool.toml and an executable `run` (docs/design.md, Tools).
 
 The tools come from a list of folders (`paths.tools`). A tool is the same-named subfolder of each; later folders win
-file by file, and its tool.toml merges key by key (top-level keys, so a later `[params]` replaces the whole table).
+file by file, and its tool.toml merges key by key: a later top-level key replaces that key, and `[params]` merges param by
+param (a later param replaces that param whole; the others stay).
 The agent layer is apart from that list: each subfolder of `paths.agent_tools` is a whole tool, nothing merged, and it
 counts only while its digest is the one the user approved."""
 from collections.abc import Sequence
@@ -214,7 +215,7 @@ def _params(table, host_names, today):
             auto = parse_bool(spec.get("auto", True))
         except ValueError as e:
             raise _SpecError("param %s: auto: %s" % (name, e))
-        p = Param(name.lower(), ptype, default, choices, str(spec.get("description", "")), auto)
+        p = Param(name, ptype, default, choices, str(spec.get("description", "")), auto)
         if p.default:
             try:
                 _coerce(p, p.default, today)
@@ -365,6 +366,12 @@ def overlay_file(folders: Sequence[Path], rel: str) -> Path | None:
     return None
 
 
+def expected_list(host: str) -> str:
+    """A host's expected list in a tool's folder, by the one name everything reads it under: the host's name up to its
+    first dot, in lower case (`security` opens that file for HK_HOST)."""
+    return "expected/%s.txt" % host.split(".")[0].lower()
+
+
 def tool_files(tool) -> dict[str, Path]:
     """The files a tool ships: its layers overlaid, without the top-level tool.toml (it is merged, not read at run
     time). A layer that was there at load time and is gone now raises."""
@@ -415,9 +422,14 @@ def _load_one(name, layers, host_names, today, local=None):
             except (OSError, UnicodeDecodeError) as e:
                 raise _SpecError("tool.toml: %s" % e)
             try:
-                data.update(tomllib.loads(text))
+                layer = tomllib.loads(text)
             except tomllib.TOMLDecodeError as e:
                 raise _SpecError("tool.toml: %s" % (e if len(layers) == 1 else "%s: %s" % (toml_path, e)))
+            under, over = data.get("params"), layer.get("params")
+            if isinstance(over, dict):    # anything else is _params' to refuse; a name in any case is one param
+                over = {n.lower(): spec for n, spec in over.items()}
+                layer["params"] = {**under, **over} if isinstance(under, dict) else over
+            data.update(layer)
             found = True
         if not found:
             raise _SpecError("no tool.toml")

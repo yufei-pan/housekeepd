@@ -33,7 +33,7 @@ def test_report_emits_blocks_in_order():
     r.status("ok", "inverter fine")
     r.chart({"metric": "power.pack_v", "since": "24h"})
     r.metric("cell_v", 3.5)
-    r.action("Restart smbd", "unit-restart", {"host": "hub", "unit": "smbd"}, for_key="pack")
+    r.action("Restart smbd", "unit-restart", {"unit": "smbd"}, for_key="pack")
     r.action("Other", "t", {})
     text = emit(r)
     assert [s.kind for s in segments(text)] == ["markdown", "log", "chart", "status", "metrics", "action", "action"]
@@ -41,7 +41,7 @@ def test_report_emits_blocks_in_order():
     assert [(f.level, f.key, f.text) for f in p.findings] == [("warn", "pack", "pack low"), ("ok", None, "inverter fine")]
     assert p.metrics == {"pack_v": 52.1, "cell_v": 3.5}
     assert p.charts == [{"metric": "power.pack_v", "since": "24h"}]
-    assert p.actions == [Action("Restart smbd", "unit-restart", "hub", {"unit": "smbd"}, "pack"), Action("Other", "t", None, {}, None)]
+    assert p.actions == [Action("Restart smbd", "unit-restart", {"unit": "smbd"}, "pack"), Action("Other", "t", {}, None)]
     assert p.bad_lines == []
 
 

@@ -304,6 +304,16 @@ def test_the_line_it_writes_is_live_for_the_script_at_once_and_never_ends_over_a
     assert hktool.live_hold(only, now) and only.end <= now + DAY
 
 
+@pytest.mark.parametrize("given", [[], ["weigh_start="], ["weigh_start=now"], ["weigh_start= Now "]])
+def test_a_hold_with_no_start_given_begins_now(tmp_path, given):
+    """A person who holds by hand types no epoch time: the hold is for now's night and ends 24 hours from now."""
+    out = io.StringIO()
+    rc = mod.main(["container=bot-core", "reason=r"] + given, run=Fake(), out=out, now=NOW + 0.5,
+                  hold_file=str(tmp_path / "hold"), lock_file=str(tmp_path / "hold.lock"))
+    assert rc == 0 and "ok [hold] bot-core is held" in out.getvalue(), out.getvalue()
+    assert lines(tmp_path) == [line("bot-core", hktool.night_of(NOW), end=int(NOW) + DAY)]
+
+
 @pytest.mark.parametrize("fail, words", [("docker ps", "docker did not answer"),
                                          ("docker inspect", "docker did not answer"),
                                          ("journalctl", "journalctl did not answer")])
@@ -319,7 +329,6 @@ def test_no_answer_holds_nothing(tmp_path, fail, words):
     ["container=bot-core", "reason= \t ", "weigh_start=%d" % START],
     ["container=bot-core", "reason=r", "weigh_start=tonight"],
     ["container=bot-core", "reason=r", "weigh_start=nan"],
-    ["container=bot-core", "reason=r"],
 ])
 def test_bad_arguments_exit_2_and_write_nothing(tmp_path, argv):
     fake = Fake()
@@ -378,7 +387,8 @@ def test_the_tool_toml_marks_the_container_for_the_door_and_is_never_auto():
     tool = load_tools(HK / "tools", ["hub"], "hub")["update-hold"]
     assert tool.error is None and tool.changes and not tool.auto
     assert tool.holds_container == "container" and sorted(tool.params) == ["container", "reason", "skip", "weigh_start"]
-    assert all(tool.params[p].default is None for p in ("container", "reason", "weigh_start"))    # each required
+    assert all(tool.params[p].default is None for p in ("container", "reason"))    # each required
+    assert tool.params["weigh_start"].default == "now"    # `hk hold` gives its own (Engine.hold)
     assert tool.params["skip"].default == ""    # the core leaves none out: a site sets its own run's names
 
 

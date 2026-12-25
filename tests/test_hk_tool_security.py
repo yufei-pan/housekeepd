@@ -14,6 +14,7 @@ import time
 import pytest
 
 from hk_testlib import HK, load_run, py39
+from hkcore import blocks
 from hkcore.blocks import strip_spans
 
 mod = load_run("security")
@@ -679,6 +680,7 @@ def test_one_command_line_read_per_process_a_run(monkeypatch):
 
 # -- what a tunnel publishes -----------------------------------------------------------------------------------------
 
+from test_hk_engine import feed, kinds, make_engine, open_idents, row_of, sec_cases, wait    # noqa: E402
 from test_hk_tool_inventory import World, ctr, docker    # noqa: E402
 import hkinv    # noqa: E402
 
@@ -757,6 +759,7 @@ def test_a_target_with_a_listener_is_reviewed_and_the_finding_says_what_listens(
     assert "```log targets published by a tunnel" in text and "9999" not in text
     assert "tunnel 127.0.0.1:6543  appd listens there  NOT EXPECTED" in text
     assert hkinv.TUNNEL_NO_LIST not in text.splitlines() and mod.NO_LIST_KEY not in [f.key for f in parsed.findings]
+    assert parsed.unknown == {}    # the targets are known: one that isn't here is gone
 
 
 def test_a_target_nothing_listens_at_is_reviewed_all_the_same(tunnel_host):
@@ -1022,6 +1025,7 @@ def test_a_tunnel_config_that_cannot_be_read_is_one_security_finding_and_a_whole
     assert f.text == "tunneld's tunnel targets aren't known (config not read), so what it publishes here isn't reviewed"
     line = "Tunnel targets not known, so what it publishes isn't reviewed: tunneld (config not read)"
     assert [seg.kind for seg in blocks.segments(text) if line in seg.body] == ["markdown"]    # on the card, not a log
+    assert parsed.unknown == {"tunnel:*/*": "tunnel targets not known: tunneld (config not read)"}
 
 
 def test_the_states_finding_is_one_and_the_same_whatever_listens(tunnel_host):
@@ -1146,6 +1150,124 @@ def test_a_tap_on_the_state_covers_that_programs_state_alone(tunnel_host):
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), ["expected=tunnel:unknown:tunneld"])
     assert rc == 0 and unknown_keys(parsed) == []
     assert target_keys(parsed) == [TARGET]    # a real publication still shows
+    assert list(parsed.unknown) == ["tunnel:*/*"]    # expected or not, what it publishes was not looked at
+
+
+@pytest.fixture
+def engine(tmp_path):
+    """The real Engine, in a folder of its own beside the host's."""
+    e = make_engine(tmp_path / "engine")
+    yield e
+    e.close()
+    e.store.close()
+
+
+NO_SERVICE = "proxies = []\n"
+APP_SERVICE = '[[proxies]]\nlocalPort = 6543\n'
+A_TEMPLATE = '[[proxies]]\nlocalPort = {{.Envs.P}}\n'
+
+
+def runs(engine, world, count=1, expected_dir=None):
+    """`count` scheduled runs of the real card on `world`, applied by the real Engine. Returns the last run's text."""
+    for _ in range(count):
+        rc, text, _ = tunnel_go(world, ss(LOOPBACK_APP), expected_dir=expected_dir)
+        feed(engine, "security", "web1", [], extra=text, exit=rc, step=300)
+    return text
+
+
+@pytest.mark.parametrize("lost", ["a config not read whole", "no list"])
+def test_an_open_targets_finding_holds_while_the_targets_are_not_known_and_closes_once_they_are(tunnel_host, engine,
+                                                                                                monkeypatch, lost):
+    """frp may still publish it, so it is not cleared: it holds through any number of runs, and closes in the usual way
+    once the targets are read again without it."""
+    tunnel_host.put("etc/t.toml", NO_SERVICE)
+    runs(engine, tunnel_host)    # the baseline
+    tunnel_host.put("etc/t.toml", APP_SERVICE)
+    runs(engine, tunnel_host, 2)
+    wait(engine)
+    [case] = sec_cases(engine)
+    assert kinds(engine) == ["security"] and open_idents(engine) == {TARGET}
+    if lost == "no list":
+        monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: None)
+        state, why = mod.NO_LIST_KEY, hkinv.TUNNEL_NO_LIST
+    else:
+        tunnel_host.put("etc/t.toml", A_TEMPLATE)
+        state, why = "tunnel:unknown:tunneld", "tunnel targets not known: tunneld (%s)" % hkinv.SHAPE_TEMPLATE
+    text = runs(engine, tunnel_host, 5)
+    assert open_idents(engine) == {TARGET, state} and row_of(engine, "security", "web1", TARGET)["missing_streak"] == 0
+    assert blocks.parse(text).unknown == {"tunnel:*/*": why}
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
+    tunnel_host.put("etc/t.toml", NO_SERVICE)
+    runs(engine, tunnel_host)
+    assert open_idents(engine) == {TARGET, state}    # one run without it: the debounce, as ever
+    runs(engine, tunnel_host)
+    assert open_idents(engine) == set() and engine.store.case(case["id"])["closed"] is not None
+
+
+def test_resolve_ends_a_held_targets_finding_that_the_list_cannot(tunnel_host, engine, monkeypatch, tmp_path):
+    """While one program's targets stay unreadable every target holds, one the expected list has taken since included:
+    the person's Resolve ends it. Published and read again, it is a plain warn: no case, no push."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld", "tunnelc"})
+    tunnel_host.put("etc/t.toml", NO_SERVICE)
+    runs(engine, tunnel_host)    # the baseline
+    tunnel_host.put("etc/t.toml", APP_SERVICE)
+    runs(engine, tunnel_host, 2)
+    wait(engine)
+    [case] = sec_cases(engine)
+    tunnel_host.proc(61, "/usr/bin/tunnelc", argv=["/usr/bin/tunnelc"])    # no config named: its state lasts
+    accepted = lists(tmp_path, "tunnel 6543\n")
+    text = runs(engine, tunnel_host, 3, expected_dir=accepted)
+    wait(engine)    # tunnelc's own state pushes
+    assert open_idents(engine) == {TARGET, "tunnel:unknown:tunnelc"}
+    engine.runner.script[("security", "web1")] = text
+    answer = engine.resolve_case(case["id"], engine.clock.t)
+    assert (answer["check"], answer["closed"]) == ("unknown", "resolved by the user")
+    assert answer["words"].endswith("; closed on your word") and engine.store.case(case["id"])["closed"] is not None
+    assert open_idents(engine) == {"tunnel:unknown:tunnelc"} and "resolved" not in kinds(engine)
+    pushed = kinds(engine)
+    runs(engine, tunnel_host, 2)    # the list as it was
+    wait(engine)
+    assert row_of(engine, "security", "web1", TARGET)["kind"] == "" and kinds(engine) == pushed
+
+
+def test_resolve_leaves_a_held_security_case_that_has_not_pushed(tunnel_host, engine):
+    tunnel_host.put("etc/t.toml", NO_SERVICE)
+    runs(engine, tunnel_host)
+    tunnel_host.put("etc/t.toml", APP_SERVICE)
+    runs(engine, tunnel_host, 2)
+    [case] = sec_cases(engine)
+    assert case["decided"] is None
+    tunnel_host.put("etc/t.toml", A_TEMPLATE)
+    engine.runner.script[("security", "web1")] = runs(engine, tunnel_host)
+    answer = engine.resolve_case(case["id"], engine.clock.t)
+    assert (answer["check"], answer["closed"]) == ("unknown", None) and "on your word" not in answer["words"]
+    assert engine.store.case(case["id"])["closed"] is None and TARGET in open_idents(engine)
+
+
+def test_an_expected_tap_closes_a_targets_finding_that_holds(tunnel_host, engine):
+    tunnel_host.put("etc/t.toml", NO_SERVICE)
+    runs(engine, tunnel_host)
+    tunnel_host.put("etc/t.toml", APP_SERVICE)
+    runs(engine, tunnel_host, 2)
+    tunnel_host.put("etc/t.toml", A_TEMPLATE)
+    runs(engine, tunnel_host, 3)
+    [case] = [c for c in sec_cases(engine) if c["ident"] == "security/" + TARGET]
+    engine.mark_expected(case["id"], engine.clock.t)
+    runs(engine, tunnel_host, 3)
+    assert open_idents(engine) == {"tunnel:unknown:tunneld"}
+
+
+def test_a_program_whose_config_reads_again_loses_its_finding_though_anothers_state_lasts(tunnel_host, engine, monkeypatch):
+    """The held keys are the targets' alone: whether a program's targets are known is looked at on every run."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld", "tunnelc"})
+    runs(engine, tunnel_host)
+    tunnel_host.put("etc/t.toml", A_TEMPLATE)
+    tunnel_host.proc(61, "/usr/bin/tunnelc", argv=["/usr/bin/tunnelc"])    # no config named: its state lasts
+    runs(engine, tunnel_host, 3)
+    assert open_idents(engine) == {TARGET, "tunnel:unknown:tunneld", "tunnel:unknown:tunnelc"}
+    tunnel_host.put("etc/t.toml", NO_SERVICE)
+    runs(engine, tunnel_host, 2)
+    assert open_idents(engine) == {TARGET, "tunnel:unknown:tunnelc"}    # tunnelc may be what publishes the target
 
 
 def test_processes_not_read_are_still_incomplete(tunnel_host, monkeypatch):
@@ -1315,6 +1437,7 @@ def test_no_tunnel_programs_list_is_one_security_finding_and_a_line_and_the_run_
         ("warn", "security", "warn", "tunnel:no-list", "the tunnel-programs list (_lib/tunnel-programs.txt) is missing or "
          "unreadable, so what a tunnel publishes here isn't reviewed")]
     assert hkinv.TUNNEL_NO_LIST in out.getvalue().splitlines()
+    assert parsed.unknown == {"tunnel:*/*": hkinv.TUNNEL_NO_LIST}
     key = mod.NO_LIST_KEY    # no target's key (they hold a `/`), no program's (`unknown:`), and a tap names it as it is
     assert "/" not in key and not key.startswith("tunnel:unknown:") and hkinv.hktool.expected_keys(key) == {key}
     out = io.StringIO()

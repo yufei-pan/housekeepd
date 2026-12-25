@@ -3,9 +3,10 @@
 hold file's contract is the core README's "Holding a container back"; hktool reads and writes it.
 
 Arguments: `container` (its exact name), `reason` (one line: what would go wrong tonight, and what to do first),
-`weigh_start` (epoch seconds: when the weigh that decided began; `hk hold` gives the time the scout's daily look was
-due, never a typed one) and `skip` (the containers the host's own run leaves out of its container step, which a site
-sets as the param's default, as it sets container-updates' `skip`; empty in the core).
+`weigh_start` (when the weigh that decided began: `now`, the default, for a person who holds by hand, or epoch seconds;
+`hk hold` gives the time the scout's daily look was due, never a typed one) and `skip` (the containers the host's own
+run leaves out of its container step, which a site sets as the param's default, as it sets container-updates' `skip`;
+empty in the core).
 
 A refusal prints one `fail [hold:<code>] <words>` line, writes nothing and exits 0: the tool answered, and the code is
 what a caller acts on (README). In the order they are checked:
@@ -140,12 +141,13 @@ def main(argv=None, run=run_cmd, out=None, now=None, hold_file=HOLD_FILE, lock_f
     if not reason:
         sys.stderr.write("update-hold: reason= is required: one line on what would go wrong tonight, and what to do\n")
         return 2
+    given = params.get("weigh_start", "").strip().lower()
     try:
-        start = float(params.get("weigh_start", ""))
+        start = now if given in ("", "now") else float(given)
     except ValueError:
         start = float("nan")
     if not math.isfinite(start):
-        sys.stderr.write("update-hold: weigh_start= must be epoch seconds: when the weigh that decided began\n")
+        sys.stderr.write("update-hold: weigh_start= must be now, or epoch seconds: when the weigh that decided began\n")
         return 2
     skip, bad = hktool.skip_names(params.get("skip", ""))
     if skip is None:

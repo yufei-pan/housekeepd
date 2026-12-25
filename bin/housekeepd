@@ -32,6 +32,9 @@ PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 OUT_KEEP_S = 7 * 86400
 OUT_MAX_BYTES = 1 << 30    # the run folders together: a host sending images every run cannot fill the disk
 TERM_GRACE_S = 3    # running tools get this long after SIGTERM, then SIGKILL
+EVENTS_RETRY_S = 60    # how often a loopback listener whose address was taken is tried again: a try is one bind, and
+# what a sender couldn't post meanwhile it has by its own rule (firewatcher pushes an `always_notify` capture itself and
+# keeps the others in its folder and journal), so a minute is soon enough
 
 
 def log(message):
@@ -39,8 +42,9 @@ def log(message):
 
 
 def write_token(path):
-    """A fresh random CLI token, 0600, replaced atomically."""
+    """Writes a fresh random CLI token, 0600, replaced atomically; returns it."""
     path = Path(path)
+    token = secrets.token_urlsafe(32)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = token_temp(path)
     try:
@@ -49,10 +53,11 @@ def write_token(path):
         pass
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     with os.fdopen(fd, "w") as f:
-        f.write(secrets.token_urlsafe(32))
+        f.write(token)
     # replaces it whole, so a running `hk` reads the old token or the new one, never an empty file. No fsync: the token is
     # under /run (tmpfs), written fresh at every start before anything reads it, so no restart relies on this rename
     os.replace(tmp, path)
+    return token
 
 
 def clean_out(out_dir, store, now, max_bytes=OUT_MAX_BYTES):
@@ -104,6 +109,19 @@ def every(name, period, fn, stop):
     return t
 
 
+def serve(server):
+    threading.Thread(target=server.serve_forever, name="hk-web", daemon=True).start()
+
+
+def retry_events(engine, config, servers):
+    """Tries the loopback listener again while its address could not be had; one that listens now joins `servers`."""
+    server = web.make_events_server(engine, config) if engine.events_error else None
+    if server is not None:
+        servers.append(server)
+        serve(server)
+        log("events on %s:%d now" % tuple(config.events_listen))
+
+
 def _descendants(root):
     """(pid, pgid) of every process below `root`."""
     children = {}
@@ -111,10 +129,10 @@ def _descendants(root):
         if not name.isdigit():
             continue
         try:
-            text = Path("/proc", name, "stat").read_text()
+            text = Path("/proc", name, "stat").read_bytes()    # bytes: the kernel cuts a name in mid-character
         except OSError:
             continue
-        fields = text[text.rindex(")") + 2:].split()    # fields[1] is the ppid, fields[2] the pgid
+        fields = text[text.rindex(b")") + 2:].split()    # fields[1] is the ppid, fields[2] the pgid
         children.setdefault(int(fields[1]), []).append((int(name), int(fields[2])))
     found, todo = [], [root]
     while todo:
@@ -244,7 +262,7 @@ def main(argv=None):
         signal.signal(sig, lambda *_: stop.set())
 
     try:
-        loaded(config.cli_token, lambda: write_token(config.cli_token))
+        config.cli_secret = loaded(config.cli_token, lambda: write_token(config.cli_token))    # redacted from here on
         here = next((h.name for h in hosts if h.local), None)
         loaded(config.out_dir, lambda: Path(config.out_dir).mkdir(parents=True, exist_ok=True))
         loaded(config.db, lambda: Path(config.db).parent.mkdir(parents=True, exist_ok=True))
@@ -280,7 +298,9 @@ def main(argv=None):
     engine.agent.start(stop)
     engine.proposals.tell_approved(recovered, engine.clock())    # an Approve a crash cut short
     for s in servers:
-        threading.Thread(target=s.serve_forever, name="hk-web", daemon=True).start()
+        serve(s)
+    if engine.events_error:
+        log("no event can arrive: %s; trying again every %d s" % (engine.events_error, EVENTS_RETRY_S))
     ticker = every("tick", 1, engine.tick, stop)
     # a running model request is abandoned at stop (the thread is a daemon); its case is requeued at the next start
     triage_thread = threading.Thread(target=triager.loop, args=(stop,), name="hk-triage", daemon=True)
@@ -291,7 +311,8 @@ def main(argv=None):
              every("look", 60, cases.maybe_look, stop),
              every("scout", 60, engine.agent.maybe_scout, stop),
              every("digest", 60, lambda now: notifier.maybe_digest(now, engine.status(now), digest_extras(
-                 cases, engine.safe, store.last_created("digest") or now - 86400, now)), stop),
+                 cases, engine.safe, engine.agent, store.last_created("digest") or now - 86400, now)), stop),
+             every("events", EVENTS_RETRY_S, lambda now: retry_events(engine, config, servers), stop),
              every("thin", 3600, store.thin, stop),
              every("thin-proposals", 3600, engine.proposals.thin, stop),
              every("clean-out", 3600, lambda now: clean_out(config.out_dir, store, now), stop)]
@@ -302,7 +323,7 @@ def main(argv=None):
     log("agent: %s" % (engine.agent.off_reason() or "on"))
     log("started: %d tools (%d broken), %d hosts, socket %s%s, triage %s" % (
         len(tools), sum(bool(t.error) for t in tools.values()), len(hosts), config.socket,
-        ", events on %s:%d" % tuple(config.events_listen) if config.events_listen else "",
+        ", events on %s:%d" % tuple(config.events_listen) if config.events_listen and not engine.events_error else "",
         triage_line(config)))
 
     while not stop.wait(1):
@@ -327,9 +348,10 @@ def main(argv=None):
     return 0
 
 
-def digest_extras(cases, safe, since, now):
-    """The digest's extras: the CaseBook's parts and the safe list's, for the same window since the last digest."""
-    return {**cases.digest_parts(since, now), **safe.digest_parts(since, now)}
+def digest_extras(cases, safe, agent, since, now):
+    """The digest's extras: the CaseBook's parts and the safe list's, for the same window since the last digest, and what
+    Claude waits on now."""
+    return {**cases.digest_parts(since, now), **safe.digest_parts(since, now), **agent.digest_parts()}
 
 
 def triage_line(config):
