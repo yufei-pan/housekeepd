@@ -45,6 +45,7 @@ RATE_LIMITED = "rate limited"    # a waiting push's `error` while it is held bac
 LOOK_WAIT_S = 900    # the digest waits at most this long past digest_at for the daily look (here, not in cases.py):
 # the look starts 30 min before the digest; every measured look closed within 5 min and review within 16
 LOOK_LINES_MAX = 8    # Daily look lines in the digest, then "… N more on the page"
+TOLD_FAILING = "pushes_failing_told"    # meta key: the [since, reason] that health last gave for pushes that fail
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -326,11 +327,25 @@ def failing(store):
     that went out in the same pump pass is not after it).
     `since` is when the oldest such push was made, or the last push that went out if that is later; `reason` is the
     newest one's error, which holds no secret. Read from the rows, so it outlives a restart; a push withdrawn since, or
-    one that only waits for its turn in the window, says nothing."""
+    one that only waits for its turn in the window, says nothing. But once it was told (`tell_failing`) only a push that
+    goes out ends it: a withdrawal is no proof that ntfy is back."""
     sent = store.last_sent() or 0
     stuck = [p for p in store.unsent_pushes() if p["error"] != RATE_LIMITED
              and p["next_try"] - (_retry_delay(p["attempts"]) if p["status"] == "queued" else 0) >= sent]
+    told = json.loads(store.meta_get(TOLD_FAILING) or "null")
+    if told and told[0] >= sent:
+        return told[0], stuck[-1]["error"] if stuck else told[1]
+    if told:    # one has gone out since: over for good, also once that push's row is thinned
+        store.meta_set(TOLD_FAILING, "")
     return (max(sent, min(p["created"] for p in stuck)), stuck[-1]["error"]) if stuck else None
+
+
+def tell_failing(store, stuck):
+    """Someone is told what `failing` gave (Engine.health, which the watchdog reads): kept in the store, so a restart
+    doesn't take it back either."""
+    words = json.dumps(stuck)
+    if store.meta_get(TOLD_FAILING) != words:
+        store.meta_set(TOLD_FAILING, words)
 
 
 class Notifier:

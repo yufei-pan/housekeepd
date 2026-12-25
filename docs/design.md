@@ -1419,7 +1419,8 @@ markdown goes through `blocks.parse()`, and its findings are matched against the
 (120 s; then it says only that), no scheduled run reached any host for `GREY_WARN_S` (10 minutes: a run that ended
 "cannot start", or on an unreachable host, or that the core had to kill, reached none; judged only while some tool asks a host that is not
 `may_be_off` at least twice in that time, and either way round, so a clock set back is said too), or pushes have failed
-for `GREY_WARN_S` (`notify.failing`, under Pushes: a shorter outage is over at a retry). Each reads
+for `GREY_WARN_S` (`notify.failing`, under Pushes: a shorter outage is over at a retry), which it then says until one goes
+out. Each reads
 `<what> since <day> <time>` and names no host and no error, since anyone who reaches `/api/health` may read it. The
 housekeepd card, in `/api/self`'s `pushes.failing`, says that pushes fail from the first failed try, with the last
 error.
@@ -2950,7 +2951,10 @@ it; the scout reviews it, through `listeners:<host>`.
   and a URL that no request can go to is a failed try whose words don't quote it, since its path is the topic.
 - **Pushes fail** (`notify.failing`) while some push's last try failed and none has gone out since: read from the rows,
   so it holds across a restart, and a withdrawn push says nothing. With no `ntfy_url` nothing fails. Once it has lasted
-  `GREY_WARN_S` it is part of `Engine.health`, and so of what the watchdog on another host tells the phone.
+  `GREY_WARN_S` it is part of `Engine.health`, and so of what the watchdog on another host tells the phone. From then on
+  only a push that goes out ends it (`tell_failing` keeps what health said, in meta `pushes_failing_told`): the last failing push
+  withdrawn proves nothing of ntfy, and the watchdog would say "works again". With nothing to push it lasts until the next
+  digest at most. A shorter outage leaves no such mark, so it is over as soon as nothing waits.
 - A title, a why, a description or a body that is cut ends at a word with `…` (`cut_words`, `cut_marked`). A header value
   that holds `=?` is encoded like one that isn't ASCII, so ntfy decodes no word a text brought.
 - Every title and body goes through `scrub.redact()`, with the config's own secrets as known values, and is cut

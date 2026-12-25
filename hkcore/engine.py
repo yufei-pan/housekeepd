@@ -33,7 +33,7 @@ from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, F
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.inventory import InventoryFilter
-from hkcore.notify import DAILY_CAP, PRIORITY, clean_text, failing
+from hkcore.notify import DAILY_CAP, PRIORITY, clean_text, failing, tell_failing
 from hkcore.proposals import Proposals
 from hkcore.runner import OUTPUT_CAP, RunResult, run_tool
 from hkcore.safelist import SafeList
@@ -2201,6 +2201,7 @@ class Engine:
         # watches this route speaks after a few checks
         if stuck and now - stuck[0] >= GREY_WARN_S:
             out.append("pushes failing since %s" % self._at(stuck[0]))
+            tell_failing(self.store, stuck)    # from here on only a push that goes out ends it
         return "; ".join(out)
 
     def _at(self, ts):

@@ -3015,3 +3015,21 @@ entries go last, in the same commit as the change:
 - Lesson: where a request carries questions from parties that trust each other differently, let each party's go alone, with
   its own budget, the most trusted first, so a failure is told of whoever caused it. The extra requests are the price; a
   state that explained the shared request's failures often goes with it.
+
+## 2026-12-25 An alarm ends on proof, and a verdict needs a look
+- Changed: `/api/health` says `pushes failing since ...` until a push goes out, once it has said it; before, the withdrawal
+  of the one failing push ended it with ntfy still away (meta `pushes_failing_told`). A "Resolved" push has the case whose
+  alert it ends (`pushes.case_id`), and that, not its title, finds the newer alert that makes it untrue. An auto-fix whose
+  finding no run of its card has seen since ends `unchecked`, with no push and no pause, where it read "failed: ... is still
+  there". A run that the core had to kill is no answer from its host. `hktool.read_journal` raises `NoAnswer` for a run's id
+  with not one line, and the guests card exits 3 when `/etc/pve` is there but not served, where it said "No guests". A
+  proposal's review shows no facts, and Approve answers 409, once its `tool.toml` no longer loads.
+- Why we had to change: each of them told the phone or the page something nobody had looked at. The watchdog would have said
+  "works again" in the middle of an outage. A "Resolved" would have followed a newer failure whose title held another number
+  (six of eight real pairs had other words). A host's hard outage was put off by the very runs it hung.
+- Original design was wrong because: the end of a state was read from its cause going away (the push withdrawn, the finding
+  still open, a journal with nothing in it), and that also happens when nobody could look. The ladder "could not look" had
+  an answer of its own in the tools' exit 3 since 2026-11-01, and these places, further in, had never been asked the same.
+- Lesson: for each alarm, write down what ends it, and let that be something seen: a push that went out, a run that looked.
+  For each verdict, ask what it says when nobody looked, and give that its own word. And tie two messages about one thing by
+  its id from the first version: words made for people hold numbers that move.

@@ -2060,6 +2060,39 @@ def test_health_and_the_card_say_that_pushes_fail(engine):
     assert engine.health(engine.clock.t) == ""
 
 
+@pytest.mark.parametrize("told", [True, False])
+def test_pushes_told_to_fail_fail_until_one_goes_out(engine, tmp_path, told):
+    """The one failing push is withdrawn with ntfy still away: once health has said it, it still says it, a restart too, for
+    a watchdog would tell the phone "works again". Before that (a short outage) there is nothing to take back."""
+    store = engine.store
+    pid = store.queue_push("fail", "t", "b", 4, NOW)
+    store.update_push(pid, attempts=4, next_try=NOW + 900, error="ntfy unreachable: x")
+    at_ten = NOW + (GREY_WARN_S if told else GREY_WARN_S - 1)
+
+    def health(t, e=engine):
+        e.last_tick = e.started = t
+        return e.health(t)
+
+    says = "pushes failing since " + at(NOW) if told else ""
+    assert health(at_ten) == says
+    assert store.cancel_push(pid)    # its finding cleared
+    assert health(at_ten + 60) == says
+    assert engine.self_stats(at_ten)["pushes"]["failing"] == (says and says + " (ntfy unreachable: x)")
+    again = make_engine(tmp_path / "again", store=store)
+    try:
+        assert health(at_ten + 120, again) == says
+        store.update_push(store.queue_push("fail", "u", "b", 4, NOW + 1000), status="queued", attempts=1,
+                          next_try=NOW + 1060, error="ntfy answered 500")    # the next one fails too: the same outage
+        assert health(NOW + 1010, again) == says
+        store.update_push(store.queue_push("digest", "d", "b", 3, NOW + 1020), status="sent", sent=NOW + 1020)
+        assert health(NOW + 1021, again) == "" and again.self_stats(NOW + 1021)["pushes"]["failing"] == ""
+        assert health(NOW + 1000 + GREY_WARN_S, again) == ""    # and it stays over, a month on too, with that push's row gone
+        store.thin(NOW + 40 * 86400)
+        assert store.push_counts(0) == {} and health(NOW + 40 * 86400, again) == ""
+    finally:
+        again.close()
+
+
 def test_own_cpu_over_the_last_hour(engine, monkeypatch):
     now = [1000.0]
     engine._mono = lambda: now[0]
