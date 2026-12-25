@@ -1465,7 +1465,7 @@ class CaseBook:
 
     def _settle(self, case, now):
         """Closes what is done: a capture with its decision and its verdict (or with none coming: triage off or
-        given up), and a hog the triage model kept quiet (its finding stays, as a note). Never one that is the user's to
+        given up), and a hog the triage model kept quiet (its finding goes from the page: hog_quiet). Never one that is the user's to
         end (_yours): a capture can count a repeat before its own triage ends."""
         if case["closed"] is not None or case["decided"] is None or self._yours(case):
             return
@@ -2274,6 +2274,17 @@ class CaseBook:
         return bool(case and case["closed"] is not None and case["source"] == "finding"
                     and (case["close_reason"] or "").startswith("dismissed"))
 
+    def hog_quiet(self, f):
+        """True for open finding row `f` when it is a hog the triage model judged harmless: its case closed kept quiet, or,
+        for one back with no case (one opens at most every HOG_AGAIN_S), the last case of the same hog did. The page, its
+        card, the counts and the daily look leave it out until a case opens on it again; that case is under Closed, and the
+        digest counts it. One still being judged, one that pushed and one never judged (triage off) show."""
+        if f["kind"] != "hog":
+            return False
+        case = self.store.case(f["case_id"]) if f["case_id"] is not None else \
+            self.store.last_closed_case(f["host"], "hog", "%s/%s" % (f["tool"], f["ident"]))
+        return bool(case and case["closed"] is not None and case["decided"] == "quiet")
+
     def dismisses_note(self, case):
         """The note's own Dismiss (the status's `dismiss`): the case is a capture whose note is open, or a finding's case
         whose note Dismiss sets aside (tool_note), and it takes Dismiss (`taps`), the one rule for the note's row, the case
@@ -2359,9 +2370,10 @@ class CaseBook:
             return case.get("evidence") or ""
         host = case["host"]
         with self._locked():
-            # a note the user dismissed is left out, as the page leaves it out: a look shown it would raise it again
+            # a note the user dismissed is left out, as the page leaves it out: a look shown it would raise it again. So is
+            # a hog triage judged harmless: looks raised one such process twice more, each a case under Needs you
             findings = [f for f in self.store.open_findings() if f["host"] == host and not self.note_dismissed(f)
-                        and self._looked_at(f["tool"])]
+                        and not self.hog_quiet(f) and self._looked_at(f["tool"])]
             fixable = self.fixable(host, now) if self.fixable is not None else {}
             last = self.store.last_closed_case(host, "look", "daily", "looked")    # the look before this one that read
             # the host (one that gave up or was dismissed closed nothing). A close lands after its look began, and

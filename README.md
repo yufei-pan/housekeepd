@@ -268,7 +268,8 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 - A **security alert** always pushes, once per new item: a new listener (its port and its program), setuid file (or
   container store that holds some, once for the whole store) or login address. What is there at the first run is the
   baseline and never pushes.
-- An **event** and a **hog** push when the model says so. An event sent with `always_notify` always pushes. With no
+- An **event** and a **hog** push when the model says so. A hog it calls harmless goes from the page and its card, until it is
+  judged afresh a day later. An event sent with `always_notify` always pushes. With no
   verdict in time they go to the digest, and a late "push" verdict still pushes them once. A pushed event's title is the
   first sentence of the model's why, and its body holds the whole why.
 - A **problem that comes back** is counted on one case. When the model pushes an event and names an earlier case of that
@@ -287,7 +288,8 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   run), what was fixed automatically (not also listed as cleared), every paused auto-fix (in each digest until it is
   resumed or removed), how many events and hogs the model kept quiet, one `Scout:` line on what it looked at (how many
   of its suggestions it withdrew, or that it is still running, waiting for the usage limit, failed, or has stopped filing because the list is full) and, on a
-  Monday, `Tasks: n waiting`. Nothing kept quiet is hidden: it stays on its case and on the page.
+  Monday, `Tasks: n waiting`. Nothing kept quiet is lost: its
+  case stands under Closed. An event's note stays on the page for its day; a hog judged harmless goes from it.
 - At most 4 pushes in 10 minutes; the rest merge into one summary. At most 100 a day; the rest are held back and
   counted in the digest, and the first one held back in a day sends one line that says so. A security alert and the
   digest are never held back.
@@ -1642,7 +1644,6 @@ Each is explained in `docs/limitations.md`.
   reads that.
 - A note's Dismiss can't be taken back: a note dismissed by mistake stays hidden until its tool reports it in other
   words or at another level, or stops reporting it for two runs and then reports it again.
-- A hog's note has no Dismiss: it goes by itself once the process calms down.
 - A Claude turn's restart that is no fix (a unit that stops or isolates the host, a unit on your no-restart list, any
   unit while that list can't be read) is refused with the door's words, even if a prompt of Claude Code's own comes up
   for it and you allow it (none seen: the only prompts seen for such a restart came from an ask rule the core no longer

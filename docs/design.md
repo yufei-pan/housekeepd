@@ -1513,7 +1513,12 @@ form stays accepted.)
 
 **Hogs.** The host tool reports a process at 90 % of a core for 30 minutes, or at 30 % of memory for 10 minutes,
 as a hog with a hold. It stays hidden until the hold passes, then opens at most one case per process name per day.
-The model decides whether it pushes. A CPU hog's note also says how long ago the process started and how much CPU it
+The model decides whether it pushes. Its note shows, on the page and its card, while it is being judged, after it pushed, and
+with triage off. One judged harmless goes from both (`CaseBook.hog_quiet`), and from what the daily look reads, which
+raised one such process twice more; its case stays under Closed and in the digest's count, and a day later the hog is
+judged afresh. Until 2026-12-24 its note stood there until the process calmed down: some hog did 46% of the time from 12-02
+on, and 182 of 190 had been kept quiet (the user's pick, "Both quieter (Recommended)").
+A CPU hog's note also says how long ago the process started and how much CPU it
 has used since, so a process that has spun at a core for days reads apart from a short build. Both come from the
 sample's own read of `/proc/<pid>/stat`, and the age from the kernel's boot clock, which lxcfs can't rewrite as it
 does `/proc/uptime`. They stand after the command, so that the title a Noise or Should-have-pushed tap cuts into the
@@ -2857,7 +2862,7 @@ whether it names an open case: that is decided after the verdict is read, so an 
 as named, and with 4 or more items the cap can cut it though it would have opened (a shape not seen in 27 real looks).
 A finding the page lists with at least one fix button carries its number in the evidence as well, at any level (`- note
 updates, finding 5862: reboot pending (kernel 6.1.1 -> 6.1.2)`): `Engine.fixable` answers it from the page's own rules,
-the rows `status` shows (not an expired finding, not a hog still inside its hold, not a note the user dismissed) that
+the rows `status` shows (not an expired finding, not a hog inside its hold or judged harmless, not a note the user dismissed) that
 have a button by `Engine._actions` (less a tool that is off and a restart the site's list refuses), so the look and the page read the
 same rows and the same buttons (`_shown`, `_actions`; the page also folds repeated dismissable event notes into one row,
 which `fixable` does not: it reads the rows before the fold, a folded note has an open capture case, which the case link

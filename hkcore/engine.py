@@ -1270,7 +1270,8 @@ class Engine:
         - security (new, _baseline): a security case, at any level. `members`, for a group's finding, are its lines: a
           member with no item is new to the watch, and one its open case hasn't told is one more push (group_changed);
         - detector: a detector case (never pushed), or a rule case at `fail`;
-        - hog: always a note, hidden until `hold` has passed; then a hog case, at most one a day (HOG_AGAIN_S)."""
+        - hog: always a note, hidden until `hold` has passed and once judged harmless (_held); at the hold a hog case, at
+          most one a day (HOG_AGAIN_S)."""
         if kind == "hog":
             level = "note"    # triage decides whether a hog pushes: never a warn or fail of its own
         fixes = {} if fixes is None else fixes
@@ -1335,8 +1336,9 @@ class Engine:
         return last is None or now - last["closed"] >= HOG_AGAIN_S
 
     def _held(self, row, now):
-        """A hog still inside its hold: hidden from status, the verdict and the digest."""
-        return row["kind"] == "hog" and now - row["first_seen"] < (row["hold"] or 0)
+        """A hog still inside its hold, or one the triage model judged harmless (CaseBook.hog_quiet): hidden from status, its
+        card, the verdict and the digest's notes."""
+        return row["kind"] == "hog" and (now - row["first_seen"] < (row["hold"] or 0) or self.cases.hog_quiet(row))
 
     # -- Expected ---------------------------------------------------------------------------------------
 
@@ -2029,8 +2031,8 @@ class Engine:
         return True
 
     def _shown(self, opened, now):
-        """The open findings `opened` that the page lists: not expired, not a hog still inside its hold, and not a note
-        the user dismissed (CaseBook.note_dismissed). The one rule, for status and for fixable."""
+        """The open findings `opened` that the page lists: not expired, not a hog inside its hold or judged harmless (_held),
+        and not a note the user dismissed (CaseBook.note_dismissed). The one rule, for status and for fixable."""
         return [r for r in opened if (r["expires"] is None or r["expires"] > now) and not self._held(r, now)
                 and not self.cases.note_dismissed(r)]
 
@@ -2049,7 +2051,8 @@ class Engine:
         opened = self.store.open_findings()
         rows = self._shown(opened, now)
         secure = {(r["tool"], r["host"], r["ident"]): r for r in opened if r["kind"] == "security"}
-        aside = {(r["tool"], r["host"], r["ident"]): r["text"] for r in opened if self.cases.note_dismissed(r)}
+        aside = {(r["tool"], r["host"], r["ident"]): r["text"] for r in opened
+                 if self.cases.note_dismissed(r) or self._held(r, now)}
         latest = {(r["tool"], r["host"]): r for r in self.store.all_latest()}
         host_rank = {h.name: i for i, h in enumerate(self.hosts)}
 
@@ -2143,7 +2146,7 @@ class Engine:
         return bool(case and self.cases.dismisses_note(case))
 
     def _quiet(self, row):
-        """True for a finding whose case triage kept quiet: a hog (it stays a note) or a capture's event note."""
+        """True for a finding whose case triage kept quiet and which the page still lists: a capture's event note."""
         if row["case_id"] is None or row["level"] != "note":
             return False
         case = self.store.case(row["case_id"])
@@ -2171,8 +2174,8 @@ class Engine:
     def _card_text(self, tool, host, row, secure, aside):
         """The card's markdown: the latest output less its `detail` blocks (the detail view's alone), less the
         security lines the baseline rules no finding (a known item of a `known=hide` tool, an expected one: _ruling),
-        and less the notes the user dismissed (`aside`, {(tool, host, ident): text} of CaseBook.note_dismissed, matched
-        on their words too), so the page and hk draw no colour the verdict does not count. A line with no item yet
+        and less the notes the page leaves out (`aside`, {(tool, host, ident): text}: those the user dismissed and the hogs of
+        _held, matched on their words too), so the page and hk draw no colour the verdict does not count. A line with no item yet
         (still on its debounce) has no ruling and stays. `hk read` and the run keep the tool's whole output."""
         text = drop_detail(row.get("output"))
         mine = {ident: words for (t, h, ident), words in aside.items() if (t, h) == (tool.name, host.name)}

@@ -1506,17 +1506,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a note dismissed by mistake is needed back.
 - Approved: 2026-12-02, decided on the user's behalf (not their words; they may reverse it).
 
-### A hog's note has no Dismiss
-- Kind: known limitation.
-- What the operator sees: a note about a process using a lot of CPU or memory (a hog, such as a process at 174% of a
-  core) has no Dismiss, on its row or on its hog case. Its row links to that case, whose page has Look into it while
-  the agent is on and Claude hasn't started on it. It goes by itself once the process calms down.
-- Why: a hog's words carry the sample's share and the process id, so a Dismiss kept while its words stay the same
-  would last one run; and a hog's case can push (the local model may push it), so the reason a note's Dismiss is safe,
-  that a tool's note never pushes, doesn't hold for it.
-- Revisit when: a hog the operator knows about stays on the card for days.
-- Approved: 2026-12-02, the user: "Accept it (Recommended)".
-
 ### A Claude turn's restart that is no fix is refused
 - Kind: known limitation.
 - What the operator sees: a Claude turn's `hk run` of a restart that is no fix (a unit that stops or isolates the

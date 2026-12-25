@@ -2803,17 +2803,54 @@ def test_hog_hidden_until_hold_then_one_case_a_day(engine):
     assert len(engine.store.cases(limit=10)) == 2
 
 
-def test_quiet_hog_stays_a_note_marked_quiet(engine):
+def hog_shown(engine):
+    """How a hog stands: (the findings' notes, the verdict's count, whether its line is on the host's card)."""
+    s = engine.status(engine.clock.t)
+    text = next(sec["markdown"] for c in s["cards"] if c["tool"] == "host" for sec in c["sections"] if sec["host"] == "vps")
+    return [f["key"] for f in s["findings"]], s["verdict"]["notes"], "sd-cli at 100% of a core" in text
+
+
+def test_a_hog_judged_harmless_leaves_the_page_and_its_card_and_stays_under_closed(engine):
+    from hkcore.triage import Verdict
+    feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert hog_shown(engine) == ([], 0, False)    # inside its hold
+    for _ in range(31):
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    [case] = engine.store.cases(limit=10)
+    assert hog_shown(engine) == (["hog:cpu:sd-cli"], 1, True)    # while it is judged
+    engine.cases.verdict(case["id"], Verdict(["a render the user started"], push=False), None, engine.clock.t)
+    done = engine.store.case(case["id"])
+    assert (done["decided"], done["close_reason"]) == ("quiet", "kept quiet by {model}")    # under Closed
+    assert hog_shown(engine) == ([], 0, False) and calls(engine) == []
+    assert engine.cases.digest_parts(NOW, engine.clock.t)["quiet"] == {"capture": 0, "hog": 1}
+    look = {"kind": "look", "ident": "daily", "host": "vps", "id": 0}
+    assert "- note host: sd-cli" not in engine.cases.evidence_for(look, engine.clock.t)    # a look would raise it again
+    feed_kind(engine, "host", "vps", HOG, [BUSY.replace("100%", "174%")])    # its words change with every run
+    assert hog_shown(engine) == ([], 0, False) and len(engine.store.cases(limit=10)) == 1
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])    # it calms down, and is back within the day: a new row, with no case of its own
+    for _ in range(32):
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert open_rows(engine)[0]["case_id"] is None and hog_shown(engine) == ([], 0, False)
+    engine.clock.t = done["closed"] + HOG_AGAIN_S    # a day later it is judged afresh, and shows while it is
+    feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert len(engine.store.cases(limit=10)) == 2 and hog_shown(engine) == (["hog:cpu:sd-cli"], 1, True)
+
+
+def test_a_hog_the_model_pushes_pushes_and_shows_until_it_calms_down(engine):
     from hkcore.triage import Verdict
     for _ in range(32):
         feed_kind(engine, "host", "vps", HOG, [BUSY])
     [case] = engine.store.cases(limit=10)
-    engine.cases.verdict(case["id"], Verdict(["a render the user started"], push=False), None, engine.clock.t)
-    assert engine.store.case(case["id"])["closed"] is not None
-    [f] = findings(engine)
-    assert f["level"] == "note" and f["quiet"] is True
-    feed_kind(engine, "host", "vps", HOG, [BUSY])
-    assert len(engine.store.cases(limit=10)) == 1
+    engine.cases.verdict(case["id"], Verdict(["it has spun for nine days"], push=True), None, engine.clock.t)
+    assert [c[:2] for c in calls(engine)] == [("hog", "vps: sd-cli at 100% of a core")]
+    assert hog_shown(engine) == (["hog:cpu:sd-cli"], 1, True)
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])
+    assert engine.store.case(case["id"])["closed"] is not None and hog_shown(engine) == ([], 0, False)
+    for _ in range(32):    # back within the day: no second case, and nobody judged it harmless, so it shows
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert len(engine.store.cases(limit=10)) == 1 and hog_shown(engine) == (["hog:cpu:sd-cli"], 1, True)
 
 
 def test_late_no_push_closes_a_hog_that_went_to_the_digest(engine):
@@ -2825,7 +2862,7 @@ def test_late_no_push_closes_a_hog_that_went_to_the_digest(engine):
     assert engine.store.case(case["id"])["decided"] == "digest"
     engine.cases.verdict(case["id"], Verdict(["fine"], push=False), None, engine.clock.t)
     c = engine.store.case(case["id"])
-    assert c["closed"] is not None and c["decided"] == "quiet" and findings(engine)[0]["quiet"] is True
+    assert c["closed"] is not None and c["decided"] == "quiet" and findings(engine) == []
 
 
 def test_detector_warn_opens_a_case_that_never_pushes(engine):
@@ -4116,15 +4153,9 @@ def test_quiet_finding_text_carries_the_suffix_from_the_source(engine):
     engine.on_event("vps-firewatcher", {"host": "vps", "title": "x", "push": False}, engine.clock.t)
     [event] = engine.store.cases(limit=10)
     engine.cases.verdict(event["id"], Verdict(["a loop test"], push=False), None, engine.clock.t)
-    for _ in range(32):
-        feed_kind(engine, "host", "vps", HOG, [BUSY])
-    hog = next(c for c in engine.store.cases(limit=10) if c["kind"] == "hog")
-    engine.cases.verdict(hog["id"], Verdict(["a render"], push=False), None, engine.clock.t)
     stored = {f["ident"]: f["text"] for f in engine.store.open_findings()}
     shown = {f["key"]: f["text"] for f in findings(engine)}
     assert stored["event:1"] == "x" and shown["event:1"] == "x (kept quiet by owl)"
-    key = next(k for k in shown if k.startswith("hog:"))
-    assert shown[key] == stored[key] + " (kept quiet by owl)" and "kept quiet" not in stored[key]
 
 
 def test_status_carries_the_triage_name(engine):
