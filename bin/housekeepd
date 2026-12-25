@@ -310,7 +310,8 @@ def main(argv=None):
              every("look", 60, cases.maybe_look, stop),
              every("scout", 60, engine.agent.maybe_scout, stop),
              every("digest", 60, lambda now: notifier.maybe_digest(now, engine.status(now), digest_extras(
-                 cases, engine.safe, store.last_created("digest") or now - 86400, now)), stop),
+                 cases, engine.safe, engine.agent, store.last_created("digest") or now - 86400, now)), stop),
+             every("events", EVENTS_RETRY_S, lambda now: retry_events(engine, config, servers), stop),
              every("thin", 3600, store.thin, stop),
              every("thin-proposals", 3600, engine.proposals.thin, stop),
              every("clean-out", 3600, lambda now: clean_out(config.out_dir, store, now), stop)]
@@ -346,9 +347,10 @@ def main(argv=None):
     return 0
 
 
-def digest_extras(cases, safe, since, now):
-    """The digest's extras: the CaseBook's parts and the safe list's, for the same window since the last digest."""
-    return {**cases.digest_parts(since, now), **safe.digest_parts(since, now)}
+def digest_extras(cases, safe, agent, since, now):
+    """The digest's extras: the CaseBook's parts and the safe list's, for the same window since the last digest, and what
+    Claude waits on now."""
+    return {**cases.digest_parts(since, now), **safe.digest_parts(since, now), **agent.digest_parts()}
 
 
 def triage_line(config):

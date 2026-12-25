@@ -7712,6 +7712,83 @@ def test_prompt_on_a_pick_up_pushes(runner, fake, clock):
     assert runner.notifier.pushes[0][1]["case_id"] == cid
 
 
+def on_day_12(runner, hhmm):
+    """That time of a day after the clock's start, in the config's zone."""
+    return datetime.datetime.combine(datetime.date(1970, 1, 13), datetime.time.fromisoformat(hhmm),
+                                     tzinfo=runner.config.zone).timestamp()
+
+
+def waiting_prompt(runner, clock, cid):
+    """The case's prompt, open past PROMPT_PUSH_S with a tick after that."""
+    wait_until(lambda: state(runner, cid) == "waiting")
+    clock.t += runner.PROMPT_PUSH_S
+    runner.tick(clock.t)
+    return runner.store.open_prompts(cid)[0]
+
+
+@pytest.mark.parametrize("step, line", [
+    ({"ask": {"tool": "AskUserQuestion", "input": {"questions": [{"question": "Which disk goes first?", "options": []}]}}},
+     "hub: Claude is waiting: Which disk goes first?"),
+    ({"ask": {"tool": "Bash", "input": {"command": "systemctl restart demo"}, "description": "make it"}},
+     "hub: Claude wants to run on hub: systemctl restart demo")])
+def test_a_night_prompt_of_a_turn_nobody_asked_for_goes_into_the_digest_alone(runner, fake, clock, step, line):
+    runner.config.page_url = PAGE
+    play(fake, [step] + GOOD)
+    clock.t = on_day_12(runner, "01:00")
+    cid = stuck_note(runner, clock)
+    runner.tick(clock.t)
+    prompt = waiting_prompt(runner, clock, cid)
+    assert pushes(runner) == [] and [p["id"] for p in runner.status_part()["prompts"]] == [prompt["id"]]    # on the page now
+    assert runner.digest_parts() == {"prompt_lines": [line]}
+    clock.t = on_day_12(runner, "08:01")    # the digest has told it: no push of its own follows
+    runner.tick(clock.t)
+    assert pushes(runner) == [] and runner.digest_parts() == {"prompt_lines": [line]}
+    runner.answer(prompt_id=prompt["id"], allow=False, who="page", now=clock.t)
+    assert runner.digest_parts() == {"prompt_lines": []}
+    settle(runner, clock, cid)
+
+
+@pytest.mark.parametrize("when", ["00:59", "08:00", "13:00"])
+def test_a_prompt_outside_the_night_pushes(runner, fake, clock, when):
+    play(fake, [{"ask": BASH}])
+    clock.t = on_day_12(runner, when)
+    cid = stuck_note(runner, clock)
+    runner.tick(clock.t)
+    waiting_prompt(runner, clock, cid)
+    assert [p[0] for p in pushes(runner)] == ["prompt"] and runner.digest_parts() == {"prompt_lines": []}
+
+
+@pytest.mark.parametrize("how", ["typed", "tapped", "tapped on a push", "a word later", "urgent", "security"])
+def test_a_night_prompt_someone_waits_for_pushes(runner, fake, clock, gate, how):
+    """Typed words, a tap, and a note whose result pushes at any hour."""
+    play(fake, [{"text": "looking"}, {"wait_file": str(gate)}, {"ask": BASH}])
+    clock.t = on_day_12(runner, "03:00")
+    if how == "typed":
+        cid = runner.ask(None, "go", clock.t)
+    elif how.startswith("tapped"):
+        cid = look_case(runner, clock)
+        runner.look(cid, clock.t, push_result=how == "tapped on a push")
+    else:
+        cid = stuck_note(runner, clock, **({how: True} if how in ("urgent", "security") else {}))
+        runner.tick(clock.t)
+        if how == "a word later":
+            wait_until(lambda: "looking" in texts(runner, cid, "claude"))
+            runner.ask(cid, "what is it?", clock.t)
+    gate.write_text("")
+    waiting_prompt(runner, clock, cid)
+    assert [p[0] for p in pushes(runner)] == ["prompt"] and runner.digest_parts() == {"prompt_lines": []}
+
+
+def test_the_night_ends_at_the_digest_whenever_that_is(runner, fake, clock):
+    runner.config.digest_at = datetime.time(6, 30)
+    play(fake, [{"ask": BASH}])
+    clock.t = on_day_12(runner, "06:30")
+    cid = stuck_note(runner, clock)
+    runner.tick(clock.t)
+    waiting_prompt(runner, clock, cid)
+    assert [p[0] for p in pushes(runner)] == ["prompt"]
+
+
 def test_ended_open_stays_labelled_claude_looked_and_doesnt_push(runner, fake, clock):
     play(fake, [{"text": "no idea yet"}] + GOOD)
     cid = stuck_note(runner, clock)

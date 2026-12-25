@@ -219,14 +219,17 @@ def quiet_line(quiet, page_url, name):
 
 
 def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None, known=(), extras=None):
-    """(title, body) of the daily digest from engine.status(): open warn/fail lines, then notes; then, from
+    """(title, body) of the daily digest from engine.status(): first what Claude waits on that no push told
+    (`extras`' `prompt_lines`, AgentRunner.digest_parts); then open warn/fail lines, then notes; then, from
     `extras` (CaseBook.digest_parts and SafeList.digest_parts), the Daily look (at most LOOK_LINES_MAX lines), the
     Inbox answers, the Suggestions filed and how many more wait, what is New on hosts, what was Fixed automatically,
     every Auto-fix paused, the notes needing Claude Code, what triage kept quiet, and the scout's and Monday's tasks
     lines; then the warn and fail findings `cleared` since the last digest (closed store rows: host,
     text, first seen, how long it lasted), the 24 h numbers and the page link. Over BODY_MAX bytes, cleared lines go
-    first, then the look lines, the fixed ones, the host lines, the suggestions, the inbox lines, then open ones; a
-    paused line never goes (a pause is never forgotten), and nor do the scout's line, the tasks line and the `Off:` line of each tool that's off. A finding in `extras["autofixed_findings"]` (the ids of the fixed lines, in order)
+    first, then the look lines, the fixed ones, the host lines, the suggestions, the inbox lines, then open ones; what
+    Claude waits on never goes (it had no push), nor a paused line (a pause is never forgotten), the scout's line, the
+    tasks line and the `Off:` line of each tool that's off. A finding in `extras["autofixed_findings"]` (the ids of the
+    fixed lines, in order)
     is not also listed as cleared while its fixed line is shown; one whose line was cut stays in the cleared lines."""
     rank = {"fail": 0, "warn": 1, "note": 2}
     zone = zone or datetime.timezone.utc
@@ -235,6 +238,8 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     lines = [scrub_push(_oneline("%s %s: %s" % (f["level"], f["host"], f["text"])), known) for f in rows]
     # No line is cut by a count of its own (a tool's, the model's, the scout's): the body's BODY_MAX bound below drops
     # whole lines and says "… N more on the page".
+    waits = [scrub_push(_oneline(x), known) for x in extras.get("prompt_lines") or ()]
+    waits = ["Claude waits for your answer:"] + waits if waits else []
     looks = [scrub_push(_oneline(x), known) for x in extras.get("look_lines") or ()]
     inbox = [scrub_push(_oneline(x), known) for x in extras.get("inbox_lines") or ()]
     fixed = [scrub_push(_oneline(x), known) for x in extras.get("autofix_lines") or ()]
@@ -287,7 +292,7 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
         shown = [text for cid, text in gone if cid is None or cid not in hidden]
         part = (["Cleared since the last digest:"] + shown[:k] + (["… %d more" % (len(shown) - k)]
                                                                   if k < len(shown) else []) if shown else [])
-        return "\n".join(lines[:n] + more + section("Daily look:", looks, lk) + section("Inbox:", inbox, ik)
+        return "\n".join(waits + lines[:n] + more + section("Daily look:", looks, lk) + section("Inbox:", inbox, ik)
                          + suggestions(sk) + new_on_hosts(hk)
                          + section("Fixed automatically:", fixed, fk) + tail + part + footer)
 

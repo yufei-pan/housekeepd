@@ -2816,7 +2816,10 @@ it; the scout reviews it, through `listeners:<host>`.
 - Every title and body goes through `scrub.redact()`, with the config's own secrets as known values, and is cut
   to ntfy's limits (see Secrets below). `notify.shown_body()` is the one transform of a body, for the send and for the check below.
 - **A prompt's push** (`agent.prompt_push`, kind `prompt`) is queued by the runner's tick once a prompt has been open
-  `PROMPT_PUSH_S`, so someone at the page isn't pinged. Its `push_id` goes on the prompt's row. It is `security` for the
+  `PROMPT_PUSH_S`, so someone at the page isn't pinged. One asked between 01:00 (`NIGHT_FROM`) and `digest_at`, by a turn
+  nobody typed or tapped and whose result nobody waits for (`agent_push_result`, below: an urgent or security note's
+  prompt pushes at any hour), has no push: the digest carries it (`AgentRunner.digest_parts`), and the page has it at
+  once. The hour it was asked at decides, so it isn't pushed as well after the digest. Its `push_id` goes on the prompt's row. It is `security` for the
   notifier's purposes: never held by the cap. It never waits for the window, so it is never in a summary. Allow and Deny (`POST api/prompt/<code>/allow|deny`) need all of: kind `tool`, tool `Bash`, no
   `requires_user_interaction`, a page URL, a command of at most 240 characters with no run of three spaces (a
   collapsed notification could hide a tail), a tool input holding only `command`, `description`, `timeout` and
@@ -2851,7 +2854,8 @@ it; the scout reviews it, through `listeners:<host>`.
   isn't over. A Stop or a second restart clears it with no result push: the first was asked for, and the second has a
   push of its own. There is no digest line per turn.
 - With `fix_buttons = "view"` every button, Allow, Deny and Ask Claude included, is a VIEW link to `#case/<id>`.
-- The digest goes once a day at `digest_at`: open warnings, what cleared since the last digest, the daily look,
+- The digest goes once a day at `digest_at`: first `Claude waits for your answer:`, one line per prompt that had no push
+  (above), never dropped for size; then open warnings, what cleared since the last digest, the daily look,
   inbox answers, the notes waiting for a person, and the counts of what the local model kept quiet. The daily look's lines
   (at most 8, then `… N more on the page`) are, in this order: `<host>: needs you: <title>` for each attention item
   opened since the last digest and still open (host order); then one line for the items the looks closed since then

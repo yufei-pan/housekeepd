@@ -1183,3 +1183,13 @@ def test_digest_inbox_and_look_lines_are_not_cut_at_300():
     extras = dict(EXTRAS, inbox_lines=[line], look_lines=["vps: " + "l" * 600])
     _, body = digest_text(STATUS, {}, 0, PAGE, extras=extras)
     assert line in body and "vps: " + "l" * 600 in body
+
+
+def test_what_claude_waits_on_leads_the_digest_and_is_never_cut():
+    waits = ["hub: Claude is waiting: Which disk should go first?", "vps: Claude wants to run on hub: systemctl restart x"]
+    status = {"verdict": {"text": "60 things need you", "need_you": 60, "notes": 0},
+              "findings": [{"tool": "t", "host": "vps", "key": str(i), "level": "warn", "text": "x" * 200} for i in range(60)]}
+    body = digest_text(status, {}, 0, PAGE, extras=dict(EXTRAS, prompt_lines=waits))[1]
+    assert body.splitlines()[:3] == ["Claude waits for your answer:"] + waits
+    assert "more on the page" in body and len(body.encode()) <= BODY_MAX
+    assert "Claude waits" not in digest_text(GOOD, {}, 0, PAGE, extras=dict(EXTRAS, prompt_lines=[]))[1]

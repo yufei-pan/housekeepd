@@ -276,7 +276,7 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 - An **urgent note** (`hk tell --urgent`) pushes unless the model says no. A `--security` note always pushes.
 - With **triage off**: rule fails, security alerts and urgent notes push after the wait, without a why. An event
   pushes only with `always_notify`. A hog goes to the digest.
-- The **digest** goes out every day at `digest_at`. It lists the open warnings, what cleared since the last one, the
+- The **digest** goes out every day at `digest_at`. It lists what Claude asked in the night, the open warnings, what cleared since the last one, the
   daily look, inbox answers, what the scout filed (`Suggestions:`, and how many more wait), what is new on the hosts
   (`New on hosts:`: a unit, a kept container or a service, at most 8; never a package, and nothing from a host's first
   run), what was fixed automatically (not also listed as cleared), every paused auto-fix (in each digest until it is
@@ -287,7 +287,11 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   counted in the digest, and the first one held back in a day sends one line that says so. A security alert and the
   digest are never held back.
 - A **prompt from Claude** still unanswered after 20 s pushes, and is never held back either. Its push carries the whole
-  command through the ntfy topic, where anyone with the topic can read it (see Known limits).
+  command through the ntfy topic, where anyone with the topic can read it (see Known limits). Between 01:00 and
+  `digest_at`, one from a turn you neither typed nor tapped waits for the digest instead (an urgent or security note's
+  still pushes); the page has it at once.
+- A push that ntfy didn't take is tried again until it goes out or its problem clears, at the latest every 16 minutes.
+  While pushes fail, the housekeepd card says since when and why, and the watchdog (below) tells you from another host.
 
 Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns copied from claude-scrub). It also
 takes out the exact contents of the files under `secret_paths` (your key folder, say; not what is positively public: an
@@ -677,7 +681,7 @@ settled capture's note) leaves a turn there, or an Ask waiting there, alone. A t
 finding clears, and the case stays closed. `GET /api/cases/<id>?after=<line id>` returns only the newer lines, with the open prompts cut as the
 status's are and no `evidence`.
 
-A prompt unanswered for 20 s pushes. Its push ends with why Claude Code asked, the line the page shows, redacted again
+A prompt unanswered for 20 s pushes (at night the digest may carry it instead: see Cases and what pushes). Its push ends with why Claude Code asked, the line the page shows, redacted again
 with today's secrets and cut to 300 characters with its lead-in (the path, which comes last, is what a cut takes).
 Allow and Deny are on the push only when it is a Bash command the push shows exactly as it would run: nothing hidden by
 the scrubber or the colour spans (the body is checked whole, the why line included), plain ASCII with no control or bidi

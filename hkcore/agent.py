@@ -46,6 +46,9 @@ CLOSE_GRACE_S = 1.0    # after a result: a message crossing it, or the CLI's nex
 # look again about 2026-12-14
 STOP_WAIT_S = 1.0    # a process that didn't end by itself: the unit's SIGTERM can reach it before the daemon's stop event
 # (systemd signals the whole cgroup at once, so the race is milliseconds; the measured stops took 0 to 3 s in all)
+NIGHT_FROM = datetime.time(1, 0)    # from here to `digest_at` a prompt of a turn nobody asked for goes into the digest,
+# with no push of its own: it would wake someone for a turn that waits for its answer anyway. The hour is a call: late
+# enough for a person still up, and in time for the looks that start in the night
 PROMPT_PUSH_S = 20    # a prompt still open after this long pushes, so someone at the page isn't pinged: half of the
 # measured prompts were answered within 9.2 s and 36% were still open at 20 s (2026-11-07)
 TYPED_PUSH_S = 120    # a typed turn this long pushes its result when it ends: 79% of measured turns ended inside it,
@@ -1231,25 +1234,50 @@ class AgentRunner:
                    security=bool(case["kind"] == "note" and case["security"]))
 
     def _push_prompts(self, now):
-        """Each prompt open for PROMPT_PUSH_S with no push yet. Under the lock, where `_prompt_over` takes it out of
-        memory: an answer either stops this or finds the push_id it has to withdraw. A failure waits for the next tick."""
+        """Each prompt open for PROMPT_PUSH_S with no push yet, but one the digest carries (`_for_the_digest`). Under
+        the lock, where `_prompt_over` takes it out of memory: an answer either stops this or finds the push_id it has to
+        withdraw. A failure waits for the next tick."""
         if self.notifier is None:
             return
         with self._lock:
             for id, asked in self._asked.items():
                 if now - asked["opened"] >= self.PROMPT_PUSH_S:
                     try:
-                        self._push_prompt(id, asked)
+                        if not self._for_the_digest(asked):
+                            self._push_prompt(id, asked)
                     except Exception as e:
                         self._log("queueing the push of prompt %d" % id, e)
+
+    def _for_the_digest(self, asked):
+        """Under the lock: the prompt goes into the digest and is never pushed: asked between NIGHT_FROM and `digest_at`,
+        by a turn that nobody typed or tapped, and whose result nobody waits for either (`_wants_result`: an urgent or a
+        security note's question pushes at any hour, as its result does). It is the hour it was asked at that counts, so
+        it isn't pushed as well once the digest has gone."""
+        proc = asked["proc"]
+        at = datetime.datetime.fromtimestamp(asked["opened"], self.config.zone).time()
+        return (NIGHT_FROM <= at < self.config.digest_at.replace(tzinfo=None) and proc.no_words
+                and proc.typed_at is None and not _wants_result(self._case(proc.case_id)))
+
+    def digest_parts(self):
+        """What the digest adds (Notifier.maybe_digest's `extras`): `prompt_lines`, `<host>: <what its push would say>`
+        for each prompt that waits and that no push told, oldest first."""
+        lines = []
+        with self._lock:
+            for id, asked in self._asked.items():
+                if self._for_the_digest(asked):
+                    push = self._prompt_text(self.store.prompt(id), asked)
+                    lines.append("%s: %s" % (push["title"], push["body"].split("\n\n", 1)[0]))
+        return {"prompt_lines": lines}
+
+    def _prompt_text(self, row, asked):
+        return prompt_push({**row, "host": self._case(row["case_id"])["host"], "here": self._here}, asked["raw"],
+                           asked["requires_user"], asked["input"], self.config)
 
     def _push_prompt(self, id, asked):
         row = self.store.prompt(id)
         if row["push_id"] is not None or row["state"] != "open":
             return
-        host = self._case(row["case_id"])["host"]
-        push = prompt_push({**row, "host": host, "here": self._here}, asked["raw"], asked["requires_user"],
-                           asked["input"], self.config)
+        push = self._prompt_text(row, asked)
         page = self.config.page_url
         link = page + "#case/%d" % row["case_id"] if page else None
         # security: never held by the daily cap, and named first in a summary, where its buttons are lost

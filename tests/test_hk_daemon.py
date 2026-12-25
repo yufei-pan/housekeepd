@@ -632,7 +632,7 @@ def test_clean_out_takes_only_digit_named_run_folders_and_counts_only_those_towa
     assert sorted(p.name for p in state.iterdir()) == sorted(others + ["5", "history.sqlite"])
 
 
-def test_digest_extras_merge_the_cases_and_the_safe_list_for_the_same_window():
+def test_digest_extras_merge_the_cases_the_safe_list_and_what_claude_waits_on():
     module = _daemon_module()
     asked = []
 
@@ -640,15 +640,16 @@ def test_digest_extras_merge_the_cases_and_the_safe_list_for_the_same_window():
         def __init__(self, parts):
             self.parts = parts
 
-        def digest_parts(self, since, now):
-            asked.append((since, now))
+        def digest_parts(self, *window):
+            asked.append(window)
             return self.parts
 
     cases = Part({"look_lines": ["hub: ok"], "inbox_lines": [], "needs_claude": 1, "quiet": {}, "look_pending": False})
     safe = Part({"autofix_lines": ["vps: Restart app.service at 08:02 (app.service failed at 08:01)"],
                  "paused_lines": [], "autofixed_findings": [7]})
-    extras = module.digest_extras(cases, safe, 100.0, 200.0)
-    assert extras == {**cases.parts, **safe.parts} and asked == [(100.0, 200.0), (100.0, 200.0)]
+    agent = Part({"prompt_lines": ["hub: Claude is waiting: Which disk?"]})    # what waits now, whatever the window
+    extras = module.digest_extras(cases, safe, agent, 100.0, 200.0)
+    assert extras == {**cases.parts, **safe.parts, **agent.parts} and asked == [(100.0, 200.0), (100.0, 200.0), ()]
 
 
 def test_agent_tools_load_after_the_store_opens(daemon):
