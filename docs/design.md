@@ -2989,29 +2989,16 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   folder is followed (the operator put it there, and a followed link can only add values to redact); a folder met
   twice, by a loop, is walked once, by (device, inode). Text is UTF-8 (a BOM is dropped, a byte that isn't UTF-8 costs
   only its own line); a file with a NUL byte is "not text".
-- **Which values (`secretfiles.values_of`): no format is parsed for secrets; formats are read only to drop what is
-  positively public, and anything that doesn't parse cleanly stays stored.** Format parsers were tried first and
+- **Which values (`secretfiles.values_of`): no format is parsed for secrets.** Format parsers were tried first and
   every review found another format they got wrong (YAML `name:` headers, URLs, paths and the word `password` under
   secret names, JSON numbers under `token_*`). The rule is the same for env, toml, yaml, json, ini, netrc and a bare
   key:
-  0. *Positively public material out first* (`scrub.public_removed`, copied from claude-scrub). Formats are read only to
-     drop what is positively public; anything that doesn't parse cleanly stays stored, so a parsing mistake over-hides
-     and never leaks. An SSH public key's blob field becomes spaces when it decodes whole as one (strings that fill it,
-     a key-type name first), and so does its own key-type name right before it; the rest of its line is still read (an
-     `authorized_keys` option's token, a JSON line's other fields), and step 3 takes a side of the blob as a line of its
-     own only when it is key-shaped (`scrub.public_pieces`), so a token typed after a key is a value, and a `.pub`
-     comment or a `known_hosts` host list (`github.com`) is not. A PEM block's base64 lines and armour become line ends
-     only when the block is whole (its BEGIN line alone, optional `Name: value` headers and a blank line, base64 lines
-     only, its own END line alone) and its body passes its label's test: the X.509 family (CERTIFICATE, X509 and TRUSTED
-     CERTIFICATE, CERTIFICATE REQUEST and NEW CERTIFICATE REQUEST, X509 CRL, PUBLIC KEY) one complete DER SEQUENCE whose
-     last element is a BIT STRING; RSA PUBLIC KEY a SEQUENCE of exactly two INTEGERs; SSH2 PUBLIC KEY an SSH blob. A
-     body holding a DER or OpenSSH private-key start never goes, nor does a block with a Proc-Type or DEK-Info header,
-     nor any other label. A `.ppk`'s Public-Lines become line ends when together they are an SSH blob, and so do its
-     structure lines, each whole (the key-type line, `Encryption:`, `Key-Derivation:` and the Argon2 costs, the
-     Public-Lines and Private-Lines counts): stored, the key-type line would hide that type in every other key's public
-     line. Header lines always stay (a PEM block's, a `.ppk`'s `Comment:`): they are free text where a secret may be
-     typed. So do a `.ppk`'s `Argon2-Salt:` and `Private-MAC:` lines; later lines are read as any text. No line moves.
-     Stored, public material would hide the same public text wherever it shows.
+  0. *Public material out first* (`secretfiles._PUBLIC`, one pattern): a certificate, a certificate request, a CRL or a
+     public key in its PEM armour, and an SSH public key after its type's name (a `.pub`, an `authorized_keys` or a
+     `known_hosts` line). Stored, it would hide the same public text wherever it shows. The rest of its line is still
+     read for keys and named values (steps 1 and 2: a token typed as an option is a value), but the line is no value
+     whole, so a key's comment (`alice@laptop`) or a known host's name stays readable. Public material in another form
+     (a `.ppk`'s public lines, a PKCS#7 bundle, RFC 4716) is stored like the rest of its file: hidden, never a leak.
   1. *Shape, anywhere.* Every run of `[A-Za-z0-9+/_-]+=*` that passes `scrub.key_shaped` is a value (runs split at `=`
      but keep trailing padding; `\n`, `\r` and `\t` escapes become line breaks first, so a PEM in JSON works), and so
      is each key-shaped `/`-part of a run, so a webhook token cut inside its URL is still caught; but not a part that is
@@ -3023,10 +3010,10 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
      lookahead, so a later pair on a line (`{"port": 5432, "password": "..."}`, flow YAML) is seen. An address, a path or
      a placeholder, judged by its whole shape (`_NOT_A_SECRET`), is not a value, and a digits-only value counts only
      under a password-family name (`token_expiry: 1793520000` is a time).
-  3. *Lines.* Every line is a value whole (exact; a key-shaped side of a public blob is a line of its own, step 0),
-     except comments, `[header]`/`[[header]]` lines and a YAML `name:` header; a one-line file counts whole whatever it
-     is. The password after `password` on a line made entirely of netrc's words counts, and so does the last field of a
-     `.pgpass` line, as written and as libpq reads it (each `\x` as `x`: `\:` is `:`, `\\` is `\`).
+  3. *Lines.* Every line is a value whole (exact), except a line public material was taken from (step 0), a comment, a
+     `[header]`/`[[header]]` line and a YAML `name:` header; a one-line file counts whole whatever it is. The password
+     after `password` on a line made entirely of netrc's words counts, and so does the last field of a `.pgpass` line,
+     as written and as libpq reads it (each `\x` as `x`: `\:` is `:`, `\\` is `\`).
   **Key-shaped** is one function, `scrub.key_shaped`: a value one of scrub's token rules matches whole (asked first:
   SendGrid `SG.`, JWTs, Google's `ya29.` and `AQ.`, Telegram's and FCM's `:`, Azure client secrets and a private key
   stored on one line hold characters the shape refuses or may lack its run, and a short `AIza`, `glpat-` or

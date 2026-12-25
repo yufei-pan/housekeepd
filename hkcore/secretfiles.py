@@ -5,11 +5,8 @@ it there; following one can only add values to redact), and a folder met twice, 
 
 A file's values come from its text with no regard to its format (values_of): every key-shaped run of characters
 anywhere, every line whole, the value after a name that marks a secret, a netrc or pgpass password. Values shorter than
-MIN_CHARS are left out. Formats are read only to drop what is positively public; anything that doesn't parse cleanly
-stays stored (scrub.public_removed and public_pieces, first): an SSH public key's blob and its key-type name (a side
-that is key-shaped is a line of its own), a whole certificate, CSR, CRL or public-key block whose body parses as one,
-and a .ppk's public and structure lines, with every header line kept. Stored, they would hide the same public text
-wherever it shows, and other keys' public text that shares their headers.
+MIN_CHARS are left out, and so is public material (_PUBLIC): stored, it would hide the same public text wherever it
+shows.
 
 Nothing read is ever logged, printed, stored or put in an error: a path that can't be read is one stderr line naming
 the path and the reason (an OS error's own words, or a fixed word), said once until it changes."""
@@ -71,6 +68,15 @@ _PGPASS = re.compile(r"(?<![^:\s])[^:\s]++:(?:\d+|\*):[^:\s]+:[^:\s]+:(.+)")
 _PGPASS_ESCAPE = re.compile(r"\\(.)")
 
 
+# Public material: a certificate, a certificate request, a CRL or a public key in its PEM armour, and an SSH public key
+# after the name of its type (a .pub, an authorized_keys or a known_hosts line). In any other form it is stored like the
+# rest of the file. It gives way to a NUL, which no text file holds: the rest of its line is still read for keys and
+# named values, but the line is no value whole (a key's comment, `alice@laptop`, or a known host's name would be hidden
+# wherever it shows).
+_PUBLIC = re.compile(r"-----BEGIN ((?:[A-Z0-9]+ )*(?:CERTIFICATE|CERTIFICATE REQUEST|CRL|PUBLIC KEY))-----[^-]+-----END \1-----"
+                     r"|(?<![\w@.-])(?:ssh-|ecdsa-|sk-)[\w@.-]+[ \t]+AAAA[A-Za-z0-9+/]+=*")
+
+
 class NotText(Exception):
     pass
 
@@ -93,12 +99,9 @@ def _named_value(name, v):
 
 def values_of(text):
     """The values to redact from one file's text, in order, each once. No format is parsed for secrets: a file in any
-    format (env, toml, yaml, json, ini, netrc, a bare key) gives them by their shape and by a few names. Formats are read
-    only to drop what is positively public; anything that doesn't parse cleanly stays stored (scrub.public_removed)."""
-    # positively public material is no stored value (P2a): 3 reads each line's text without it, a blob's key-shaped
-    # sides apart (public_pieces), and 1 and 2 read the text with it blanked, every line kept
-    lines = scrub.public_pieces(text)
-    text = scrub.public_removed(text)
+    format (env, toml, yaml, json, ini, netrc, a bare key) gives them by their shape and by a few names."""
+    text = _PUBLIC.sub("\0", text)
+    lines = [line for line in map(str.strip, text.splitlines()) if line]
     found = []
     for run in _RUN.findall(_ESCAPED_BREAK.sub("\n", text)):    # 1. anything key-shaped, anywhere
         if scrub.key_shaped(run):
@@ -119,7 +122,7 @@ def values_of(text):
             found += _NETRC_PASSWORD.findall(line)
         for password in _PGPASS.findall(line):
             found += [password, _PGPASS_ESCAPE.sub(r"\1", password)]
-        if len(lines) == 1 or not (_HEADER.fullmatch(line) or _ARMOUR_LINE.fullmatch(line)):
+        if "\0" not in line and (len(lines) == 1 or not (_HEADER.fullmatch(line) or _ARMOUR_LINE.fullmatch(line))):
             found.append(line)
     return list(dict.fromkeys(v for v in found if len(v) >= MIN_CHARS))
 
