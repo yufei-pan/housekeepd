@@ -14,8 +14,9 @@ address), or an Expected tap on its key `tunnel:<address>/<port>`. The finding m
 the key never names a program, so what listens decides nothing. When a tunnel program's targets aren't known
 (hkinv.read_tunnels decides: a config or include missing, not read, or not a file the reader fully reads (it parses the
 TOML and reads it by frp's own steps: frp's top-level names, each service's target at its two places), a program started
-with no config, with other options, or in a root of its own), what it publishes isn't reviewed. That is one security
-finding of its own for each program, `tunnel:unknown:<program>`, naming why: one push for the state. An Expected tap on
+with no config, with other options, or in a root of its own, or one that root doesn't run, whose files are never
+opened), what it publishes isn't reviewed. That is one security finding of its own for each program,
+`tunnel:unknown:<program>`, naming why: one push for the state. An Expected tap on
 it covers that program's state for any reason, never a real target's key. The run stays whole (the user's pick,
 2026-11-11, "One finding, whole runs"), so a target's finding still open when the state starts closes after two runs
 (docs/limitations.md). The process list or the addresses not read is exit 3 with `note [tunnels]`. With no

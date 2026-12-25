@@ -55,7 +55,7 @@ class World:
         path.write_text(text)
         return path
 
-    def proc(self, pid, exe, comm=None, argv=None, cgroup=USER_SCOPE, root=None, cwd="/", start=None):
+    def proc(self, pid, exe, comm=None, argv=None, cgroup=USER_SCOPE, root=None, cwd="/", start=None, uid=0):
         base = self.root / "proc" / str(pid)
         base.mkdir(parents=True)
         os.symlink(exe, str(base / "exe"))
@@ -64,6 +64,7 @@ class World:
         (base / "comm").write_text((comm or os.path.basename(exe))[:15] + "\n")
         (base / "cmdline").write_bytes(b"\0".join(a.encode() for a in (argv or [exe])) + b"\0")
         (base / "cgroup").write_text(cgroup)
+        (base / "status").write_text("Name:\tx\nUmask:\t0022\nUid:\t%d\t%d\t%d\t%d\nGid:\t0\t0\t0\t0\n" % ((uid,) * 4))
         if start is not None:    # field 22, after a comm that may hold anything, a ")" included
             name = (comm or os.path.basename(exe))[:15]
             (base / "stat").write_text("%d (%s) S %s %d\n" % (pid, name, " ".join(["1"] * 18), start))
@@ -1180,6 +1181,48 @@ def test_a_large_or_off_limits_tunnel_config_is_not_read_and_exposure_is_not_kno
     r = world.go(tool)
     assert_exposure_not_known(r)
 
+
+
+def test_the_config_of_a_tunnel_another_user_runs_is_never_opened(tool, world, monkeypatch):
+    world.put("srv/theirs.toml", "[[proxies]]\nlocalPort = 41003\n")
+    world.put("srv/roots.toml", "[[proxies]]\nlocalPort = 41013\n")
+    world.proc(307, "/home/kim/tunnelc", argv=["tunnelc", "-c", "/srv/theirs.toml"], uid=1000, start=1)
+    world.proc(308, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/srv/roots.toml"])
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    opened, real = [], os.open
+    monkeypatch.setattr(os, "open", lambda path, *a, **k: opened.append(str(path)) or real(path, *a, **k))
+    proc = str(world.root / "proc")
+    got = hkinv.read_tunnels(hkinv.processes(proc), [], world, str(world.root), [], {"tunnelc"})
+    assert got.unknown == [("tunnelc", "not run by root")] and got.targets == {("127.0.0.1", 41013)} and got.changed == []
+    assert "roots.toml" in opened and "theirs.toml" not in opened
+    assert_exposure_not_known(world.go(tool))
+    assert "theirs.toml" not in opened
+
+
+@pytest.mark.parametrize("uids, by_root", [((0, 0, 0, 0), True), ((1000, 0, 0, 0), False), ((0, 1000, 0, 1000), False),
+                                           ((1000,) * 4, False), (None, False)],
+                         ids=["root", "setuid", "dropped", "a user", "unread"])
+def test_root_runs_a_process_only_with_every_user_id_root(world, uids, by_root):
+    world.proc(309, "/opt/tun/tunnelc")
+    status = world.root / "proc/309/status"
+    # a name holding a line break: the kernel writes it as an escape, so the line it forges is none
+    status.unlink() if uids is None else status.write_text(
+        "Name:\ta\\nUid:\t0\t0\t0\t0\nUmask:\t0022\nUid:\t%d\t%d\t%d\t%d\n" % uids)
+    assert [p.by_root for p in hkinv.processes(str(world.root / "proc")) if p.pid == 309] == [by_root]
+
+
+def test_all_the_tunnel_files_of_a_run_share_one_limit(world):
+    half = "[[proxies]]\nlocalPort = %d\n" + "#" * (hkinv.TUNNEL_CONFIG_LIMIT // 2 - 80) + "\n"
+    argv = ["tunnelc", "-c", "/srv/main.toml"]
+    world.put("srv/main.toml", 'includes = ["/srv/d/*.toml"]\n')
+    for n in range(3):
+        world.put("srv/d/%d.toml" % n, half % (41000 + n))
+    world.proc(307, "/opt/tun/tunnelc", argv=argv)
+    world.proc(308, "/opt/tun/tunnelc", argv=argv)    # the same files again: each was read once, and is counted once
+    procs = [p for p in hkinv.processes(str(world.root / "proc")) if p.pid in (307, 308)]
+    unknown = []
+    got = hkinv.tunnel_targets(procs, {"tunnelc"}, root=str(world.root), unknown=unknown)
+    assert len(got) == 2 and unknown == [("tunnelc", hkinv.TUNNEL_INCLUDE)] * 2
 
 
 def test_an_off_limits_tunnel_config_is_never_looked_at(world, monkeypatch):

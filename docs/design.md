@@ -363,8 +363,9 @@ it doesn't know:
   one reader, so an included file that isn't whole counts as a config that isn't. A file is read once as each role it
   has (a main config, an include), so one that is both (a main config its own `includes` match, or another program's
   include) is read twice; what is kept is its result, never its bytes (a folder of files of a megabyte each, written by
-  whoever can write a tunnel config, would otherwise all be held at once by a root process); one that can't be read
-  leaves the program's targets not known, and a pattern that matches nothing adds nothing; a match that is a folder is
+  whoever can write a tunnel config, would otherwise all be held at once by a root process). All the tunnel files of a
+  run share one limit, `TUNNEL_CONFIG_LIMIT` (1 MiB; a config is a few KB): a file that no longer fits is not read. One
+  that can't be read leaves the program's targets not known, and a pattern that matches nothing adds nothing; a match that is a folder is
   passed over. The command line goes through the same rule: a program counts as read only when it was started with one
   config file and nothing else (`-c x`, `-c=x`, `--config x` or `--config=x`; `_config_file`), since a second flag, a
   subcommand or `--config-dir` may change what frp runs (`--config-dir d` runs the files of `d` and ignores `-c`:
@@ -529,8 +530,9 @@ it doesn't know:
   Expected tap for a LAN or wildcard bind doesn't cover the tunnel's publication to the internet, so a listener both
   beyond and published needs both. `hkinv.read_tunnels` is the one place that decides a tunnel
   program's targets aren't known, and why: started with no config named or with more than the one config flag, or in a
-  root of its own (its config and address space aren't the host's), or a config not read (missing, refused or too
-  big), or an include not read, or a file the reader doesn't fully read, whose why is the shape it found, a fixed
+  root of its own (its config and address space aren't the host's), or not run by root (`Proc.by_root`: all four user
+  ids of `/proc/<pid>/status` are 0; anyone may give their own program a tunnel program's name, so the files it names
+  are never opened), or a config not read (missing, refused or past the limit), or an include not read, or a file the reader doesn't fully read, whose why is the shape it found, a fixed
   phrase and never a word of the file (`TUNNEL_SHAPES`). Nothing stands in for the targets on
   this card. By the
   user's pick (2026-11-11, "One finding, whole runs (Recommended)"), what such a program publishes isn't reviewed, so the

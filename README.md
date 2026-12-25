@@ -218,7 +218,8 @@ for a socket's bind doesn't cover it; any other `tunnel` line, such as `tunnel 6
 a note says so)
 or an Expected tap. When a tunnel program's targets can't be read (a config not read, or one the reader doesn't
 fully read, a `[[proxies]]` block with no target (a plugin with no `localAddr`, whatever `localPort` says), no `-c` or
-more than it, or the program in a container), `security` raises one finding of its own for it,
+more than it, the program in a container, or a program that root doesn't run, whose files are never opened),
+`security` raises one finding of its own for it,
 `tunnel:unknown:<program>`, naming why (the shape, such as "a name in two spellings", never a line of the file), and
 `cve` counts every listener as exposed through it until the config reads cleanly again; both runs stay whole. What a
 target reaches follows frp 0.72.0, measured for tcp: a listener at the address it dials, or at any address of the same

@@ -1107,7 +1107,8 @@ def test_an_include_that_is_not_whole_is_the_state_like_a_config(tunnel_host):
                       root=h.container_root("c62", database=False)), "in a root of its own"),
     (lambda h: h.proc(63, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "--config-dir", "/etc/t.d", "-c", "/etc/t.toml"]),
      hkinv.TUNNEL_ARGS),
-], ids=["no -c", "a container", "options"])
+    (lambda h: h.proc(64, "/home/kim/tunneld", argv=["tunneld", "-c", "/etc/t.toml"], uid=1000), "not run by root"),
+], ids=["no -c", "a container", "options", "another user"])
 def test_a_tunnel_program_started_so_its_targets_cannot_be_told_is_the_state(tunnel_host, make, why):
     make(tunnel_host)
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP, OTHER_LOOPBACK))

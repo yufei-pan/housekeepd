@@ -40,7 +40,8 @@ Pkg = namedtuple("Pkg", "name version source source_version origin")
 Ctr = namedtuple("Ctr", "engine name image digest built restart auto_remove ports network pid throwaway addresses shares",
                  defaults=((), ""))
 GoInfo = namedtuple("GoInfo", "module version go")
-Proc = namedtuple("Proc", "pid exe comm argv unit deleted root_key start tty", defaults=(0, 0))    # deleted: of the exe alone; start: since boot, 0 unknown; tty: its number, 0 none
+# deleted: of the exe alone; start: since boot, 0 unknown; tty: its number, 0 none; by_root: root runs it (_by_root)
+Proc = namedtuple("Proc", "pid exe comm argv unit deleted root_key start tty by_root", defaults=(0, 0, False))
 
 READ_LIMIT = 32 << 20
 #   13 times the largest package database measured (2.5 MB dpkg status)
@@ -1490,6 +1491,16 @@ def _tty(stat_text):
     return int(fields[4]) if len(fields) > 4 and fields[4].isdecimal() else 0
 
 
+_ALL_ROOT = re.compile(r"^Uid:\t0\t0\t0\t0$", re.M)
+
+
+def _by_root(status_text):
+    """Whether a /proc/<pid>/status says that root runs the process: its real, effective, saved and filesystem user are
+    all the host's root (a setuid program keeps the user who started it as its real one). The kernel writes a line break
+    in the process's name, on a line above, as an escape. False when it can't be read."""
+    return _ALL_ROOT.search(status_text) is not None
+
+
 def processes(proc="/proc"):
     """[Proc] for every process with an exe, by pid; a kernel thread has none, and one that ends meanwhile isn't listed.
     root_key tells a container's process from the host's: a hardened unit has a mount namespace of its own and the same
@@ -1508,7 +1519,7 @@ def processes(proc="/proc"):
         stat = _text(_proc_text(base + "/stat"))
         found.append(Proc(int(name), exe[:-len(_DELETED)] if deleted else exe, _text(_proc_text(base + "/comm")).strip(),
                           argv, _cgroup_unit(_text(_proc_text(base + "/cgroup"))), deleted, root_key,
-                          _start_time(stat), _tty(stat)))
+                          _start_time(stat), _tty(stat), _by_root(_text(_proc_text(base + "/status")))))
     return found
 
 
@@ -1734,8 +1745,8 @@ def row_name(p):
 # -- what is exposed -------------------------------------------------------------------------------------------------
 
 TUNNEL_PROGRAMS_FILE = "tunnel-programs.txt"    # the site's, beside this file
-TUNNEL_CONFIG_LIMIT = 1 << 20
-#   a tunnel config is a few KB; a megabyte is not one
+TUNNEL_CONFIG_LIMIT = 1 << 20    # for every file of every tunnel of a run together, each counted as often as it is read
+#   a tunnel config is a few KB; all of a host's together are no megabyte
 TUNNEL_DEFAULT_IP = "127.0.0.1"
 _IP_ADDR = re.compile(r"\binet6?\s+([0-9a-fA-F:.]+)")
 
@@ -2070,7 +2081,8 @@ def _include_files(entry, names):
 TUNNEL_NO_CONFIG = "no config named"    # why a tunnel program's targets aren't known: how it was started
 TUNNEL_ARGS = "started with options the reader doesn't read"    # anything but the one config flag (_config_file)
 TUNNEL_OWN_ROOT = "in a root of its own"
-TUNNEL_UNREAD = "config not read"    # ... or a file that failed: missing, refused or over the limit alike, so a path the
+TUNNEL_NOT_ROOT = "not run by root"
+TUNNEL_UNREAD = "config not read"    # ... or a file that failed: missing, refused or past the limit alike, so a path the
 #   walker refused is never looked at again
 TUNNEL_INCLUDE = "an include not read"
 
@@ -2100,8 +2112,9 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
     included file (`pkg/config/load.go`, v0.72.0), so an included file's own `includes` is not followed. A file is read
     once as each role it has (a main config, an include): its result is kept, never its bytes, and one that is both
     (a main config its own `includes` match, or another program's include) is read twice. A config and an include go
-    through the one reader (`_config_targets`). `read(path)` gives a file's bytes or None; by default at most
-    TUNNEL_CONFIG_LIMIT of them, through the walker, never an off-limits path. `names(folder)` gives a folder's sorted
+    through the one reader (`_config_targets`). `read(path)` gives a file's bytes or None; by default through the
+    walker, never an off-limits path, and TUNNEL_CONFIG_LIMIT bytes in all: a file that no longer fits isn't read.
+    `names(folder)` gives a folder's sorted
     names, its sub-folders left out, or None; by default through the walker,
     which refuses an off-limits folder at the step that names it, before opening it. A relative path is against the
     process's /proc/<pid>/cwd. `unknown`, if given, gets (program, why) for each reason a program's targets aren't
@@ -2129,8 +2142,12 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
         tick = os.sysconf("SC_CLK_TCK")
         stamps = {}
     if read is None:
+        left = [TUNNEL_CONFIG_LIMIT]
+
         def read(path):
-            return _read(root, path, TUNNEL_CONFIG_LIMIT, globs)
+            data = _read(root, path, left[0], globs)
+            left[0] -= len(data or b"")
+            return data
     if names is None:
         def names(folder):    # a folder a pattern matches is passed over, not read as a file
             modes = folder_modes(folder, root)
@@ -2270,8 +2287,8 @@ def read_tunnels(host_procs, other_procs, run, root, silent, programs):
     """Tunnels, for the `programs` that carry a tunnel (tunnel_programs(), read once by the caller so one answer decides
     everything it does; None is no list): the one reading of the tunnels the CVE watch, the Security card and the
     inventory share, and the one place that decides a tunnel's targets are unknown: it was started with no config named
-    or with more than the one config flag, or in a root of its own, or a config or include failed or isn't a file the
-    reader fully reads (`_config_file` and `_config_targets` read by one allow rule, so what they don't understand is
+    or with more than the one config flag, or in a root of its own, or root doesn't run it (whoever does chooses its
+    files, so none is opened), or a config or include failed or isn't a file the reader fully reads (`_config_file` and `_config_targets` read by one allow rule, so what they don't understand is
     unknown, never harmless; a file read whole that names no service publishes nothing, and that is known). The Security
     card takes it from here and raises one finding a program, and says which program's config changed since it started;
     read_exposure adds EVERY_LISTENER for the CVE watch and the inventory, which say why in a line (`unknown_text`) and
@@ -2281,8 +2298,9 @@ def read_tunnels(host_procs, other_procs, run, root, silent, programs):
     if programs is None:
         return Tunnels(set(), set(), [], [], False)
     unknown, changed = [], []
-    targets = tunnel_targets(host_procs, programs, root=root, unknown=unknown, changed=changed)
-    unknown += [(os.path.basename(p.exe), TUNNEL_OWN_ROOT) for p in other_procs if os.path.basename(p.exe) in programs]
+    targets = tunnel_targets([p for p in host_procs if p.by_root], programs, root=root, unknown=unknown, changed=changed)
+    for procs, why in (([p for p in host_procs if not p.by_root], TUNNEL_NOT_ROOT), (other_procs, TUNNEL_OWN_ROOT)):
+        unknown += [(os.path.basename(p.exe), why) for p in procs if os.path.basename(p.exe) in programs]
     ips = set()
     if targets:
         ips, ok = own_ips(run)
