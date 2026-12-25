@@ -503,7 +503,7 @@ class CaseBook:
 
     def came_back(self, case):
         """How often the open case's problem came back (its `again` lines), in the words every client shows: "came back 6
-        times since 11-26, last 12-22 07:41". "" for a case that counts none, or has closed."""
+        times since 03-02, last 03-19 14:05". "" for a case that counts none, or has closed."""
         if case["closed"] is not None or case["kind"] not in REPEATED_KINDS:
             return ""
         n, first, last = self.store.came_back(case["id"])

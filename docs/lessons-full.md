@@ -2884,5 +2884,5 @@ entries go last, in the same commit as the change:
 - Original design was wrong because: filing was seen as one act, and what waits as frozen until the user came. The one who
   knows it has gone stale had no way to say so where the button is.
 - Lesson: a queue that waits for a person and is filled by a program gives that program a way to take back its own entries
-  from the first version, as its own API and not a flag that turns filing round, bounded by one test: nobody has touched it since.
+  from the first version, on a route of its own that can do nothing else, bounded by one test: nobody has touched it since.
   What a person has tapped, answered or talked about is theirs.

@@ -1639,14 +1639,16 @@ case) is the one answer the page and `hk` show.
 scheduled, changing nothing, on that host, not `events`) is checked; `detail` names the check in `resolve_check`
 (`{tool, host}`, or None). Without a check Resolve closes by the user's word wherever Dismiss may close the case
 (`_dismiss_refused`, asked with the verb `resolved` and with no `note`, so a tool's note's finding case is the
-exception: its word would close a case whose note goes on): a person's own look at a warn or a fail (`own`, below),
+exception: its word would close a case whose note goes on): a person's own look or a detector's case at a warn or a fail
+(`own`, below),
 `capture`, `note`, `ask`, a look's attention item, `review` and `autofix` once its finding is closed; a security note, a
 security case from a look or the scout, and a security case whose tool is off (Dismiss's orphan), once they have pushed,
 so a fixed security matter reads `resolved by the user` and not `dismissed`, which the daily look and the scout read as
 "not a problem". The daily look closes an attention item too, but never a security one (below). Kinds: `rule`,
 `detector`, `hog`, `finding` and `security` from a finding are checked while their finding is open and its tool can run.
 What the word never closes: a finding's case, which closes when its finding clears (so for `events`, such as logins, and
-a tool that can't run now, it has no Resolve), unless it is a person's own look or a check could not look at its finding
+a tool that can't run now, it has no Resolve), unless it is a person's own look, a detector's case or a check could not
+look at its finding
 ("A check", below); and a security case before it has
 pushed (it pushes first, as for Dismiss). `tool` (Approve or Reject), `scout`, `suggestion` (Accept, task, Dismiss:
 their own words, which the scout reads) and the daily look itself (`look`, ident `daily`) have none. A case with no
@@ -1755,8 +1757,8 @@ its case closes as when its finding clears, `cleared before the push` or `resolv
 waived there: it keeps automatic watching from a flap, and here a person says it is fixed and asked for this run. Each
 check adds a `check` line, `the user's check: <words>`, with the run's whole output (a run's own output cap bounds it) and its run id,
 before any close line it causes; a reason goes on that line and after the close reason (`resolved: <reason>`). The
-answer is `{check, words, closed, run}`. A person's own look that the check left open closes by their word then (above,
-"A person's own look closes on their word"). The daily look's evidence says how each closed case closed (`closed (<reason>)`),
+answer is `{check, words, closed, run}`. A person's own look or a detector's case that the check left open closes by their
+word then (above, "A person's own look closes on their word"). The daily look's evidence says how each closed case closed (`closed (<reason>)`),
 so a fixed case never reads like a dismissed one; `hk case` and the page show `close_reason` already.
 
 **A problem that comes back is counted on one case.** An event's case settles within minutes, so a disk that stalled nine
