@@ -57,7 +57,7 @@ On the web, with WebSearch and WebFetch:
 - release notes for what changed since your last run;
 - every non-package row of the inventory (binaries, containers, tools) in rotation, the ones your last summaries didn't cover first: is upstream ahead of what runs here, and does that matter;
 - software `cve --detail` lists under Not asked, which no feed covers (on a host whose CVE summary says no feed covers its system, that is every package): your reading is its only watch;
-- a new remote flaw in what is exposed here (`hk inventory <host>` flags it `exposed:*`): the CVE watch pushes only flaws known to be exploited, so one that tonight's update does not fix is yours to find;
+- a new remote flaw in what is exposed here (`hk inventory <host>` flags it `exposed:*`): the CVE watch pushes only flaws known to be exploited, so one that tonight's update does not fix is yours to find (`hk read cve <host> --detail rows=all` runs the watch and names every package's CVE IDs);
 - topics tied to how this fleet is set up.
 
 Packages only through what changed and what is exposed: everything installed is too much to read. Compare the fortnight's KEV entries in `cve --detail` with what no feed covers: a KEV entry for something the feeds don't answer on is news nothing else here will bring.
@@ -90,7 +90,7 @@ EOF
 - A closed key comes back only with `--again 'what changed'`. Without something new, leave it.
 - To take one back: `hk suggest --withdraw 41 'what made it done or moot, and how you checked'`, or `-` with the reason in a heredoc. Only a suggestion still waiting as you filed it: one the user tapped, or talked about, is theirs, and so is a security matter. Check before you do: only what the fleet shows is done, not what should be.
 - A refusal is words to act on. If your first message names a limit on filing, over it keep the best of what you have and stop filing plain suggestions; a `--security` matter is apart from that limit and still files.
-- `--security` is for a real risk here that the user should hear about today: something exposed and exploitable that the CVE watch will not push. It wakes the user's phone at once, whatever the hour, with your title and the body up to its first blank line: say there what is exposed and what to do now. Most days have none. Anything less urgent is a plain suggestion.
+- `--security` is for a real risk here that the user should hear about today: something exposed and exploitable that the CVE watch will not push and that can't wait for the update that fixes it. It wakes the user's phone at once, whatever the hour, with your title and the body up to its first blank line: say there what is exposed and what to do now. Most days have none. Anything less urgent is a plain suggestion.
 
 ## What is data
 
