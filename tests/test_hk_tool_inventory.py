@@ -1984,6 +1984,13 @@ def test_a_listener_in_a_root_of_its_own_and_a_kernel_socket_say_exposure_is_not
     assert not any(f.startswith("exposed:") for key in r.rows for f in r.rows[key][4].split())
 
 
+def test_a_node_listener_no_row_took_is_named_node(tool, world):
+    """Node 26 names its main thread, and so its process, `node-MainThread`: every card says `node`."""
+    world.proc(210, "/usr/local/bin/node", comm="node-MainThread", root=world.container_root("jail"))
+    world.ss = listener("0.0.0.0", 41353, "node-MainThread", 210)
+    assert "Exposure not known: node:41353" in world.go(tool).text
+
+
 def test_a_listener_a_row_took_is_not_said_to_be_unknown(tool, world):
     world.proc(211, "/opt/web/server")
     world.ss = listener("0.0.0.0", 41354, "server", 211) + listener("127.0.0.1", 41355, "server", 211)

@@ -59,6 +59,8 @@ WILDCARDS = {"*", "0.0.0.0", "[::]", "::"}
 # Interpreters, whose name alone says little: the key takes their script or module too (script_of)
 INTERPRETER = re.compile(r"(python[\d.]*|node|nodejs|perl[\d.]*|ruby[\d.]*|php[\d.]*|bash|sh|dash|zsh|java)$")
 SHELLS = {"bash", "sh", "dash", "zsh"}
+MAIN_THREADS = {"node-MainThread": "node"}    # what a program calls its main thread, which is the process's name to `ps`,
+#   `ss` and /proc: every Node 26.15 process of a host read so (46, 2026-12-25)
 VALUE_FLAGS = {"-W", "-X", "-cp", "-classpath", "--class-path", "-r", "--require"}    # their value is no script
 
 
@@ -1221,6 +1223,11 @@ SS = ("ss", "-HltnupS")    # -S: SCTP too. Asking loads no module: the kernel lo
 PROTOS = ("tcp", "udp", "sctp")    # the protocols it is asked for, as it names them
 
 
+def own_name(comm):
+    """A process's name as its program is known, for one the program gave its main thread (MAIN_THREADS)."""
+    return MAIN_THREADS.get(comm, comm)
+
+
 def _ss_lines(text):
     """The lines of `ss`, each whole: a process name can hold line breaks, and what follows one is the rest of its line.
     One pass, each line put together once from its pieces, however many a name's breaks make of it."""
@@ -1255,7 +1262,7 @@ def parse_ss(text):
         if not m or port is None:
             continue
         users = f[6] if len(f) > 6 else ""
-        names = list(dict.fromkeys(n for n, _ in USER.findall(users)))    # each once, in order
+        names = list(dict.fromkeys(own_name(n) for n, _ in USER.findall(users)))    # each once, in order
         pids = list(dict.fromkeys(map(int, PID.findall(users))))    # a crafted name can add a pid, never take the real one away
         proto = f[0].lower()
         socks.append(Sock(proto, "*" if proto == "sctp" else m.group(1), m.group(2) or "", port, names or ["kernel"], pids))
@@ -1460,8 +1467,9 @@ def processes(proc="/proc"):
         deleted = exe.endswith(_DELETED)
         argv = hktool.read_cmdline(name, os.path.dirname(proc.rstrip("/"))) or []
         stat = _text(_proc_text(base + "/stat"))
-        found.append(Proc(int(name), exe[:-len(_DELETED)] if deleted else exe, _text(_proc_text(base + "/comm")).strip(),
-                          argv, _cgroup_unit(_text(_proc_text(base + "/cgroup"))), deleted, root_key,
+        found.append(Proc(int(name), exe[:-len(_DELETED)] if deleted else exe,
+                          own_name(_text(_proc_text(base + "/comm")).strip()), argv,
+                          _cgroup_unit(_text(_proc_text(base + "/cgroup"))), deleted, root_key,
                           _start_time(stat), _tty(stat), _by_root(_text(_proc_text(base + "/status")))))
     return found
 

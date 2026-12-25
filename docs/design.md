@@ -1499,9 +1499,12 @@ returning item is still a problem (`cve`: a stopped container's finding closes, 
 has `known=hide` and prints `again=warn`. A `known` item shows at its `known` level and an expected
 one not at all, whatever `again` says. The card's markdown (`status`' `sections[].markdown`, which the page and `hk` both draw) leaves
 out the line of an item the baseline rules that way (`_ruling`, shared with the findings), so no row is amber that the verdict does not count; the count in the
-tool's own prose stays, and `hk read`, `hk run` and the stored output keep the whole. A line with no item yet (still on its debounce) is drawn. A listener's key is its port and its program (`listen:tcp/9090:cockpit.socket`), so a different
-program on a known port is new. A UDP listener on a port in the host's ephemeral range (`ip_local_port_range`, read on
-every run) is keyed by its program alone, `listen:udp/ephemeral:<program>`: a port the kernel picked for a program that
+tool's own prose stays, and `hk read`, `hk run` and the stored output keep the whole. A line with no item yet (still on
+its debounce) is drawn. A listener's key is its port and its program (`listen:tcp/9090:cockpit.socket`; an
+interpreter's with its script, `listen:tcp/8080:node+serve.mjs`), so a different program on a known port is new. A
+program whose main thread has a name of its own goes by the program's (`hkinv.own_name`): Node 26's processes read
+`node-MainThread` to `ss`, which is no interpreter's name, so its keys had no script. A list line may give either name.
+A UDP listener on a port in the host's ephemeral range (`ip_local_port_range`, read on every run) is keyed by its program alone, `listen:udp/ephemeral:<program>`: a port the kernel picked for a program that
 asked for any is a new number on every start, so the program's ports there are one finding, one push and one Expected
 tap (docs/limitations.md). Names that hold ports for many services (no process, `systemd`, `docker-proxy`, `frps`,
 rootless podman's and Docker's port holders), and so any socket one of them holds, keep the port in their key, as every port does when the range can't be read, and a list line matches by port either

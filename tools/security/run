@@ -127,7 +127,8 @@ def parse_expected(text, errors=None):
             continue
         if len(f) < 2 or f[0].lower() not in PROTOS or not (f[1] == "*" or f[1].isdigit()):
             continue
-        entries.append(Entry(f[0].lower(), f[1] if f[1] == "*" else int(f[1]), f[2].strip() if len(f) > 2 else "-", comment.strip()))
+        entries.append(Entry(f[0].lower(), f[1] if f[1] == "*" else int(f[1]),
+                             hkinv.own_name(f[2].strip()) if len(f) > 2 else "-", comment.strip()))
     return entries
 
 

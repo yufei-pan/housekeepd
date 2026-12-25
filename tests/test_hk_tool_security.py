@@ -664,6 +664,21 @@ def test_the_interpreter_key_and_its_fallback():
     assert f.key == "listen:tcp/11079:python3+a_b_c_.py"
 
 
+def test_a_node_listener_is_named_node_and_its_script_whatever_node_calls_its_main_thread():
+    """Node 26 names its main thread `node-MainThread`, which is the process's name to `ss`: with that in the key and no
+    script, one Node program on a known port was taken for another. A list line written as `ss` prints it still counts."""
+    text = ss(tcp("0.0.0.0:11300", 'users:(("node-MainThread",pid=42,fd=3))'))
+    site, other = {42: ["node", "/srv/site/serve.mjs", "--port", "11300"]}.get, {42: ["node", "/tmp/other.mjs"]}.get
+    [f] = mod.judge(mod.parse_ss(text), [], "h", "", cmdline=site)
+    assert (f.key, f.text) == ("listen:tcp/11300:node+serve.mjs", "node listens on 0.0.0.0 port 11300/tcp, not on the "
+                               "expected list (node /srv/site/serve.mjs --port 11300)")
+    assert mod.judge(mod.parse_ss(text), expect("tcp 11300 node+serve.mjs"), "h", "", cmdline=site) == []
+    [f] = mod.judge(mod.parse_ss(text), expect("tcp 11300 node+serve.mjs"), "h", "", cmdline=other)
+    assert f.key == "listen:tcp/11300:node+other.mjs"
+    for line in ("tcp 11300 node", "tcp 11300 node-MainThread"):
+        assert mod.judge(mod.parse_ss(text), expect(line), "h", "", cmdline=site) == [], line
+
+
 def test_a_list_entry_by_process_covers_every_script_and_by_key_part_only_its_own():
     text = ss(tcp("0.0.0.0:11079", 'users:(("python3",pid=42,fd=3))'))
     http, evil = {42: ["python3", "-m", "http.server"]}.get, {42: ["python3", "evil.py"]}.get
