@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -14,7 +15,8 @@ import time
 import pytest
 
 from hk_testlib import HK, HOSTS_TOML, load_run, py39
-from hkcore.blocks import strip_spans
+from hkcore.blocks import parse, strip_spans
+from test_hk_engine import feed, kinds, make_engine, open_idents, wait
 
 host = load_run("host")
 HOSTS = ["hub", "router", "vm1", "gpu1", "web1", "vps", "kvm"]
@@ -2298,16 +2300,24 @@ def test_rotational_disks_are_never_queried(tmp_path):
     run = fake_run({("smartctl",): (0, json.dumps({"smart_status": {"passed": True}}), "")}, calls)
     health = host.collect_ssd_health(ssds, run)
     assert health == {"sda": "ok"}
-    assert calls == [["smartctl", "-n", "standby", "-H", "-j", "/dev/sda"]]
+    assert calls == [["smartctl", "-n", "standby,3", "-H", "-j", "/dev/sda"]]
+
+
+ASLEEP = (3, json.dumps({"json_format_version": [1, 0], "smartctl": {"version": [7, 5], "messages": [
+    {"string": "Device is in STANDBY mode, exit(3)", "severity": "information"}], "exit_status": 3},
+    "device": {"name": "/dev/sda", "type": "sat", "protocol": "ATA"}, "power_mode": {"ata_value": 0, "name": "STANDBY"}}), "")
+#   smartctl 7.5's real answer to `-n standby,3 -H -j`, with the disk's own answer to CHECK POWER MODE read as standby's
+#   (2026-12-24); before 7.5 it has no `power_mode`
 
 
 def test_ssd_health_states():
     passed = (0, json.dumps({"smart_status": {"passed": True}}), "")
     failed = (4, json.dumps({"smart_status": {"passed": False}}), "")
-    standby = (2, "", "Device is in STANDBY mode, exiting\n")
     assert host.ssd_health(fake_run({("smartctl",): passed}), "sda") == "ok"
     assert host.ssd_health(fake_run({("smartctl",): failed}), "sda") == "fail"
-    assert host.ssd_health(fake_run({("smartctl",): standby}), "sda") == "standby"
+    assert host.ssd_health(fake_run({("smartctl",): ASLEEP}), "sda") == "standby"
+    unopened = (2, json.dumps({"smartctl": {"exit_status": 2}}), "")    # the status a sleeping disk has by default
+    assert host.ssd_health(fake_run({("smartctl",): unopened}), "sda") is None
     assert host.ssd_health(fake_run({}), "sda") is None
     assert host.ssd_health(fake_run({("smartctl",): (1, "not json", "")}), "sda") is None
     f = host.judge_ssds({"sda": "fail", "sdb": "standby", "sdc": "ok", "sdd": None})
@@ -2943,6 +2953,42 @@ def test_a_smart_read_that_times_out_is_an_incomplete_run(tmp_path, monkeypatch,
     if cmd[0] == "nvme":    # the NVMe table says so too: "timed out" for a timeout, "unknown" for no answer
         assert ("| nvme0 | NV1 | timed out |" in out.getvalue()) == (want == 3)
         assert ("| nvme0 | NV1 | unknown |" in out.getvalue()) == (want == 0)
+
+
+def test_a_failing_ssd_that_goes_to_sleep_keeps_its_finding_and_a_pulled_one_loses_it(tmp_path, monkeypatch):
+    """Through the real Engine. The sleeping disk is asked the one way that never wakes it, and the run stays whole; a
+    healthy disk that sleeps opens nothing and draws nothing."""
+    root = build_root(tmp_path / "root")
+    monkeypatch.setenv("HK_HOST", "hub")
+    engine = make_engine(tmp_path / "engine")
+    calls = []
+
+    def run(answer, times):
+        for _ in range(times):
+            out = io.StringIO()
+            table = {**RUN_TABLE, ("smartctl",): answer}
+            assert host.main([], root=root, run=fake_run(table, calls), interval=0, out=out) == 0
+            feed(engine, "host", "hub", [], extra=out.getvalue())
+        return parse(out.getvalue())
+
+    passed = (0, json.dumps({"smart_status": {"passed": True}}), "")
+    failed = (8, json.dumps({"smart_status": {"passed": False}}), "")
+    try:
+        assert run(passed, 1).unknown == {}
+        assert run(ASLEEP, 2).unknown == {"smart:sda": "sda is asleep, so its SMART health was not read"}
+        assert "smart:sda" not in open_idents(engine)
+        run(failed, 2)
+        wait(engine)
+        assert "smart:sda" in open_idents(engine) and "fail" in kinds(engine)
+        run(ASLEEP, 5)
+        assert "smart:sda" in open_idents(engine) and "resolved" not in kinds(engine)
+        assert {tuple(c) for c in calls if c[0] == "smartctl"} == {
+            ("smartctl", "-n", "standby,3", "-H", "-j", "/dev/sda")}
+        shutil.rmtree(root / "sys/block/sda")    # pulled: no disk, so nothing is unknown
+        assert run(ASLEEP, 2).unknown == {} and "smart:sda" not in open_idents(engine)
+    finally:
+        engine.close()
+        engine.store.close()
 
 
 def test_a_failing_ssd_whose_smartctl_exits_124_is_still_failing():    # smartctl's exit is a bit mask: 124 can be real

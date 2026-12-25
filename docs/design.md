@@ -244,6 +244,11 @@ one keeps it, the kept name's series goes on with the keeper's fill:
   Where those sit below the keeper's own fill, its series steps up, and for up to 6 h `disk-trend` can print a false
   "fills in about N h" for the keeper where it is at 80% or more.
 
+**A sleeping SSD.** SMART health is read with `smartctl -n standby,3`, so a disk that sleeps is never woken for it: it
+answers with exit status 3, which smartctl gives for nothing else (`SSD_ASLEEP`). It gives no health then, and the run
+says `unknown [smart:<disk>]`: a `smart:` fail that is open holds until the disk is awake again and reads ok, and nothing
+is drawn for a healthy one. A disk that was pulled gets no line, so its fail closes.
+
 **An NVMe drive's lifetime writes.** The host card writes `nvme_written_bytes.<name>` for each NVMe controller whose
 SMART log (`nvme smart-log`, read every run for the health columns) holds a Data Units Written count that reads as a
 whole number of 0 or more (a JSON number, or a string of ASCII digits), times 512,000 (one data unit is 1,000 units of

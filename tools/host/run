@@ -1139,13 +1139,19 @@ def list_sd_disks(root):
     return ssds, hdds
 
 
+SSD_ASLEEP = 3    # the exit status `-n standby,3` asks for a disk that sleeps (it isn't woken). smartctl gives 3 for
+#   nothing else ("a unique exit status", its man page: 1 is a refused option and 2 a device it can't open, and each
+#   ends the run). The default status is 2 as well, and its JSON says why only from 7.5. The parameter is from 6.6, older
+#   than `-j` (7.0), so every smartctl that prints JSON takes it
+
+
 def ssd_health(run, dev):
     """"ok", "fail", "standby", "timeout" (the read timed out: the run is incomplete) or None (cannot tell: no
     smartctl, no SMART). Only for non-rotational disks."""
-    rc, out, err = run(["smartctl", "-n", "standby", "-H", "-j", "/dev/" + dev], timeout=DISK_READ_S)
+    rc, out, _ = run(["smartctl", "-n", "standby,%d" % SSD_ASLEEP, "-H", "-j", "/dev/" + dev], timeout=DISK_READ_S)
     if rc == 127:
         return None
-    if "STANDBY" in (out + err).upper() and not out.lstrip().startswith("{"):
+    if rc == SSD_ASLEEP:
         return "standby"
     try:
         data = json.loads(out)
@@ -1757,6 +1763,9 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
             report.unknown(key, u.words.unknown)
     for mount in errors_unknown:    # its count is not known: an open `fserrors:` finding holds, and none opens
         report.unknown("fserrors:" + mount, "%s: its error count (errors_count) could not be read" % cell(mount, 80))
+    for dev, state in sorted(ssd.items()):    # asleep and left so: an open fail holds
+        if state == "standby":
+            report.unknown("smart:" + dev, "%s is asleep, so its SMART health was not read" % dev)
     for level, key, text, hold in judge_hogs(by_cpu, by_mem, mem_total, lambda pid: hktool.read_cmdline(pid, root),
                                              lambda pid: is_vm(pid, root)):
         report.status(level, text, key, kind="hog", hold=hold)

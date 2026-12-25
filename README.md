@@ -1382,7 +1382,6 @@ It isn't part of `make test`, because a gate must not depend on chance.
 Each is explained in `docs/limitations.md`.
 
 - A fail push already being sent when its problem clears gets no "Resolved"; the digest lists it.
-- A failing SATA SSD that goes to standby loses its fail.
 - A stopped filesystem whose own options say `ro`, with one of its mounts read-only on its own (a read-only bind, a
   read-only btrfs snapshot), reads as read-only on purpose and gets no finding; some read-only set-ups (such as an ext4
   with the read-only feature mounted without `ro`, `mount -o ro=fs`, an emergency remount) get a `readonly:` fail; and a

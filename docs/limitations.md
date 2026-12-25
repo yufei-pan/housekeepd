@@ -14,16 +14,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: this is seen in practice.
 - Approved: 2026-11-01, the maintainer ticked "Resolved race in flight".
 
-### A failing SATA SSD that goes to standby loses its fail
-- Kind: known limitation.
-- What the operator sees: a SATA SSD whose SMART health says FAILED, and which then goes to standby, is read with
-  `smartctl -n standby` (so sleeping disks are never woken). It shows as standby, and its `fail [smart:…]` closes
-  after two runs, with a "Resolved" push.
-- Why: a standby disk gives no health answer, and treating standby as "incomplete" would stop every finding on that
-  host from closing while the disk sleeps. No SSD on a watched host sleeps.
-- Revisit when: an SSD on a watched host starts sleeping.
-- Approved: 2026-11-01, the maintainer ticked "Sleeping SSD loses its fail".
-
 ### The fix button's code travels through ntfy
 - Kind: known limitation.
 - What the operator sees: anyone who can read the ntfy topic can copy a real fix button into a fake message. A tap
