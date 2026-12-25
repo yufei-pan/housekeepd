@@ -4065,9 +4065,11 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   its taps, then its card's section (`term.stream_lines`); a case's is its title and its conversation's state with the
   prompts that wait, whole (`term.prompt_block`, from the detail, never the status's cut copy), its taps, then the rest
   of `cli.case_text`, what `hk show <id>` prints (`f` unfolds its tool outputs). A case is read whole when its view opens
-  and then polled for what is new (`cli.case_news`, as `hk ask` polls: 5 ms for a case whose whole takes 0.3 to 0.7 s);
-  it is read whole again once a field beside its lines and its conversation differs, since a poll leaves out the evidence
-  and a tool's review, which change with the title and the case's end. So a view opens on what it is and what
+  and then polled for what is new (`cli.case_news`, as `hk ask` polls: 5 ms for a case whose whole takes 0.3 to 0.7 s).
+  A turn writes its lines, its conversation, `why` and the row's `agent_*` as it goes, and the view takes those from the
+  poll; it reads the case whole again once another field differs, since a poll leaves out the evidence and a tool's
+  review, which change with the title or the case's end. A CVE group's member words can change with neither: an open view
+  keeps its evidence until another field moves or it is opened again. So a view opens on what it is and what
   can be done. Every piece of text goes through `term.safe` first; a body is cut into the width at any character, so a
   command or a log keeps every space.
 - **A frame is a head, one window and a keys row.** The head is a fixed row (two on the list: the verdict and the line

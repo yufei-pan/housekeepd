@@ -1238,23 +1238,39 @@ def test_the_conversation_tap_runs_zellij_only_on_enter(monkeypatch):
 
 def test_an_open_case_is_read_whole_once_and_then_polled_for_what_is_new():
     """As `hk ask` polls (cli.case_news): a case read whole at every refresh held the keys for as long as the read took. A
-    line, a state and a waiting prompt come with the poll, and the prompt is still shown whole."""
+    turn's lines, state and waiting prompt come with the poll, and so do the row's own fields that the server moves with
+    them (`why` is Claude's last words, `agent_*` the turn's state), and the prompt is still shown whole. A rule case:
+    a prompt waiting on a conversation case moves its `level` too, a field beside them."""
     lines = [{"id": i, "ts": NOW - 60 + i, "kind": "claude", "text": "line %d" % i} for i in (1, 2)]
-    client = _Client(cases={24: case_detail(24, lines=lines, evidence="what it rests on")})
-    app, view = _app(client=client), tui.CaseView(24)
-    view.refresh(app)
-    view.refresh(app)
-    assert client.reads == ["/api/cases/24", "/api/cases/24?after=2"]
-    long = "printf %s " + "x" * 900
-    client.cases[24]["lines"] += [{"id": 3, "ts": NOW, "kind": "claude-tool", "text": "Bash: ls", "detail": "a"}]
-    client.cases[24]["agent"].update(state="waiting", prompts=[dict(PROMPT, shown=long)])
-    client.reads.clear()
-    view.refresh(app)
-    view.refresh(app)
-    assert client.reads == ["/api/cases/24?after=2", "/api/cases/24", "/api/cases/24?after=3"]    # the prompt's whole, once
+    case = case_detail(21, lines=lines, evidence="what it rests on", agent_state="running", agent_why="line 2",
+                       why="line 2", agent_last="", agent={"state": "running"})
+    client = _Client(cases={21: case})
+    app, view = _app(client=client), tui.CaseView(21)
+
+    def refresh(times=1):
+        client.reads.clear()
+        for _ in range(times):
+            view.refresh(app)
+        return client.reads
+
+    assert refresh(2) == ["/api/cases/21", "/api/cases/21?after=2"]
+    case["lines"] += [{"id": 3, "ts": NOW, "kind": "claude", "text": "line 3"}]    # Claude says something
+    case.update(agent_why="line 3", why="line 3")
+    assert refresh() == ["/api/cases/21?after=2"] and view.c["why"] == view.c["agent_why"] == "line 3"
+    long = "printf %s " + "x" * 900    # a tool call, then a prompt that waits
+    case["lines"] += [{"id": 4, "ts": NOW, "kind": "claude-tool", "text": "Bash: ls", "detail": "a"}]
+    case.update(agent_state="waiting")
+    case["agent"].update(state="waiting", prompts=[dict(PROMPT, shown=long)])
+    assert refresh(2) == ["/api/cases/21?after=3", "/api/cases/21", "/api/cases/21?after=4"]    # the prompt's whole, once
+    assert view.c["agent_state"] == "waiting"
     drawn = "\n".join(texts(view.frame(app, 1200, 60)))
     assert "line 1" in drawn and drawn.count("Bash: ls") == 1 and long in drawn and "what it rests on" in drawn
     assert "Allow prompt 31" in drawn and "Claude Code: waiting" in drawn
+    case.update(agent_state="idle", agent_last="ok")    # the turn ends
+    case["agent"].update(state="idle", prompts=[], last="ok")
+    assert refresh() == ["/api/cases/21?after=4"] and view.c["agent_last"] == "ok"
+    drawn = "\n".join(texts(view.frame(app, 1200, 60)))
+    assert "Claude Code: idle" in drawn and "Allow prompt" not in drawn and "what it rests on" in drawn
 
 
 def test_an_open_case_is_read_whole_again_when_more_than_its_conversation_moved():

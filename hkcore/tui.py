@@ -888,15 +888,19 @@ class CaseView(ItemView):
 
     def refresh(self, app):
         """The case whole at first, then only what is new, as `hk ask` polls it: a long one read whole held the keys, and
-        the daemon, 0.3 to 0.7 s at every refresh. Whole again once anything but its conversation moved: a poll leaves the
-        evidence and a tool's review out, which move with the case's title and its end."""
+        the daemon, 0.3 to 0.7 s at every refresh. A turn writes its lines, its conversation, `why` (Claude's last words)
+        and the row's `agent_*` as it goes, and a poll brings those as they are. Whole again once another field moved: a
+        poll leaves the evidence and a tool's review out, which move with the case's title (a group that grew) and its end.
+        A CVE group's member words can change with neither: its evidence then stays until another field moves, or the view
+        is opened again."""
         get, c = app.client.get_json, None
         try:
             if self.c is not None:
                 lines = self.c.get("lines") or []
                 news = cli.case_news(get, self.cid, cli._after(lines), self.whole)
-                if all(self.c.get(k) == v for k, v in news.items() if k not in ("lines", "agent")):
-                    c = {**self.c, "agent": news["agent"], "lines": lines + (news.get("lines") or [])}
+                if all(self.c.get(k) == v for k, v in news.items()
+                       if k not in ("lines", "why") and k.partition("_")[0] != "agent"):
+                    c = {**self.c, **news, "lines": lines + (news.get("lines") or [])}
             if c is None:
                 c = get("/api/cases/%d" % self.cid)
                 self.whole = cli.whole_prompts(c)
