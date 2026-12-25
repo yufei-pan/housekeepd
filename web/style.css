@@ -621,7 +621,7 @@ textarea.notes-text {
 /* -- tools ------------------------------------------------------------------------------------------- */
 
 .tools h2 { font-size: 1.15em; margin: 28px 0 8px; }
-#tools { display: grid; gap: 8px; }
+#tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }    /* a long log line scrolls in its box, not the page */
 details.tool {
   background: var(--surface);
   border: 1px solid var(--line);
