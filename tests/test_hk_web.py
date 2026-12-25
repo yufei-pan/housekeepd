@@ -3337,6 +3337,8 @@ def test_withdraw_closes_the_suggestion_and_refuses_with_its_codes(agent_srv):
     assert (status, answer["code"]) == (403, "cli_only")
     for fields, want in (({"why": None}, (400, "bad_why")), ({"why": " "}, (400, "bad_why")), ({"withdraw": None}, (400, "bad_case")),
                          ({"withdraw": 999999}, (404, "no_case")), ({"case": "x"}, (400, "no_scout_turn")),
+                         ({"withdraw": "x"}, (400, "bad_case")), ({"withdraw": -1}, (400, "bad_case")),
+                         ({"withdraw": True}, (400, "bad_case")), ({"withdraw": 10 ** 30}, (404, "no_case")),
                          ({"withdraw": scout}, (409, "not_waiting"))):
         status, answer = call(agent_srv, "POST", "/api/suggest/withdraw", {**said, **fields})
         assert (status, answer["code"]) == want and answer["error"]

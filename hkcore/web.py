@@ -1321,7 +1321,11 @@ class _Handler(BaseHTTPRequestHandler):
         The book decides, as for `_suggest`."""
         if not isinstance(req.get("why"), str):
             raise _Reply(400, "why: required text", code="bad_why")
-        named = self._case_of(req.get("withdraw"))
+        try:
+            named = self._case_of(req.get("withdraw"))
+        except _Reply as e:    # not a number, or one no row can have: the route's codes for those too
+            said, code = ("no such case", "no_case") if e.status == 404 else ("expected a case's number", "bad_case")
+            raise _Reply(e.status, "withdraw: " + said, code=code)
         if named is None:
             raise _Reply(400, "withdraw: the suggestion's case is required", code="bad_case")
         try:
