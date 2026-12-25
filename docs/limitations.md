@@ -1672,12 +1672,13 @@ change takes it. Reviewers read this first and don't raise these again.
 
 ### A hung daily update holds a waiting reboot
 - Kind: known limitation.
-- What the operator sees: a Reboot tapped while a daily update runs waits for the update to end, with no limit. If the
-  update hangs, the reboot waits with it: it runs when the update ends, or never. The run said it waits for the update
-  ("reboot once update.service ends"); the page shows nothing more until the host answers. `systemctl stop
+- What the operator sees: a Reboot tapped while a daily update runs waits for the update to end, with no limit unless the
+  update's unit has a `TimeoutStartSec`; the distributions' own units have none. If the update hangs, the reboot waits
+  with it: it runs when the update ends or its unit times out, or never. The run said it waits for the update ("reboot
+  once update.service ends"); the page shows nothing more until the host answers. `systemctl stop
   housekeepd-reboot.timer housekeepd-reboot.service` on the host drops the reboot.
-- Why: systemd refuses `JobTimeoutSec` on a transient unit, and the update units have no start timeout of their own
-  (probed on systemd 257, 2026-11-13). A second timer to give up the wait would add parts to the tool for a rare hang.
+- Why: systemd refuses `JobTimeoutSec` on a transient unit (probed on systemd 257, 2026-11-13), so only the update's own
+  unit can end the wait. A second timer to give it up would add parts to the tool for a rare hang.
 - Revisit when: a hung update is seen holding a reboot.
 - Approved: 2026-11-13, "Accept it (Recommended)".
 
@@ -2016,11 +2017,13 @@ change takes it. Reviewers read this first and don't raise these again.
 ### A night whose scout look could not run, or held too late, goes unweighed
 - Kind: known limitation.
 - What the operator sees: when the scout's look opened but could not run or failed (a usage limit, a failed turn, an
-  open prompt; 3 of 16 looks measured from 2026-11-07 failed or came late), or its holds came after that night's update
-  run had started (refused, `run_started`), the containers it had not held install as they did before the weigh, and
-  only the scout's case shows it. Holds it wrote before then still stand. A night with no look at all (the agent off,
-  or the scout's notes file unreadable, from `[scout] at` to the end of that day) opens no case: the page's scout
-  line says why it isn't looking, but nothing says that night went unweighed.
+  open prompt; 3 of 16 looks measured from 2026-11-07 failed or came late, none in the 24 nights from 2026-12-01 to
+  12-24), or its holds came after that night's update run had started (refused, `run_started`), the containers it had
+  not held install as they did before the weigh, and only the scout's case shows it. Holds it wrote before then still
+  stand. A container held the night before is no longer held: its hold ended when this look was due, so that night's run
+  updates it. A reason that lasts longer than a night needs a pin in the compose file. A night with no look at all (the
+  agent off, or the scout's notes file unreadable, from `[scout] at` to the end of that day) opens no case: the page's
+  scout line says why it isn't looking, but nothing says that night went unweighed.
 - Why: the update run doesn't wait for the look, so a failed or late look delays nothing.
 - Revisit when: a night goes unweighed and its updates break something the weigh would have held.
 - Approved: 2026-12-01, the user: "Approve all eight (Recommended)", this entry, one of the eight; the night with no

@@ -1635,7 +1635,8 @@ Each is explained in `docs/limitations.md`.
 - The public tests don't check a test fixture for real addresses. The maintainer's private leak gate does, before a push
   from the maintainer's machine while its hook is installed there; a checkout without that gate (another machine, an
   outside contributor) could commit a real capture with every test green.
-- A Reboot tapped while a daily update runs waits for the update with no limit: a hung update holds it (`systemctl stop
+- A Reboot tapped while a daily update runs waits for the update, with no limit unless the update's unit has a
+  `TimeoutStartSec` (the distributions' own units have none): a hung update holds it (`systemctl stop
   housekeepd-reboot.timer housekeepd-reboot.service` on the host drops it).
 - A package update started by hand (pacman, apt or dnf in a shell) is not waited for: a Reboot tap cuts it.
 - Only the compose containers of a host whose update script reads holds are weighed before the update run and can be
@@ -1654,8 +1655,9 @@ Each is explained in `docs/limitations.md`.
   if the scout reads it. It is a model's judgment: a change neither the notes nor the install file show passes, and a
   new version the scout can't place (no labels, no notes) is not held.
 - A night whose scout look could not run, or held only after the update run started, goes unweighed for the containers
-  it had not held, and only the look's case shows it; a night with no look at all (the agent off, the scout's notes
-  unreadable) has no case, and the page's scout line says why it isn't looking.
+  it had not held, one held the night before included (its hold ended when this look was due; a reason that lasts longer
+  needs a pin in the compose file), and only the look's case shows it; a night with no look at all (the agent off, the
+  scout's notes unreadable) has no case, and the page's scout line says why it isn't looking.
 - Two running compose containers on one image reference can't be held (`shared_image`).
 
 ## More

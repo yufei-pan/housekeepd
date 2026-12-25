@@ -143,9 +143,10 @@ def reboot_argv(after_units):
     """The systemd-run that reboots the host DELAY_S from now, once each of `after_units` has no start job running.
     AccuracySec=1s, since the default of 1 min could delay it a minute; RemainAfterElapse=no and --collect, so nothing
     stays loaded once it ends or is stopped. `After=` only orders: it waits for a unit's start job (a oneshot that runs
-    now) and needs no unit to run. There is no bound on that wait: systemd refuses JobTimeoutSec on a transient unit,
-    and the daily update units have none of their own (TimeoutStartUSec=infinity), so a hung update holds the reboot
-    until the update ends or the reboot is stopped by hand (CANCEL)."""
+    now) and needs no unit to run. Nothing here bounds that wait: systemd refuses JobTimeoutSec on a transient unit, and
+    the distributions' update units have no start timeout (TimeoutStartUSec=infinity), so a hung update holds the reboot
+    until the update ends (a site's own unit can end it with a TimeoutStartSec) or the reboot is stopped by hand
+    (CANCEL)."""
     return (["systemd-run", "--unit=" + UNIT, "--description=" + DESCRIPTION,
              "--on-active=%ds" % DELAY_S,    # DELAY_S: the run's answer reaches the page before the host goes down
              "--timer-property=AccuracySec=1s", "--timer-property=RemainAfterElapse=no", "--collect"]
