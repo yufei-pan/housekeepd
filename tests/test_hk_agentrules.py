@@ -496,13 +496,15 @@ def test_first_message_says_data_not_instructions(tmp_path):
 
 
 def test_the_scouts_message_ends_with_its_bounds():
-    """The classifier reads the messages and never the system prompt, so the look's bounds are in its message too, after the
-    last quote: what it may change, and that nothing read here leaves but what agent-scout.md lets it look up."""
+    """The classifier is given a turn's messages, not its system prompt, so the look's bounds are in its message too, after
+    the last quote: what it may change, what never leaves and what may go to be looked up. agent-scout.md says the same."""
     message = _scout()
     assert message.endswith("\n\n" + SCOUT_TASK) and SCOUT_TASK in _outside(message)[0]
-    for part in ("Do today's look.", "Change nothing but by `hk suggest` and `hk hold`.", "Send nothing you read here",
-                 "software's public name", "a public image's source and revision labels"):
-        assert part in SCOUT_TASK, part
+    bounds = ("Never put into a search or an address a host's name or address, a path, an account, a secret or log text from "
+              "this fleet. Public names of software and hardware, versions, CVE ids and a public image's source and "
+              "revision labels may go, to look them up.")
+    assert SCOUT_TASK == "Do today's look. Change nothing but by `hk suggest` and `hk hold`. " + bounds
+    assert bounds in " ".join(SCOUT_FILE.read_text().split()).replace("`", "")
     writes = [rule for rule in SCOUT_ALLOW if rule in ("Bash(hk suggest:*)", "Bash(hk hold:*)")]
     assert len(writes) == 2 and set(SCOUT_ALLOW) - set(writes) <= set(ALLOW)    # no other allow is one the others lack
 
@@ -705,8 +707,8 @@ def test_scout_prompt_words():
 def test_the_scout_weighs_tonights_container_updates_first_in_general_words():
     """The user's pick of 2026-11-26 (hold one container for one night when installing it would lose data or leave it
     down): the weigh is the look's first task, a hold only where installing it tonight would lose data or leave it down,
-    with the work filed as a suggestion; the one exception to "nothing read
-    here goes into an address". The rule only: the fleet's history is the site's notes, never this public file."""
+    with the work filed as a suggestion; a public image's two labels may go into an address. The rule only: the fleet's
+    history is the site's notes, never this public file."""
     text = " ".join(SCOUT_FILE.read_text().split())
     weigh, read_first = text.index("## First: tonight's container updates"), text.index("## What to read first")
     assert weigh < read_first and text.index("hk read container-updates <host>") < read_first

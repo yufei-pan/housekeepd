@@ -1891,8 +1891,9 @@ the container's mounts, the inventory and the CVE watch; go (nothing said), go a
 (`hk hold`) only where installing it that night would lose data or leave it down, never for a version number alone,
 never past a fix of something exposed, never when it can't tell what the new version is, and with a hold the work to do
 first filed as a suggestion. The rules a hold must pass are the server's (`Engine.hold`, the door, update-hold), not the
-prompt's. The prompt's rule that nothing read here goes into a search or an address gains one exception, written in it:
-a public image's `source` and `revision` labels, for a fetch of that public repository.
+prompt's. The prompt says what never goes into a search or an address (a host's name or address, a path, an account, a
+secret, log text from the fleet) and what may, to be looked up: public names of software and hardware, versions, CVE ids
+and a public image's `source` and `revision` labels, which also name the public repository a fetch reads.
 
 `CaseBook.scout_brief(now)` computes what the scout is told, and `scout_message` only words it: a pure function, with a
 header of ours and everything else quoted under one marker, redacted line by line. What it may not repeat is never cut,
