@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """hk-watchdog: runs on another host, once a minute (hk-watchdog.timer). Checks that housekeepd answers and says it does
-its work (it reaches its hosts, its pushes go out), and pushes to the phone through ntfy when not, and again when that
-is over. Python 3.9, stdlib only.
+its work (it reaches its hosts, its pushes go out), and pushes to the phone through ntfy when not, once more when it then
+turns from not working into not answering or back, and again when that is over. Python 3.9, stdlib only.
 
 Settings come from two conf files, read in order with the later one winning key by key: the site conf (the
 watched host's name and addresses, tracked with the site layer) and the hand-kept /etc/hk-watchdog.conf (the
@@ -38,6 +38,9 @@ WHY_MAX = 200    # characters of housekeepd's own words in a push: they run to a
 # URL with one gets no button (and a log line), and the push goes out without it.
 NOT_IN_A_BUTTON = ",;\"'"
 FRESH = {"fails": 0, "down_since": None, "pushed": False, "pending": None}
+# A state saved without these still loads. heard: what the last push the phone got says is wrong ("ailing" or "down"), or
+# None; other: the checks in a row that found the other of the two
+LATER = {"heard": None, "other": 0}
 
 
 class ConfigError(Exception):
@@ -149,7 +152,8 @@ def _int(v):
 
 def _valid(d):
     """True when `d` has the whole state shape: fails (int >= 0), down_since (number or null), pushed (bool),
-    pending (null or {title, body, priority, tries?})."""
+    pending (null or {title, body, priority, tries?, kind?}), and where they are there heard (null, "ailing" or "down")
+    and other (int >= 0)."""
     if not isinstance(d, dict) or not all(k in d for k in FRESH):
         return False
     if not (_int(d["fails"]) and d["fails"] >= 0):
@@ -157,6 +161,8 @@ def _valid(d):
     if not (d["down_since"] is None or (isinstance(d["down_since"], (int, float)) and not isinstance(d["down_since"], bool))):
         return False
     if not isinstance(d["pushed"], bool):
+        return False
+    if d.get("heard") not in (None, "ailing", "down") or not (_int(d.get("other", 0)) and d.get("other", 0) >= 0):
         return False
     p = d["pending"]
     if p is None:
@@ -173,8 +179,8 @@ def load_state(path):
             raise ValueError("unexpected content")
     except (OSError, ValueError) as e:
         log("no usable state at %s (%s); starting fresh" % (path, e))
-        return dict(FRESH)
-    return {k: data[k] for k in FRESH}
+        return dict(FRESH, **LATER)
+    return {k: data.get(k, v) for k, v in dict(FRESH, **LATER).items()}
 
 
 def save_state(path, state):
@@ -312,6 +318,7 @@ def flush(cfg, state):
     if error is None:
         log("pushed: %s" % pending["title"] if tries == 1 else "pushed after %d tries: %s" % (tries, pending["title"]))
         state["pending"] = None
+        state["heard"] = pending.get("kind")    # None for "works again": nothing is wrong, as far as the phone knows
         return True
     pending["tries"] = tries
     if tries == 1:    # the first failure only; the retries stay quiet
@@ -334,12 +341,14 @@ def run(cfg, now):
     if kind == "up":
         if state["fails"] or state["down_since"] is not None:
             took = duration(now - state["down_since"]) if state["down_since"] is not None else duration(0)
-            if state["pushed"] and state["pending"] is None:
+            # `heard`: a push told the phone of something wrong and none has ended it, so a later one that still waits is
+            # no reason to leave that as the phone's last word
+            if state["pushed"] and (state["pending"] is None or state["heard"]):
                 state["pending"] = {"title": "%s: housekeepd works again (after %s)" % (cfg["name"], took),
-                                    "body": "housekeepd answers, reaches its hosts and can push.",
+                                    "body": "housekeepd answers and reports nothing wrong.",
                                     "priority": BACK_PRIORITY}
             log("housekeepd works again (after %s)" % took)
-            state.update(fails=0, down_since=None, pushed=False)
+            state.update(fails=0, down_since=None, pushed=False, other=0)
             if state["pending"] and state["pending"]["priority"] != BACK_PRIORITY:
                 state["pending"] = None    # the down push never got out; nobody needs to hear both
     else:
@@ -351,18 +360,30 @@ def run(cfg, now):
                 state["down_since"] = now
                 log("housekeepd can't do its work: %s" % ailing if ailing else "housekeepd does not answer")
             state["fails"] += 1
-            if state["fails"] >= cfg["fail_after"] and not state["pushed"]:
+            if state["pushed"]:
+                # After that push the other of the two is news too, once it holds: the hub stops answering while the last
+                # word was that it can't work, or comes back and still can't. A deploy's restart is a check or two
+                said = state["pending"].get("kind") if state["pending"] else state["heard"]
+                if said is None and state["pending"] is None:    # saved without it: the phone has heard of this outage
+                    state["heard"] = said = kind
+                state["other"] = state["other"] + 1 if said not in (None, kind) else 0
+                news = state["other"] >= cfg["fail_after"]
+            else:
+                news = state["fails"] >= cfg["fail_after"]
+            if news:
                 why = reason(cfg, ailing, internet_ok)
-                state["pushed"] = True
-                if state["pending"] and state["pending"]["priority"] == BACK_PRIORITY:
-                    # a "works again" push still waits: the last message the phone got says "down" already
+                waiting = state["pending"]
+                if (not state["pushed"] and waiting and waiting["priority"] == BACK_PRIORITY
+                        and state["heard"] in (None, kind)):
+                    # a "works again" push still waits: the last message the phone got says this already
                     state["pending"] = None
                     log("down again before the \"works again\" push got out: " + why)
                 else:
-                    state["pending"] = {"title": "%s: %s" % (cfg["name"], why), "priority": 5,
+                    state["pending"] = {"title": "%s: %s" % (cfg["name"], why), "priority": 5, "kind": kind,
                                         "body": "%s. %d checks in a row failed (one a minute)."
                                                 % (why, state["fails"])}
                     log("down: " + why)
+                state.update(pushed=True, other=0)
     if not (first_result is False and state["pending"] is first):    # not twice for the same failed push
         flush(cfg, state)
     return save_state(cfg["state"], state)

@@ -1356,8 +1356,9 @@ now that worked is offered as "Do this automatically next time": a rule for it w
 
 housekeepd can't tell you it is down, or that it can't push. `watchdog/hk-watchdog` runs on another host, once a minute
 from `hk-watchdog.timer`, with its own way to ntfy. It pushes once when housekeepd stops answering, or answers that it
-can't do its work (its checks stopped, no host reached since 12:25, pushes failing since 12:25), and once when it works
-again. When there is no answer it tells "the host is down" from "its network is offline".
+can't do its work (its checks stopped, no host reached since 12:25, pushes failing since 12:25), once more if that then
+turns from the one into the other, and once when it works again. When there is no answer it tells "the host is down" from
+"its network is offline".
 
 It reads two files, the later one winning key by key:
 

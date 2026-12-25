@@ -17,12 +17,14 @@ OFFLINE = "hub: hub's network is offline (%s does not answer)"
 HOST_DOWN = "hub: hub is down or the watchdog cannot reach it (no answer at %s)"
 STUCK = "hub: housekeepd can't do its work: its checks stopped"    # an older housekeepd says no `why`
 HK_DOWN = "hub: housekeepd is not answering (hub is up)"
-FRESH = {"fails": 0, "down_since": None, "pushed": False, "pending": None}
+NOT_PUSHING = "hub: housekeepd can't do its work: pushes failing since Sun 12:25"
+FRESH = {"fails": 0, "down_since": None, "pushed": False, "pending": None, "heard": None, "other": 0}
 
 
 class Health(ThreadingHTTPServer):
     """Stands in for housekeepd's /api/health: `mode` is "ok" (200 {"ok": true}), "stuck" (503 {"ok": false}),
-    "bad" (200 {"ok": false}) or "broken" (500, not JSON); `why`, when set, goes with a false `ok`."""
+    "bad" (200 {"ok": false}), "broken" (500, not JSON) or a function that says what a daemon's `Engine.health` says, ""
+    while all is well; `why`, when set, goes with a false `ok`."""
 
     def __init__(self):
         super().__init__(("127.0.0.1", 0), _HealthHandler)
@@ -36,10 +38,13 @@ class Health(ThreadingHTTPServer):
 
 class _HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
-        mode = self.server.mode
+        mode, why = self.server.mode, self.server.why
+        if callable(mode):    # as web.py's route answers
+            why = mode()
+            mode = "stuck" if why else "ok"
         answer = {"ok": mode == "ok"}
-        if mode != "ok" and self.server.why is not None:
-            answer["why"] = self.server.why
+        if mode != "ok" and why is not None:
+            answer["why"] = why
         body = b"oops" if mode == "broken" else json.dumps(answer).encode()
         self.send_response({"stuck": 503, "broken": 500}.get(mode, 200))
         self.send_header("Content-Length", str(len(body)))
@@ -53,7 +58,7 @@ class _HealthHandler(BaseHTTPRequestHandler):
 def listener():
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
-    s.listen(8)
+    s.listen(64)    # nothing accepts, and each failed check connects once: room for more checks than a test makes
     return s
 
 
@@ -198,7 +203,7 @@ def test_back_push_after_a_down_push(env):
     env.run()
     assert env.titles() == [HK_DOWN, "hub: housekeepd works again (after 3 min)"]
     path, headers, body = env.ntfy.posts[1]
-    assert body == "housekeepd answers, reaches its hosts and can push."
+    assert body == "housekeepd answers and reports nothing wrong."
     assert headers["Priority"] == "3"
     assert headers["Click"] == "https://hub.example/"
     assert env.saved() == FRESH
@@ -273,6 +278,128 @@ def test_failed_push_is_retried_next_run(env):
     assert env.saved()["pending"] is None
     env.run()
     assert len(env.ntfy.posts) == 2
+
+
+def not_pushing(env):
+    env.health.mode, env.health.why = "stuck", "pushes failing since Sun 12:25"
+
+
+def test_a_hub_that_stops_answering_while_it_cant_push_is_pushed_too(env):
+    """"Pushes failing" can last long; the hub going down meanwhile is news of its own, told once it holds. A deploy's
+    restart in between is a check or two and says nothing."""
+    not_pushing(env)
+    env.run_n(3)
+    env.health.mode = "broken"    # the restart
+    env.run_n(2)
+    not_pushing(env)
+    env.run_n(2)
+    env.health.mode = "broken"
+    env.run_n(2)
+    assert env.titles() == [NOT_PUSHING]    # two checks in a row, not four in all
+    env.run()
+    assert env.titles() == [NOT_PUSHING, HK_DOWN]
+    assert env.ntfy.posts[1][1]["Priority"] == "5"
+    assert env.ntfy.posts[1][2] == "housekeepd is not answering (hub is up). 10 checks in a row failed (one a minute)."
+    env.run_n(10)
+    assert len(env.ntfy.posts) == 2
+    env.health.mode = "ok"
+    env.run_n(2)
+    assert env.titles()[2:] == ["hub: housekeepd works again (after 1 min)"] and env.saved() == FRESH
+
+
+def test_a_hub_that_comes_back_still_unable_to_work_is_pushed_too(env):
+    env.health.mode = "broken"
+    env.run_n(3)
+    not_pushing(env)
+    env.run_n(3)
+    env.run_n(5)
+    assert env.titles() == [HK_DOWN, NOT_PUSHING]
+    env.health.mode = "broken"    # and then gone again, for long enough
+    env.run_n(3)
+    assert env.titles() == [HK_DOWN, NOT_PUSHING, HK_DOWN]
+
+
+def test_a_second_push_that_never_got_out_still_leaves_the_end_to_tell(env):
+    """The phone's last word is "can't do its work": the "not answering" push waits on ntfy, and the hub is well again
+    before it gets out. The phone hears the end, and not the push that is over."""
+    not_pushing(env)
+    env.run_n(3)
+    env.health.mode = "broken"
+    env.ntfy.statuses = [500]
+    env.run_n(3)
+    assert env.saved()["pending"]["title"] == HK_DOWN and env.saved()["heard"] == "ailing"
+    env.health.mode = "ok"
+    env.ntfy.statuses = [500]    # the waiting push's retry, at this run's start
+    env.run()
+    assert env.titles()[1:] == [HK_DOWN, HK_DOWN, "hub: housekeepd works again (after 1 min)"]    # two refused, then this
+    assert env.saved() == FRESH
+
+
+def test_another_outage_of_another_kind_replaces_a_works_again_that_waits(env):
+    """"works again" can't get out and then the hub can't work: the phone's last word is "not answering", which this is
+    not, so it goes out. (Down again instead would say nothing: the phone reads that already.)"""
+    env.health.mode = "broken"
+    env.run_n(3)
+    env.health.mode = "ok"
+    env.ntfy.statuses = [500]
+    env.run()
+    assert env.saved()["pending"]["title"].startswith("hub: housekeepd works again")
+    not_pushing(env)
+    env.ntfy.statuses = [500]
+    env.run()    # the retry fails; one check so far
+    env.ntfy.statuses = [500, 500]
+    env.run_n(2)
+    env.run()
+    assert env.titles()[-1] == NOT_PUSHING and env.saved()["pending"] is None and env.saved()["heard"] == "ailing"
+
+
+@pytest.mark.parametrize("pending", [None, {"title": HK_DOWN, "body": "b", "priority": 5, "tries": 2}],
+                         ids=["its push got out", "its push waits"])
+def test_a_state_saved_without_the_newer_keys_still_loads(env, pending):
+    """An upgrade in the middle of an outage: nothing is pushed twice, and the end is told."""
+    env.state.parent.mkdir(parents=True)
+    env.state.write_text(json.dumps({"fails": 5, "down_since": time.time() - 300, "pushed": True, "pending": pending}))
+    env.health.mode = "broken"
+    env.run_n(4)
+    assert env.titles() == ([] if pending is None else [HK_DOWN]) and "starting fresh" not in env.stderr
+    env.health.mode = "ok"
+    env.run()
+    assert env.titles()[-1] == "hub: housekeepd works again (after 5 min)" and env.saved() == FRESH
+
+
+@pytest.mark.parametrize("seconds, told", [(60, False), (150, False), (700, True)])
+def test_how_long_the_hubs_ntfy_outage_is_before_this_host_says_so(env, tmp_path, seconds, told):
+    """The daemon's own notifier and `Engine.health` on a clock of their own, the hub's ntfy away for `seconds` with a
+    push made as it goes: a minute or two is over at a retry and says nothing; past 10 minutes the phone hears it, and
+    hears its end once the retry has gone through."""
+    from hkcore.notify import Notifier
+    from test_hk_engine import NOW, feed, make_engine
+
+    hubs_ntfy, engine = FakeNtfy().start(), make_engine(tmp_path / "hub")
+    notifier = engine.notifier = engine.cases.notifier = Notifier(engine.store, engine.config, clock=engine.clock)
+    env.health.mode = lambda: engine.health(engine.clock.t)
+    try:
+        notifier.queue("fail", "web1: demo.service failed", "b", 4)
+        for t in range(seconds + 1000):    # the pump looks every second, the watchdog's timer every minute
+            engine.clock.t = NOW + t
+            engine.config.ntfy_url = "http://127.0.0.1:1/t" if t < seconds else hubs_ntfy.url    # port 1: refused
+            notifier.pump(engine.clock.t)
+            if t % 60 == 0:
+                feed(engine, "host", "hub", [], step=0)
+                engine.last_tick = engine.clock.t
+                env.run()
+        assert [p[1]["Title"] for p in hubs_ntfy.posts] == ["web1: demo.service failed"]
+        if told:
+            [down, back] = env.ntfy.posts
+            assert down[1]["Title"].startswith("hub: housekeepd can't do its work: pushes failing since ")
+            assert back[1]["Title"].startswith("hub: housekeepd works again (after ")
+            assert back[2] == "housekeepd answers and reports nothing wrong."
+        else:
+            assert env.ntfy.posts == []
+    finally:
+        engine.close()
+        engine.store.close()
+        hubs_ntfy.stop()
 
 
 def test_no_back_push_when_never_pushed(env):
@@ -405,7 +532,9 @@ def test_state_shape_is_checked_whole(env):
                 {"fails": 4, "down_since": "x", "pushed": True, "pending": None},
                 {"fails": -1, "down_since": None, "pushed": False, "pending": None},
                 {"fails": 0, "down_since": None, "pushed": "no", "pending": None},
-                {"fails": 0, "pushed": False, "pending": None}):
+                {"fails": 0, "pushed": False, "pending": None},
+                {"fails": 0, "down_since": None, "pushed": False, "pending": None, "heard": "up"},
+                {"fails": 0, "down_since": None, "pushed": False, "pending": None, "other": -1}):
         env.state.write_text(json.dumps(bad))
         before = env.stderr
         env.run()

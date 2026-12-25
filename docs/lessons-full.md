@@ -2638,8 +2638,9 @@ entries go last, in the same commit as the change:
 - Changed: `/api/health` answers 200 `{"ok": true}` only while housekeepd does its work: its scheduler ticks, a run has
   reached some host within 10 minutes, and its pushes have not been failing for 10 minutes. Otherwise it is a 503 with `{"ok": false, "why": "<words>"}`,
   the words computed at the server (`Engine.health`), and `/api/self` gives the housekeepd card the same words and the
-  last error (`pushes.failing`). hk-watchdog, on another host with its own way to ntfy, pushes that `why` once and the
-  end once ("housekeepd works again"; it was "is back"). A failed push is tried again every 16 minutes until it goes out
+  last error (`pushes.failing`). hk-watchdog, on another host with its own way to ntfy, pushes that `why` once, once
+  more when it then turns into not answering (or not answering turns into a `why`), and the end once ("housekeepd works
+  again"; it was "is back"). Its state file has two keys more, both optional on reading (`heard`, `other`). A failed push is tried again every 16 minutes until it goes out
   or is withdrawn; `failed` is left for a push ntfy itself keeps answering 4xx for. A redirect is no sent push, in the
   notifier and in the watchdog. The watchdog exits 1 when it can't save its state, and the day's first held push sends
   one line that says alerts now wait on the page.

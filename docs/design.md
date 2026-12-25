@@ -4048,8 +4048,10 @@ the tool list behind `/api/tools`, an older use of the word.
 fails `fail_after` times in a row it pushes once: housekeepd can't do its work, with the `why` of its answer (made one
 printable line, at most 200 characters); or, when it doesn't answer, what probing `internet` and `host` tells: the host's
 network is offline, the host is down, or housekeepd is not answering. So a hub that can't push still reaches the phone,
-through this host. When the watchdog's own host has no network, the check is not counted. It pushes once more when
-housekeepd works again. A missing required key, or a file it cannot parse, exits 2 so the unit fails where
+through this host. When the watchdog's own host has no network, the check is not counted. After that push, the other of
+the two (not answering after "can't do its work", or the reverse) pushes too once it holds for `fail_after` checks in a
+row, so a daemon that dies while it says its pushes fail is still told, and a deploy's restart says nothing. It pushes
+once more when housekeepd works again. A missing required key, or a file it cannot parse, exits 2 so the unit fails where
 it can be seen; errors never quote the file, which holds the topic. Its state is one JSON file, and a run that can't save
 it exits 1, for the same reason: without it no failed check is remembered, or one push goes out every minute. A redirect
 is no sent push. An optional
