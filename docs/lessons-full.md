@@ -3044,3 +3044,21 @@ entries go last, in the same commit as the change:
   measurement behind it, beside two limits that already held the cost.
 - Lesson: bound what a read costs, once, where the cost is, and leave the question open. And when a cap goes, ask what a long
   question can now read wrongly: "0 lines in 60 days" of a journal that holds two weeks is no quiet month.
+
+## 2026-12-25 A key names what stays the same
+- Changed: the Security card keys a socket unit's listener by the unit whoever holds the socket beside systemd (before, only
+  while systemd held it alone), and a Node listener by its script, `listen:tcp/8080:node+serve.mjs` (before,
+  `listen:tcp/8080:node-MainThread`; a list line may give either name, but such a listener that is on no list pushes once
+  under its new key). In the inventory a service's row has the `exposed:*` flags of every program in its unit, and a version
+  only when no package owns the program that started first. A container started with `--rm` (and run by no unit) has no row,
+  and a program in a unit that `systemd-run` made goes by its own name. A tunnel program whose network has no interface but
+  loopback is no tunnel.
+- Why we had to change: a listener on the expected list read as not expected while its service ran. A board that a tunnel
+  publishes read as not exposed, since a launcher (`uv run`) had the service's row and the board another. Half of a week's
+  inventory changes were test containers with one-time names. And a test's frpc in a container with no network made every
+  listener of its host read as exposed, so a container's hold was refused.
+- Original design was wrong because: each name was taken from what was there at that moment (the first process `ss` prints,
+  the oldest child no package owns, the name an engine made up), which is not always the thing the name stood for.
+- Lesson: before a name goes into a key or a history, ask what else can be there when it is read, and take the part that stays
+  the same: the unit, the program and its script. What has a new name each time it runs has no history to keep. And tell two
+  look-alikes apart by what the kernel says of them (an interface list), not by a label somebody has to remember.
