@@ -1064,7 +1064,8 @@ reports it in its journal) and is no hold anywhere.
   next look. A look that began late but before the run holds as usual. A person's `hk scout` begun just before `at` and
   still on at `at` is that day's look (`maybe_scout` opens none), and its holds take the day before's time: refused, or
   reaching no run, so that night goes unweighed (not an issue: it fails to tonight's behaviour, every container updates). Or a
-  person, by hand (`hk run update-hold`, the Tools list), whose typed `weigh_start` is their own word. The script prints
+  person, by hand (`hk run update-hold`, the Tools list): `weigh_start` is `now` unless they type an epoch time, their
+  own word (from `now`, `run_started` can't refuse, so a hold made while the run is going may miss it). The script prints
   its `== held:` lines on every run that gets as far as its container step's place, a Retry of other steps included (its
   read of the file sits just before that step, which the card's read of a run's last lines still reaches), so the warn
   stays while the hold stands; a run that stops before that place prints none.

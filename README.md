@@ -1262,8 +1262,9 @@ button. Who holds:
   A person's `hk scout` begun shortly before `at` and still on at `at` is that day's look (none
   opens at `at`), and its holds take the day before's time, so they are refused or reach no run: that night goes
   unweighed. For its holds to reach the night's run, `[scout] at` comes before the hour that run starts.
-- **A person**, by hand: `hk run update-hold --host <host> container=<name> reason=<one line> weigh_start=<epoch
-  seconds>`, or the page's Tools list, with the weigh's start the person's own word.
+- **A person**, by hand: `hk run update-hold --host <host> container=<name> reason=<one line>`, or the page's Tools list.
+  The hold starts now and lasts 24 hours (`weigh_start=<epoch seconds>` starts it earlier: the person's own word). One
+  made while the night's run is going may come too late for that run.
 
 **The hold file** is `/var/lib/housekeepd-update-hold` on the host (root, 0600), written only by housekeepd's tools
 (`update-hold`, and `update-retry` releasing a container), whole each time through a temp file and a rename, never
@@ -1291,8 +1292,8 @@ empty (the last line's removal removes the file). One line per held container, f
 - Every run that gets as far as that place obeys every live line, a Retry's included (one that runs the container step
   leaves the container out of it); only Upgrade now removes a line first.
 
-**`update-hold`** (`container`, `reason`, `weigh_start`, `skip`; never `auto`, never a fix triage may propose) checks,
-in order, and refuses with one line `fail [hold:<code>] <why>`, writing nothing:
+**`update-hold`** (`container`, `reason`, `weigh_start` (`now` when left out), `skip`; never `auto`, never a fix triage
+may propose) checks, in order, and refuses with one line `fail [hold:<code>] <why>`, writing nothing:
 - `bad_start`: the weigh began after now (its line would end over 24 hours ahead, which the script ignores), or its
   hold would already have ended (its end, the start's whole second plus 24 hours, is not after now);
 - `left_out`: `skip` names the container: the host's own run leaves it out of its container step whatever a hold says

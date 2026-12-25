@@ -2647,3 +2647,15 @@ entries go last, in the same commit as the change:
 - Lesson: merge a layered file at the level of the thing a layer changes, and replace that thing whole. A copy that a
   test has to hold equal to its source says the merge is one level too coarse. A rule for taking something away waits
   until someone needs it.
+
+## 2026-12-24 A param only a program can fill has a default for the person
+- Changed: `update-hold`'s `weigh_start` is `now` when it is left out or blank (its type is text for that; epoch seconds
+  still work, and anything else is still exit 2, from the tool and no longer from housekeepd's check of a number). The
+  scout's `hk hold` gives its own start, as before. A hold from `now` is never refused `run_started`, so one made while
+  the night's run is going may come too late for that run, as one with the present time typed did.
+- Why we had to change: the param was made for the scout, whose start the server fills in. A person who holds a
+  container by hand had to be given a command with a ten-digit time in it, and could not write one from memory.
+- Original design was wrong because: it asked every caller for a value that has a meaning only for one of them. A person
+  who decides now has no weigh that began earlier.
+- Lesson: when one tool serves a program and a person, each param is asked of the person as they would say it, and what
+  they would not know has the default that fits them. The program passes its own value.
