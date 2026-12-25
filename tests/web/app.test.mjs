@@ -3154,6 +3154,14 @@ test("suggestions are listed once, under the notes", async () => {
   assert.equal(byClass(first, "since").length, 1);
 });
 
+test("a settled capture's fix is drawn while the server sends one, and not after", async () => {
+  const settled = { ...CASE, id: 41, kind: "capture", source: "event", closed: T - 60, close_reason: "settled", taps: ["dismiss"] };
+  await showCase(settled);
+  assert.equal(byClass(panelBody(), "fix-run").length, 1);
+  await showCase({ ...settled, id: 42, fix: null });
+  assert.equal(byClass(panelBody(), "fix-run").length, 0);
+});
+
 test("a suggestion that needs you is a row there, and in no list as well", async () => {
   const back = { needs_you: true, yours: true, level: "warn", title: "a disk froze (came back 6 times since 11-26, last 12-22 07:41)" };
   await pollIdeas([row(40), row(41, back), row(42, { ...back, idea: "task" }), row(43, { ...back, idea: "accepted" })]);

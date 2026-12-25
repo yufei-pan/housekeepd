@@ -28,7 +28,7 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: anyone who can read the ntfy topic can copy a real fix button into a fake message. A tap
   on the fake still runs only the one fix housekeepd proposed for that case, once (a second tap, real or fake,
-  fails), and only from a `page_devices` device. A code works until it is used, its case closes or 24 h pass. The
+  fails), and only from a `page_devices` device. A code works until it is used, its case closes (an event's settles as it pushes, and its code works on) or 24 h pass. The
   same goes for the safe list's offer button ("Do this automatically next time"): a copied one can approve only the
   one offer housekeepd made, once, from a `page_devices` device. That offer is the rule the user's own fix just
   applied, and it works until it is used or 24 h pass. A prompt's push also carries the whole command, so anyone with

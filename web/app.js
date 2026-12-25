@@ -1941,7 +1941,7 @@ function caseEls(c, now, message, view) {
   if (suggestions.length) out.push(suggestionsEl(suggestions, say));
   if (c.autofix_running && !closed) {    // a tap now would start a second fix for the same problem
     out.push(el("p", { class: "autofix-running" }, "An auto-fix is running for this problem."));
-  } else if (c.fix && c.fix.code && !closed) {
+  } else if (c.fix && c.fix.code) {    // on a closed case too: the server sends one only while its code works
     const a = { tool: c.fix.tool, host: c.fix.host, args: c.fix.args || {}, fix_label: c.fix.confirm_label };
     const fix = tapButton(c.fix.label || "Run the fix", "fix-run", say,
       async () => {

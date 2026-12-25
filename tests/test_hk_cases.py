@@ -514,6 +514,26 @@ def test_fix_code_expires_when_the_case_closes(store, book, notifier):
     assert book.detail(cid, NOW + 51, with_code=True)["fix"] is None
 
 
+def test_a_captures_fix_works_after_its_case_settled_until_it_is_dismissed(store, book, notifier):
+    """The case settles in the step that queues its push: before, the push's button was dead when it arrived."""
+    cid, _ = capture(store, book)
+    book.verdict(cid, Verdict(["a restart should do"], push=True, fix=MODEL_FIX), None, NOW + 40)
+    [button] = notifier.extras[0]["actions"]
+    code = button["url"].rsplit("/", 1)[1]
+    assert store.case(cid)["close_reason"] == "settled"
+    assert store.fix_code(code)["expires"] == NOW + 40 + FIX_TTL_S
+    assert book.detail(cid, NOW + 3600, with_code=True)["fix"]["code"] == code    # the page's button, for a view push
+    assert book.detail(cid, NOW + 40 + FIX_TTL_S)["fix"] is None    # its day is over
+    book.dismiss(cid, NOW + 7200)
+    assert store.use_fix_code(code, NOW + 7201) is None and book.detail(cid, NOW + 7201)["fix"] is None
+
+
+def test_a_capture_with_no_push_keeps_no_fix(store, book, notifier):
+    cid, _ = capture(store, book)
+    book.verdict(cid, Verdict(["nothing to do"], push=False, fix=MODEL_FIX), None, NOW + 40)
+    assert store.case(cid)["closed"] is not None and code_of(store, cid) is None
+
+
 def test_a_late_fix_lands_on_the_case_page(store, book, notifier):
     cid, _ = open_fail(store, book)
     book.tick(NOW + WAIT_S)    # pushed without a why or a button

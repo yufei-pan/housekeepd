@@ -44,7 +44,7 @@ HOG_AGAIN_S = 86400    # at most one hog case per (host, key) per day
 #   a day: of 189 gaps between stretches of one hog (2026-11-02 to 11-14) 93% are inside 24 h with no break that splits
 #   episodes; at 24 h the stretches opened 51 cases in 12 days, at 12 h it would be 72, at 6 h 96; a nightly job recurs
 #   every 24 to 27.6 h, so each night gets its case
-FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long
+FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long; a capture's, past its settling
 #   the maintainer's pick (2026-11-07): a push read the next morning still works (the one fix code used in the
 #   measured week was used 173 s after it was issued)
 ASK_IDLE_CLOSE_S = 7 * 86400    # an idle ask with no open prompt closes after this long with no new line
@@ -1328,8 +1328,8 @@ class CaseBook:
 
     def _ensure_fix(self, case, verdict, now):
         """The case's valid fix code ({"code", "label"}), issued now when it has a fix and none is valid; None when
-        it has no fix or is closed. A code runs exactly that one fix, once, until the case closes, its card's button
-        changes (refresh_actions) or FIX_TTL_S. The code keeps where the fix came from and, for a card's button on a
+        it has no fix or is closed. A code runs exactly that one fix, once, until the case closes (a capture's settling
+        aside: _close), its card's button changes (refresh_actions) or FIX_TTL_S. The code keeps where the fix came from and, for a card's button on a
         finding's case, which finding it fixes. A code the site's list hides (`_shown`) is still the case's one code:
         while it is hidden the case has no fix to send and gets no other."""
         if case.get("closed") is not None:
@@ -1435,7 +1435,7 @@ class CaseBook:
         if case["closed"] is not None or case["decided"] is None:
             return
         if case["kind"] == "capture" and (case["verdict"] or case["triage"] not in ("queued", "running", "retry")):
-            self._close(case, "settled" if case["verdict"] else "no verdict coming", now)
+            self._close(case, "settled" if case["verdict"] else "no verdict coming", now, keep_fix=True)
         elif case["kind"] == "hog" and case["decided"] == "quiet":
             self._close(case, KEPT_QUIET, now)
         elif case["kind"] == "security" and self._gone(case) is not None and not self._off_orphan(case):
@@ -1708,7 +1708,9 @@ class CaseBook:
 
     # -- closing --------------------------------------------------------------------------------------
 
-    def _close(self, case, reason, now):
+    def _close(self, case, reason, now, keep_fix=False):
+        """`keep_fix`: its push's Fix button works on for the code's own time (FIX_TTL_S). A capture settles as it pushes,
+        so its button was dead when it reached the phone."""
         if case["closed"] is not None:
             return
         if case["triage"] in ("queued", "retry"):
@@ -1716,7 +1718,8 @@ class CaseBook:
             self.store.add_line(case["id"], now, "triage", "closed before triage")
         self.store.update_case(case["id"], closed=now, close_reason=reason)
         self.store.add_line(case["id"], now, "closed", reason)
-        self.store.expire_fix_codes(case["id"], now)
+        if not keep_fix:
+            self.store.expire_fix_codes(case["id"], now)
 
     def settle_note(self, case_id, answer, now):
         """Claude's answer closes the note it is working on (`hk settle`): the answer becomes the verdict (`by` names
@@ -1894,6 +1897,7 @@ class CaseBook:
                 raise ValueError(refused)
             if case["closed"] is not None and self.event_note(case) is not None:
                 self.store.add_line(case_id, now, "dismissed", "its note dismissed by the user" + (": " + why if why else ""))
+                self.store.expire_fix_codes(case_id, now)    # not a problem: nothing left to fix (_close, `keep_fix`)
                 return True
             if case["closed"] is not None:
                 return False

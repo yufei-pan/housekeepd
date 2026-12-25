@@ -1157,6 +1157,35 @@ def make_fix_case(srv):
     return case["id"]
 
 
+def test_every_code_on_a_captures_push_works_after_its_case_settled(tool_srv, monkeypatch):
+    """What the phone's buttons post, once the case has closed: the Fix runs, once, and Ask Claude reaches its door. A
+    repeat counted on another case keeps the capture's own buttons."""
+    from hkcore.triage import Verdict
+    from test_hk_engine import wait_for
+    engine, store = tool_srv.engine, tool_srv.store
+    engine.agent.off_reason = lambda: ""
+    looks = []
+    monkeypatch.setattr(engine.agent, "look", lambda cid, now, **kw: looks.append(cid) or True)
+    fix = {"tool": "unit-restart", "host": "vps", "args": {"unit": "frps.service"}}
+    pushed = []
+    for _ in range(2):
+        engine.on_event("vps-firewatcher", {"title": "frps keeps dying", "host": "vps", "always_notify": False}, engine.clock.t)
+        [cid] = [c["id"] for c in store.cases(open_only=True, limit=10)]
+        engine.cases.verdict(cid, Verdict(["restart it"], push=True, fix=fix, repeats=pushed[0] if pushed else None), None,
+                             engine.clock.t)
+        assert store.case(cid)["closed"] is not None
+        pushed.append(cid)
+    assert store.came_back(pushed[0])[0] == 1
+    for cid, extra in zip(pushed, engine.notifier.extras):
+        paths = ["/" + a["url"].split("/", 3)[3] for a in extra["actions"]]
+        assert [p.split("/")[2] for p in paths] == ["fix", "ask"]
+        assert post(tool_srv, paths[0], code=False) == (202, {"case": cid})
+        assert wait_for(lambda: any(ln["text"].endswith("worked") for ln in store.lines(cid)))
+        assert post(tool_srv, paths[0], code=False)[0] == 410
+        assert post(tool_srv, paths[1], code=False)[0] == 202 and looks[-1] == cid
+    assert len([c for c in engine.runner.calls if c[0] == "unit-restart"]) == 2
+
+
 def test_fix_code_runs_once_second_tap_and_fake_message_fail(tool_srv):
     cid = make_fix_case(tool_srv)
     [button] = tool_srv.engine.notifier.extras[0]["actions"]

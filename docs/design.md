@@ -2546,7 +2546,10 @@ refused falls through to the token check (`cli` with a valid token). `hk` sends 
 
 The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
 listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`). `POST
-/api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. An open case
+/api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. A capture's case
+settles in the step that queues its push, so its code outlives that close (`CaseBook._close`'s `keep_fix`) and dies with its 24
+hours, its use, or a Dismiss of the capture's note; the case page draws the button for as long as the server sends one, on a
+closed case too. Until 2026-12-24 that button was dead before it reached the phone. An open case
 follows its card's current button: when the button changes, the old code is void and a tap on it is 410 "this fix has
 changed". The result is a second push: worked (exit 0 and every status line `ok`), failed (a bad exit, a timeout or a
 `fail` line), or not confirmed (a `note` or `warn` line, or its output was cut off).
