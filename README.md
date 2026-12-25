@@ -1594,7 +1594,9 @@ Each is explained in `docs/limitations.md`.
 - The "Not asked" section of the CVE card's detail names what no feed answers for (the summary counts it: the packages
   in `Asked N of M`, the rest in `N more not asked`, but the kinds of thing never asked, a Go binary's dependencies and
   language packages inside containers, which it only names), and a record with no rating is counted, never clear; no
-  automatic match can push for these.
+  automatic match can push for these. A finding still open on a kept container that joins it (its package list is gone or
+  can't be read, or the feed went silent on its release) stays open until the watch can ask about the container again: a
+  Resolve on it answers that the check could not tell, and an Expected tap closes it.
 - A CVE push can be off target, or stale after a vendor patch, and one CVE on three hosts, or on three things to fix on
   one host (packages, programs, containers), pushes three times; one Expected tap per thing and tier per host ends each.
 - Two things of one name on a host (a Docker and a Podman container, or two copies of a program no package owns) are
@@ -1609,8 +1611,6 @@ Each is explained in `docs/limitations.md`.
   runs incomplete.
 - The CVE watch sends package names and versions to OSV, and a Go program's module path and a local Rust crate's name
   too; a module path can name a private code host.
-- A finding on a kept container closes when its package database is removed or too big to read (the card's detail lists it under Not asked as `no package list`, and its summary counts it in `N more not asked`), or when the feed goes silent on that container's release; it comes back amber if the
-  release does.
 - The scout can't watch a video: it reads a video's title and description and what people wrote about it, never
   what's said in it.
 - The scout can raise a dismissed idea again under a new key and other words; dismiss it with "duplicate", and it

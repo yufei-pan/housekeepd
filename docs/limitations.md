@@ -919,19 +919,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: OSV can be asked by hash.
 - Approved: 2026-11-06, "Accept, write it down (Recommended)".
 
-### A kept container's silent release closes its findings
-- Kind: known limitation.
-- What the operator sees: when the feed goes silent on the release a kept container runs, a finding on that container
-  closes after two whole runs, with the control still answering. If the release comes back it shows amber, with no new
-  push (`again=warn`). The same goes for a kept container whose package database is removed or over `MAX_RECORDS`: the
-  card's detail names the container under Not asked (`no package list: <name>`), its summary counts it in `N more not
-  asked`, the run exits 0, and an open known-exploited finding on it
-  closes after two runs.
-- Why: the tool holds no state, so it can't tell a dead release from one that stopped (docs/deps.md, Trade-off), or a
-  database taken away from an image that never had one, and a distroless image would hold its host incomplete for good.
-- Revisit when: the tool holds state, or a feed goes silent on a release we keep.
-- Approved: 2026-11-06, "Accept, write it down (Recommended)"; widened the same day, "Accept, write it down (Recommended)".
-
 ### A look can push the same matter as a held filing
 - Kind: known limitation.
 - What the operator sees: when the morning's daily look finds by itself what the scout filed with `--security` earlier,

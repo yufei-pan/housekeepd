@@ -620,7 +620,10 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   unpackaged Go binary is a Go question that was not answered, so that host exits 3 until Go answers. With the control
   answering, a release silent is only that release, and one silent image filling a request is no outage. Ubuntu's canary
   needs 2 hits (24.10 has 1). Then a kept container's release goes on the `no feed for the OS of:` line and the run goes
-  on; the host's own ecosystem silent is not answered. Not asked is `--detail`'s section, labels first, with every
+  on, with an `unknown` line for each of the container's two group keys (**Groups**, below), so an open finding on it
+  holds: a CVE that was not asked about is not one that went. A kept container whose package list isn't there or can't be
+  read (`no package list: <name>`) gets the same two lines, on every run, for they are the tool's only way to say it
+  (it keeps no state). The host's own ecosystem silent is not answered. Not asked is `--detail`'s section, labels first, with every
   label and name, none cut; the card's capped line went with the card's info lines (2026-12-08). The summary counts
   it: `Asked N of M` the packages it leaves out, and `N more not asked` beside it every other thing it names (a label
   with a number counts that number, any other label one for each thing it names, a path one; `not_asked_lines` keeps
@@ -1468,7 +1471,7 @@ no open security finding, `again=<level|hide>` says what it shows as: `hide` dro
 a plain finding at that level, `kind=""`: amber, no case and no push, closing when it clears. With no `again` word it
 shows as `known=` says, so `security` (`known=warn`) keeps its listeners amber on their return, and `logins` and `setuid`
 (`known=hide`) drop a returning address or file: a login address seen once must not turn amber on every return. A tool whose
-absence can be a blind spot (`cve`: a release OSV has nothing for goes silent, the finding closes, the release comes back)
+returning item is still a problem (`cve`: a stopped container's finding closes, and its CVE is there again when it starts)
 has `known=hide` and prints `again=warn`. A `known` item shows at its `known` level and an expected
 one not at all, whatever `again` says. The card's markdown (`status`' `sections[].markdown`, which the page and `hk` both draw) leaves
 out the line of an item the baseline rules that way (`_ruling`, shared with the findings), so no row is amber that the verdict does not count; the count in the
