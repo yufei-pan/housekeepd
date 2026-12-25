@@ -914,6 +914,15 @@ def test_hk_notes_set_sends_the_read_it_was_edited_from(srv, tmp_path):
     assert code == 0 and srv.engine.notes_read == "bell\x07 here\n\ntwo blank [redacted]"
 
 
+def test_hk_notes_set_says_when_part_of_what_it_saved_is_hidden(srv):
+    srv.engine.notes_result = {"notes": {"hub": ""}, "expected": {}}
+    code, out, err = run_hk(["notes", "hub", "--set", "db token=Zq7" + "mR4tW9xPk4" + " on db-02"], srv)
+    assert (code, err) == (0, "") and out.endswith(": part of it looks like a secret and is stored as [redacted]\n")
+    assert out.startswith("hub: notes saved (%d bytes)" % len("db token=[redacted] on db-02"))
+    code, out, err = run_hk(["notes", "hub", "--set", "plain text"], srv)
+    assert (code, out, err) == (0, "hub: notes saved (10 bytes)\n", "")
+
+
 def test_hk_notes_append_from_stdin(srv):
     srv.engine.notes_result = {"notes": {"hub": "noise: \"x\" (2026-11-02)", "gpu1": ""}, "expected": {}}
     code, out, err = run_hk(["notes", "hub", "--append", "-"], srv, input="check y\n")

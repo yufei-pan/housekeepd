@@ -2949,7 +2949,8 @@ entries go last, in the same commit as the change:
   given, with the plain `[redacted]`: the numbered and named markers (`[redacted 3 7lwg7]`) are gone, and a save puts
   nothing back. `POST /api/notes/<host>` still takes `read` and refuses a save whose `read` is not how the notes read now (409
   `stale`); the codes `markers`, `other_view` and `shown` are gone, and a save with no `read` is taken as it is. `hk notes
-  --set` says nothing about markers any more. A secret already in stored notes is hidden as before and goes at the next save.
+  --set` says nothing about markers any more, and says when part of what it saved is hidden. A secret already in stored
+  notes is hidden as before and goes at the next save.
 - Why we had to change: the maintainer, 2026-11-13: "we build to prevent accidental key leak. We do not cover every possible
   way to leak it. if it is getting complicated, drop it. Only build the simple stuff.", and on 2026-12-24 their pick "Yes,
   part by part (Recommended)" of a smaller redaction, which said that a password typed into a host's note is then saved as
@@ -2969,12 +2970,11 @@ entries go last, in the same commit as the change:
   characters, not 8. A private key's runs of base64 are hidden one by one, so its armour, each line's prefix and any text
   between its lines stay: a key printed over 27 lines shows 27 markers, not one. A run's live output holds nothing back: each
   line goes out as it comes, a key in it hidden from its BEGIN or its first line on. Text cut before it is stored is cut as
-  the door shows it, not at the start of a secret. Public material in a key folder is told by one pattern. The rules' extra
+  the door shows it. Public material in a key folder is told by one pattern. The rules' extra
   rounds and the decoding of mixed encodings are gone; a terminal code is read out of the text, or as a space, whatever
   it colours or moves.
 - Why we had to change: over 51 days and 40,000 stored texts the redaction had hidden one thing, by a plain rule. The parts for
-  rare shapes had hidden nothing, and the last fixes to them were for what they did wrong: words hidden as pieces of a key,
-  every line between two runs of base64 gone, a listing held back until its run ended. The maintainer, 2026-11-13: "We do not
+  rare shapes had hidden nothing, and the last fixes to them were for text they hid or held back that was no secret. The maintainer, 2026-11-13: "We do not
   cover every possible way to leak it. if it is getting complicated, drop it. Only build the simple stuff."
 - Original design was wrong because: each review looked for a shape that still showed, and each find became a part of its own,
   with a reach, a mirror, a hold in the stream and an entry in the limitations. Nobody set what the parts had ever hidden

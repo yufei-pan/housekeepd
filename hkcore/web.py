@@ -174,7 +174,8 @@ def _origin(url):
 class _LineDoor:
     """A run's output redacted as it streams, whole lines at a time: the joined output is scrub.redact of the joined input,
     but for what only an END line of a private key says (scrub.key_spans reads back from it, and the lines before it are
-    out): a key with no BEGIN line and no first body line in the output may show live, though the stored copy hides it.
+    out): a key whose BEGIN line is not in the output may show live, unless a line of it that marks a key is (the first of
+    a DER or an OpenSSH key; not a PGP or an encrypted traditional key's), though the stored copy hides it.
     `known` is a function giving the current known set, asked for each piece of output: a key added to a secret file
     mid-run counts from the next piece (Config.secrets re-reads only when a file changed).
     Its invariant: no known value holds a line feed, or a part of one would go out a line at a time where the door hides
@@ -1497,7 +1498,7 @@ class _Handler(BaseHTTPRequestHandler):
                 except queue.Empty:
                     break
             data = "".join(json.dumps(x) + "\n" for x in lines).encode()
-            if data:    # a held block sends nothing yet, and an empty chunk would end the stream
+            if data:    # no whole line yet sends nothing, and an empty chunk would end the stream
                 self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
             if last:
                 self.wfile.write(b"0\r\n\r\n")

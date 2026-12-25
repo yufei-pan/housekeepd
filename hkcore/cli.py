@@ -1849,8 +1849,11 @@ def cmd_notes(client, argv):
         say(json.dumps(answer) + "\n")
     elif change == "--append":
         say(term.safe("%s: line added to the notes" % host) + "\n")
-    else:
-        say(term.safe("%s: notes saved (%d bytes)" % (host, len(text.encode()))) + "\n")
+    else:    # the answer's notes are the notes as stored: hidden where the door hides
+        stored = answer.get("notes")
+        stored = stored if isinstance(stored, str) else text
+        note = "" if stored == text else ": part of it looks like a secret and is stored as [redacted]"
+        say(term.safe("%s: notes saved (%d bytes)%s" % (host, len(stored.encode()), note)) + "\n")
     return 0
 
 

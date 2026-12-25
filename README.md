@@ -321,11 +321,13 @@ redacted too: a key in a log reads `[redacted]` on the page, in `hk` and to Clau
 as it came (a few texts are stored in another form: docs/design.md has one table of every outside text's stored,
 served and drawn form). A private key is hidden in the shapes it is printed in: with something before every line (journal
 timestamps, `> ` quotes, a colour code), in journalctl's JSON, verbose and export forms, re-wrapped, cut short at either
-end, and without its BEGIN line when its first or its END line is there; each run of its base64 becomes `[redacted]`, and
-the text between them stays. So is a value or key split by colour codes (`grep --color` on a common letter, `bat`).
+end, and without its BEGIN line when its END line or a first line that marks a key (a DER or an OpenSSH key's) is there;
+each run of its base64 becomes `[redacted]`, and the text between them stays. So is a value or key split by colour codes
+(`grep --color` on a common letter, `bat`), or with only a terminal code between it and the word before it.
 Host notes are stored as they are shown: a secret typed into them is saved as `[redacted]`, and a save made after the notes
 changed is refused ("reload the notes"). With `hk notes HOST --set TEXT`, add `--read FILE` (the `hk notes HOST` output you
-edited) so a change in between is refused too; `hk notes HOST --append` adds a line at the server. A value under 8 characters in
+edited) so a change in between is refused too; `hk notes HOST --append` adds a line at the server, and `--set` says when
+part of what it saved is hidden. A value under 8 characters in
 those files is left alone. A path that doesn't exist (yet) doesn't stop the start: the housekeepd card goes amber
 and names it, and nothing in it is redacted until it is back.
 
@@ -1507,8 +1509,9 @@ Each is explained in `docs/limitations.md`.
   `secret_paths` value under 16 characters, from its middle or with more output glued straight on (`head -c 20 f; echo ---`);
   a private key that shows neither its BEGIN line, its first line nor its END line, or as raw binary, as its numbers or in
   PuTTY's format; a password on a command line far behind its command (`curl`, then `-u name:password` more than about 300
-  characters later; `mysql`, then `-p` more than about 200). While a run is live, the lines of a private key before its END
-  line show when neither its BEGIN line nor its first line is in the output; the stored copy hides them.
+  characters later; `mysql` or `docker login`, then `-p`, or `redis-cli`, then `-a`, more than about 200) or on a line of
+  its own after a trailing backslash. While a run is live, the lines of a private key before its END line show when neither
+  its BEGIN line nor a first line that marks a key is in the output; the stored copy hides them.
 - Ordinary text can be hidden: a line of a `secret_paths` file that is no secret, wherever a text holds it, and a long word with
   both cases near a private key's BEGIN or END line.
 - A run that draws a progress bar with carriage returns alone shows it only when the run ends or a line feed comes.

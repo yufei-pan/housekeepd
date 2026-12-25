@@ -31,15 +31,21 @@ def test_value_rules_keep_their_context():
     assert redact("nothing here") == "nothing here"
 
 
-def test_a_call_is_no_value_and_a_long_run_of_names_before_one_costs_linear_time():
-    import time
+def test_a_call_is_no_value():
     call = "ab12" + "cd34ef"
     for text in ("token = %s(x)" % call, "--token %s(x)" % call, "password %s(x)" % call):
         assert redact(text) == text
         assert redact(text.replace("(x)", " x")) == text.replace(call + "(x)", "[redacted] x")
-    start = time.process_time()
-    redact("pw:" * ((1 << 18) // 3) + "(")    # 0.3 s of CPU here
-    assert time.process_time() - start < 5
+
+
+def test_the_value_rules_cost_linear_time():
+    """A quarter MiB of a name and what stands by it, over and over: under 1 s of CPU each here, so 5 s leaves room for a
+    loaded host and fails a rule that reads the text again from each place."""
+    import time
+    for unit in ("pw:", "token=", "--token ", "password ", "bearer ", "a://b:"):
+        start = time.process_time()
+        redact(unit * ((1 << 18) // len(unit)) + "(")
+        assert time.process_time() - start < 5, unit
 
 
 def test_known_values_are_redacted_first():
@@ -538,9 +544,6 @@ def test_hex_ids_paths_and_one_case_runs_after_a_lone_head_stay():
         lines.append("2026-11-08T10:00:%02d+0000 host-01 dockerd[812]: layer %s ok" % (i, tail))
     text = "\n".join(lines) + "\n"
     assert redact(text) == text
-
-
-    # into the space after it and stopped at the bracket)
 
 
 def _woven(key, other):

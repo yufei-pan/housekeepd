@@ -1043,22 +1043,24 @@ change takes it. Reviewers read this first and don't raise these again.
   - encoded or dumped: base64 of a value or of a key file (docker's `auths`, `kubectl get secret -o yaml` under a plain
     name; the likeliest to happen), hex, a dump, a Python bytes literal with its letters escaped, a private key as raw
     binary or as its numbers (`openssl pkey -text`, a JWK's `d`), `cat -v` of one;
-  - written in two encodings at once (HTML inside a URL), or split by a terminal code that is spelled out and is no
-    colour (`^[[20G`, a spelled-out title or link);
+  - written in two encodings at once (HTML inside a URL), or split by, or right behind, a terminal code that is spelled
+    out and is no colour (`^[[20G`, a spelled-out title or link);
   - a part of a stored value: under 16 characters, from its middle, with more output glued onto its cut end, or of a value
     that doesn't look like a key (a password with a symbol, a random token with no run of 12 letters and digits that holds
     both, one that ends as a host or a file name does);
-  - a private key that shows neither its BEGIN line, its first line nor its END line (a `diff` of two keys, a pasted middle),
+  - a private key that shows neither its BEGIN line, its END line nor a first line that marks a key (a DER or an OpenSSH
+    key's does; a PGP or an encrypted traditional key's does not; a `diff` of two keys, a pasted middle),
     the rest of one whose next line stands more than 4,096 characters away (other services' records or very large ones between
     its lines, or a large key folded narrower than 48 columns, far from its BEGIN and END lines), what is left of a key's
     line under 12 characters, and a PuTTY or SSH2 private key;
-  - in a run's live output alone, the lines of a key before its END line when neither its BEGIN line nor its first line is in
-    the output: the stored copy hides them;
+  - in a run's live output alone, the lines of a key before its END line when its BEGIN line is not in the output, nor a
+    first line that marks a key (as above): the stored copy hides them;
   - a token right after a URL-encoded delimiter (`%3D`) whose rule refuses a start after a letter or digit (Hugging Face,
     Stripe, xAI, Replicate, an AWS key id);
   - a password on a command line that stands far behind its command, a long token between them counted whole: `curl` with
     `-u name:password` (or `--user`) more than about 300 characters later, `mysql` (or `mariadb`, `mysqldump`, `mysqladmin`)
-    with `-p` more than about 200.
+    or `docker login` (`podman login`) with `-p`, or `redis-cli` with `-a`, more than about 200; or one of these flags on a
+    line of its own after a trailing backslash (`curl -s \`, then `-u name:password`).
 - Why: the redaction prevents accidental leaks, with simple rules. Rules for many of these shapes were built once: in seven
   weeks they hid nothing in the stored text, and they cost most of the code, hid ordinary text and held output back.
 - Revisit when: one of these shapes is seen in a run's output, a push or a turn. That shape then gets its rule.
@@ -1070,7 +1072,8 @@ change takes it. Reviewers read this first and don't raise these again.
   (Recommended)" (encodings, mixes, URL-encoded delimiters, punctuated values). 2026-12-24, "Yes, part by part (Recommended)":
   a key split by a colour code or written in two encodings at once, and pieces of a stored key under 16 characters. That one
   entry covers them all: 2026-12-24, decided on their behalf (not their words; they may reverse it). A password far behind
-  `curl` or `mysql`: 2026-12-25, decided on the user's behalf (not their words; they may reverse it). The entries it replaces,
+  `curl`, `mysql`, `docker login` or `redis-cli`: 2026-12-25, decided on the user's behalf (not their words; they may
+  reverse it). The entries it replaces,
   with their measurements, are in this file at commit 3a440a9.
 
 ### Ordinary text that looks like a stored secret is hidden
@@ -1080,8 +1083,10 @@ change takes it. Reviewers read this first and don't raise these again.
     kept there in another form than PEM or an SSH public key's own line (a PKCS#7 bundle, a `.ppk`'s public lines);
   - a word or a path of 12 or more letters, digits, `+` and `/` with both cases (`NetworkManager`) within 4,096 characters
     after a line that names a private key's BEGIN line or a key cut short, or before a line that names its END line.
-- Why: telling these from a secret takes a rule of its own for each, and the text is not lost: the store keeps it, and a line
-  taken out of the key file is readable again.
+- Why: telling these from a secret takes a rule of its own for each, and a line taken out of the key file is readable again
+  in what the store kept as it came. Not so in a host's notes and in text cut before it is stored (an excerpt, a title, a
+  detail): those are stored as they are shown, and each save of a host's notes stores them as that day's keys show them,
+  so a word hidden there is gone.
 - Revisit when: this hides text someone needed.
 - Approved: 2026-11-10, the maintainer picked "Keep hiding (Recommended)" (a PKCS#7 bundle) and "Accept (Recommended)" (text
   near an END line; since 2026-12-25 only single words go there). 2026-12-24, as one entry: decided on their behalf (not their

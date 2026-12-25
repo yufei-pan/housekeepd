@@ -3396,8 +3396,9 @@ stats every file: 0.38 ms for 300 files), so a key that joins a secret file mid-
 lines go out as they come, and nothing is held back but a line's unfinished end. The sent pieces, joined, are
 `scrub.redact` of the whole output, but for what only a private key's END line says: scrub's one rule that spans lines
 is the walk over a key's runs, and `scrub.redact_next` takes how far a key still open reaches past the lines before
-(`left`) and gives it for the next ones, so a key is followed from its BEGIN line or its first line; the lines before an
-END line are out by then, so a key that shows neither may show live (`docs/limitations.md`). The `done` line goes
+(`left`) and gives it for the next ones, so a key is followed from its BEGIN line or from a first line that marks it (a
+DER or an OpenSSH key's; not a PGP or an encrypted traditional key's); the lines before an END line are out by then, so
+a key that shows neither may show live (`docs/limitations.md`). The `done` line goes
 through `redact_tree`. Nothing else reaches a reader: `hk` and its `--json`, the dashboard, the page and the housekeepd
 card read only the API, so the page, `hk` and a Claude Code turn get one answer. The store keeps its text raw (see
 Secrets, The door). `send_error` (http.server's own, for a bad request line) quotes no stored text, and
@@ -3414,7 +3415,8 @@ them: reload the notes", so a line appended between the read and the save is nev
 the notes as stored: the page replaces its text by it when the person didn't type meanwhile and takes it as its next
 `read`, and keeps the old `read` otherwise. A save with no `read` is taken as it is. `hk notes HOST --set TEXT --read
 FILE` sends the notes as `read` when FILE (`-` stdin) is what `hk notes HOST` prints for them now, and FILE itself
-otherwise (so a change since is a 409); without `--read` it sends the notes as they are now. `hk notes HOST --append`
+otherwise (so a change since is a 409); without `--read` it sends the notes as they are now. It says so when what was
+stored differs from what it sent (part of it hidden). `hk notes HOST --append`
 posts only the new line to `POST /api/notes/<host>/append`, added at the server. (Until 2026-12-25 the store kept a
 secret typed into notes, the GET showed it as a numbered marker, and a save put it back: docs/lessons-full.md, "Notes
 are stored as they are shown".) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
