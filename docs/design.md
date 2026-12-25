@@ -1999,7 +1999,7 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   caution (`_unproved`). A turn a typed word starts begins at once and takes no
   slot (`no_words`). A turn a person typed into (`typed_at`: set when it is claimed for a typed word, or when one is
   written to it) pushes its result when it ends if it ran TYPED_PUSH_S from then, and its failure doesn't count as a note
-  outage (`_note_failure`). A look carried on by a restart or a limit's retry starts as the look's own, untyped, so it
+  outage (`_note_failure`); nor does that of a turn a person's tap started or reached. A look carried on by a restart or a limit's retry starts as the look's own, untyped, so it
   takes a slot and its failure counts; a session gone at a `--resume` is the exception: the look it starts over keeps a
   person's `typed_at`.
 - *Slots.* `max_running` is not set by default, and then nothing waits for a slot (2026-11-07, the user: "No cap").
@@ -2781,7 +2781,8 @@ A failed note stays under Needs you, and a tap or typed words can start it again
 ends one of three ways: `hk settle`, one Inbox line and no push; a prompt, which pushes as any prompt does; or open,
 under Needs you, labelled `Claude looked` (`claude_label`: a session, and a last turn that didn't fail or hit the
 limit; a failed one reads `for Claude Code`, and the digest's "Needs Claude Code" counts the notes that label says, a
-failed pick-up's included). A failed turn nobody typed (`_note_failure`, in `_finish` and `_abandon`) stores its time
+failed pick-up's included). A failed turn nobody asked for (`_Process.nobodys`: a start of housekeepd's own that no typed
+word and no tap reached, the rule that also sends its prompt to the digest at night; `_note_failure`, in `_finish` and `_abandon`) stores its time
 in the `agent_failing` meta row, and no note is picked up for `LIMIT_RETRY_S` from it (checked again before each note,
 since a spawn that can't start fails at once), so one outage can't spend every waiting note's only try; then they go
 one at a time, none while one runs, so a long outage spends a note an hour. The row stays until a turn ends well: the

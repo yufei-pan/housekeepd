@@ -661,7 +661,7 @@ security notes first and then oldest first, with no daily cap and, unless `max_r
 changes the mode decides: the classifier in `auto`, a tap in `default`. If Claude settles the note, that is one Inbox line in the digest and no push. If it needs you, its
 prompt pushes. If it ends with the note open, the note stays under "Needs you", labelled `Claude looked`, and an
 urgent or security note pushes the result. One try only: a pick-up that fails stays there too, labelled `for Claude
-Code`, and Ask Claude tries again. After a failed turn nobody typed, no note is picked up for an hour, with one push
+Code`, and Ask Claude tries again. After a failed turn nobody asked for, no note is picked up for an hour, with one push
 saying so, so a login or network outage doesn't spend every waiting note's only try; after that hour one note tries at
 a time until a turn ends well, so a long outage costs a note an hour and one push. The digest's "Needs Claude Code"
 counts the notes labelled `for Claude Code`, not those Claude looked at.

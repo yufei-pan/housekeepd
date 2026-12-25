@@ -8299,6 +8299,29 @@ def test_a_failed_turn_somebody_typed_holds_nothing(runner, fake, clock):
     assert row(runner, cid)["agent_last"] == "failed" and not runner._failing(clock.t)
 
 
+@pytest.mark.parametrize("how", ["a look", "a look that cannot start", "a tool's verdict"])
+def test_a_failed_turn_a_person_tapped_for_holds_nothing(runner, fake, clock, monkeypatch, how):
+    """Ask Claude, Look into it or Approve, with no word typed: a person's start, as the slot rule has it, so its failure
+    is no "turn nobody asked for": no push of an outage, and the next note is picked up at once."""
+    play(fake, *([[{"exit": 3}]] if how != "a look that cannot start" else []), GOOD)
+    cid = look_case(runner, clock)
+    with monkeypatch.context() as patch:
+        if how == "a look that cannot start":
+            patch.setattr(agent_module.subprocess, "Popen", mock.Mock(side_effect=OSError("cannot fork")))
+        if how == "a tool's verdict":
+            runner.tell(cid, "The tool hk-x was approved.", clock.t, tapped=True)
+        else:
+            runner.look(cid, clock.t)
+        settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "failed" and not runner._failing(clock.t)
+    assert result_pushes(runner) == []
+    note_id, spawned = stuck_note(runner, clock), len(fake.spawns())
+    runner.tick(clock.t)
+    wait_until(lambda: len(fake.spawns()) == spawned + 1)
+    settle(runner, clock, note_id)
+    assert row(runner, note_id)["agent_last"] == "ok"
+
+
 def test_three_pick_ups_refused_together_push_one_out_of_limit_and_a_typed_case_its_own(runner, fake, clock):
     reset = clock.t + 3600
     play(fake, *[out_of_limit(reset) for _ in range(4)])
