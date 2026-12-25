@@ -236,7 +236,7 @@ def settings_for(config, hosts, kind=""):
     first, and `autoMode` joined as `_auto_mode` joins it; the site's other keys stay. The core has no ask rule (a run of
     any tool is the mode's to judge, the classifier in `auto`), so `ask` is the site's list alone. For kind `scout`, its
     allow list is SCOUT_ALLOW and its reads, not the site's or the general one; its ask and deny lists are every turn's.
-    Any other kind is a general turn. Auto memory is off unless the site's file sets `autoMemoryEnabled`: Claude Code
+    Any other kind is a general turn. Auto memory is off unless the site's file sets `autoMemoryEnabled` true: Claude Code
     loads it whatever `--setting-sources` says, from one folder for the working folder all turns share (its SDK's page on
     Claude Code features, read 2026-12-25), so what one turn saved every later one would start from."""
     site = _site_settings(config.agent.settings)
