@@ -158,7 +158,8 @@ def summary_text(pushes, known=()):
             lines.append("… %d more security alerts on the page" % (len(sec) - ns))
         return "\n".join(lines)
 
-    ns, np = len(sec), len(plain)
+    # no more lines than BODY_MAX can fit (each costs a byte or more and its line end), so no more are tried
+    ns, np = min(len(sec), BODY_MAX), min(len(plain), BODY_MAX)
     while (ns > 0 or np > 0) and len(build(ns, np).encode()) > BODY_MAX:
         if np > 0:
             np -= 1
@@ -256,18 +257,23 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
             return []
         return ["New on hosts:"] + fresh[:n] + (["… more in hk inventory --changes 1d"] if n < len(fresh) else [])
 
+    shown_beside = {}    # the cleared lines beside `fk` fixed lines, read through `gone` once each, not once a try
+
     def build(n, lk, ik, fk, k, hk, sk):
         more = ["... and %d more on the page" % (len(lines) - n)] if n < len(lines) else []
-        hidden = set(ids[:fk])
-        shown = [text for cid, text in gone if cid is None or cid not in hidden]
+        if fk not in shown_beside:
+            hidden = set(ids[:fk])
+            shown_beside[fk] = [text for cid, text in gone if cid is None or cid not in hidden]
+        shown = shown_beside[fk]
         part = (["Cleared since the last digest:"] + shown[:k] + (["… %d more" % (len(shown) - k)]
                                                                   if k < len(shown) else []) if shown else [])
         return "\n".join(lines[:n] + more + section("Daily look:", looks, lk) + section("Inbox:", inbox, ik)
                          + suggestions(sk) + new_on_hosts(hk)
                          + section("Fixed automatically:", fixed, fk) + tail + part + footer)
 
-    counts = [len(lines), min(len(looks), LOOK_LINES_MAX), len(inbox), len(fixed), min(len(gone), CLEARED_MAX),
-              len(fresh), len(ideas)]
+    # no section tries more lines than BODY_MAX can fit (each costs a byte or more and its line end)
+    counts = [min(n, BODY_MAX) for n in (len(lines), min(len(looks), LOOK_LINES_MAX), len(inbox), len(fixed),
+                                         min(len(gone), CLEARED_MAX), len(fresh), len(ideas))]
     for i in (4, 1, 3, 5, 6, 2, 0):    # what goes first: cleared, look, fixed, host lines, suggestions, inbox, open findings
         while counts[i] > 0 and len(build(*counts).encode()) > BODY_MAX:
             counts[i] -= 1
@@ -353,8 +359,9 @@ class Notifier:
                 summary = self.store.queue_push("summary", title, body, top, now, security=security)
                 for p in waiting:
                     self.store.update_push(p["id"], status="merged")
+                merged = {p["id"] for p in waiting}
                 due = [_row(summary, "summary", title, body, top, security=security)] \
-                    + [p for p in due if p not in waiting]
+                    + [p for p in due if p["id"] not in merged]
             for p in due:
                 # A security push is never held by the daily cap (a maintainer's call); it still counts toward it.
                 if sent_today >= DAILY_CAP and not p.get("security"):
