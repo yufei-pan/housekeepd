@@ -1293,8 +1293,11 @@ taken off first (three lines of context stay), so one changed line in a long fil
 lines still differ the file is not diffed (difflib is quadratic): its line says so and `undiffed` lists it, so `hk
 case <case>` prints it whole; a swap's files too large to diff against the replaced tool are listed too. A swap of a
 tool that is already off (not by this tool's own swap) says that removing the new tool turns it on all the same, and
-one of `housekeepd` says that broken and tampered tools then stop raising findings. What else a swap sets off is named
-by `_follows`, from what already happens: findings are kept per tool, so the new tool's are new (a fix tool has none:
+one of `housekeepd` says that broken and tampered tools then stop raising findings. What else an Approve sets off is named
+by `_follows`, from what already happens. First, for any version, each active safe-list entry whose fix is this tool: an
+entry names a tool, not a version of it, so the approved version runs there by itself, with no tap (one without `auto =
+true` hits "can't run", which pushes and pauses). Then, for a swap: findings are kept per tool, so the new tool's are
+new (a fix tool has none:
 its card buttons disappear instead); a tool with stored items takes a fresh baseline, and whatever the new tool sees on
 its first run, new or not, goes into it; each open security finding of the old tool is named by its text, its case
 staying open under Needs you; a tool on triage's belt leaves it, and the new one joins only with a card and

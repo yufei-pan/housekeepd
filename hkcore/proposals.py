@@ -310,7 +310,7 @@ def fact_words(facts):
     where = _where(facts)
     out = [{"text": "Changes things on the hosts" if facts["changes"]
             else "Says it only reads; housekeepd can't check that", "warn": True},
-           {"text": "Can run by itself as an auto-fix once the safe list allows it" if facts["auto"]
+           {"text": "Can run by itself as an auto-fix where the safe list allows it" if facts["auto"]
             else "Doesn't run by itself as an auto-fix", "warn": bool(facts["auto"])}]
     if facts["needs_confirm"]:
         out.append({"text": "A run takes a confirm, and `hk read` refuses it", "warn": False})
@@ -481,7 +481,7 @@ class Proposals:
                           for path, (mode, text) in here.items()],
                 "diff": diff, "undiffed": undiffed,
                 "replaces": [{"name": x, "diff": d} for x, (d, _) in against.items()],
-                "follows": self._follows(name, replaces), "reason": row["reason"] or ""}
+                "follows": self._follows(name, replaces, facts.get("auto", True)), "reason": row["reason"] or ""}
 
     def _facts(self, name, folder):
         tool = self._load(name, folder)
@@ -503,10 +503,14 @@ class Proposals:
             return "(%s can't be read: %s)" % (name, e), []
         return _diff(old, texts)
 
-    def _follows(self, name, replaces):
-        """What a swap sets off, as facts: each comes from how findings, baselines, buttons, the belt and the safe list
-        already work."""
-        out = []
+    def _follows(self, name, replaces, auto):
+        """What an Approve sets off, as facts: each comes from how findings, baselines, buttons, the belt and the safe list
+        already work. First the active safe-list entries that run this tool: an entry names a tool, not a version of it,
+        so the approved version runs there with no tap (without `auto`, the next run can't start)."""
+        cant = 'The safe-list entry "%s" on %s names %s: it hits "can\'t run", which pushes and pauses'
+        out = ['The safe-list entry "%s" on %s is active: once approved, this version runs there by itself, with no tap'
+               % (entry["label"], entry["host"]) if auto else cant % (entry["label"], entry["host"], name)
+               for entry in self.store.entries() if entry["fix_tool"] == name and entry["state"] == "active"]
         engine = self.engine
         for x in replaces:
             old = engine.tools.get(x)
@@ -537,8 +541,7 @@ class Proposals:
                                '%s is off"), and stays paused until you resume it'
                                % (entry["label"], entry["host"], x, x))
                 if x == entry["fix_tool"]:
-                    out.append('The safe-list entry "%s" on %s names %s: it hits "can\'t run", which pushes and pauses'
-                               % (entry["label"], entry["host"], x))
+                    out.append(cant % (entry["label"], entry["host"], x))
         return out
 
     # -- deciding ------------------------------------------------------------------------------------------------
