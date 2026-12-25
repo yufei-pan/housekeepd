@@ -1994,9 +1994,10 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   every line says what it is, in the fields the Agent SDK reference documents for a message (`SDKUserMessage`). All are
   `client_composed`: the text is delivered as written, with no `@path` in it expanded and no leading `/` run as a command
   (a person's words too, which can hold a pasted log line). A line is then either a person's (`origin: {"kind": "human"}`): what they typed, and what their tap says
-  (Accept's words, a verdict on a tool); or housekeepd's (`isSynthetic: true`): the quoted case (`first_message`), the
-  scout's brief, `NO_WORDS`, and the notes after a restart or a limit and before words that may have been read. A new
-  session, or a resume with a note, that also carries a person's words is two lines: housekeepd's first, with
+  (Accept's words, a verdict on a tool, and `NO_WORDS` for a tap with no words of its own: Look into it, Ask Claude,
+  `hk ask --look`); or housekeepd's (`isSynthetic: true`): the quoted case (`first_message`), the scout's brief,
+  `NO_WORDS` where nobody asked (a pick-up), and the notes after a restart or a limit and before words that may have been
+  read. A new session, or a resume with a note, that also carries a person's words is two lines: housekeepd's first, with
   `shouldQuery: false`, which starts no turn and is merged into the next, then theirs. The two are one place in `unseen`,
   the words'. One with no words of a person's is one line, which starts the turn. The notes only ever stand at the start
   of what a process is given, so `without_notes` tells them from the words, and nothing is stored for it. Not probed on the

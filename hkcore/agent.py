@@ -1759,7 +1759,8 @@ class AgentRunner:
         housekeepd's own notes, or NO_WORDS where nothing else says what to do; "" when only words go. `words`: what a
         person typed or tapped, "" for none. Every word a caller hands in is a person's (`ask`, Accept's `look`, the
         verdict `tell` carries), and housekeepd's own notes only ever stand before them, so what `without_notes` leaves
-        is theirs, whatever the typed mark of the turn became."""
+        is theirs, whatever the typed mark of the turn became. A tap with no words of its own (Look into it, Ask Claude)
+        says NO_WORDS, as theirs: `no_words` tells it from a start nobody asked for."""
         told = _joined(*proc.sent)
         words = agentrules.without_notes(told)
         notes = told[:len(told) - len(words)].strip()
@@ -1767,6 +1768,8 @@ class AgentRunner:
         # shows them redacted, so Claude reads what the page shows (rule 10)
         known = self.config.secrets()
         words = scrub.redact(words, known).strip()
+        if not (words or notes or proc.scout or proc.no_words):
+            words = agentrules.NO_WORDS
         task = notes or ("" if words else agentrules.NO_WORDS)
         if proc.resumed:
             return task, words
