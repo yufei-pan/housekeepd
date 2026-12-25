@@ -827,12 +827,14 @@ def _pump_of(n, store):
     return lambda: note.pump(T)
 
 
-@pytest.mark.parametrize("make_act", [_digest_of, _summary_of, _pump_of])
-def test_the_digest_the_summary_and_the_pump_cost_their_lines(make_act, store):
-    """Past what a body can hold, more lines add only their own reading: four times as many cost under eight times the
-    CPU time (a cost that grows with the lines is about 4 of those times, one that grows with their square about 16)."""
+@pytest.mark.parametrize("make_act, more", [(_digest_of, 20000), (_summary_of, 20000), (_pump_of, 40000)])
+def test_the_digest_the_summary_and_the_pump_cost_their_lines(make_act, more, store):
+    """Past what a body can hold, more lines add only their own reading: `more` cost under eight times the CPU time of 5,000
+    (four times as many lines are about 4 of those times when the cost grows with them, and about 16 when it grows with their
+    square). The pump's own reading hides a search through what it merged at 20,000: at 40,000 it costs 5 times as much
+    without one and 13 with it."""
     small = _cpu(make_act(5000, store))    # over BODY_MAX lines
-    act = make_act(20000, store)
+    act = make_act(more, store)
     assert _cpu(act) <= 8 * max(small, 0.02)    # 0.02 s: under it a reading is the clock's blur (test_hk_one_pass.py)
 
 
