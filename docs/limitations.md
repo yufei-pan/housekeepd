@@ -97,8 +97,11 @@ change takes it. Reviewers read this first and don't raise these again.
 ### Every turn in auto is guarded against planted text only by the model and the classifier
 - Kind: known limitation.
 - What the operator sees: with `turn_mode = "auto"` no turn takes a tap for a read or for most changes, a typed one or
-  one nobody typed, the daily scout's included (since 2026-11-07). A turn that reads a planted log line has only the
-  model's judgment and the classifier in the way, and a probe saw the classifier pass `curl … | sh`. A plain `ssh host
+  one nobody typed, the daily scout's included (since 2026-11-07), and none for a skill a turn loads, whose steps are
+  judged like any other. A turn that reads a planted log line has only the model's judgment and the classifier in the way
+  (a probe of 2026-11-04 saw the classifier pass `curl … | sh`; Claude Code's page now lists that first among what it
+  blocks by default; not probed again): the text could steer it to run something, or to send what it read out in a
+  search or an address. What housekeepd quotes goes to Claude Code marked as not the user's. A plain `ssh host
   systemctl restart x` takes no tap, and since 2026-12-13 neither does an `hk` command that changes something: the
   classifier judges it (but for `hk settle`, which closes the turn's own note, and the scout's `hk suggest` and `hk
   hold`, which the server checks: Claude Code's allow rules run those), given housekeepd's own `autoMode` entry, which
@@ -110,23 +113,32 @@ change takes it. Reviewers read this first and don't raise these again.
   should-have-pushed`), which writes the host notes triage trusts; turning back on a tool the user turned off (`hk tool
   enable|on`); setting the turn's case number (`HK_CASE`) to another case's; unsetting or changing `HK_AGENT`; and
   running a reboot (`hk run reboot`), or any tool later marked person-only. A user's own
-  `autoMode.allow` entry for such a run overrides it. Whether the server-side classifier applies that entry is not
-  verified. It applies to the scout's nightly look too, which reads web pages with no words of the user's. A site's own
+  `autoMode.allow` entry for such a run overrides it. Claude Code does read our entry (its notes in turns' transcripts
+  quote it, 2.1.347 to 2.1.358); whether the server-side classifier applies it is not verified. All of this holds for
+  the scout's nightly look too, which reads web pages with no words of the user's. A site's own
   ask rules still tap; a turn's run of the reboot tool is judged by the classifier like any other command, told to block
   it unless the user's message asked for it.
 - Turns run as root, by the user's choice. Turns load the user's own Claude Code settings (probed 2026-11-06), so the
   user's rules against reading their key folder (a Read deny and the classifier's key-folder rule, added 2026-11-07)
   hold in housekeepd's turns too. Other secret files, and routes those rules don't name, stay open: what stands between
   such a secret and what a steered turn sends is the model, its instructions (text outsiders can write is data and may
-  be an attack), the redaction hook on tool results, and housekeepd's own door on everything `hk` prints.
+  be an attack), the classifier, the redaction hook on tool results, and housekeepd's own door on everything `hk` prints
+  and on what a turn's `hk read` sends another host. A turn has no MCP server to send by, unless the site's `[agent]
+  command` gives it one. Where that command starts Claude Code in a sandbox of its own, a write outside the folders the
+  sandbox allows fails; reads, the network, docker and ssh are as without it.
 - Why: it is what the user's terminal sessions do, and the strict mode was no check at all: 99% of the prompts in half an
   hour were allowed, a deploy among them, because nobody reads them all. A wall around keys was weighed: running every
   turn as a dedicated unprivileged user is a real kernel boundary, but turns would lose root work (ssh, restarts,
   deploys). On one host a root process can't be walled off from root's files, so the old deny list of secret paths
   was a spelling filter that a glob passed, and it went.
-- Revisit when: a turn is seen to follow planted text, or a key is seen in what a turn sent.
-- Approved: 2026-11-04, "Accept, write it down (Recommended)", for typed turns; 2026-11-07, every turn: "ask for permission
-  for everything literally is just more dangerous because absolutely no one is going to read every single one of them";
+- Revisit when: a turn is seen to follow planted text, or a key is seen in what a turn sent, or a skill does something a
+  rule didn't stop. Before 2027-02-16, check that turns get the server-side classifier's review: from then on, Claude
+  Code's auto mode page says, a session without it can prompt or refuse where auto mode would have checked.
+- Approved: 2026-11-04, "Accept, write it down (Recommended)", for typed turns; 2026-11-06, a skill: "Leave it, write it
+  down (Recommended)"; 2026-11-07, the scout: "Built-in web for the scout (Recommended)": "The scout gets WebSearch and
+  WebFetch like every other turn. The separate web reader and its four caps are removed, and the limitation is rewritten
+  to match."; 2026-11-07, every turn: "ask for permission for everything literally is just more dangerous because
+  absolutely no one is going to read every single one of them";
   2026-11-07, "Stay root": "Turns keep every root ability, including ssh, restarts and deploys. Keys stay readable,
   guarded only by the model, its instructions and the redaction hook; the deny rules for secrets go, since they never
   stopped a glob."; 2026-12-13, the user, for `hk` writes: "Accept (Recommended)", the option's text: "The limitation
@@ -181,14 +193,6 @@ change takes it. Reviewers read this first and don't raise these again.
   sees it, but the case's timeline doesn't show it.
 - Why: the page shows what housekeepd's runner saw. Reading the session file back would be a second source of truth.
 - Revisit when: terminal turns need to show on the page.
-- Approved: 2026-11-04, "Accept, write it down (Recommended)".
-
-### Resuming in a terminal during a page turn gives the session two writers
-- Kind: known limitation.
-- What the operator sees: two processes write one session, and one branch may be missed on a later resume. The page
-  shows when a turn is running.
-- Why: housekeepd cannot stop a person resuming a session by hand.
-- Revisit when: this is seen to lose an exchange.
 - Approved: 2026-11-04, "Accept, write it down (Recommended)".
 
 ### A reply can be lost if Claude Code is killed outright the moment it starts on it
@@ -252,13 +256,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: a row would need an owner lookup per script, and would add rows for short-lived scripts.
 - Revisit when: a real one goes unseen.
 - Approved: 2026-11-06, "Accept, write it down (Recommended)".
-
-### A skill starts with no tap
-- Kind: known limitation.
-- What the operator sees: the agent's Claude can load a skill without a prompt.
-- Why: a skill adds instructions, and whatever it then does goes through the same rules as any other call.
-- Revisit when: a skill does something a rule didn't stop.
-- Approved: 2026-11-06, "Leave it, write it down (Recommended)".
 
 ### What the CVE watch can't match
 - Kind: known limitation.
@@ -883,23 +880,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: you see it more than once a month.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)".
 
-### What a steered scout can still send out
-- Kind: known limitation.
-- What the operator sees: nothing, unless someone plants text. The scout is now a turn like every other: it runs in
-  `[agent] turn_mode` with Claude Code's own WebSearch and WebFetch, so planted text in a log, an event or a page could
-  steer it to send what it read out in a search or an address, as it could any turn in `auto`. That is the entry
-  "Every turn in auto is guarded against planted text only by the model and the classifier": the same exposure, the
-  same guard. What keeps a secret out of what any turn sends is the source: the redaction of what a turn reads, and
-  instructions that treat text outsiders can write as hostile (turns run as root and can read keys: see that entry).
-- Why: the sealed web reader with its question caps (200 characters, 30 a run, no address, words of 24) prevented
-  nothing: a key can leave in 20-character pieces in fewer than 30 questions, an address can be spelled out, and the caps
-  are in the open code for anyone who can plant text to read. It cost a second Claude session for every lookup (about
-  50 to 70K tokens of harness context, the user's figure), time, and what the scout could read.
-- Revisit when: a turn is seen to follow planted text.
-- Approved: 2026-11-05, "Accept, write it down (Recommended)", for the reader's caps; rewritten 2026-11-07, the user's
-  pick "Built-in web for the scout (Recommended)": "The scout gets WebSearch and WebFetch like every other turn. The
-  separate web reader and its four caps are removed, and the limitation is rewritten to match."
-
 ### Program names go to OSV
 - Kind: known limitation.
 - What the operator sees: the CVE watch sends package names and versions to OSV, and for the programs that aren't
@@ -1017,14 +997,6 @@ change takes it. Reviewers read this first and don't raise these again.
   run; revisit when the cancel answer is measured over 1 s during a tool, or a Claude Code without the cancel is in
   use." Kept as it is 2026-11-17, decided on the user's behalf (not their words; they may reverse it): the clause not
   built.
-
-### An agent turn can message your other live Claude sessions
-- Kind: known limitation.
-- What the operator sees: an agent turn can send a message to the user's other live Claude sessions with no tap, because
-  that tool never asks. The receiving session treats it as information, not orders. A scout turn can't.
-- Why: the maintainer wants turns to have `SendMessage` and `ListAgents`.
-- Revisit when: a message is seen to mislead a session.
-- Approved: 2026-11-06, "I want to explicitly allow this".
 
 ### A secret marked only by its section or parent, or not key-shaped under a plain name, is known only as its line
 - Kind: known limitation.

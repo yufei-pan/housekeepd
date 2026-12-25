@@ -211,6 +211,22 @@ class FakeClaude:
         """The JSON lines written to stdin, as sent. A line that isn't a JSON object reads {"unparsed": text}."""
         return self._field("stdin", n)
 
+    def user_lines(self, n=None):
+        """The user lines written to stdin, as the CLI takes them: one with `shouldQuery` false starts no turn and is merged
+        into its spawn's next one, whose content then holds both, a blank line between them. A line still waiting for
+        that one is left out: nothing has been asked yet."""
+        out, held = [], {}
+        for entry in self._log():
+            line = entry.get("stdin")
+            if n not in (None, entry["spawn"]) or not isinstance(line, dict) or line.get("type") != "user":
+                continue
+            told = [*held.pop(entry["spawn"], ()), line["message"]["content"]]
+            if line.get("shouldQuery") is False:
+                held[entry["spawn"]] = told
+            else:
+                out.append({**line, "message": {**line["message"], "content": "\n\n".join(told)}})
+        return out
+
     def signals(self, n=None):
         """The signal numbers received; a SIGKILL can't be seen."""
         return self._field("signal", n)

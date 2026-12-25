@@ -347,7 +347,8 @@ Claude's text arrives as it is written, and the page follows it only while you a
 it stays put. The tool it is running shows as `Running: <command> (3 min)`, and each finished tool is a folded line with
 its output on the timeline. While a turn has shown nothing yet (Claude is thinking), the page and `hk ask` say `Claude
 is working…`. **Stop** ends the turn, or what is queued or waiting out a limit; the case shows the limit in the server's
-words, and so does the ask box. The line `In a terminal: …` is the command that resumes the conversation. With the agent
+words, and so does the ask box. The line `In a terminal: …` is the command that resumes the conversation; it goes while a
+turn runs, since two at once on one conversation would lose part of it. With the agent
 off, the home page's box and a case page's conversation part show only the reason why. The page asks for what is new
 every 1.5 s during a turn (every 15 s out of limit), and what you are typing, where the cursor is and how far you have
 scrolled all stay.
@@ -604,8 +605,18 @@ exits. A failure is a line on the case with Claude's own words, and nothing retr
 Claude no longer has starts a new one with the case's evidence again, and that a word you sent while Claude Code was still
 starting (after the message that started it) starts `--resume` with that message when it ends before its first `init`. Words you sent that a failed turn may have read wait
 for your next message (a line says so), behind a note telling Claude to check what was done before repeating anything. `/api/status` says whether the agent is on, and
-why not. A turn has only the built-in tools housekeepd names for it (`--tools`, `AGENT_TOOLS` in `hkcore/agentrules.py`), whatever its
-permission rules say: no crons, no routines; messaging your other live sessions is allowed (the scout's turn has neither tool); a built-in tool a new Claude Code adds stays out until it is added there. `--tools` does not name MCP tools: the scout passes `--strict-mcp-config` and has none, and other turns keep yours, which no rule of housekeepd's allows: the mode decides them (a tap in `default`).
+why not. Each message to Claude Code says whose words it holds: what you typed or tapped is marked as yours, and the
+quoted case and housekeepd's own notes are marked as not yours. What you type reaches Claude as written: a `/skill` or
+an `@file` in it is text, not a command or an attachment. A turn has only the built-in tools housekeepd names for it
+(`--tools`, `AGENT_TOOLS` in `hkcore/agentrules.py`), whatever its permission rules say: no crons, no routines;
+messaging your other live sessions is allowed (the scout's turn has neither tool); a built-in tool a new Claude Code
+adds stays out until it is added there. `--tools` does not name MCP tools, so every turn also passes
+`--strict-mcp-config` and starts with no MCP server, neither yours nor your account's. To give the turns one back, name
+a small script in `[agent] command` that ends in `exec claude "$@" --mcp-config <file>`; the mode then decides each call
+of its tools (a tap in `default`). A turn loads your own Claude Code files (`~/.claude`), never settings, a `CLAUDE.md`,
+a skill or a hook that something left in the working folder (`--setting-sources user`), keeps no auto memory of its own
+(`autoMemoryEnabled` is false unless your `[agent] settings` file sets it true), and gets today's notes and rules in a
+conversation already open too (`--system-prompt-snapshot off`). This needs Claude Code 2.1.267 or later.
 
 **What a turn may do.** A turn's settings ask you for nothing of the core's (a site may add asks of its own), refuse what
 is never right, and leave the rest to the mode, the classifier in `auto`, but for a few plain allows (named below): a
@@ -840,8 +851,9 @@ with Claude Code's own search and fetch, the files `[scout] reads` names, files 
 holds a container with `hk hold`. Its first task is the weigh: for each host its notes name as one whose update run obeys
 holds, `hk read container-updates <host>`, each container listed set against upstream's notes and install file; it holds
 one only when installing it that night would lose data or leave it down, and files the work to do first as a
-suggestion (see "Holding a container back"). A public image's `source` and `revision` labels are the one thing read on
-a host it may put into an address, a fetch of that public repository. Its read verbs and its two writes, `hk suggest` and `hk hold` (the server checks both), run by an allow rule; anything else goes to the mode (the classifier in `auto`), as on any turn. Its web reads (WebSearch, WebFetch) are in no allow list, so in `default` each waits for a tap, and a look that waits for one past the night's run holds nothing: the weigh wants `turn_mode = "auto"`. A word you type while the look is running (or waiting for a slot or a limit) joins it, under the same rules; a reply once it has ended, or told while it is closing (its result in, its process still exiting), is an ordinary turn. A `[scout] notes` file that can't be read stops only the scout (`hk scout` and `status.scout.why` say so), not your other turns. A look that failed with no `[scout] at` to retry it closes after 7 days idle. Its system prompt is `hkcore/agent-scout.md` and the `[scout] notes` file, in place of the
+suggestion (see "Holding a container back"). It is told never to put a host's name or address, a path, an account, a
+secret or log text from your fleet into a search or an address, and that public names of software and hardware, versions,
+CVE ids and a public image's `source` and `revision` labels may go, to look them up. Its read verbs and its two writes, `hk suggest` and `hk hold` (the server checks both), run by an allow rule; anything else goes to the mode (the classifier in `auto`), as on any turn. Its web reads (WebSearch, WebFetch) are in no allow list, so in `default` each waits for a tap, and a look that waits for one past the night's run holds nothing: the weigh wants `turn_mode = "auto"`. A word you type while the look is running (or waiting for a slot or a limit) joins it, under the same rules; a reply once it has ended, or told while it is closing (its result in, its process still exiting), is an ordinary turn. A `[scout] notes` file that can't be read stops only the scout (`hk scout` and `status.scout.why` say so), not your other turns. A look that failed with no `[scout] at` to retry it closes after 7 days idle. Its system prompt is `hkcore/agent-scout.md` and the `[scout] notes` file, in place of the
 agent's. Its first message says how many it may file today, and quotes what it already said (each dismissal with your
 reason, whatever its age), what its last seven runs ended with and what the inventory shows changed since. Until each
 host has a suggestion under the key `listeners:<host>`, it also asks for a review of that host's expected listeners still
@@ -1479,7 +1491,8 @@ Each is explained in `docs/limitations.md`.
 - A direction control in saved text acts inside the page's box that edits it (the host notes box, a tool form's default
   values, a draft brought back after a reload), so the words around it may read reordered there; every other view shows
   it as an escape.
-- Every turn in `auto`, the scout's included, has only the model's judgment and the classifier against planted text;
+- Every turn in `auto`, the scout's included, has only the model's judgment and the classifier against planted text, for
+  what it runs, what a skill it loads does and what it sends in a search or an address;
   an `hk` command that changes something takes no tap there: the classifier judges it, a turn's reboot included (it is
   told to block a reboot your message didn't ask for), but for `hk settle` and the scout's `hk suggest` and `hk hold`,
   which an allow rule lets through (the server checks the last two).
@@ -1551,15 +1564,12 @@ Each is explained in `docs/limitations.md`.
   off-limits path. A turn that clears the whole environment (`env -i`, `sudo`), or posts to `/api/run` itself with the
   CLI token it can read, reaches housekeepd as if you had typed it.
 - Turns taken in a terminal with `claude --resume` are in Claude's session, but not in the case's timeline.
-- Resuming in a terminal during a page turn gives the session two writers, and a later resume may miss one branch.
 - On a bad network, a Send whose answer the page didn't hear and then a second Send sends the same words twice (two
   cases from the home box); a double tap alone doesn't.
 - In a case's fold of a triage tool's output, or of a Resolve check's run, a planted line can draw a coloured span or a
   status row (never a button).
 - A script run by hand on the distro's own interpreter, with no unit, has no inventory row; its port shows on the
   interpreter's package row.
-- The agent's Claude can load a skill without a prompt; what the skill then does goes through the same rules.
-- An agent turn can message your other live Claude sessions with no tap; the receiver treats it as information, not orders.
 - A daily look can push the same matter as a `--security` filing held for the digest, half an hour before it, or as a
   security case a finding opened while the look ran.
 - A daily look's security item that names an open security case on its host adds a line there and pushes nothing, even
@@ -1675,8 +1685,6 @@ Each is explained in `docs/limitations.md`.
   has), and you run it yourself (`hk run`, or the page's Tools list); written so the environment is cleared (`env -i`,
   `sudo`), or posted to `/api/run` with the CLI token a root turn can read, it reaches housekeepd as if you had typed it
   and runs.
-- The scout reads the web as every turn can, so planted text could steer it as it could any turn in `auto`: only the
-  model and the classifier stand in the way (see Known limits).
 - A session's `shell` link opens its zellij session on whatever tab zellij last showed, not the session's own tab:
   sessions that are tabs of one zellij session share one link.
 - The public tests don't check a test fixture for real addresses. The maintainer's private leak gate does, before a push

@@ -76,10 +76,10 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
   run takes its one confirm and the run code (`Engine.tool_needs_code`). It isn't `changes`: `_mark_due` and `fix_tools`
   read `changes` alone, so a run refreshes no card and the tool is never offered as a fix.
 - `hk run` and `hk read` send `case` from `HK_CASE`, `/api/run` passes it on, and `_run` keeps it in `runs.case_id`, so
-  a run's row names the case it was for. Nothing counts by it, except that a run which names a case is a Claude turn's:
-  a restart that is no fix is refused for it, by hand or not (see Units whose restart is no fix), a hold's run is
-  refused for it unless it is `hk hold`'s own (see Holding a container back), and it is
-  never a person's tap (see Tools only a person starts).
+  a run's row names the case it was for. Nothing counts by it, except that a run which names a case is a model's (a
+  Claude turn's, or a read of triage's): its arguments are redacted before they reach the host it reads, a restart that
+  is no fix is refused for it, by hand or not (see Units whose restart is no fix), a hold's run is refused for it unless
+  it is `hk hold`'s own (see Holding a container back), and it is never a person's tap (see Tools only a person starts).
 - `events = true` (default false) says what the tool finds happened and stays in its window (`logins`: a login in the last
   24 h), so no fix clears it: its findings' cases get no Resolve check (`CaseBook.check_of`). Nothing else reads it.
 - `keep_detail = true` (default false): its scheduled runs pass `--detail`, so the output the store keeps is the whole
@@ -1106,7 +1106,7 @@ reports it in its journal) and is no hold anywhere.
   (`hold_exposed`; one whose network has a VPN interface carries `exposed:vpn/*`, so it is never held), and no open
   finding of the CVE watch may have the container's group key on the known-exploited or exposed tier (`hold_cve`;
   `hold_cve_keys` builds `cve:<tier>/container/<name>` with tools/cve/run's carrier rule, a test holds the two equal).
-  A run that names a case is a Claude turn's (`hk run update-hold` sends HK_CASE), and is asked first: it is
+  A run that names a case is a model's (a Claude turn's `hk run update-hold` sends HK_CASE), and is asked first: it is
   `no_scout_turn`, with no word of the inventory, unless it is `Engine.hold`'s own (`run_now`'s `via_hold`, which only
   `Engine.hold` sets and no request carries; it asks `scout_turn_on` itself, `hk suggest`'s test). A turn holds with `hk
   hold`, which gives the weigh's start itself (`Engine.hold`: never an argument, with its `[scout] at` check and the
@@ -1315,9 +1315,14 @@ its own copy in `web/md.js`, held to Python's by the parity test (`tests/test_hk
 
 `renderMarkdown` has two narrower readings, for text that must not look like the page's own:
 
-- `{textOnly: true}`, for what Claude says in a conversation: every fence is plain code (`status`, `metrics`, `chart`,
-  `log` and `action` alike), `{{level:text}}` stays as written, and with no `runId` there are no images. Links stay,
-  through `safeHref`.
+- `{textOnly: true}`, for what Claude says in a conversation, a plan and a suggestion's body: every fence is plain code
+  (`status`, `metrics`, `chart`, `log` and `action` alike), and `{{level:text}}` stays as written. A person answers,
+  allows or accepts these words and Claude gets all of them, so none goes unseen: the words on a fence's first line stand
+  over its code, an image, or a link with a title, no label or a target that isn't http(s), is drawn as it is written,
+  and `**` is the only emphasis drawn, since a glob or a name holds a single `*` or `_`, or `__`. An http(s) link stays a
+  link (`safeHref`), whose address shows on a hover, and on a phone only on a long press. In every reading a numbered
+  item keeps the number it was written with (`<li value>`); a number a browser would not draw as written, over 9 digits
+  or with a leading zero, starts no list.
 - `{runId, noButtons: true}`, for a timeline fold, whatever the line's kind: an `action` fence is plain code and
   draws no button, even when a planted one sits in triage's tool output. Markdown, images and the other blocks stay, and a
   `chart` fence is drawn (`foldEl` fills it, as a card's is). A button comes only from a tool run's own output and from
@@ -1883,8 +1888,8 @@ can't be read, or whose shape could lose the core's rules (`permissions` or `aut
 theirs not a list of strings), raises `RulesError` rather than running without them. The
 system prompt is `agent-system.md`, then the site's `notes` file, then each host's `off_limits`. A new session's first
 message has a header of ours and quotes everything else (title, evidence, verdict, timeline) under one fresh marker,
-each redacted of the config's secrets and the token patterns first, then evidence and timeline cut to 16 KB (it goes
-to Anthropic). The message says itself that the quotes are data, because a session resumed in a
+each redacted of the config's secrets and the token patterns first, then title, evidence and timeline cut to 16 KB each
+(it goes to Anthropic). The message says itself that the quotes are data, because a session resumed in a
 terminal has no system prompt from us.
 
 **The scout's rules.** `settings_for(config, hosts, kind)` and `system_prompt(config, hosts, kind)` take `"scout"`; any
@@ -1901,8 +1906,7 @@ too; one outside `SCOUT_ALLOW` that matches neither goes to the mode (`hk tell` 
 in `auto`, a prompt in `default`. Rules are not the scout's
 reach, since some tools never ask (`ListAgents` and `SendMessage` ran in `dontAsk` with no denial and no prompt): its
 spawn passes `--tools Bash,Read,WebSearch,WebFetch` (`SCOUT_TOOLS`), not a deny list of names, which new tools would
-outrun, and `--strict-mcp-config`, because `--tools` doesn't touch MCP tools (measured on the real CLI: with `--tools
-Bash,Read` alone `init.tools` still held 160 of them; with both it is `Bash` and `Read`, and no MCP server). It reads the
+outrun (its MCP tools go as every turn's do: *Running Claude Code*). It reads the
 web with Claude Code's own WebSearch and WebFetch, as every other turn can. `agent-scout.md` replaces `agent-system.md`,
 whose words are written for a turn on one case, and `[scout] notes` replaces `[agent] notes`; each host's `off_limits`
 follows as ever. `agent-scout.md` makes the weigh its first task (the hold design, the user's pick of 2026-11-26,
@@ -1912,20 +1916,26 @@ the container's mounts, the inventory and the CVE watch; go (nothing said), go a
 (`hk hold`) only where installing it that night would lose data or leave it down, never for a version number alone,
 never past a fix of something exposed, never when it can't tell what the new version is, and with a hold the work to do
 first filed as a suggestion. The rules a hold must pass are the server's (`Engine.hold`, the door, update-hold), not the
-prompt's. The prompt's rule that nothing read here goes into a search or an address gains one exception, written in it:
-a public image's `source` and `revision` labels, for a fetch of that public repository.
+prompt's. The prompt says what never goes into a search or an address (a host's name or address, a path, an account, a
+secret, log text from the fleet) and what may, to be looked up: public names of software and hardware, versions, CVE ids
+and a public image's `source` and `revision` labels, which also name the public repository a fetch reads.
 
 `CaseBook.scout_brief(now)` computes what the scout is told, and `scout_message` only words it: a pure function, with a
-header of ours and everything else quoted under one marker, redacted line by line, and never cut, since what it may not
-repeat is no use in part. `may_file` is what both limits leave, so the header can't promise a filing the server would
-refuse; `held_by` says which limit stopped it. Ideas come in three lists from `Store.suggestions`: `dismissed` (with
-`done: <words>`, a person's reason too; `done: idle for 7 days` is not, and stays with the rest), `current`, and
-`closed_recent`, the last 90 days, with `closed_older` counting what that leaves out. A dismissal is listed whatever its
-age. `first_run` means no scout has closed `looked`, and `changes` start from the last one that did, a failed turn
-having vouched for nothing; a first run goes back one day. So a row in the baseline is never in the message: finding it
-is the scout's work. `listeners` holds each host with no key `listeners:<host>`, through `seeded_entries`. The scout owns
-that list: the Security review of a first baseline reads only the known items. A host with no seeded entry left has nothing to report and isn't held; one whose list can't be read
-is held, saying so, and filing that key is how the scout tells the user.
+header of ours and everything else quoted under one marker, redacted line by line. What it may not repeat is never cut,
+since it is no use in part; what changed is, host by host (`cap_output`, 16 KB each, which says how many bytes it left
+out, and the header names the command that lists them), so the message stays short enough for a look at every host
+however much one of them changed. It ends with the look's bounds (`SCOUT_TASK`), in the words agent-scout.md has them:
+the classifier's documentation names messages among what it reads and no appended system prompt. The message is marked
+as not the user's, and what the classifier makes of a limit in one is not known. `may_file` is what both limits leave,
+so the header can't promise a filing the server would refuse; `held_by` says which limit stopped it. Ideas come in three
+lists from `Store.suggestions`: `dismissed` (with `done: <words>`, a person's reason too; `done: idle for 7 days` is
+not, and stays with the rest), `current`, and `closed_recent`, the last 90 days, with `closed_older` counting what that
+leaves out. A dismissal is listed whatever its age. `first_run` means no scout has closed `looked`, and `changes` start
+from the last one that did, a failed turn having vouched for nothing; a first run goes back one day. So a row in the
+baseline is never in the message: finding it is the scout's work. `listeners` holds each host with no key
+`listeners:<host>`, through `seeded_entries`. The scout owns that list: the Security review of a first baseline reads
+only the known items. A host with no seeded entry left has nothing to report and isn't held; one whose list can't be
+read is held, saying so, and filing that key is how the scout tells the user.
 
 **The scout's turn** (`agent.py`). `maybe_scout`, on the daemon's 60 s loop beside `maybe_look`, does nothing with no
 `[scout] at` or the agent off, so a look the agent missed comes when it is back that day. At or after `at` it writes meta
@@ -1994,8 +2004,36 @@ carry-on, the scout's own turn. What started it decides no mode. It decides whet
 into it, at its start or later, decides whether it pushes its result when it ends past TYPED_PUSH_S and whether its
 failure counts as a note outage (*The typed mark*, below). `typed_mode`,
 which set the mode of typed turns until 2026-12-13, is read as nothing. The mode, the settings, the system prompt and
-`--tools` go on every spawn. `--tools` is the built-in tools a turn has, whatever its rules (it names no MCP tool): `AGENT_TOOLS`, a list of what is wanted, or `SCOUT_TOOLS` for a scout's own turn, which also passes `--strict-mcp-config` (every other turn keeps the user's MCP tools, which no rule of ours allows: the mode decides them). A built-in tool the CLI adds stays out until someone puts it there, so a turn can't
-leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOLS` by the user's explicit allow (docs/limitations.md), and never on `SCOUT_TOOLS`. A new session's first line is `first_message`; a resume sends the words alone.
+`--tools` go on every spawn. `--tools` is the built-in tools a turn has, whatever its rules (it names no MCP tool): `AGENT_TOOLS`, a list of what is wanted, or `SCOUT_TOOLS` for a scout's own turn.
+Every spawn also passes `DECLARED`, so a turn starts from what housekeepd hands it and the user's own `~/.claude` alone:
+`--strict-mcp-config`, because `--tools` doesn't touch MCP tools (measured on the real CLI: with `--tools Bash,Read` alone
+`init.tools` still held 160 of them; with both it is `Bash` and `Read`, and no MCP server), and the servers come from the
+user's files, a plugin or the signed-in account, none of them chosen for these turns (general turns had made 10 MCP calls
+in about 10,000 when every turn was given none; no `--mcp-config` goes with it, and a site gives a server back in the
+script its `[agent] command` names); `--setting-sources user`, because all turns share one working
+folder, and a CLAUDE.md, settings, a skill or a hook that a cloned repository brings there is no instruction of the user's (their own CLAUDE.md, settings and hooks stay; whether an AGENTS.md there follows the flag, the CLI reference doesn't say);
+and `--system-prompt-snapshot off`, because Claude Code records a conversation's system prompt at its first request and
+answers a `--resume` with that until it compacts, so a rule added to the notes would not reach a conversation already open.
+Auto memory is no matter for a flag: it loads whatever `--setting-sources` says, from one folder for the working folder
+all turns share, so `settings_for` sets `autoMemoryEnabled` false, under the site's own keys.
+A built-in tool the CLI adds stays out until someone puts it there, so a turn can't
+leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOLS` by the user's explicit allow (2026-11-06: "I want to
+explicitly allow this"; in `auto` the classifier reviews a message before it goes, and the session that gets it takes it
+as information, not orders), and never on `SCOUT_TOOLS`.
+- *Whose words* (`_user_line`, `_first_texts`; since 2026-12-24). Most of what housekeepd sends the user never typed, so
+  every line says what it is, in the fields the Agent SDK reference documents for a message (`SDKUserMessage`). All are
+  `client_composed`: the text is delivered as written, with no `@path` in it expanded and no leading `/` run as a command
+  (a person's words too, which can hold a pasted log line). A line is then either a person's (`origin: {"kind": "human"}`): what they typed, and what their tap says
+  (Accept's words, a verdict on a tool, and `NO_WORDS` for a tap with no words of its own: Look into it, Ask Claude,
+  `hk ask --look`); or housekeepd's (`isSynthetic: true`): the quoted case (`first_message`), the scout's brief,
+  `NO_WORDS` where nobody asked (a pick-up), and the notes after a restart or a limit and before words that may have been
+  read. A new session, or a resume with a note, that also carries a person's words is two lines: housekeepd's first, with
+  `shouldQuery: false`, which starts no turn and is merged into the next, then theirs. The two are one place in `unseen`,
+  the words'. One with no words of a person's is one line, which starts the turn. The notes only ever stand at the start
+  of what a process is given, so `without_notes` tells them from the words, and nothing is stored for it. Not probed on the
+  real CLI when built: that the merged line has no `init` or `result` of its own (one with `num_turns` 0 would be read as a
+  `--resume`'s empty turn is). `client_composed` also leaves out what Claude Code adds at a turn's start (the lists of
+  skills and tools), which then comes with the first tool result; the user's own CLAUDE.md is no part of that.
 - *The lock* is a leaf: under it only memory and the store. Upcalls to the CaseBook, pipe writes and `Popen` come after
   its release, since `status` and `detail` read through it. A spawn marks the case `running` and registers the process
   under the lock first, so a message that arrives during `Popen` waits in that process's outbox. Each process has its
@@ -2534,8 +2572,8 @@ sections point to it.
   Resolve check's, which take no arguments and restart nothing). It raises `ValueError("not run: unit-restart <unit>
   <why>")` unless the run is `by_hand`, a required keyword, so no caller can skip the question. `/api/run` takes
   `by_hand` as a boolean (absent is false); only `hk run` and the Tools list (the page's and `hk tui`'s) send it. A run
-  that names a case (`hk` sends a Claude turn's case from `HK_CASE`) is a turn's, and the door refuses a restart that is
-  no fix for it, `by_hand` or not. What each caller answers:
+  that names a case is a model's (`hk` sends a Claude turn's case from `HK_CASE`, and triage names the case it reads
+  for), and the door refuses a restart that is no fix for it, `by_hand` or not. What each caller answers:
   - a finding's button, or a button in a detail view: 400 with the words, nothing runs, no offer follows;
   - a fix code's tap: 202, the code is used, and the case's timeline and the result push say `Restart <unit> failed:
     not run: ...` (`run_fix` has no check of its own: one place decides what runs);
@@ -3139,8 +3177,9 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   (one that wants a key shows as `wants an API key`) and no redirect followed. `cve`,
   the one core tool that goes online (OSV), is off the belt (`triage = false`) and takes no model argument; `inventory`
   is off it too. A fix the model proposes runs only on a person's tap, on the case's own host. The model's run arguments
-  still go through `scrub.redact_tree` before the run (`Triage._run_tool`), so even a value the model wrote out can't
-  leave; a test pins it. A site tool added to the belt is the site's to audit the same way.
+  still go through `scrub.redact_tree` before the run (`Engine.run_now`, for every run that names a case: triage's reads
+  and a Claude turn's `hk read` and `hk run` alike), so even a value a model wrote out can't leave; a test pins it. A
+  person's own run, which names no case, goes as typed. A site tool added to the belt is the site's to audit the same way.
 
 - **Reading.** `secretfiles.SecretFiles` reads every regular file under each path, as root. A symlink to a file or a
   folder is followed (the operator put it there, and a followed link can only add values to redact); a folder met
@@ -3693,7 +3732,9 @@ from `status.agent`: with the agent off, only `why`; otherwise one box, made onc
 Otherwise a reply box from the start (typed words may say what to do, and start a conversation), with
 `Look into it` (`{case, look: true}`) beside it while there is no session and no turn (not on a suggestion, where it would
 be a second way to start Claude that doesn't accept the idea; the reply box covers asking first); Stop in
-`queued`, `running`, `waiting`, `closing` and `limited`; `limit_text`; and `resume_cmd`, shown as the server built it.
+`queued`, `running`, `waiting`, `closing` and `limited`; `limit_text`; and `resume_cmd`, shown as the server built it (empty with
+no session, and while a turn's process has it, `running`, `waiting` or `closing`: a second Claude Code beside it would write
+the same transcript).
 
 **The Claude Code sessions.** `Engine.status` adds `claude` from `sessions.status_part`, read on every call: one source
 for the page's strip (`renderClaude`, which keeps each unchanged chip's element through `syncChildren`, so a tap that
@@ -4148,7 +4189,7 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   new-tab --name "case N" -- ...`): during a turn, or one due once a limit lifts (`agent.state` queued, running,
   waiting, closing or limited), `hk ask --case N`, which follows the turn and never writes to it; between turns the
   server's own "In a terminal:" command, `resume_cmd`, which is the conversation itself (docs/limitations.md: turns
-  taken in a terminal, and resuming during a page turn). A case with neither has no such tap. Each is run in the user's
+  taken in a terminal). A case with neither has no such tap. Each is run in the user's
   own interactive shell, `$SHELL -ic '<command>'` (`/bin/sh` without `SHELL`, which reads no rc file unless `ENV` is
   set), as a tab opened by hand runs a command: a tab's command gets the zellij server's environment, not the
   caller's, and the shell's rc file (`~/.bashrc` for bash, read by `-i`) is where what `hk` and `claude` need is set

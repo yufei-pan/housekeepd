@@ -69,7 +69,8 @@ secret_paths = []
 
 # Claude Code, run by the daemon so you can talk to it from the page, a push and `hk`. Off until `command` is set.
 [agent]
-# command = ""           # absolute path of the `claude` program; empty means off: no ask box, and status says why
+# command = ""           # absolute path of the `claude` program (2.1.267 or later), or of a script that runs it with the
+#     arguments it gets; empty means off: no ask box, and status says why
 # cwd = ""               # where it runs; empty means the folder `agent` beside paths.db, made at the first run. Leave it
 #     empty: Claude Code reads its working folder with no tap in any turn, so a folder with files in it is open to
 #     whatever steers the turn. Other paths are reached by their full names
@@ -86,7 +87,7 @@ secret_paths = []
 # settings = ""          # a JSON file merged into the settings it gets: how you add rules, a model or an effort.
 #     permissions.allow (a general turn's only: the scout gets none of it), ask and deny are added after the core's rules,
 #     and each autoMode list (environment, allow, soft_deny, hard_deny) after the core's, with "$defaults" once at its
-#     front; any other key is taken from this file
+#     front; any other key is taken from this file. Claude Code's auto memory is off unless it sets autoMemoryEnabled true
 
 # The scout: one Claude Code turn a day that reads across the fleet and files suggestions. Off until `at` is set.
 [scout]

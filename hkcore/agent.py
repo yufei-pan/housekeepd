@@ -372,10 +372,16 @@ def _questions_view(stored):
             for q in json.loads(stored)] if stored else []
 
 
-def _user_line(text, session, stamp):
-    """One message for the CLI; `stamp` is its uuid (`_stamp`), by which an interrupt's answer names it."""
+def _user_line(text, session, stamp, *, person):
+    """One message for the CLI; `stamp` is its uuid (`_stamp`), by which an interrupt's answer names it. Each says what it
+    is, in the fields the Agent SDK reference has for it (SDKUserMessage, read 2026-12-24). `client_composed` on every one:
+    the text is delivered as written, with no `@path` in it expanded and no leading `/` run, since any of them can hold
+    words copied from a log, a person's too. Then whose it is: `person`, what they typed or tapped (`origin`), or
+    housekeepd's own text and what it quotes (`isSynthetic`). Claude Code's classifier takes a user's words for their
+    approvals and limits (its permission-modes page); what it makes of the two marks is not known."""
     return {"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None,
-            "session_id": session, "uuid": stamp}
+            "session_id": session, "uuid": stamp, "client_composed": True,
+            **({"origin": {"kind": "human"}} if person else {"isSynthetic": True})}
 
 
 def _stamp(proc, entry):
@@ -888,9 +894,10 @@ class AgentRunner:
         return cid
 
     def tell(self, case_id, text, now, *, tapped=False):
-        """A message nobody typed, with its own text: delivered as `ask` is, but untyped, so a turn it starts goes through
-        the slots unless a typed reply held for the case goes along, and with no `you` line. `tapped`: a person's tap made
-        these words, so the turn that takes them pushes its questions at night too."""
+        """What a person decided, in housekeepd's words (a tool's verdict): delivered as `ask` is, but untyped, so a turn it
+        starts goes through the slots unless a typed reply held for the case goes along, and with no `you` line. Claude
+        gets it as the person's (`_user_line`), so nothing else may come this way. `tapped`: a person's tap made these
+        words, so the turn that takes them pushes its questions at night too."""
         self._require_on()
         self._deliver(self._case(case_id)["id"], str(text), False, now, tapped)
 
@@ -1747,21 +1754,32 @@ class AgentRunner:
         self._procs[case["id"]] = proc    # after the write: one that fails leaves no process behind to wedge the case
         return proc
 
-    def _first_text(self, proc, now):
-        """What a spawn's first line says: the words alone on a resume, the quoted case and the words on a new
-        session."""
+    def _first_texts(self, proc, now):
+        """(ours, words) a spawn starts on. `ours`: the quoted case or the scout's brief on a new session, then
+        housekeepd's own notes, or NO_WORDS where nothing else says what to do; "" when only words go. `words`: what a
+        person typed or tapped, "" for none. Every word a caller hands in is a person's (`ask`, Accept's `look`, the
+        verdict `tell` carries), and housekeepd's own notes only ever stand before them, so what `without_notes` leaves
+        is theirs, whatever the typed mark of the turn became. A tap with no words of its own (Look into it, Ask Claude)
+        says NO_WORDS, as theirs: `no_words` tells it from a start nobody asked for."""
+        told = _joined(*proc.sent)
+        words = agentrules.without_notes(told)
+        notes = told[:len(told) - len(words)].strip()
         # the person's words go through the door like every other text bound for Claude, which is online: the page
         # shows them redacted, so Claude reads what the page shows (rule 10)
-        words = scrub.redact("\n\n".join(w for w in proc.sent if w), self.config.secrets())
+        known = self.config.secrets()
+        words = scrub.redact(words, known).strip()
+        if not (words or notes or proc.scout or proc.no_words):
+            words = agentrules.NO_WORDS
+        task = notes or ("" if words else agentrules.NO_WORDS)
         if proc.resumed:
-            return words or agentrules.NO_WORDS
+            return task, words
         if proc.scout:
             return _joined(agentrules.scout_message(self.cases.scout_brief(now), now=now, zone=self.config.zone,
-                                                    known=self.config.secrets()), words)
+                                                    known=known), notes), words
         case = self._case(proc.case_id)
-        return agentrules.first_message(case, triage.full_evidence(self.cases, case, now),
-                                        self.store.lines(proc.case_id), words, now=now, zone=self.config.zone,
-                                        known=self.config.secrets())
+        return _joined(agentrules.first_message(case, triage.full_evidence(self.cases, case, now),
+                                                self.store.lines(proc.case_id), now=now, zone=self.config.zone,
+                                                known=known), task), words
 
     def _argv(self, proc):
         settings, prompt = self._rules("scout" if proc.scout else "")
@@ -1774,8 +1792,7 @@ class AgentRunner:
                 "--permission-mode", self.config.agent.turn_mode,    # every turn's, whatever started it
                 "--settings", settings, "--append-system-prompt", prompt,
                 "--tools", ",".join(agentrules.SCOUT_TOOLS if proc.scout else agentrules.AGENT_TOOLS),
-                *(("--strict-mcp-config",) if proc.scout else ()),    # `--tools` doesn't touch MCP tools: this drops them
-                *chosen]
+                *agentrules.DECLARED, *chosen]
 
     def _env(self, proc):
         path = [*self.config.agent.path, os.environ.get("PATH", "")]
@@ -1794,7 +1811,7 @@ class AgentRunner:
         self._hold_words(proc, True)    # its words are in the row before the first line is written, outside write_lock
         entry = proc.unseen[0]    # the first line's place, read before the reader starts: an `init` takes it from there
         try:
-            first = self._first_text(proc, now)
+            ours, words = self._first_texts(proc, now)
             argv = self._argv(proc)
             cwd = self.config.agent_cwd
             Path(cwd).mkdir(parents=True, exist_ok=True)
@@ -1824,8 +1841,14 @@ class AgentRunner:
                     failure = e
                 else:
                     if proc.stop_at is None:    # only this one line: the words told meanwhile go at the first `init`
+                        # Ours before a person's words: `shouldQuery` false appends it and starts no turn, and Claude
+                        # Code merges it into the next line, theirs, which starts one. So the two are one place in
+                        # `unseen`, the words', and a line of ours that goes alone starts the turn itself.
                         stamp = _stamp(proc, entry)
-                        if not self._write(proc, _user_line(first, proc.session, stamp)):
+                        if ours and words:
+                            self._write(proc, {**_user_line(ours, proc.session, str(uuid.uuid4()), person=False),
+                                               "shouldQuery": False})
+                        if not self._write(proc, _user_line(words or ours, proc.session, stamp, person=bool(words))):
                             proc.stamps.pop(stamp)
                     else:    # a Stop came during the Popen: no message, so it has nothing to do but leave
                         self._drop_stdin(proc)
@@ -1969,7 +1992,8 @@ class AgentRunner:
                 # (docs/limitations.md, "A reply can be lost if Claude Code is killed outright...", its last part)
                 proc.unseen.append(seen)
                 stamp = _stamp(proc, seen)    # a `started` finds its line through `stamps`, set before the write
-                if not self._write(proc, _user_line(scrub.redact(text, self.config.secrets()), proc.session, stamp)):
+                if not self._write(proc, _user_line(scrub.redact(text, self.config.secrets()), proc.session, stamp,
+                                                    person=True)):    # as `_first_texts` says of every caller's words
                     proc.stamps.pop(stamp)
                     try:    # it never got through; the reader, which takes no lock, may have cleared it
                         if proc.unseen[-1] is seen:
@@ -2501,12 +2525,16 @@ class AgentRunner:
         return turn and case.get("agent_state") == "running" and not self.store.open_prompts(case["id"])
 
     def view(self, case, cut=False):
-        """The `agent` part of a case's detail. `resume_cmd` is built here and nowhere else. `cut` is a detail polled with
-        `after`: its prompts are cut like the status's; whoever reads one fetches the detail whole."""
+        """The `agent` part of a case's detail. `resume_cmd` is built here and nowhere else, and is empty while a turn's
+        process has the session: run then, it would be a second writer of one conversation, and a later resume could miss
+        what one of them wrote. `cut` is a detail polled with `after`: its prompts are cut like the status's; whoever
+        reads one fetches the detail whole."""
         why = self.off_reason()
         session = case.get("agent_session") or ""
         limit, limit_text = self._limit_part(case)
-        resume = "cd %s && claude --resume %s" % (shlex.quote(str(self.config.agent_cwd)), session) if session else ""
+        idle = case.get("agent_state") not in (*LIVE_STATES, "closing")
+        resume = "cd %s && claude --resume %s" % (shlex.quote(str(self.config.agent_cwd)), session) if session and idle \
+            else ""
         live = self._live(case["id"])
         return {"enabled": not why, "why": why, "state": case.get("agent_state") or "", "session": session,
                 "resume_cmd": resume, "prompts": self._prompts(case["id"], cut),

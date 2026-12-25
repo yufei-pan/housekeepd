@@ -205,11 +205,16 @@ export function spans(h) {
 }
 
 // Colour spans and emphasis on text that is already markup-escaped: the only tags added are these, around escaped text.
-// Text-only leaves a span's marker as it is written: colour is the page's own voice, not a conversation's. A ** or __
-// that nothing closes takes the rest of its line, as no later one on it can close either (hkcore/term.py _STRONG).
+// Text-only draws ** alone. A span's marker stays as it is written (colour is the page's own voice, not a
+// conversation's), and so do a single * or _ and __, which a glob or a name holds. A ** or __ that nothing closes takes
+// the rest of its line, as no later one on it can close either (hkcore/term.py _STRONG).
+function strong(h) {
+  return h.replace(/\*\*(?=\S)(?:(.+?)(?<=\S)\*\*|.*)/g, (m, t) => t === undefined ? m : `<strong>${t}</strong>`);
+}
+
 function emphasis(h, ctx) {
-  return (ctx.textOnly ? h : spans(h))
-    .replace(/\*\*(?=\S)(?:(.+?)(?<=\S)\*\*|.*)/g, (m, t) => t === undefined ? m : `<strong>${t}</strong>`)
+  if (ctx.textOnly) return strong(h);
+  return strong(spans(h))
     .replace(/(^|[^\w])__(?=\S)(?:(.+?)(?<=\S)__(?!\w)|.*)/g, (m, a, t) => t === undefined ? m : `${a}<strong>${t}</strong>`)
     .replace(/(^|[^\w*])\*(?=[^\s*])([^*]*?[^\s*])?\*(?![\w*])/g, (m, a, b) => b === undefined ? m : `${a}<em>${b}</em>`)
     .replace(/(^|[^\w])_(?=[^\s_])([^_]*?[^\s_])?_(?!\w)/g, (m, a, b) => b === undefined ? m : `${a}<em>${b}</em>`);
@@ -227,6 +232,13 @@ function inlineText(s, ctx) {
   return bidiEscaped(emphasis(markupText(s), ctx));
 }
 
+// A link text-only may draw as one: words to press, no title, and an http(s) target, which stays behind the words (a
+// hover shows it, and on a phone a long press).
+function showsWhole(written, bang, label, target) {
+  return !bang && pyStrip(label) !== "" && /^https?:/i.test(target) && safeHref(target) !== null &&
+    written.slice(written.indexOf("](") + 2).replace(/\s+/g, "") === `${target})`;
+}
+
 function linksAndText(s, ctx) {
   let out = "";
   let last = 0;
@@ -234,6 +246,10 @@ function linksAndText(s, ctx) {
     out += inlineText(s.slice(last, m.index), ctx);
     last = m.index + m[0].length;
     const [, bang, label, target] = m;
+    if (ctx.textOnly && !showsWhole(m[0], bang, label, target)) {    // Claude gets all of it, so the person reads all of it
+      out += esc(m[0]);
+      continue;
+    }
     if (bang) {
       const src = imageSrc(target, ctx);
       out += src ? `<img src="${escMarkup(src)}" alt="${esc(label)}" loading="lazy">` : inlineText(label, ctx);
@@ -282,7 +298,9 @@ export function inline(s, ctx = {}) {
 
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*))?$/s;    // s: "." takes every character, as in OPEN
 const HEADING_END = /(?<![ \t])[ \t]+(?:#+[ \t]*)?$/;    // the closing #s, and blanks
-const BULLET = /^\s*([-*+]|\d+[.)])\s+(.*)$/s;
+// A list item's marker. A number is one a browser draws as it is written, up to 9 digits (CommonMark's limit, for
+// browsers that overflow past it) and no leading zero; any other stays text.
+const BULLET = /^\s*([-*+]|(?:0|[1-9]\d{0,8})[.)])\s+(.*)$/s;
 const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const TABLE_SEP = /^\s*(?:\|\s*)?:?-+:?(?:\s*\|\s*:?-+:?)*\s*(?:\|\s*)?$/;    // hkcore/term.py _TABLE_SEP
 
@@ -318,7 +336,8 @@ function markdown(body, ctx) {
     para = [];
   };
   const flushList = () => {
-    if (list) out.push(`<${list.tag}>` + list.items.map((x) => `<li>${inline(x, ctx)}</li>`).join("") + `</${list.tag}>`);
+    if (list) out.push(`<${list.tag}>` + list.items.map(([n, x]) => `<li${n}>${inline(x, ctx)}</li>`).join("") +
+      `</${list.tag}>`);
     list = null;
   };
   const flushRows = () => {
@@ -343,11 +362,11 @@ function markdown(body, ctx) {
       flushPara();
       const tag = /\d/.test(b[1]) ? "ol" : "ul";
       if (list && list.tag !== tag) flushList();
-      if (!list) list = { tag, items: [] };
-      list.items.push(b[2]);
+      if (!list) list = { tag, items: [] };    // items: [the li's attribute, its text]
+      list.items.push([tag === "ol" ? ` value="${b[1].slice(0, -1)}"` : "", b[2]]);    // the number as written
       continue;
     }
-    if (list && /^\s+\S/.test(line)) { list.items[list.items.length - 1] += " " + line.trim(); continue; }
+    if (list && /^\s+\S/.test(line)) { list.items[list.items.length - 1][1] += " " + line.trim(); continue; }
     flushList();
     para.push(line);
   }
@@ -503,14 +522,16 @@ function actionBlock(body, ctx) {
 // -- the whole stream -------------------------------------------------------------------------------------
 
 // ctx: {runId, card, host, textOnly, noButtons}. ctx.worst is set to the worst status level seen ("ok" when there is
-// none). textOnly is for a conversation's words: every fence is plain code, spans stay as written, and with no runId
-// there are no images. noButtons is for output kept in a timeline fold: an action fence is plain code.
+// none). textOnly is for a conversation's words, which a person answers, allows or accepts: nothing in them goes unseen.
+// Every fence is plain code, under its first line's words when it has any; spans, a single * or _ and __ stay as written,
+// and so does an image, or a link with a title, no label or a target that isn't http(s). noButtons is for output kept
+// in a timeline fold: an action fence is plain code.
 export function renderMarkdown(text, ctx = {}) {
   if (!ctx.worst) ctx.worst = "ok";
   const out = [];
   for (const seg of segments(text || "")) {
     if (ctx.textOnly && seg.kind !== "markdown") {
-      out.push(codeBlock(seg.body));
+      out.push((seg.info ? `<div class="log-title">${esc(seg.info)}</div>` : "") + codeBlock(seg.body));
       continue;
     }
     switch (seg.kind) {
