@@ -60,7 +60,7 @@ WILDCARDS = {"*", "0.0.0.0", "[::]", "::"}
 INTERPRETER = re.compile(r"(python[\d.]*|node|nodejs|perl[\d.]*|ruby[\d.]*|php[\d.]*|bash|sh|dash|zsh|java)$")
 SHELLS = {"bash", "sh", "dash", "zsh"}
 MAIN_THREADS = {"node-MainThread": "node"}    # what a program calls its main thread, which is the process's name to `ps`,
-#   `ss` and /proc: every Node 26.15 process of a host read so (46, 2026-12-25)
+#   `ss` and /proc: all 42 Node 26.15 processes of one host read so (2026-12-25)
 VALUE_FLAGS = {"-W", "-X", "-cp", "-classpath", "--class-path", "-r", "--require"}    # their value is no script
 
 
