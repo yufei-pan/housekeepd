@@ -1208,6 +1208,28 @@ def test_missing_session_starts_a_new_one_with_the_evidence_again(runner, fake, 
     assert not any(MISSING in text for text in texts(runner, cid, "agent"))
 
 
+def test_a_resumed_conversation_that_dies_before_its_first_word_is_kept(runner, fake, clock):
+    """A `--resume` that dies before `init` (a crash, a kill, a startup that only writes stderr) says nothing about the
+    session it was asked to resume: the next word resumes it again."""
+    play(fake, GOOD, [{"kill_at": "started"}], GOOD)
+    cid = runner.ask(None, "one", clock.t)
+    settle(runner, clock, cid)
+    old = row(runner, cid)["agent_session"]
+    runner.ask(cid, "two", clock.t)
+    wait_until(lambda: row(runner, cid)["agent_last"] == "failed" and no_process(runner))
+    runner.ask(cid, "three", clock.t)
+    settle(runner, clock, cid)
+    assert flag(fake.spawns()[-1]["argv"], "--resume") == old
+
+
+def test_a_stop_of_a_turn_that_waits_with_no_process_ends_its_restart_count(runner, clock):
+    """A turn a restart carried on, waiting for a slot, is stopped: a later turn that a restart cuts is cut once."""
+    cid = note(runner, clock)
+    runner.store.update_case(cid, agent_state="queued", agent_continued=1)
+    runner.stop_turn(cid, "", clock.t)
+    assert row(runner, cid)["agent_continued"] == 0 and state(runner, cid) == "idle"
+
+
 @pytest.mark.parametrize("frame", ["started", "init"])
 def test_a_first_line_killed_before_its_model_call_is_no_session_to_lose(runner, fake, clock, frame):
     """As probed on 2.1.330 (p16, p17 of the R57 probe): a new session's process killed outright at its first line's

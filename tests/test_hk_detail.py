@@ -244,6 +244,11 @@ def test_a_twin_holds_the_run_slot_as_the_scheduled_run_does(engine):
     engine.runner.during = lambda: engine._mark_due("hub")    # a changes tool ends on the host while the twin runs
     engine.run_now("cve", "hub", {}, True, None, by_hand=False)
     assert engine.next_due[key] == 0 and key not in engine._rerun    # the mark survives: the next tick reads it again
+    engine.runner.during, engine.runner.down = None, {"hub"}    # its host is away: due again in a minute, as a scheduled one
+    engine.run_now("cve", "hub", {}, True, None, by_hand=False)
+    assert engine.next_due[key] == engine.clock.t + 60
+    engine.runner.down = set()
+    engine.run_now("cve", "hub", {}, True, None, by_hand=False)
     # a Run now while its scheduled run runs: shown, applied to nothing, and the running one keeps its slot
     before = engine.store.latest("cve", "hub")
     engine.runner.extra = "```status\nwarn [new] something new\n```\n"
