@@ -389,9 +389,9 @@ def test_a_note_of_housekeepds_goes_as_its_own_message_before_a_persons_words(ru
     caution = agentrules.unproved_message("")[:-2]
     cid = runner.cases.open_note("a note", now=runner.clock(), host="hub")
 
-    def texts_of(*sent, resumed=True):
+    def texts_of(*sent, resumed=True, scout=False):
         proc = agent_module._Process(cid, "s", resumed, "", False)
-        proc.sent = list(sent)
+        proc.sent, proc.scout = list(sent), scout
         return runner._first_texts(proc, runner.clock())
     assert texts_of("restart nginx") == ("", "restart nginx")
     assert texts_of(limit) == (limit, "") and texts_of(restart) == (restart, "")
@@ -401,6 +401,8 @@ def test_a_note_of_housekeepds_goes_as_its_own_message_before_a_persons_words(ru
     assert texts_of("one\n\n%s" % restart) == ("", "one\n\n%s" % restart)    # a person's words that quote a note stay theirs
     ours, words = texts_of("%s\n\nrestart nginx" % restart, resumed=False)    # a session that was gone: the case again first
     assert "a note" in ours and ours.endswith("\n\n" + restart) and words == "restart nginx"
+    ours, words = texts_of("%s\n\nrestart nginx" % restart, resumed=False, scout=True)    # a look's: its brief, then ours
+    assert ours.endswith(agentrules.SCOUT_TASK + "\n\n" + restart) and words == "restart nginx"
     ours, words = texts_of("", resumed=False)
     assert ours.endswith("\n\n" + NO_WORDS) and words == ""
 
