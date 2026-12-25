@@ -1629,9 +1629,8 @@ note aside, and Resolve's word stays refused while the note goes on), and so do 
 event's notes, which take no Dismiss.
 
 **The daily look closes what it found gone.** An attention item closes by a person's tap or by a later daily look. The
-look's evidence opens with each open attention item on its host, with its id (`- look, open, id <n>: <title>`;
-the other open cases carry their ids too, for an
-attention item's `case`, but only these may be named under `resolved`), and then the items the looks closed (`- look, closed
+look's evidence opens with each open attention item on its host, with its id (`- look, open, id <n>: <title>`; the other
+open cases carry their ids too, for an attention item's `case`, but only these may be named under `resolved`), and then the items the looks closed (`- look, closed
 (resolved by the daily look: <why>): <title>`); both lists stand outside the evidence's cap, so a cut never reaches an
 item it may name under `resolved` or a close the next look must see. The other open cases, which an attention item may
 name as its `case`, sit inside the cap (`LOOK_EVIDENCE_MAX`): the model is shown no id for one the cap cut from the middle,
@@ -2872,10 +2871,9 @@ Every open case in the evidence carries its id, and an item may name the one it 
 (`"case": <id>`, the number alone: the field's text says so, as the evidence prints `id 556` and a "#556" or an
 "id 556" reads as no id): an item naming an open case on the look's host opens nothing and adds `still open as case
 <id> (<that case's title>): <item title>` to the look, as a title match adds `still open: <title>`; the case's own
-title is there so a wrong id shows as one. The item
-leaves no line on the case it names: the line would count as activity, and an open ask or idea goes idle, or expires,
-by its last line. Items that name no case id and no `finding` number (below) come before those
-that name one, before the cap of 3, so the cap does not drop a new
+title is there so a wrong id shows as one. The item leaves no line on the case it names: the line would count as activity,
+and an open ask or idea goes idle, or expires, by its last line. Items that name no case id and no `finding` number (below)
+come before those that name one, before the cap of 3, so the cap does not drop a new
 matter in favour of one already open (an item naming an open case opens nothing, and the model raises open matters
 daily). The sort reads only the shape of the id or the number (the number alone), not
 whether it names an open case: that is decided after the verdict is read, so an id that names no open case still sorts

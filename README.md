@@ -293,8 +293,8 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   run), what was fixed automatically (not also listed as cleared), every paused auto-fix (in each digest until it is
   resumed or removed), how many events and hogs the model kept quiet, one `Scout:` line on what it looked at (how many
   of its suggestions it withdrew, or that it is still running, waiting for the usage limit, failed, or has stopped filing because the list is full) and, on a
-  Monday, `Tasks: n waiting`. Nothing kept quiet is lost: its
-  case stands under Closed. An event's note stays on the page for its day; a hog judged harmless goes from it.
+  Monday, `Tasks: n waiting`. Nothing kept quiet is lost: its case stands under Closed. An event's note stays on the page
+  for its day; a hog judged harmless goes from it.
 - At most 4 pushes in 10 minutes; the rest merge into one summary. At most 100 a day; the rest are held back and
   counted in the digest, and the first one held back in a day sends one line that says so. A security alert and the
   digest are never held back.
@@ -582,8 +582,7 @@ minutes for it. Nothing in it pushes: a security problem it finds leads the dige
 the tools' own security alerts push at once, by themselves. Anything that needs you opens a case. An item opens none when you already
 have it: open as a case, or on the page as a finding with its own fix button, at any level (a reboot pending, with its
 Reboot button). The look then names that case or finding and opens nothing, so the digest has no `needs you` line for
-it either, and the look's own digest lines may still mention it. The next morning's look
-checks the ones still open: one whose
+it either, and the look's own digest lines may still mention it. The next morning's look checks the ones still open: one whose
 cause its check found gone (a reboot done, a failed update that has since run) closes as `resolved by the daily look:
 <why>`, and the digest says so, in one line after what needs you (`Closed by the daily look: <n> (<host>: <title>;
 ...)`; the items only when one line holds them, else `see the page`). It never closes one with a turn
