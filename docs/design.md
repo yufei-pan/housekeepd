@@ -2922,6 +2922,7 @@ Every rule that refuses a letter or digit before its match (`hf_`, `xai-`, `r8_`
 password, `pass`/`password` words, the `mysql -p` command) also takes a JSON escape there (`\n`, `\r`, `\t`), and the
 password rules any run of backslashes before a value's quote (JSON inside JSON: `jq -c`, `journalctl -o json`, a grep over
 a transcript), as claude-scrub does.
+
 - **The door.** Every answer of the API is redacted where it leaves (`web._Handler._json` and the run stream: The page
   and the API), so the page, `hk`, `hk --json` and a Claude Code turn that runs `hk` all read `[redacted]` where a key
   sat in a log. The store keeps text as it came (a few texts are stored in another form: the table of every outside text's
@@ -3113,32 +3114,34 @@ because `hk` reads those as a bad token.
 **The door.** Every JSON answer leaves through `_Handler._json`, which sends `scrub.redact_tree(value,
 config.secrets())`: every string, dict keys included, redacted (two keys that redact alike stay two, `[redacted]` and
 `[redacted] 2`). That covers success answers, `_Reply` errors (which can quote a request) and the loopback listener's
-two routes. A run's stream (`_run`) is redacted as it streams (`_LineDoor`), with the current known set asked for
-each piece of output (`Config.secrets()` re-reads the key files only when one changed, but each call walks the folders
-and stats every file: 0.38 ms for 300 files), so a key that joins a secret file mid-run counts from the next piece;
-whole lines go out as they come, and nothing is held back but a line's unfinished end. The sent pieces, joined, are
-`scrub.redact` of the whole output, but for what only a private key's END line says: scrub's one rule that spans lines is
-the walk over a key's runs, and `scrub.redact_next` takes how far a key still open reaches past the lines before
+two routes. A run's stream (`_run`) is redacted as it streams (`_LineDoor`), with the current known set asked for each
+piece of output (`Config.secrets()` re-reads the key files only when one changed, but each call walks the folders and
+stats every file: 0.38 ms for 300 files), so a key that joins a secret file mid-run counts from the next piece; whole
+lines go out as they come, and nothing is held back but a line's unfinished end. The sent pieces, joined, are
+`scrub.redact` of the whole output, but for what only a private key's END line says: scrub's one rule that spans lines
+is the walk over a key's runs, and `scrub.redact_next` takes how far a key still open reaches past the lines before
 (`left`) and gives it for the next ones, so a key is followed from its BEGIN line or its first line; the lines before an
-END line are out by then, so a key that shows neither may show live (`docs/limitations.md`). The `done` line goes through `redact_tree`. Nothing else reaches a reader: `hk` and its `--json`, the dashboard,
-the page and the housekeepd card read only the API, so the page, `hk` and a Claude Code turn get one answer. The store
-keeps its text raw (see Secrets, The door). `send_error` (http.server's own, for a bad request line) quotes no stored
-text, and `/out/<run>/<image>` serves only PNG and JPEG, the two kinds `images.ImageFilter` writes by their magic bytes.
-No run has a folder of its own to write into (the runner sets no `HK_OUT`), so no tool's file is served outside the door.
+END line are out by then, so a key that shows neither may show live (`docs/limitations.md`). The `done` line goes
+through `redact_tree`. Nothing else reaches a reader: `hk` and its `--json`, the dashboard, the page and the housekeepd
+card read only the API, so the page, `hk` and a Claude Code turn get one answer. The store keeps its text raw (see
+Secrets, The door). `send_error` (http.server's own, for a bad request line) quotes no stored text, and
+`/out/<run>/<image>` serves only PNG and JPEG, the two kinds `images.ImageFilter` writes by their magic bytes. No run
+has a folder of its own to write into (the runner sets no `HK_OUT`), so no tool's file is served outside the door.
 
-**Round trips through the door.** A client sends back three kinds of text it read. Host notes are stored as the door shows
-them (`CaseBook._store_notes`: a save, an append and a Noise or Should have pushed line alike), so what is read is what is
-stored, and a text that was read and edited is saved as it is; a secret typed into notes is not kept, only its
+**Round trips through the door.** A client sends back three kinds of text it read. Host notes are stored as the door
+shows them (`CaseBook._store_notes`: a save, an append and a Noise or Should have pushed line alike), so what is read is
+what is stored, and a text that was read and edited is saved as it is; a secret typed into notes is not kept, only its
 `[redacted]` (the user, 2026-12-24, "Yes, part by part (Recommended)", to a question that said so). A whole save (`POST
 /api/notes/<host>`, the page's Save and `hk notes HOST --set`) carries `read`, the notes the client was shown, next to
-`text`. When the notes read otherwise now, the answer is a 409 `stale`, "the notes or a secret changed since you read them:
-reload the notes", so a line appended between the read and the save is never lost. The 200 answer carries `notes`, the notes
-as stored: the page replaces its text by it when the person didn't type meanwhile and takes it as its next `read`, and keeps
-the old `read` otherwise. A save with no `read` is taken as it is. `hk notes HOST --set TEXT --read FILE` sends the notes as
-`read` when FILE (`-` stdin) is what `hk notes HOST` prints for them now, and FILE itself otherwise (so a change since is a
-409); without `--read` it sends the notes as they are now. `hk notes HOST --append` posts only the new line to `POST
-/api/notes/<host>/append`, added at the server. (Until 2026-12-25 the store kept a secret typed into notes, the GET showed
-it as a numbered marker, and a save put it back: docs/lessons-full.md, "Notes are stored as they are shown".) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
+`text`. When the notes read otherwise now, the answer is a 409 `stale`, "the notes or a secret changed since you read
+them: reload the notes", so a line appended between the read and the save is never lost. The 200 answer carries `notes`,
+the notes as stored: the page replaces its text by it when the person didn't type meanwhile and takes it as its next
+`read`, and keeps the old `read` otherwise. A save with no `read` is taken as it is. `hk notes HOST --set TEXT --read
+FILE` sends the notes as `read` when FILE (`-` stdin) is what `hk notes HOST` prints for them now, and FILE itself
+otherwise (so a change since is a 409); without `--read` it sends the notes as they are now. `hk notes HOST --append`
+posts only the new line to `POST /api/notes/<host>/append`, added at the server. (Until 2026-12-25 the store kept a
+secret typed into notes, the GET showed it as a numbered marker, and a save put it back: docs/lessons-full.md, "Notes
+are stored as they are shown".) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
 
 **What a person approves is what runs.** No client gets a prompt's raw command any more: the door would redact it into
 `shown`. A prompt the door changes carries `differs` and `allow_why`, the server's sentence (`agent.ALLOW_WHY`, the

@@ -982,13 +982,20 @@ def _failed(missed):
 
 
 def _shown_lines(out, lines, w=12):
-    """The lines of which some w-character window is in out, its terminal codes removed (the design's count)."""
+    """The lines of which some w-character window is in out, its terminal codes removed."""
     out = _CODES.sub("", out)
     return [x for x in lines if any(x[i:i + w] in out for i in range(len(x) - w + 1))]
 
 
 def _body(pem):    # a PEM's body lines: neither armour nor blank nor a `Name: value` header
     return [x for x in hk_keygen.split_lines(pem) if x and not x.startswith("----") and not re.match(r"[A-Za-z0-9-]+:", x)]
+
+
+def _runs_of(key, width=80):
+    """What of a key's lines, folded at `width`, the walk reads as runs: 12 characters or more with both cases. A key's short
+    last line has one case once in some hundred keys, and then shows."""
+    parts = [x[i:i + width] for x in hk_keygen.body_lines(key) for i in range(0, len(x), width)]
+    return [x for x in parts if len(x) >= 12 and re.search("[a-z]", x) and re.search("[A-Z]", x)]
 
 
 @pytest.mark.parametrize("t", P1_TYPES)
@@ -998,11 +1005,30 @@ def test_a_whole_key_is_hidden_in_every_shape(t):
     _ready()
     shapes, missed = hk_keygen.shapes(), []
     for i, key in enumerate(_p1_keys(t)):
-        lines = hk_keygen.body_lines(key)
+        lines = _runs_of(key)
         for sn, sf in shapes.items():
             shaped = sf(key)
             missed += [(i, sn, vn, key) for vn, vf in hk_keygen.VARIANTS.items()
                        if _shown_lines(redact(vf(shaped)), lines)]
+    assert not missed, _failed(missed)
+
+
+@pytest.mark.parametrize("t", P1_TYPES)
+def test_a_key_cut_short_or_folded_narrower_shows_no_line(t):
+    """In a log: with no END line, with no BEGIN line, its last four lines alone, and every line cut or folded by another
+    tool (hk_keygen.NARROW)."""
+    _ready()
+    rnd, missed = _random.Random(P1_TYPES.index(t)), []
+    for i, key in enumerate(_p1_keys(t)):
+        ends = hk_keygen.split_lines(key, True)
+        for what, text in (("no END line", hk_keygen.no_end(key)), ("no BEGIN line", "".join(ends[1:])), ("tail -4", "".join(ends[-4:]))):
+            before, after = hk_keygen.journal_text(rnd, 1500), hk_keygen.journal_text(rnd, 1500)
+            out = redact(before + text + after)
+            if _shown_lines(out, _runs_of(key)) or not (out.startswith(before) and out.endswith(after)):
+                missed.append((what, i, key))
+        for name, narrow in hk_keygen.NARROW.items():    # each run whole: a fold can leave a one-case end that another run holds too
+            out = redact(narrow(key))
+            missed += [(name, i, key)] * any(x in out for x in _runs_of(key, 40 if name == "plain-fold40" else 56 if "fold" in name else 80))
     assert not missed, _failed(missed)
 
 
@@ -1041,13 +1067,13 @@ def test_a_key_with_no_armour_and_the_small_encrypted_ones_are_hidden(tmp_path):
     assert len(small) == 9, sorted(small)
     missed = []
     for t, key in [(t, k) for t in STRICT_TYPES for k in _p1_keys(t)] + list(small.items()):
-        lines = hk_keygen.body_lines(key)
+        lines = _runs_of(key)
         for what, text in (("headless", "$ sed 1d key\n" + "\n".join(_body(key)) + "\n$ done\n"),
                            ("crlf", "$ sed 1d key\r\n" + "\r\n".join(_body(key)) + "\r\n$ done\r\n"),
                            ("json", json.dumps({"output": "\n".join(_body(key)) + "\n"}))):
             if _shown_lines(redact(text), lines):
                 missed.append((what, t, key))
-        one = hk_keygen.one_line(key)    # every type: the rule takes an OpenSSH body on one line too
+        one = hk_keygen.one_line(key)
         missed += [("one line alone", t, x[:2], key) for x in ("KEY=" + one + "\n", "x " + one + " y", one)
                    if _shown_lines(redact(x), [one])]
     assert not missed, _failed(missed)

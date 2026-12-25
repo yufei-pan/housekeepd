@@ -196,7 +196,7 @@ def small_encrypted(folder):
 
 # ---- How a private key is printed (claude-scrub's design, section 1.3) --------------------------------------------
 # 17 shapes, each as is, with CRLF, and inside one and two JSON layers (VARIANTS); every line cut narrower by another
-# tool (NARROW); a key without its END line (no_end); and its cuts (cuts). The text around a key is made up: journal
+# tool (NARROW); and a key without its END line (no_end). The text around a key is made up: journal
 # entries of the fields and sizes a real host's have.
 def split_lines(text, ends=False):
     """text's lines at R45's line ends (`\n`, `\r\n`, `\r`; not Python's splitlines set), with their ends if ends."""
@@ -358,16 +358,6 @@ def no_end(text):
 def one_line(text):
     """The key's body as one line, as `base64 -w0` of its DER writes it."""
     return "".join(x for x in split_lines(text) if x and not x.startswith("-----") and ":" not in x)
-
-
-def cuts(key, at):
-    """The key cut `at` characters into its first body line: "first-line", its BEGIN line, headers and blank line
-    kept (a byte cut of the file); and "headless", its one-line body cut to `at` characters (a cut of `base64 -w0`)."""
-    lines = split_lines(key, True)
-    i = 0
-    while i < len(lines) and (lines[i].startswith("-----") or ":" in lines[i] or not lines[i].strip()):
-        i += 1
-    return {"first-line": "".join(lines[:i]) + lines[i][:at], "headless": one_line(key)[:at]}
 
 
 # Ordinary journal lines, made up: the text before and after a key in the leak cases

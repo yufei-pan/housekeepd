@@ -462,8 +462,6 @@ def world(tmp_path, keys, fake_llm):
 
 def test_the_triage_model_never_receives_a_key(world, capsys):
     store, book, engine, fake_llm, pushes = world
-    # the JSON line last: its stored DER line, standing alone, starts a key (the one private-key rule), and a key with no
-    # END line runs on to the text's end within 1 KB, so it would take the cut line's words with it
     engine.runs = {"journal": FakeRun(lines=["smbd: read %s\n" % TOKEN, PEM, "api_secret=%s\n" % KV_SECRET,
                                              "cut by the tool: %s…\n" % PEM_LINES[1][:30],
                                              '{"id": "%s", "k": "%s"}\n' % (JSON_ID, JSON_KEY_LINE)])}
@@ -511,8 +509,8 @@ OTHER_KEY = "-----BEGIN OPENSSH " "PRIVATE KEY-----\n%s\n-----END OPENSSH " "PRI
 
 
 def test_pem_armour_lines_are_headers_not_values_so_another_key_of_the_type_is_still_hidden():
-    """The reviewer's probe: the head line of a key file was a known value, replaced before any rule ran, so no
-    private-key rule could match a different key of the same type (a host key a tool printed), in any door."""
+    """A key file's armour lines are no known values, its body lines are; another key of the type (a host key a tool
+    printed) is hidden by the private-key walk."""
     known = tuple(values_of(PEM))
     assert "-----BEGIN OPENSSH " "PRIVATE KEY-----" not in known and "-----END OPENSSH " "PRIVATE KEY-----" not in known
     assert PEM_LINES[0] in known and PEM_LINES[1] in known    # the body lines are values

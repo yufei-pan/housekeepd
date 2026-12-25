@@ -50,8 +50,7 @@ _NOT_A_SECRET = re.compile(r"[a-z][a-z0-9+.\-]*://[^\s@]*|~?\.{0,2}/[\w.\-/@+]*|
 # armour line (_ARMOUR_LINE).
 _HEADER = re.compile(r"\[[^\]]*\]\]?|[A-Za-z_][\w.\-]*:|[#;].*|//.*")
 # A PEM armour line (`-----BEGIN OPENSSH PRIVATE KEY-----`) is no value: a label every key of its type carries, so as a
-# known value it would stop scrub's private-key rules matching any other key of that type, in every door, and hide its
-# own text in code and docs. Also as a multi-line value writes it: a name and the opening quote on the BEGIN line
+# known value it would hide its own text in code and docs. Also as a multi-line value writes it: a name and the opening quote on the BEGIN line
 # (`PRIVATE_KEY="-----BEGIN PRIVATE KEY-----`, `export K='-----BEGIN ...`, YAML `key: "-----BEGIN ...`) and the
 # closing quote on the END line (N44; claude-scrub's ARMOUR_LINE, with the separators _NAME_VALUE takes). Neither the
 # line reader nor the name-value reader keeps one.
