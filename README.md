@@ -1207,7 +1207,8 @@ The shape is a contract between the card and the scripts:
 - The card reads the run the way it reads a failed one: by the run's id, or the unit's last 400 lines when systemd
   gives none. Those lines can hold an earlier run's summary too, so its notes show with the last run's, and close
   only once its lines are no longer among the 400.
-- When a read made only for the notes gives no answer (systemctl for the run's id, or journalctl), the card prints
+- When a read made only for the notes gives no answer (systemctl for the run's id, or journalctl), or not one line
+  for the run (systemd logs some about every run, so the journal lost them), the card prints
   what it has read and exits 3, so no note closes for that. A read that a failed run's steps (and so its Retry) or a
   stale run's `--detail` log needs still makes the card one line, as above: an open case keeps the Retry it had.
 - Only `update.service` is read for notes. The distribution's own units are not, whatever their journals hold.
