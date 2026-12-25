@@ -728,6 +728,12 @@ class Store:
                            "AND expires > ? ORDER BY created DESC, rowid DESC LIMIT 1", (case_id, now))
         return rows[0] if rows else None
 
+    def cases_whose_fix_ran_out(self, now: float) -> list:
+        """The open cases whose newest fix code was never used nor voided and has run out."""
+        return self._dicts("SELECT cases.* FROM fix_codes JOIN cases ON cases.id = case_id WHERE closed IS NULL AND "
+                           "fix_codes.kind='fix' AND used IS NULL AND void IS NULL AND expires <= ? AND fix_codes.rowid = "
+                           "(SELECT max(rowid) FROM fix_codes f WHERE f.case_id = cases.id AND f.kind='fix')", (now,))
+
     def expire_fix_codes(self, case_id: int, now: float) -> None:
         """The case's unused fix codes stop working now (its case closed); its offers keep their own expiry."""
         self._write("UPDATE fix_codes SET expires=? WHERE case_id=? AND kind='fix' AND used IS NULL AND expires > ?",

@@ -385,7 +385,8 @@ needs `page_url`: without it, pushes carry no button and no link to the case. Th
 that finding, or one the model proposed and housekeepd checked. The model proposes none on a security case: a restart
 ends no CVE and no unexpected listener. Your tap is the approval. The button's code works
 once, from a `page_devices` device, until its case closes or 24 hours pass; an event's case closes as it pushes, so there
-the button works on for its 24 hours, unless you dismiss the note. An open case follows its card's current
+the button works on for its 24 hours, unless you dismiss the note. While a case stays open, its page has the button for as
+long as nobody taps it. An open case follows its card's current
 button: when the button changes, an older push's button answers "this fix has changed" and the case page has the
 new one. A second push says whether the fix worked, failed, or is not confirmed (it exited 0 but said `note` or
 `warn`, such as "still restarting", or its output was cut off). With `fix_buttons = "view"` the button opens the

@@ -2523,7 +2523,8 @@ sections point to it.
 - **While the rule refuses a unit, an open case keeps what it has.** Nothing is voided and no line is written for the
   list, also under a typo. A code the rule hides stays the case's one code (`refresh_actions` leaves it, whatever the
   card shows): the case offers Resolve only, and no other fix takes the hidden one's place, until the rule lets it
-  again, the case closes or the code expires (24 hours). An approved safe-list rule stays and never starts.
+  again, the case closes or the code expires (24 hours; the case then gets a code for the fix it has now, once the rule
+  lets that). An approved safe-list rule stays and never starts.
 - **When the rule lets the unit again** (it is taken off the list, a typo is fixed): a code that is still valid shows
   again at once, the same code, so the button of a push already sent works again; an open offer shows again too. What
   a card's run dropped comes back at its next run, and from then on the ordinary rules of a case's fix apply
@@ -2627,7 +2628,9 @@ refused is refused, token or not. `hk` sends no login header.
 
 The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
 listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`). `POST
-/api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. A capture's case
+/api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. While its case is
+open, one that nobody used is then followed by a new one for the case's fix (`CaseBook.tick`, `Store.cases_whose_fix_ran_out`),
+so the case page keeps its button; the old push's button stays dead, and a used code has no second one. A capture's case
 settles in the step that queues its push, so its code outlives that close (`CaseBook._close`'s `keep_fix`) and dies with its 24
 hours, its use, or a Dismiss of the capture's note; the case page draws the button for as long as the server sends one, on a
 closed case too. Until 2026-12-24 that button was dead before it reached the phone. An open case

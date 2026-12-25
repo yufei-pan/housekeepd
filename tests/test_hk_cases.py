@@ -555,6 +555,37 @@ def test_a_late_fix_lands_on_the_case_page(store, book, notifier):
 APP_RESTART = [{"label": "Restart", "tool": "unit-restart", "host": "vps", "args": {"unit": "app.service"}}]
 
 
+@pytest.mark.parametrize("source", ["card", "model"])
+def test_an_open_case_keeps_its_fix_when_the_code_runs_out_unused(store, book, notifier, source):
+    """Before, the page lost the button for good after a day: the card's, whose button had not changed, and the model's,
+    since a case is triaged once. The push's own button stays dead."""
+    card = source == "card"
+    cid = book.open_for_finding(finding(store), "rule", NOW, card="vps", actions=APP_RESTART if card else None)
+    book.verdict(cid, Verdict(["x"], fix=None if card else MODEL_FIX), None, NOW + 1)
+    code, over = code_of(store, cid), NOW + 1 + FIX_TTL_S
+    book.tick(over - 1)
+    assert book.detail(cid, over - 1, with_code=True)["fix"]["code"] == code
+    book.tick(over)
+    fix = book.detail(cid, over, with_code=True)["fix"]
+    assert fix["code"] != code and fix["args"] == {"unit": "app.service" if card else "coturn.service"}
+    assert store.fix_code(fix["code"])["source"] == source and store.use_fix_code(code, over) is None
+    book.tick(over + 5)
+    assert book.detail(cid, over + 5, with_code=True)["fix"]["code"] == fix["code"]    # one a day, not one a tick
+    assert store.use_fix_code(fix["code"], over + 6)
+    book.tick(over + 2 * FIX_TTL_S)
+    assert book.detail(cid, over + 2 * FIX_TTL_S)["fix"] is None    # used: as ever, no second one of itself
+
+
+def test_a_closed_case_gets_no_new_code(store, book, notifier):
+    cid, row = open_fail(store, book)
+    book.verdict(cid, Verdict(["x"], fix=MODEL_FIX), None, NOW + 1)
+    book.finding_closed(row["id"], NOW + 50)
+    settled, _ = capture(store, book)
+    book.verdict(settled, Verdict(["x"], push=True, fix=MODEL_FIX), None, NOW + 1)
+    book.tick(NOW + 2 * FIX_TTL_S)
+    assert [book.detail(c, NOW + 2 * FIX_TTL_S)["fix"] for c in (cid, settled)] == [None, None]
+
+
 def test_fix_of_says_where_the_fix_came_from(book):
     case = {"host": "vps", "actions": json.dumps(APP_RESTART)}
     assert book.fix_of(case, {"fix": MODEL_FIX}) == ("unit-restart", "vps", {"unit": "app.service"}, "card")

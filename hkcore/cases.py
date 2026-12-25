@@ -44,7 +44,8 @@ HOG_AGAIN_S = 86400    # at most one hog case per (host, key) per day
 #   a day: of 189 gaps between stretches of one hog (2026-11-02 to 11-14) 93% are inside 24 h with no break that splits
 #   episodes; at 24 h the stretches opened 51 cases in 12 days, at 12 h it would be 72, at 6 h 96; a nightly job recurs
 #   every 24 to 27.6 h, so each night gets its case
-FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long; a capture's, past its settling
+FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long; a capture's, past its settling. An open
+#   case's page then gets a new one for the same fix (tick)
 #   the maintainer's pick (2026-11-07): a push read the next morning still works (the one fix code used in the
 #   measured week was used 173 s after it was issued)
 ASK_IDLE_CLOSE_S = 7 * 86400    # an idle ask with no open prompt closes after this long with no new line
@@ -1515,9 +1516,16 @@ class CaseBook:
     def tick(self, now):
         """Every open, undecided case past its deadline is decided without a verdict. One that has its verdict
         already, or a security case whose item is gone again (its push could not be queued then), is due at once.
-        An idle ask or scout with no new line for ASK_IDLE_CLOSE_S and no open prompt closes; suggestions age."""
+        An idle ask or scout with no new line for ASK_IDLE_CLOSE_S and no open prompt closes; suggestions age.
+        A fix nobody tapped in its code's time gets a new code while its case is open: the page keeps the button, and the
+        old push's stays dead."""
         with self._locked():
             self._judge_auto_fixes(now)
+            for case in self.store.cases_whose_fix_ran_out(now):
+                try:
+                    self._ensure_fix(case, _verdict_of(case), now)
+                except Exception as e:    # a fix that can't be offered never stops a case from being decided
+                    self._log("the fix of case %d" % case["id"], e)
             for case in reversed(self.store.cases(open_only=True, limit=1000000)):    # the oldest pushes first
                 if case["kind"] in ("ask", "scout") and case["agent_state"] == "idle":
                     self._close_if_idle(case, now)
