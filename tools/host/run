@@ -1139,10 +1139,11 @@ def list_sd_disks(root):
     return ssds, hdds
 
 
-SSD_ASLEEP = 3    # the exit status `-n standby,3` asks for a disk that sleeps (it isn't woken). smartctl gives 3 for
-#   nothing else ("a unique exit status", its man page: 1 is a refused option and 2 a device it can't open, and each
-#   ends the run). The default status is 2 as well, and its JSON says why only from 7.5. The parameter is from 6.6, older
-#   than `-j` (7.0), so every smartctl that prints JSON takes it
+SSD_ASLEEP = 3    # the exit status `-n standby,3` asks for a disk that sleeps (it isn't woken): "a unique exit
+#   status", its man page (1 is a refused option and 2 a device it can't open, and each ends the run). By default it is 2,
+#   the status of a disk it can't open, and only the message tells the two apart. smartctl also gives 3 when its question
+#   about the power mode fails with an error, which it takes for SLEEP (7.5's ataprint.cpp): either way the health was
+#   not read. The parameter is from 6.6, older than `-j` (7.0), so every smartctl that prints JSON takes it
 
 
 def ssd_health(run, dev):
