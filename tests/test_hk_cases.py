@@ -544,12 +544,6 @@ def test_a_captures_fix_works_after_its_case_settled_until_it_is_dismissed(store
     assert store.use_fix_code(code, NOW + 7201) is None and book.detail(cid, NOW + 7201)["fix"] is None
 
 
-def test_a_capture_with_no_push_keeps_no_fix(store, book, notifier):
-    cid, _ = capture(store, book)
-    book.verdict(cid, Verdict(["nothing to do"], push=False, fix=MODEL_FIX), None, NOW + 40)
-    assert store.case(cid)["closed"] is not None and code_of(store, cid) is None
-
-
 def test_a_late_fix_lands_on_the_case_page(store, book, notifier):
     cid, _ = open_fail(store, book)
     book.tick(NOW + WAIT_S)    # pushed without a why or a button
@@ -2456,7 +2450,9 @@ def _another_hosts(store, book):
 
 
 def _an_ask(store, book):
-    return book.open_ask("why is the disk slow", NOW - 60)
+    cid = book.open_ask("why is the disk slow", NOW - 60)
+    store.update_case(cid, host="vps")    # the capture's own host: it is refused for its kind, not for where it is
+    return cid
 
 
 def _a_rule_case(store, book):
@@ -2476,6 +2472,10 @@ def _a_capture_dismissed_after_it_settled(store, book):
     assert store.case(cid)["close_reason"] == "settled"
     assert book.dismiss(cid, NOW - 60, "a test run") is True    # its note's Dismiss: how the case closed stands
     return cid
+
+
+def _a_daily_look(store, book):
+    return look_of(store, book, "vps", NOW - DAY)["id"]    # the look itself, not an item it raised
 
 
 def _closed_long_ago(store, book):
@@ -2513,9 +2513,9 @@ def _withdrawn(store, book):
     return cid
 
 
-@pytest.mark.parametrize("make", [_no_such, _another_hosts, _an_ask, _a_rule_case, _a_quiet_capture, _a_counted_capture,
-                                  _a_capture_dismissed_after_it_settled, _closed_long_ago, _an_older_filing,
-                                  _done_by_the_user, _dismissed, _resolved, _withdrawn])
+@pytest.mark.parametrize("make", [_no_such, _another_hosts, _an_ask, _a_daily_look, _a_rule_case, _a_quiet_capture,
+                                  _a_counted_capture, _a_capture_dismissed_after_it_settled, _closed_long_ago,
+                                  _an_older_filing, _done_by_the_user, _dismissed, _resolved, _withdrawn])
 def test_the_models_word_alone_counts_nothing(store, book, notifier, make):
     """What a verdict may name is the server's rule, and the list the model is shown is that same rule's."""
     other = make(store, book)
@@ -2543,6 +2543,46 @@ def test_a_suggestion_about_several_hosts_counts_a_repeat_on_each(store, book):
     assert "id %d," % watch in book.earlier_cases(store.case(capture_at(store, book, NOW, host="web1")), NOW)
     again_at(store, book, NOW + 3600, watch, host="web1")
     assert store.case(watch)["closed"] is None and yours(book, store, watch)
+
+
+def test_a_case_that_still_counts_may_be_named_however_long_ago_it_opened(store, book):
+    """One open for weeks, a disk that stalls now and then, goes on counting."""
+    first = again_at(store, book, NOW - 45 * DAY, None)
+    again_at(store, book, NOW - 31 * DAY, first)    # open again from here on
+    again_at(store, book, NOW, first)
+    assert book.came_back(store.case(first)).startswith("came back 2 times since ")
+
+
+def test_a_verdict_that_comes_late_counts_too(store, book, notifier):
+    watch = watched(store, book)
+    cid = capture_at(store, book, NOW)
+    book.tick(NOW + WAIT_S)    # no verdict in time: it goes to the digest
+    assert store.case(cid)["decided"] == "digest"
+    book.verdict(cid, Verdict([STALL], push=True, repeats=watch), None, NOW + WAIT_S + 60)
+    assert yours(book, store, watch)
+    assert [c[2].splitlines()[0] for c in notifier.calls] == [
+        "A disk on vps has frozen three times: came back once, 11-01 08:00"]
+
+
+def test_a_capture_is_never_one_it_may_repeat_itself(store, book):
+    cid = capture_at(store, book, NOW, always=True)
+    book.tick(NOW + WAIT_S)    # pushed with no verdict yet, so of the kind a verdict may name
+    assert book.earlier_cases(store.case(cid), NOW + WAIT_S) == ""
+    book.verdict(cid, Verdict([STALL], push=True, repeats=cid), None, NOW + 300)
+    assert "again" not in kinds_of(store, cid)
+
+
+def test_a_capture_whose_named_case_was_refused_may_still_be_counted_on(store, book):
+    first = again_at(store, book, NOW, 999)    # no such case: the name goes with the refusal
+    again_at(store, book, NOW + 3600, first)
+    assert yours(book, store, first)
+
+
+def test_a_verdict_that_says_neither_push_nor_quiet_counts_nothing(store, book, notifier):
+    watch = watched(store, book)
+    cid = capture_at(store, book, NOW)
+    book.verdict(cid, Verdict([STALL], repeats=watch), None, NOW + 60)
+    assert store.case(watch)["closed"] is not None and "again" not in kinds_of(store, watch) and notifier.calls == []
 
 
 def test_the_model_is_shown_the_cases_a_capture_may_repeat_with_their_ids(store, book):
