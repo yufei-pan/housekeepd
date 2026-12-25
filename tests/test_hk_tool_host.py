@@ -3296,15 +3296,23 @@ def test_run_times_from_the_snapshot_and_the_boot_clock(tmp_path, monkeypatch):
     assert host.run_times(entry, 185000.25) == (184000.25, 172800.0)
 
 
-def test_run_times_on_this_host_agree_with_the_boot_time_in_proc_stat():
-    """The real kernel: this test's own process, its age from the boot clock against the wall clock less proc/stat's
-    btime."""
-    entry = host.proc_snapshot(host.Path("/"), self_pid=0)[os.getpid()]
-    age, cpu = host.run_times(entry, time.clock_gettime(time.CLOCK_BOOTTIME))
-    with open("/proc/stat") as f:
-        btime = int(next(line for line in f if line.startswith("btime ")).split()[1])
-    assert abs(age - (time.time() - btime - entry[3] / os.sysconf("SC_CLK_TCK"))) < 2    # btime is whole seconds
-    assert 0 <= cpu <= age * os.cpu_count() + 1
+def test_run_times_on_this_host_give_a_real_processs_age():
+    """The real kernel: a process started between two readings of the boot clock is as old as the time since them, to
+    the clock tick its start is counted in."""
+    before = time.clock_gettime(time.CLOCK_BOOTTIME)
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    try:
+        after = time.clock_gettime(time.CLOCK_BOOTTIME)
+        time.sleep(0.2)    # so that an age counted from anything but its start would fall outside
+        entry = host.proc_snapshot(host.Path("/"), self_pid=0)[child.pid]
+        now = time.clock_gettime(time.CLOCK_BOOTTIME)
+        age, cpu = host.run_times(entry, now)
+    finally:
+        child.kill()
+        child.wait()
+    tick = 1 / os.sysconf("SC_CLK_TCK")
+    assert now - after <= age <= now - before + tick
+    assert 0 <= cpu <= age + 2 * tick    # one thread: utime and stime are each counted in ticks
 
 
 def test_cpu_hog_says_how_long_ago_it_started_and_its_cpu_since():
