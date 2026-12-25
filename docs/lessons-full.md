@@ -2651,7 +2651,7 @@ entries go last, in the same commit as the change:
 ## 2026-12-24 A name anyone can take opens no file
 - Changed: a tunnel program that root doesn't run is "targets not known" (`not run by root`), and no file its command
   line names is opened; all the tunnel files of a run share one limit of 1 MiB. The `gpus` card opens no file that a
-  model server's command line names and sends no key: a server that wants one shows as `API key not found`, without its
+  model server's command line names and sends no key: a server that wants one shows as `wants an API key`, without its
   slots and speed. Its ports are digits, its replies have a size and a time, and a redirect is an answer, not followed.
   An expected list takes `sctp` lines, and an SCTP listener is a finding as any other.
 - Why we had to change: both tools find a program by its name in the process table and read on from its command line. A

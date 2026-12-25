@@ -2115,8 +2115,7 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
     (a main config its own `includes` match, or another program's include) is read twice. A config and an include go
     through the one reader (`_config_targets`). `read(path)` gives a file's bytes or None; by default through the
     walker, never an off-limits path, and TUNNEL_CONFIG_LIMIT bytes in all: a file that no longer fits isn't read.
-    `names(folder)` gives a folder's sorted
-    names, its sub-folders left out, or None; by default through the walker,
+    `names(folder)` gives a folder's sorted names, its sub-folders left out, or None; by default through the walker,
     which refuses an off-limits folder at the step that names it, before opening it. A relative path is against the
     process's /proc/<pid>/cwd. `unknown`, if given, gets (program, why) for each reason a program's targets aren't
     known: TUNNEL_NO_CONFIG or TUNNEL_ARGS (how it was started: with no argument, or with more than the one config flag,
@@ -2291,13 +2290,14 @@ def read_tunnels(host_procs, other_procs, run, root, silent, programs):
     everything it does; None is no list): the one reading of the tunnels the CVE watch, the Security card and the
     inventory share, and the one place that decides a tunnel's targets are unknown: it was started with no config named
     or with more than the one config flag, or in a root of its own, or root doesn't run it (whoever does chooses its
-    files, so none is opened), or a config or include failed or isn't a file the reader fully reads (`_config_file` and `_config_targets` read by one allow rule, so what they don't understand is
-    unknown, never harmless; a file read whole that names no service publishes nothing, and that is known). The Security
-    card takes it from here and raises one finding a program, and says which program's config changed since it started;
-    read_exposure adds EVERY_LISTENER for the CVE watch and the inventory, which say why in a line (`unknown_text`) and
-    stay whole. With no tunnel-programs list nothing is looked for (`listed` false), and each card says so
-    (TUNNEL_NO_LIST): a state that lasts until the list is put back, so no run is incomplete for it; read_exposure
-    counts every listener as exposed meanwhile, as for targets that aren't known."""
+    files, so none is opened), or a config or include failed or isn't a file the reader fully reads (`_config_file` and
+    `_config_targets` read by one allow rule, so what they don't understand is unknown, never harmless; a file read
+    whole that names no service publishes nothing, and that is known). The Security card takes it from here and raises
+    one finding a program, and says which program's config changed since it started; read_exposure adds EVERY_LISTENER
+    for the CVE watch and the inventory, which say why in a line (`unknown_text`) and stay whole. With no
+    tunnel-programs list nothing is looked for (`listed` false), and each card says so (TUNNEL_NO_LIST): a state that
+    lasts until the list is put back, so no run is incomplete for it; read_exposure counts every listener as exposed
+    meanwhile, as for targets that aren't known."""
     if programs is None:
         return Tunnels(set(), set(), [], [], False)
     unknown, changed = [], []

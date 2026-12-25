@@ -89,8 +89,7 @@ def image_key(ref):
 def compose_containers(run):
     """{name: image reference} of the running compose containers (COMPOSE_DIR_LABEL non-empty), or None when docker did
     not answer, or answered in another shape. The reference is the one the container was made from (`.Config.Image`):
-    `docker ps` shows an image id
-    there once the tag moved."""
+    `docker ps` shows an image id there once the tag moved."""
     rc, out, _ = run(["docker", "ps", "-q", "--no-trunc"], DOCKER_S)
     if rc != 0:
         return None

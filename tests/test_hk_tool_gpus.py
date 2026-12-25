@@ -164,20 +164,20 @@ def test_http_error_statuses_are_answers_not_silence(tmp_path):
     sys_root = make_sys(tmp_path)
     text, parsed = run_main(tmp_path, sys_root, proc, Net(props=503, slots=503, metrics=503))    # loading a model
     assert "LLM x Q4_K_M · llama.cpp · loading" in text and finding_keys(text) == []
-    text, parsed = run_main(tmp_path, sys_root, proc, Net(props=401, slots=403, metrics=401))    # the key was not found
-    assert "LLM x Q4_K_M · llama.cpp · API key not found" in text and finding_keys(text) == []
+    text, parsed = run_main(tmp_path, sys_root, proc, Net(props=401, slots=403, metrics=401))    # a key is asked for
+    assert "LLM x Q4_K_M · llama.cpp · wants an API key" in text and finding_keys(text) == []
     assert "SECRET-KEY" not in text and "gen_tps" not in dict(parsed.metrics)
     text, _ = run_main(tmp_path, sys_root, proc, Net(props=None, slots=503, metrics=503))    # mixed: still there
     assert finding_keys(text) == [] and "loading" in text
     text, _ = run_main(tmp_path, sys_root, proc, Net(props=404, slots=404, metrics=404))
     assert finding_keys(text) == [] and "unexpected HTTP answer" in text
-    # M6: no usable 2xx data and any 401/403 is the key, whatever else answered
+    # M6: no usable 2xx data and any 401/403 is a key asked for, whatever else answered
     for net in (Net(props=401, slots=None, metrics=503), Net(props=401, slots=404, metrics=401),
                 Net(props="<html>not json</html>", slots=401, metrics=401)):
         text, _ = run_main(tmp_path, sys_root, proc, net)
-        assert finding_keys(text) == [] and "API key not found" in text, net.values
+        assert finding_keys(text) == [] and "wants an API key" in text, net.values
     text, _ = run_main(tmp_path, sys_root, proc, Net(props={"model_alias": "x"}, slots=401, metrics=401))
-    assert "API key not found" not in text    # /props answered: there is something to show
+    assert "wants an API key" not in text    # /props answered: there is something to show
     text, _ = run_main(tmp_path, sys_root, proc, Net())    # a refused port or a timeout: the real warn
     assert finding_keys(text) == [("warn", "model-server")]
 
@@ -267,14 +267,14 @@ def test_two_servers_on_one_port_are_one(tmp_path):
 def test_no_file_a_command_line_names_is_opened(tmp_path, monkeypatch):
     keyfile = tmp_path / "key"
     keyfile.write_text("file-key\n")
-    argv = ("llama-server", "--api-key-file", str(keyfile), "-m", str(keyfile), "--api-key", "SECRET-KEY")
+    argv = ("llama-server", "--api-key-file", str(keyfile), "-m", str(keyfile))    # no --api-key beside it
     sys_root, proc = make_sys(tmp_path), make_proc(tmp_path, (1, "llama-server", argv))
     opened, real = [], open
     monkeypatch.setattr("builtins.open", lambda path, *a, **k: opened.append(str(path)) or real(path, *a, **k))
     text, _ = run_main(tmp_path, sys_root, proc, Net(props=401, slots=401, metrics=401))
-    assert "API key not found" in text and finding_keys(text) == []
+    assert "wants an API key" in text and finding_keys(text) == []
     assert any("cmdline" in p for p in opened) and str(keyfile) not in opened
-    assert "file-key" not in text and "SECRET-KEY" not in text
+    assert "file-key" not in text
 
 
 @pytest.mark.parametrize("port", ["", "80 [x] y", "0", "65536", "123456", "-1", "\u0668\u0660", "\u00b2", "8080@example.net"])

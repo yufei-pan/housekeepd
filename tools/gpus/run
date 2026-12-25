@@ -346,7 +346,7 @@ def collect_models(servers, get=http_get):
             state = "silent"
         elif usable:
             state = "ok"
-        elif any(st in (401, 403) for st in statuses):    # nothing to show, and the key was refused somewhere
+        elif any(st in (401, 403) for st in statuses):    # nothing to show, and it asked for a key somewhere
             state = "no-key"
         elif 503 in statuses:
             state = "loading"
@@ -470,7 +470,7 @@ def sensor_table(cards):
 
 def model_line(m):
     parts = ["LLM " + cell(m.get("name") or "model", 60), m.get("engine") or "model server"]
-    shown = {"silent": "not answering", "no-key": "API key not found", "loading": "loading", "odd": "unexpected HTTP answer"}
+    shown = {"silent": "not answering", "no-key": "wants an API key", "loading": "loading", "odd": "unexpected HTTP answer"}
     if m["state"] != "ok":    # not answering is a warn finding; the others are no finding
         parts.append(color("warn", shown[m["state"]]) if m["state"] == "silent" else shown[m["state"]])
         return " · ".join(parts)
