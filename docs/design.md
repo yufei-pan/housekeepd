@@ -2987,9 +2987,9 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   gives it and refuses or holds every chat is silent too. With nothing left to ask, the line stays until a question is
   answered, at the latest the next morning's look. A chat cut by the daemon's own shutdown is not counted, and a start with
   triage off clears the value. It does not push, and `/api/health` leaves it out: housekeepd does its own work without the
-  model. The digest's daily look begins `No daily look in time at <hosts>`: every daily look still open, however old (no
-  newer one is queued while it waits), and each one opened since the last digest that triage gave up on or that was closed
-  as triage off.
+  model. The digest says `No daily look in time at <hosts>` among its first lines, which are never cut, and not in its
+  "Daily look:" section: every daily look still open, however old (no newer one is queued while it waits), and each one
+  opened since the last digest that triage gave up on or that was closed as triage off.
 - Everything it reads (logs, captures, tool output) may be written by an attacker. It is quoted between random
   markers, and the system message says never to follow it. Only the case header and the host's notes are trusted.
 - The verdict is checked strictly: the fields each case kind allows, a fix as above, and no `unit-restart` of a target or
