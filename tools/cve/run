@@ -45,7 +45,8 @@ its own, so what a container holds can cost no one else an answer. A kept contai
 watch ran, is Not asked, and prints `unknown` for its key: its CVEs are not known, not gone, so an open finding on it
 holds with every CVE of it, though another's question may put some of them on the card. So does a program in a home's
 `.cargo/bin` while that home's list of crates can't be read. Which processes a kept container has is read when it is
-judged, after the feeds have answered, so one that started or restarted meanwhile is judged by what runs now.
+judged, after the feeds have answered, not at the run's start: one that started after the run did, as after a reboot, and
+is listed is judged like any other.
 
 Exit 3, with the note `cve:not-asked`, when anything else didn't answer: an absence counts only when it was asked and
 answered, so nothing closes and no baseline is taken. Only names and versions leave the host for OSV (a Go program's
@@ -667,7 +668,8 @@ def go_subjects(r, info):
 def tool_subjects(r, tools, unread, host_procs, serving):
     """uv, npm and cargo tools through OSV. A tool's program is a process named for it, by its exe or its script. Of a home
     whose list of crates can't be read (`unread`) each program that runs from its `.cargo/bin` is one the list could have
-    named, so it wasn't asked about."""
+    named, so it wasn't asked about. A crate's program copied elsewhere is known by its name only while the list reads:
+    meanwhile nothing holds it."""
     if unread:
         r.named["no list of crates: " + ", ".join(unread)] = len(unread)
     pids = {}
@@ -911,10 +913,10 @@ def container_runs(r, pid, procs, host_key, wanted):
 
 def judge_loaded(r, kev, silent):
     """In which of the kept containers that hold it each package hit by the list is live, and how that is known
-    (`Subject.why`). Read only for those, and the processes are read here, not at the run's start: the feeds take most of a
-    run, and a container that started meanwhile, as after a reboot, is judged like any other. One whose main process is
-    gone stopped or restarted meanwhile, and what was read of it says nothing (`Run.passing`). A process list that doesn't
-    read goes on `silent`."""
+    (`Subject.why`). Read only for those, and the processes are read here, not at the run's start: a container that started
+    after the run did, as after a reboot, and is listed is judged like any other. One whose main process is gone has
+    stopped or restarted since it was listed, and what was read of it says nothing (`Run.passing`). A process list that
+    doesn't read goes on `silent`."""
     hits = {}
     for s in r.subjects.values():
         if s.containers and any(k in kev for k in s.vulns):

@@ -692,24 +692,24 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   it shares no request with the host: the host's packages, programs and tools are asked first; then each kept container's
   packages, less those the host or another container holds at the same version, go in a question of their own, with their
   own bytes (`Feeds.part`: `BODY_MAX`, as much as one answer may be, and one more, so that an answer over it is said as
-  that) and 4 minutes for all of them together
-  (`CONTAINERS_S`), the shortest list first. Its release silent beside a control that answers is `no feed for the OS of:
-  <name>`; anything else that fails there (its answer too big, the time up, OSV not answering, both canaries silent) is
-  `OSV did not answer about <name> (<why>)`, unless other containers' questions told all of it. Both are Not asked, and so
-  is a container whose package list isn't there or can't be read (`no package list: <name>`), or one that stopped under
-  the watch (`stopped while the watch ran: <name>`; `Run.passing`): its main process, as the listing named it, is gone
-  when its packages are read or when it is judged, so nothing is judged of it (its `unknown` line says `was not judged: it
-  stopped while the watch ran`). What it ran isn't known, and counting all it holds as live raised a false finding for
-  each listed flaw in it; a listed CVE that only it might run counts as `not judged` on the summary (`3 known exploited, 1
-  of them live, 1 not judged`) and is not under `--detail`'s "no service runs it". The processes are read when a container
-  is judged, not at the run's start, so one that started while the run was under way, as after a reboot, when the watch
-  starts while the containers do, is judged like any other. In each case the run goes on and stays whole, with an
-  `unknown` line for the container's group key (**Groups**, below) on every run, so an open finding on it holds: a CVE that
-  was not asked about is not one that went. When the batch of the host's own question wasn't answered no container is asked: the run is incomplete already. A
+  that) and 4 minutes for all of them together (`CONTAINERS_S`), the shortest list first. Its release silent beside a
+  control that answers is `no feed for the OS of: <name>`; anything else that fails there (its answer too big, the time
+  up, OSV not answering, both canaries silent) is `OSV did not answer about <name> (<why>)`, unless other containers'
+  questions told all of it. Both are Not asked, and so is a container whose package list isn't there or can't be read
+  (`no package list: <name>`), or one that stopped under the watch (`stopped while the watch ran: <name>`;
+  `Run.passing`): its main process, as the listing named it, is gone when its packages are read or when it is judged, so
+  nothing is judged of it (its `unknown` line says `was not judged: it stopped while the watch ran`). What it ran isn't
+  known, and counting all it holds as live raised a false finding for each listed flaw in it; a listed CVE that only it
+  might run counts as `not judged` on the summary (`3 known exploited, 1 of them live, 1 not judged`) and is not under
+  `--detail`'s "no service runs it". The processes are read when a container is judged, not at the run's start, so one
+  that the listing holds is judged though it started after the run did, as after a reboot, when the watch starts while
+  the containers do. In each case the run goes on and stays whole, with an `unknown` line for the container's group key
+  (**Groups**, below) on every run, so an open finding on it holds: a CVE that was not asked about is not one that went.
+  When the batch of the host's own question wasn't answered no container is asked: the run is incomplete already. A
   record of the host's that didn't read costs the containers nothing. A home whose list of crates doesn't parse is Not
-  asked in the same way (`no list of crates: <home>`; one person's broken file ended every run of that host as
-  incomplete before, so nothing on it could close): the `unknown` line is for each program that serves from its
-  `.cargo/bin`, which is all that the list could have made a finding of. An os-release's version goes into every
+  asked in the same way (`no list of crates: <home>`; one person's broken file ended every run of that host as incomplete
+  before, so nothing on it could close): the `unknown` line is for each program that serves from its `.cargo/bin`, where
+  cargo puts what it installs (a copy of one put elsewhere is not held). An os-release's version goes into every
   question, so `hkinv.ecosystem` takes a short one alone.
 - Not asked is `--detail`'s section, labels first, with every
   label and name, none cut; the card's capped line went with the card's info lines (2026-12-08). The summary counts
@@ -840,10 +840,11 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   managers don't spell. A daemon that is a script runs as its interpreter, and its script counts as run beside it. A file another program was handed is no script: `less README` or `find /usr` runs
   nothing, and `nginx -c nginx.conf` doesn't credit `nginx-common`. The running kernel always counts; a Go binary or a
   tool by its process), or a kept running container runs it by the same `runs` test: one of its processes (those sharing
-  the main process's root, read when the container is judged; one on a terminal other than the main process's, a person's `docker exec -it`, with no TCP or
-  UDP listener in its own network namespace, `hkinv.listens`, doesn't count; a container started with `-t` has its
-  console on all its own processes; one with no terminal, such as what `docker exec -i` or a plain `docker exec` runs,
-  counts, as a host program with no terminal does) runs, maps or has open a file of it, or a file of it in the container is setuid or
+  the main process's root, read when the container is judged; one on a terminal other than the main process's, a person's
+  `docker exec -it`, with no TCP or UDP listener in its own network namespace, `hkinv.listens`, doesn't count; a
+  container started with `-t` has its console on all its own processes; one with no terminal, such as what `docker exec
+  -i` or a plain `docker exec` runs, counts, as a host program with no terminal does) runs, maps or has open a file of
+  it, or a file of it in the container is setuid or
   setgid, or all its packages there are architecture-independent or one of its files there is script code, as on the
   host. Paths are as the container sees them, and the
   package's files and machines come from one read of the container's own database (`hkinv.container_package_files`). Each kept container's packages are read from its own database, since one patched in
@@ -965,8 +966,10 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   from the fact its detail line reads. The tool keeps its detail, so a tap on the card shows it at once, and
   `hk read cve` and the stored output keep the whole run.
 - `--detail` is About this run, the known-exploited CVEs (the live ones, each with how that is known, then those no
-  service runs, without one that only a stopped container might run), Expected, the running kernel by the list, the known-exploited hits Debian rates
-  unimportant, the list's last 14 days, what runs replaced files, Not asked, then a line per package with its count; `rows=all` prints the IDs there. Only names and versions leave for OSV: `cvefeeds._wire` builds every question.
+  service runs, without one that only a stopped container might run), Expected, the running kernel by the list, the
+  known-exploited hits Debian rates unimportant, the list's last 14 days, what runs replaced files, Not asked, then a
+  line per package with its count; `rows=all` prints the IDs there. Only names and versions leave for OSV:
+  `cvefeeds._wire` builds every question.
 - Cards are per host; metrics are `kev` and `known`.
 
 **Retrying a failed update** (`update-retry`, README "Retrying a failed update"). The Updates card's `update:<unit>`
