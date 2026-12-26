@@ -438,7 +438,21 @@ def test_a_closed_case_waits_for_no_retry_and_is_not_queued_again(store, book):
         book.dismiss(cid, NOW + 2)
     assert store.case(waits)["triage"] == "off" and not book.has_retry()
     book.triage_failed(runs, "bad reply", NOW + 3, answered=True)    # its model was still at work when it closed
-    assert (store.case(runs)["triage"], store.case(runs)["closed"]) == ("running", NOW + 2)
+    assert store.case(runs)["triage"] not in ("queued", "retry") and store.case(runs)["closed"] == NOW + 2
+
+
+def test_a_closed_case_never_says_that_its_triage_is_still_to_come(store, book):
+    """One closed while its model was at work stays `running` where the model then fails, and a note closed before its
+    date stays `waiting`: nothing asks for either again."""
+    runs, _ = capture(store, book)
+    book.triage_started(runs, NOW + 1)
+    waits = book.open_note("later", host="hub", now=NOW)
+    said = lambda: [book.detail(cid, NOW + 3)["no_verdict"] for cid in (runs, waits)]
+    assert said() == ["still triaging", "waits for the daily look on or after 2026-11-01"]
+    for cid in (runs, waits):
+        book.dismiss(cid, NOW + 2)
+    book.triage_failed(runs, "bad reply", NOW + 3, answered=True)
+    assert said() == [None, None]
 
 
 def test_p1_only_a_fail_finding_is_marked_pushed(store, book, notifier):

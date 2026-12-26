@@ -2460,7 +2460,8 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   `look` and `tell` raise `AgentOff` with it. `view` and `status_part` carry it, and `view` builds `resume_cmd`.
 
 **The wait.** A case waits up to 3 minutes (`WAIT_S`) from opening for the model's verdict, then decides. A restart
-keeps the deadline and puts a running triage back in the queue.
+keeps the deadline and puts an open case's running triage back in the queue. A case that closed with its triage still to
+come is never said to be waiting for it: its page gives no reason for the missing why.
 
 **Push rules** (`CaseBook.decide`). Each case ends in one of push, quiet, digest or none:
 

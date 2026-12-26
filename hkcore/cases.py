@@ -2233,10 +2233,11 @@ class CaseBook:
         whether an auto-fix holds it (`autofix_running`: the page hides the fix button then), and its conversation
         (`agent`: AgentRunner.view, or None with no runner) and a tool case's review (`proposal`: Proposals.review,
         left out of a poll, which is not where it is read). `no_verdict` says why
-        there is no why yet (None when there is one, or for a kind triage never sees). A line whose output has been
-        dropped says so in `gone`, in the words every client shows. `after` (a line id): `lines`
-        are only those added since, the prompts are cut like the status's, and there is no `evidence`: a poll
-        is not where a command or the evidence is read (it is up to 64 KB, every 1.5 s). LookupError for no such case."""
+        there is no why yet (None when there is one, for a kind triage never sees, or for a case that closed with its
+        triage still to come). A line whose output has been dropped says so in `gone`, in the words every client shows.
+        `after` (a line id): `lines` are only those added since, the prompts are cut like the status's, and there is no
+        `evidence`: a poll is not where a command or the evidence is read (it is up to 64 KB, every 1.5 s). LookupError
+        for no such case."""
         case = self._case(case_id)
         code = self._shown(self.store.case_fix_code(case_id, now))
         fix = None
@@ -2399,6 +2400,8 @@ class CaseBook:
 
     def _why_missing(self, case):
         """Why the case has no why from the triage model, in a few words, for the case page (MODEL for its name)."""
+        if case["closed"] is not None and case["triage"] in PENDING_TRIAGE:
+            return None    # never asked again: where its model failed or a restart cut in, the state stays for good
         if case["triage"] == "waiting":
             return "waits for the daily look on or after %s" % case["after"] if case.get("after") else "waiting"
         if case["triage"] in ("done", None):
