@@ -475,6 +475,20 @@ def test_run_chart_fetches_history_from_the_daemon(srv):
     assert re.search(r"Pack 0 V  ▇+▆+▅+▄+▃+▂+▁+  0 to 8 V, lowest ", out), out
 
 
+def test_a_charts_since_that_is_no_text_is_none_as_on_the_page():
+    from hkcore import cli
+    asked = []
+
+    class Client:
+        def get_json(self, url):
+            asked.append(url)
+
+    for since in ({"toString": 1}, ["7d"], 3600):
+        cli.history_values(Client())("m", {"host": "hub", "since": since})
+    cli.history_values(Client())("m", {"since": "7d"})
+    assert asked == ["/api/history?metric=m&points=40&host=hub"] * 3 + ["/api/history?metric=m&points=40&since=7d"]
+
+
 def test_history_sparkline_and_json(srv):
     srv.engine.metric_hosts_result = {"power.pack_v": ["hub"]}
     noon = datetime.datetime.combine(datetime.date.today(), datetime.time(0, 1)).timestamp()    # today, whatever the hour

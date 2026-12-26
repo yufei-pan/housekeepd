@@ -818,8 +818,7 @@ function drawChart(c) {
     c.plot.innerHTML = renderChart(c.spec, c.data, { width, now: serverNow(), range, said: c.said });
     c.plot.style.minHeight = "";
   } catch (err) {
-    console.error("housekeepd chart:", err);
-    setText(c.plot, `chart unavailable: ${err && err.message ? err.message : err}`);    // text, never markup
+    chartBroke(c.plot, err);
   }
   if (chosen) c.plot.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
 }
@@ -827,47 +826,57 @@ function drawChart(c) {
 // Draws every chart placeholder under `root`, which is on the page by then (a card, a finished run, new lines of a case), so
 // that what was asked for before is there with no moment of "loading". `ranged`: a card's detail, whose charts have the row of
 // ranges over them where the block counts back one of those; the chosen one stays while this figure does.
+// What one chart throws stays that chart's: it never takes the page's draw or a case's poll with it.
 function fillCharts(root, ranged = false) {
   for (const fig of root.querySelectorAll("figure.chart[data-spec]")) {
     const plot = fig.querySelector(".plot");
-    let c = charts.get(plot);
-    if (c) {    // a card's follows its metric (loadChart asks once a minute at most); any other stands as it was opened
-      if (c.card || (c.data && c.data.some((d) => d.lost))) loadChart(c);
-      continue;
-    }
-    let spec;
     try {
-      spec = JSON.parse(fig.dataset.spec);
-    } catch {
-      continue;
+      fillChart(fig, plot, ranged);
+    } catch (err) {
+      chartBroke(plot, err);
     }
-    const since = String(spec.since || "24h");
-    c = { spec, key: fig.dataset.spec, plot, since, data: null, drawn: null, card: Boolean(fig.closest(".card")),
-      said: fig.classList.contains("said"),
-      ranged: ranged && !ownNumbers(spec) && !spec.from && !spec.to && RANGES.some(([r]) => r === since) };
-    charts.set(plot, c);
-    chartSizes?.observe(plot);
-    for (const type of ["pointerdown", "pointermove"]) plot.addEventListener(type, (e) => readUnder(c, e));
-    // what a finger read stays when it lifts
-    plot.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") unread(); });
-    plot.addEventListener("pointercancel", unread);    // the finger scrolls after all
-    if (ownNumbers(spec)) {
-      drawChart(c);
-      continue;
-    }
-    plot.style.minHeight = `${chartMetrics(spec).metrics.length * CHART_PX}px`;
-    if (c.ranged) {
-      plot.addEventListener("click", (e) => {
-        const b = e.target.closest(".range");
-        if (!b || b.dataset.since === c.since) return;
-        c.since = b.dataset.since;
-        drawChart(c);    // the row says it at once; the old drawing stays until the new one is there
-        loadChart(c);
-      });
-    }
-    loadChart(c);
   }
 }
+
+function chartBroke(plot, err) {
+  console.error("housekeepd chart:", err);
+  setText(plot, `chart unavailable: ${err && err.message ? err.message : err}`);    // text, never markup
+}
+
+function fillChart(fig, plot, ranged) {
+  let c = charts.get(plot);
+  if (c) {    // a card's follows its metric (loadChart asks once a minute at most); any other stands as it was opened
+    if (c.card || (c.data && c.data.some((d) => d.lost))) loadChart(c);
+    return;
+  }
+  const spec = JSON.parse(fig.dataset.spec);
+  const since = typeof spec.since === "string" && spec.since ? spec.since : "24h";    // one that is no text is none
+  c = { spec, key: fig.dataset.spec, plot, since, data: null, drawn: null, card: Boolean(fig.closest(".card")),
+    said: fig.classList.contains("said"),
+    ranged: ranged && !ownNumbers(spec) && !spec.from && !spec.to && RANGES.some(([r]) => r === since) };
+  charts.set(plot, c);
+  chartSizes?.observe(plot);
+  for (const type of ["pointerdown", "pointermove"]) plot.addEventListener(type, (e) => readUnder(c, e));
+  // what a finger read stays when it lifts
+  plot.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") unread(); });
+  plot.addEventListener("pointercancel", unread);    // the finger scrolls after all
+  if (ownNumbers(spec)) {
+    drawChart(c);
+    return;
+  }
+  plot.style.minHeight = `${chartMetrics(spec).metrics.length * CHART_PX}px`;
+  if (c.ranged) {
+    plot.addEventListener("click", (e) => {
+      const b = e.target.closest(".range");
+      if (!b || b.dataset.since === c.since) return;
+      c.since = b.dataset.since;
+      drawChart(c);    // the row says it at once; the old drawing stays until the new one is there
+      loadChart(c);
+    });
+  }
+  loadChart(c);
+}
+
 
 // The value under a finger or the mouse: a line at the nearest moment, a dot on the value and a box with both, inside the
 // drawing. On a card only a mouse reads: a finger's tap opens the card.

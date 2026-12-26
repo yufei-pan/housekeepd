@@ -2190,6 +2190,38 @@ function tapFixOf(action) {
   listeners.click({ target: { closest: (sel) => (sel === "button.action" ? b : null) }, preventDefault() {} });
 }
 
+test("a chart block with an odd since is drawn as the last 24 h, and what one chart throws stays that chart's", () =>
+  withCharts(async ({ asked, at }) => {
+    const real = FakeEl.prototype.querySelectorAll;
+    FakeEl.prototype.querySelectorAll = function (sel) {
+      const found = real.call(this, sel);
+      for (const f of sel === "figure.chart[data-spec]" ? found : []) {
+        if (f.dataset.spec.includes("broken")) f.plot.addEventListener = () => { throw new Error("planted"); };
+      }
+      return found;
+    };
+    const blocks = CHART({ metric: "broken" }) + CHART({ metric: "odd", since: { toString: 1 } }) + CHART({ metric: "load" });
+    const drawn = (root) => at(root).map(said);
+    const want = ["chart unavailable: planted", "odd 1 %", "load 2 %"];
+    statuses.length = 0;
+    statuses.push({ ...status(T, []), cards: [{ id: "odd", tool: "odd", title: "Odd", order: 1, color: "green",
+      sections: [{ host: "hub", run_id: 1, updated: T, grey: null, color: "green", markdown: blocks }] }] });
+    await poll();
+    await settle();
+    assert.equal(document.getElementById("banner").textContent, "");
+    assert.deepEqual(drawn(document.getElementById("cards")), want);
+    assert.deepEqual(asked.map((q) => [q.metric, q.since]), [["odd", "24h"], ["load", "24h"]]);
+    // a case with such a block in a fold is drawn, and its turn is still followed
+    asked.length = 0;
+    pollTimers.length = 0;
+    await showCase(talk(407, { state: "running" }, { lines: [ln(1, "tool", "t", blocks), ln(2, "claude", "after")] }));
+    await settle();
+    assert.equal(at(panelBody()).length, 3);
+    assert.equal(said(at(panelBody())[0]), "chart unavailable: planted");
+    assert.equal(pollTimers.length, 1);
+    pollTimers.length = 0;
+  }));
+
 test("no fence form draws a button in a conversation's words or a fold", async () => {
   const j = '{"label":"Planted","tool":"unit-restart","args":{"unit":"app"}}';
   const forms = ["````action\n" + j + "\n````", "~~~action\n" + j + "\n~~~", "```action\r" + j + "\r```",

@@ -558,7 +558,7 @@ def history_values(client):
     def fetch(metric, spec):
         q = {"metric": metric, "points": term.BARS}
         for key in ("host", "since", "from", "to"):
-            if spec.get(key):
+            if spec.get(key) and (key != "since" or isinstance(spec[key], str)):    # as the page: one that is no text is none
                 q[key] = str(spec[key])
         try:
             return client.get_json("/api/history?" + urlencode(q))
