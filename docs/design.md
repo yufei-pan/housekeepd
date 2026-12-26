@@ -2443,61 +2443,29 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   line is made one line and its colour spans are stripped in one pass, and the notes are then redacted as they are stored.
   Written out as an escape there, the last hex digit of the escape could join a token that its pattern then misses.
 - *Why a prompt asks.* The request's own reason fields become one line, `why`, once, where the request is read
-  (`prompt_why`, in `_open_prompt`): `decision_reason` as Claude Code forwards it (its own sentence, or a PreToolUse
-  hook's words when the hook asked); then `decision_reason_type` ("source: classifier", "source: rule", "source:
-  mode", ...) and `decision_reason_code` ("code: ...", a code from Claude Code's own set, such as
-  `classifier_transcript_too_long`; new values are additive); then `hook_asked` ("a hook asked: ...", what a PreToolUse
-  hook that asked says, when a hook and a rule or a check both asked); and last `blocked_path` ("the path that
-  triggered it: ..."). The path is outside text, so it is written as a JSON string (`json.dumps`: its quotes and
-  backslashes escaped, a control character as `\u001b`): one that holds "; source: classifier" can't read as a clause
-  of ours. The prompt's own input holds the path too (the case page and `hk ask --case N` show that input
-  whole, Needs you and `hk status` cut it; on a push only a Bash command with buttons carries it), so a cut, which takes
-  from the end, takes it first. Each counts only as a non-blank text; any other type is ignored. A prompt on a rule (a
-  site's: the core has none) carries type `rule` and no text (the 2026-11-04 probe's ask-rule requests), so it shows
-  `source: rule` and nothing of ours. Terminal codes are not taken out of any of them: with the line made one line a raw ESC is a space, so a reason that carries `\x1b[1m`
-  around a path shows `[1m/home [22m`, which is what Claude Code or the hook wrote and the same in every client, and a
-  code written out as text (`\x1b[2J` as six characters, `^[(feat|fix)/`) shows as sent. `title` is left out: it is the
-  prompt's sentence ("Claude wants to read foo.txt"), what is asked and not why. The line is outside text: it is
-  redacted (`_seen`) before its cut to `PROMPT_WHY_MAX` characters at a word (the stored line; the shown one adds its
-  lead-in), made one line (a control character in any other field becomes a space), its bidi
-  controls, line and paragraph separators and tag characters (`blocks.BIDI`, which `term.safe` writes out the same
-  way) written out as escapes such as `\u202e`, as `visible` writes a command's, and only ever shown; nothing reads it
-  for meaning but the push's check that its body shows whole (below), which reads it as text. The text read is cut to
-  at most `4 * PROMPT_WHY_MAX` bytes before the redaction (`scrub.cut`: never mid-character, and a cut one as the door
-  shows it; a character is at most 4 bytes, so they hold the `PROMPT_WHY_MAX` characters the cut can
-  keep), and a redaction changes a text's length either way (a secret longer than `[redacted]`, 10 characters, shortens
-  it; a known value of 6 to 9 characters lengthens it): a reason longer than the bytes read, with secrets early in it
-  that shrink the rest below `PROMPT_WHY_MAX` characters, shows a shorter line, its end gone, with no ellipsis (rare).
-  The description gets the same escape where it is stored, and is made one line after its escapes are written (as the
-  tool's name is), so no line of it can read as the line that says why Claude Code asked; the page, the push and the
-  terminal show the same words (a push cuts them at 200 characters), each behind the lead `Claude's description: `
-  (`blocks.DESCRIPTION_LEAD`: the server's push and `hk` use it, the page's `app.js` keeps its own copy of the words,
-  which a test holds to it). Not `visible` on the whole line, which would escape every accent and dash in Claude
-  Code's own sentences, and not inside `_seen`,
-  whose result is what an Allow compares. The row keeps the why in `agent_prompts.why`: `''` when
-  Claude Code gave nothing. Every view's `why` is `why_line`'s, built here and nowhere else: "Why Claude Code asked: "
-  and the row's line, or "Claude Code gave no reason" for a tool's call with none, so the absence shows; a question or a
-  plan, which asks the person by its nature, has `""` there unless Claude Code gave a reason. The
-  page shows it under the description (the case page and Needs you); `hk prompts`, `hk ask` and `hk status` print it
-  under the description; the dashboard, which has no description, has it under the case's own line; `hk tui` has it in
-  a case's view and on its dashboard, not in a Needs-you list row, which points at the opened prompt; a push ends with
-  it, redacted with today's secrets before its cut to `PUSH_WHY_MAX`; the check that decides a push's Allow and Deny
-  buttons reads its whole body, this line too, so a colour span in a reason takes them away. `decision_reason`,
-  `decision_reason_type` and `blocked_path` were on the prompt requests of 2.1.318 in our probes (2026-11-04); `title`
-  is in Claude Code's SDK docs, and `decision_reason_code` and `hook_asked` are only in 2.1.346's own text, so a real
-  request settles whether they arrive: until one does, a tool's prompt may say "Claude Code gave no reason" for every call. The journal says
-  which fields do arrive: for each `can_use_tool` request and each `permission_denials` entry, one line with its
-  top-level keys (`key_names`: each as `name:type`, the type `str`, `num`, `bool`, `null`, `list` or `obj`, never a
-  value; sorted, each name cut at `KEY_NAME_MAX` characters with any character outside `[A-Za-z0-9_]` shown as `?`, at
-  most `KEYS_MAX` of them), so the field list and each field's type come from real requests and not from Claude Code's
-  text: a `hook_asked` that arrives as `bool` is skipped by the reason line (a tool's prompt with nothing else says
-  "Claude Code gave no reason") and shows in the key line as `hook_asked:bool`. A line that cannot be written (a full
-  or closed stderr) is dropped: no request or turn waits on one. The flag Claude Code sends for a call that auto
-  mode's safety check did not run on (`auto_mode_unchecked`) is not read: it sends it only to a host that
-  declared it at initialize, housekeepd declares nothing, and declaring it would turn calls auto mode could not check
-  into prompts for the person (more asking, not less). A refusal is no prompt: its one line says who refused the call
-  as Claude Code says it, its type or else, for an entry, its call's result's own words, and claims no kind when neither
-  does (*Blocks*).
+  (`prompt_why`, in `_open_prompt`). It is outside text: it only ever shows, and nothing reads it for meaning.
+  - In this order, each only when it is a text with something in it: `decision_reason`, `decision_reason_type` (`source:
+    ...`), `decision_reason_code` (`code: ...`), `hook_asked` (`a hook asked: ...`), `blocked_path` (`the path that
+    triggered it: ...`). The path is a JSON string, so one that holds `; source: classifier` can't read as a clause of
+    ours, and it comes last because a cut takes the end and the prompt's own input holds the path too. `title` is left
+    out: it says what is asked, not why.
+  - Redacted, made one line, its `blocks.BIDI` characters written out, and only then cut to `PROMPT_WHY_MAX` characters
+    (`_why`): half a secret is one no redaction can match. Not with `visible`, which would escape every accent and dash
+    in Claude Code's sentences, and not inside `_seen`, whose result is what an Allow compares.
+  - Every view's `why` is `why_line`'s, built nowhere else: `Why Claude Code asked: ` and the row's line, or `Claude
+    Code gave no reason` for a tool's call with none, so the absence shows; a question or a plan with none, which asks
+    the person by its nature, has `""`.
+  - It stands under the description on the page (the case, Needs you) and in `hk prompts`, `hk ask` and `hk status`,
+    under the case's line on the dashboard, and in a case's view and on the dashboard of `hk tui`. A push ends with it,
+    redacted with today's secrets before its cut to `PUSH_WHY_MAX`, inside the body that decides the push's Allow and
+    Deny.
+  - The description is made one line and escaped the same way where it is stored, and every client draws it behind
+    `blocks.DESCRIPTION_LEAD`, so no line of Claude's can pass for this one.
+  - The journal has one line for each `can_use_tool` request and each `permission_denials` entry, naming its top-level
+    keys and their types, never a value (`key_names`): Claude Code's docs and binary are all else that says which fields
+    come. A line that can't be written is dropped, since no turn waits on one.
+  - Claude Code's flag for a call that auto mode's check did not run on (`auto_mode_unchecked`) goes only to a host that
+    declares it; housekeepd doesn't, as that would turn those calls into prompts.
 - *How a prompt ends.* An answer; a `control_cancel_request`, which voids it with no answer sent; the process's end or a
   Stop, which void it (a Dismiss stops the turn too, and a Resolve that closes the case by the person's word; one whose
   check settles it, or leaves the case open, lets the turn go on); a restart, which voids it, and the turn it carries on
