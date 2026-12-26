@@ -474,3 +474,12 @@ def test_release_is_marked_never_the_safe_lists():
     tool = load_tools(HK / "tools", ["hub"], "hub")["update-retry"]
     assert tool.error is None and tool.auto and tool.params["release"].auto is False
     assert tool.params["steps"].auto and tool.params["unit"].auto
+
+
+def test_the_confirm_of_upgrade_now_names_the_container():
+    from hkcore.toolspec import fix_label, load_tools
+    from hk_testlib import HK
+    tool = load_tools(HK / "tools", ["hub"], "hub")["update-retry"]
+    ask = lambda **args: fix_label(tool, tool.name, {"unit": "update.service", **args}, cut=False)
+    assert ask(steps='["compose"]', release="web-db") == "Run the update steps again (update.service), release web-db"
+    assert ask(steps='["compose"]') == "Run the update steps again (update.service)"    # a plain Retry

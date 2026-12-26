@@ -2899,9 +2899,10 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
 - **Status.** Each finding in `/api/status` has `autofix`: `on` (an active entry covers it: its host, card, key and
   one of its current buttons), `paused`, or `""`, and its text ends in " (auto-fix on)" or " (auto-fix paused)", built
   once there for the page, `hk` and hwstat. Each of a finding's buttons has `fix_label`: its fix tool's `label`
-  filled in by `toolspec.fix_label(..., cut=False)` (each value one-lined but not cut to 80 characters, so the
-  confirm shows the whole argument; pushes and offers use the cut label), or null when the tool has none; the page's
-  confirm reads it. And each has `reads` (`toolspec.only_reads`: a known tool that loaded, with neither `changes` nor
+  filled in by `toolspec.fix_label(..., cut=False)` (each value one-lined but not cut to 80 characters, then each given
+  argument that is a person's word, `auto = false`, and has no place in the label: "Run the update steps again
+  (update.service), release web-db"; so two buttons that differ in it never ask the same, and pushes and offers use the cut
+  label), or null when the tool has none; the page's confirm reads it. And each has `reads` (`toolspec.only_reads`: a known tool that loaded, with neither `changes` nor
   `needs_confirm`; `/api/tools` gives each tool the same `reads`, and the page draws a button in a card's detail by it,
   whatever the run's own text claims),
   true for a look such as the Log of a failed or stopped unit (`journal`, from the host card): the page and `hk tui` run it at one tap,
@@ -3456,7 +3457,7 @@ answers `{metric, host, points}`. A metric no host has is a 404, whether or not 
 knows: `points: []`, "no data" in `hk`, is said only of a metric that is there and has no sample in that time. `GET
 /api/metrics?host=&prefix=&since=` lists the names, each of the three optional: `{host, metrics, hosts}`, `hosts` saying
 who has each. `hk history` with no metric prints that list for the last 24 hours, the time a read of one shows when it
-names none: the throwaway mounts of a year would bury the names in use (1,981 against 189 on the first fleet,
+names none: the throwaway mounts of a year would bury the names in use (1,981 names against 189, measured
 2026-12-26). Both prompts name it, since a turn that guessed a name took "no data" for an answer.
 
 **The inventory.** `GET /api/inventory?host=&kind=&q=&literal=&changes=<duration>&limit=` takes no tap and no code. It

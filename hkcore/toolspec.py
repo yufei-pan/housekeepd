@@ -641,9 +641,11 @@ def only_reads(tool: Tool | None) -> bool:
 
 def fix_label(tool: Tool | None, tool_name: str, args: dict, cut: bool = True, known=()) -> str:
     """The words for running `tool_name` with `args`: the tool's `label` filled in (each value one-lined and, unless
-    `cut` is False, cut to 80 characters; a confirm passes False so it shows the whole argument; a missing or blank
-    argument gives the param's default, else "", as resolve_args reads it), or "Run: <tool> <values>" when there is
-    no tool or it has no label. Values are put in as text, never formatted, so a value can't steer the words."""
+    `cut` is False, cut to 80 characters; a missing or blank argument gives the param's default, else "", as resolve_args
+    reads it), or "Run: <tool> <values>" when there is no tool or it has no label. Values are put in as text, never
+    formatted, so a value can't steer the words. A confirm passes `cut` False: it shows each argument whole, and names
+    after the label every given one that is a person's word (`auto = false`) and has no place in it: `Run the update steps
+    again (update.service), release web-db`, where two such buttons would ask the same question."""
     if tool is None or not tool.label:
         return " ".join(["Run:", tool_name] + [str(v) for v in args.values() if v is not None and str(v).strip()])
     given = {str(k).strip().lower(): v for k, v in args.items() if v is not None and str(v).strip()}
@@ -657,7 +659,12 @@ def fix_label(tool: Tool | None, tool_name: str, args: dict, cut: bool = True, k
             p = tool.params.get(name)
             value = p.default if p and p.default is not None else ""
         return _label_value(value, cut, known)
-    return _LABEL_PART.sub(fill, tool.label)
+    words = _LABEL_PART.sub(fill, tool.label)
+    if cut:
+        return words
+    placed = {m.group(1).lower() for m in _LABEL_PART.finditer(tool.label) if m.group(1)}
+    return ", ".join([words] + ["%s %s" % (name, _label_value(given[name], False)) for name, p in tool.params.items()
+                                if not p.auto and name in given and name not in placed])
 
 
 def canonical_args(args: dict) -> str:
