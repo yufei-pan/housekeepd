@@ -3169,10 +3169,15 @@ it; the scout reviews it, through `listeners:<host>`.
   `PROMPT_PUSH_S`, so someone at the page isn't pinged. One asked between 01:00 (`NIGHT_FROM`) and `digest_at`, by a turn
   that is nobody's (*Whose turn it is*, in *Running Claude Code*; an Approve a restart finishes is no tap) and whose result nobody waits for (`agent_push_result`, below: an urgent or security note's
   prompt pushes at any hour), has no push: the digest carries it (`AgentRunner.digest_parts`), and the page has it at
-  once. Nor has one that any turn asks in those hours after a question of that turn has rung and ended with no answer
+  once. Nor has one that any turn asks in those hours after an earlier prompt has rung and ended with no answer
   (`Store.rang_unanswered`): a restart voids a question, and the turn it carries on asks again, which is no reason to wake
-  them a second time. The prompts' own rows say it (pushed, `void`, no answer since), so it holds over every restart of the
-  night, and their answer ends it. The hour it was asked at decides, so it isn't pushed as well after the digest. Its `push_id` goes on the prompt's row. It is `security` for the
+  them a second time. It has rung when ntfy took its push (the push's row says `sent`, or has been pruned since): one that
+  never left, and that the restart withdrew, rings when it is asked again. Of the prompts asked since the case's last
+  answer, a person's turn counts those that ended at their first word or tap or later (by `answered`, on a voided one the
+  time it was voided, not by when it was asked: one still open when they came to the case counts, one an earlier turn left
+  doesn't), and a turn that is nobody's counts them all. The prompts' and pushes' rows say all of it, so it holds over
+  every restart of the night, and their answer ends it. The hour it was asked at decides, so it isn't pushed as well after
+  the digest. Its `push_id` goes on the prompt's row. It is `security` for the
   notifier's purposes: never held by the cap. It never waits for the window, so it is never in a summary. Allow and Deny (`POST api/prompt/<code>/allow|deny`) need all of: kind `tool`, tool `Bash`, no
   `requires_user_interaction`, a page URL, a command of at most 240 characters with no run of three spaces (a
   collapsed notification could hide a tail), a tool input holding only `command`, `description`, `timeout` and
