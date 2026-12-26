@@ -1795,6 +1795,23 @@ A report that joins and one that repeats (next) are two things, and neither take
 trace, before any verdict, on a case nobody has judged; counting is decided by a verdict, on a case that was decided `push`.
 A storm that repeats an earlier problem is therefore counted there once.
 
+**A capture the user knows of already.** firewatcher 1.84 posts a line of its `always_notify` list as it reads it, and the
+finished capture minutes later with `always_notify` false (1.81 posted the finished one alone). Each event has its own case,
+so no line loses its push to what became of another's. Every event names its capture's file in `path`, and an event that tells
+lines of several captures can list them in `paths` (`cases.captures_of`: text from outside, only compared with what the same
+client sent). `CaseBook._same_capture` finds the other cases of a capture from the stored events, at each ask, so nothing more
+is stored. `CaseBook.alert_of` is the last of them that tells the user by itself (it always pushes) or has pushed; for a
+finished capture that has one:
+- the model is told so in one line of ours, with that case's number and time, and asked to say push only for something new in
+  the rest (`triage.TOLD`);
+- kept quiet, its note goes from the page and the digest's list (`CaseBook._suffix`), and the alert's own note stands. One
+  that pushed keeps its note, and so does one that nobody judged (`(no verdict)`, with triage off too): its note is all
+  that says so.
+
+No event of a capture is a repeat of another of the same one, and a case that one of them counts on is not offered to the
+next (`_repeatable`, below). While its push limit holds, firewatcher 1.84 tells the lines of several captures in one event
+that names the first one's file alone: the other captures' own events are then judged as if nobody had been told.
+
 **A problem that comes back is counted on one case.** An event's case settles within minutes, so a disk that stalled nine
 times had nine closed cases, and the suggestion the user had answered "Watch only for now" had closed itself as idle. The
 triage model is shown the host's earlier cases with a capture's evidence (`CaseBook.earlier_cases`: a line each with the
@@ -1805,7 +1822,8 @@ count. `CaseBook._repeatable` is the one rule for what it is shown and what coun
 names it (the newest filing of its key; one about several hosts counts on each), a plain item a daily look raised, or a
 capture that pushed and was not itself counted on another case; open, or closed in the last 30 days (`REPEAT_S`) by
 anything but the user's own word or the scout's withdrawal (`_ended_by_word`), and never a capture whose note the user
-dismissed after it had settled (its `dismissed` line; its close reason stays `settled`). `CaseBook._count` runs before the
+dismissed after it had settled (its `dismissed` line; its close reason stays `settled`), nor one of the same capture's own
+events, or a case that such an event counts on already. `CaseBook._count` runs before the
 push, and only for a verdict that says push: the named case gets an `again` line at the capture's time (`case <n>: <first
 why line>`) and, if it had closed by itself, opens again; the capture gets a `repeats` line with that case's id, title and
 count, so a wrong id shows as one, or with why it was not counted. There is no column for the count: `CaseBook.came_back`

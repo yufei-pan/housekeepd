@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from hk_testlib import HK, FakeEngine, FakeRun, captured_trace, wait_until
+from hk_testlib import HK, FakeEngine, FakeRun, capture_event, captured_trace, kill_line, wait_until
 from hkcore import triage
 from hkcore.cases import WAIT_S, CaseBook
 from hkcore.config import Config, Host
@@ -1343,6 +1343,27 @@ def test_a_groups_joined_lines_are_no_reports(world):
     store.add_line(cid, NOW, "joined", "2 more", detail="one\ntwo")
     assert "Another report" not in triage.full_evidence(book, store.case(cid), NOW + 10)
     assert book.reports_joined(store.case(cid)) == 0
+
+
+def test_the_model_is_told_that_the_user_knows_of_a_capture(world):
+    """In housekeepd's own words, outside the quotes, and only when it is so."""
+    store, book, engine, llm, t, notifier = world
+
+    def event(at, *lines, always):
+        ev = capture_event(*lines, always=always)
+        excerpt = ev.pop("excerpt")
+        eid = store.add_event(at, "vps-firewatcher", "firewatcher", "vps", "*Killed process*", ev["body"], always, ev)
+        return book.open_for_event(eid, "vps", "*Killed process*", ev["body"], excerpt, always, at)
+    alert = event(NOW - 600, kill_line(0), always=True)
+    llm.replies = ['{"why": "a kill", "push": true}', '{"why": "nothing new", "push": false}']
+    t.run_one(book.next_triage())
+    event(NOW - 300, kill_line(0), kill_line(1), always=False)
+    t.run_one(book.next_triage())
+    first, rest = (b["messages"][1]["content"].split("Evidence:\n") for b in llm.bodies())
+    assert "already knows" not in "".join(first)
+    assert ("The user already knows of this capture: its last alert is case %d, of 2026-11-01 07:50 UTC." % alert) in rest[0]
+    assert kill_line(1) in rest[1] and "Earlier cases" not in rest[1]    # the whole of it, and no repeat of itself
+    assert len(notifier.calls) == 1
 
 
 def test_a_capture_alone_is_asked_about_as_ever(world):

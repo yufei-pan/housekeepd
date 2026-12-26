@@ -436,6 +436,11 @@ class Store:
         rows = self._dicts("SELECT * FROM events WHERE id=?", (event_id,))
         return rows[0] if rows else None
 
+    def client_captures(self, client: str) -> list:
+        """(case id, payload) of every case that an event of this client's opened, the oldest first."""
+        return self._query("SELECT cases.id, events.payload FROM cases JOIN events ON events.id = cases.event_id "
+                           "WHERE events.client=? ORDER BY cases.id", (client,))
+
     def events_of(self, client: str, since: float) -> int:
         """How many events the client has sent since then."""
         return self._query("SELECT count(*) FROM events WHERE client=? AND ts >= ?", (client, since))[0][0]

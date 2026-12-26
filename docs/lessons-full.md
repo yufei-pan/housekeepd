@@ -3240,3 +3240,19 @@ entries go last, in the same commit as the change:
   nothing was asked or decided about the first, so no answer is given for a report it never saw; keep every report whole;
   show the reader what differs (a disk's number is not noise); leave out what a person said always counts. Then replay every
   stored report both ways, and look for one that comes later or is lost.
+
+## 2026-12-25 Events of one happening are known by the name their sender gives it
+- Changed: `/api/events` acts on `path`, which it had stored and never read, and on `paths`, a list of the same. An event
+  that does not always push, of a capture that an earlier event of the same client told the user of, is judged with that
+  said, leaves no note when kept quiet, and no event of a capture counts as a repeat of another. An event with no `path` is
+  as before, and each event still has its own case and its own push.
+- Why we had to change: the watcher that sends the events began to post a line at once and the finished capture minutes
+  later. One kill became two notes and at times two pushes, and a verdict could count the finished capture as a repeat of
+  its own alert.
+- Original design was wrong because: it took one event for one happening, which held only while the sender waited for the
+  end. The name that ties the events together was in every one from the start, and nothing read it.
+- Lesson: when the parts of one happening arrive one by one, know them by the name their sender gives the whole, within what
+  that sender sent, and look it up where the parts are stored rather than keep it a second time. Use it to say what is known
+  already, and do not merge the records: a first build that joined all parts into one case needed that case to open, be
+  judged and push again, and so put each alert's push at the mercy of the state the others had left. Hide only what
+  was judged: a part nobody judged keeps the sign that says so.

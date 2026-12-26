@@ -327,6 +327,30 @@ def captured_trace(names=STALLED, *, at="08:00:00", unit="flush-8:16", end=" </T
                       stamp + "kernel: RAX: 00000000%08x RBX: ffff000011112222" % pid, *(stamp + x for x in extra)])
 
 
+CAPTURE = "/var/log/captured/2026-11/killed-process_2026-11-01T08_00_%02d.log"
+
+
+def kill_line(n, name="batch-job"):
+    """The kernel's line for a kill, `n` seconds after eight."""
+    return "2026-11-01T08:00:%02d+00:00 vps kernel: Out of memory: Killed process %d (%s) total-vm:8000kB" % (n, 4242 + n, name)
+
+
+def capture_event(*lines, always, path=CAPTURE % 0, says=None, ended=False, version="1.84", **more):
+    """What firewatcher posts of one capture, in the form that a run of it on made-up lines gave: `lines` are the capture so
+    far, those that hold a kill or an I/O error the ones it watches; `says` the lines its body tells (all it watches). 1.84
+    posts a line of `always_notify` as it reads it, and the capture once more when it has `ended`; 1.81 only that, `always`."""
+    seen = [x for x in lines if "Killed process" in x or "I/O error" in x]
+    rule = "-" * 80
+    excerpt = [rule, "Matched pattern: *Killed process*", "Matched line:    " + seen[0],
+               "Captured at:     2026-11-01T08:00:00.497097", rule, "Logs since 2026-11-01T07:55:00.496548:", *("-> " + x if x in seen else x for x in lines)]
+    excerpt += [rule, "End of capture at 2026-11-01T08:05:00.498614", "Captured %d lines after first match." % (len(lines) - 1),
+                rule] if ended else []
+    return {"source": "firewatcher", "version": version, "host": "vps", "pattern": "*Killed process*",
+            "title": "vps: *Killed process*", "body": "%s\n%s" % (" / ".join(says or seen), path), "push": always,
+            "always_notify": always, "excerpt": "\n".join(excerpt) + "\n", "path": path,
+            "time": "2026-11-01T08:00:00.499723+00:00", **more}
+
+
 @dataclass
 class FakeRun:
     """A scripted manual run for FakeEngine.run_now. `error` is raised before the run (LookupError,

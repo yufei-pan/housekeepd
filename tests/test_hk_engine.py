@@ -12,7 +12,7 @@ import zoneinfo
 
 import pytest
 
-from hk_testlib import HOSTS_TOML, STALLED, FakeNtfy, captured_trace, make_tool, wait_until
+from hk_testlib import CAPTURE, HOSTS_TOML, STALLED, FakeNtfy, capture_event, captured_trace, kill_line, make_tool, wait_until
 from hkcore.blocks import segments, strip_spans
 from hkcore.cases import HOG_AGAIN_S, WAIT_S
 from hkcore.config import AgentConfig, Config, find_host, load_hosts
@@ -1414,6 +1414,178 @@ def test_a_report_that_joins_and_one_that_repeats_are_two_things(judged):
     assert len(e.store.cases()) == 3 and lines_of(e, old, "joined") == []
     third = max(e.store.cases(), key=lambda c: c["id"])
     assert list(e.cases._repeatable(third, at + 120)) == [old["id"]]    # not the one that was itself counted
+
+
+K1, K2 = kill_line(0), kill_line(1)
+IO = "2026-11-01T08:00:30+00:00 vps kernel: I/O error, dev sdb, sector 8"
+KILLED, OTHER = CAPTURE % 0, CAPTURE % 9
+
+
+def event_case(e, at, *lines, client="vps-firewatcher", **kw):
+    """One event as firewatcher posts it, and the case it opened."""
+    e.clock.t = at
+    eid = e.on_event(client, capture_event(*lines, **kw), at)
+    return next(c for c in e.store.cases() if c["event_id"] == eid)
+
+
+def judge(e, case, at, *why, push, **kw):
+    from hkcore.triage import Verdict
+    e.clock.t = at
+    e.cases.verdict(case["id"], Verdict(list(why), push=push, **kw), None, at)
+    return e.store.case(case["id"])
+
+
+def notes(e):
+    """The notes one by one: the page folds those that read the same (fold_notes)."""
+    return sorted((f["case_id"], f["text"]) for f in open_rows(e))
+
+
+@pytest.fixture
+def told(judged):
+    """An alert that was pushed, and its case; its capture ends five minutes later."""
+    alert = event_case(judged, NOW, K1, always=True)
+    return judged, judge(judged, alert, NOW + 50, "a batch job took all the memory", push=True)
+
+
+def test_a_finished_capture_with_nothing_new_leaves_the_alerts_note_alone(told):
+    e, alert = told
+    rest = event_case(e, NOW + 300, K1, always=False, ended=True)
+    assert e.cases.alert_of(rest)["id"] == alert["id"] and len(notes(e)) == 2    # until it is judged
+    rest = judge(e, rest, NOW + 340, "the same kill", push=False)
+    assert (rest["decided"], rest["close_reason"], len(calls(e))) == ("quiet", "settled", 1)
+    assert notes(e) == [(alert["id"], "*Killed process* (pushed)")]
+
+
+def test_a_finished_capture_with_news_pushes_and_keeps_its_note(told):
+    e, alert = told
+    rest = event_case(e, NOW + 300, K1, IO, always=False, ended=True)
+    judge(e, rest, NOW + 340, "the disk fails too", push=True)
+    assert [c[1] for c in calls(e)] == ["vps: a batch job took all the memory", "vps: the disk fails too"]
+    assert notes(e) == [(alert["id"], "*Killed process* (pushed)"), (rest["id"], "*Killed process* (pushed)")]
+
+
+@pytest.mark.parametrize("push", [True, False, None])
+def test_a_finished_capture_that_nobody_judged_in_time_says_so_until_somebody_does(told, push):
+    """Its note is all that says so: the digest lists it, and the alert's case doesn't hold the rest."""
+    e, alert = told
+    rest = event_case(e, NOW + 300, K1, IO, always=False, ended=True)
+    e.cases.tick(NOW + 300 + WAIT_S)
+    unjudged = [(alert["id"], "*Killed process* (pushed)"), (rest["id"], "*Killed process* (no verdict)")]
+    assert notes(e) == unjudged
+    judge(e, rest, NOW + 700, "at last", push=push)
+    assert notes(e) == (unjudged if push is None else unjudged[:1] + [(rest["id"], "*Killed process* (pushed)")] * push)
+    assert len(calls(e)) == 1 + bool(push)
+
+
+def test_two_alerts_and_their_capture_are_two_pushes_and_two_notes(told):
+    """Each line that always pushes is its own event, case and push, whatever became of the others."""
+    e, first = told
+    second = event_case(e, NOW + 60, K1, K2, always=True, says=[K2])
+    e.cases.tick(NOW + 60 + WAIT_S)
+    assert [c[2].split("\n")[0] for c in calls(e)[1:]] == [K2] and e.cases.alert_of(second) is None
+    rest = event_case(e, NOW + 400, K1, K2, always=False, ended=True)
+    assert e.cases.alert_of(rest)["id"] == second["id"]    # the last one
+    judge(e, rest, NOW + 440, "two kills of one job", push=False)
+    assert notes(e) == [(c["id"], "*Killed process* (pushed)") for c in (first, second)]
+
+
+def test_an_alert_held_back_until_its_capture_was_judged_pushes_as_ever(judged):
+    """firewatcher's push limit can hold a line for six minutes, and its capture ends after five."""
+    e = judged
+    rest = judge(e, event_case(e, NOW, K1, always=False, ended=True), NOW + 40, "a test's own kill", push=False)
+    alert = event_case(e, NOW + 60, K1, always=True)
+    e.cases.tick(NOW + 60 + WAIT_S)
+    assert calls(e) == [("capture", "vps: *Killed process*", "%s\n%s" % (K1, KILLED), 4)]
+    assert [n[0] for n in notes(e)] == [rest["id"], alert["id"]]    # nobody had told the user of it when it was judged
+
+
+@pytest.mark.parametrize("paths, known", [(None, False), ([KILLED, OTHER], True), ([OTHER], True), (OTHER, False),
+                                          ({"0": OTHER}, False), ([None, 7, [OTHER], " "], False)])
+def test_an_event_that_tells_lines_of_two_captures(judged, paths, known):
+    """While its push limit holds, firewatcher tells all lines that wait in one event, under the first one's capture. 1.84
+    names no other; a sender that lists them all in `paths` is taken at its word."""
+    e, line = judged, kill_line(9, "database")
+    alert = event_case(e, NOW, K1, always=True, says=[K1, line], title="vps: *Killed process* and 1 more", paths=paths)
+    assert e.cases.alert_of(event_case(e, NOW + 300, K1, always=False, ended=True))["id"] == alert["id"]
+    second = e.cases.alert_of(event_case(e, NOW + 301, line, always=False, ended=True, path=OTHER))
+    assert (second and second["id"]) == (alert["id"] if known else None)
+
+
+@pytest.mark.parametrize("rest", [{"client": "vps"}, {"client": "web1-firewatcher"}, {"path": OTHER}, {"path": KILLED[:-1]},
+                                  {"path": None}])
+def test_a_capture_nobody_told_the_user_of_keeps_its_note(told, rest):
+    """`vps` stands for the same host as vps-firewatcher: a client knows its own captures only."""
+    e, alert = told
+    for at in (NOW + 300, NOW + 400):    # two that name none are no capture they share
+        case = event_case(e, at, K1, always=False, ended=True, **rest)
+        assert e.cases.alert_of(case) is None
+        judge(e, case, at + 40, "a kill", push=False)
+    assert len(notes(e)) == 3
+
+
+@pytest.mark.parametrize("names", [{"path": None}, {"path": ""}, {"path": " "}, {"path": 7}, {"path": [KILLED]},
+                                   {"path": None, "paths": KILLED}, {"path": None, "paths": [" ", 7, None, [KILLED]]}])
+def test_events_that_name_no_capture_have_none_in_common(judged, names):
+    event_case(judged, NOW, K1, always=True, **names)
+    assert judged.cases._same_capture(event_case(judged, NOW + 300, K1, always=False, **names)) == []
+
+
+def test_an_earlier_event_that_told_the_user_nothing_is_no_alert(judged):
+    e = judged
+    judge(e, event_case(e, NOW, K1, always=False), NOW + 40, "a test's own kill", push=False)
+    assert e.cases.alert_of(event_case(e, NOW + 60, K1, IO, always=False)) is None
+    judge(e, e.store.cases()[0], NOW + 90, "the disk fails", push=True)    # this one did
+    assert e.cases.alert_of(event_case(e, NOW + 120, K1, IO, always=False))["decided"] == "push"
+
+
+def test_the_older_firewatcher_is_as_ever(judged):
+    """1.81 posts a capture once, when it has ended, with `always_notify` when a line of it matched."""
+    e = judged
+    for n in range(2):
+        case = event_case(e, NOW + n, K1, K2, always=True, says=[K1], ended=True, version="1.81", path=CAPTURE % n)
+        assert e.cases._same_capture(case) == [] and e.cases.alert_of(case) is None
+    e.cases.tick(NOW + 1 + WAIT_S)
+    assert len(calls(e)) == 2 and len(notes(e)) == 2
+
+
+def test_a_restart_between_an_alert_and_its_capture_changes_nothing(judged, tmp_path):
+    alert = event_case(judged, NOW, K1, always=True)
+    judged.close()
+    judged.store.close()
+    e = make_engine(tmp_path, notifier=judged.notifier, tools=judged.tools, triage_url="http://127.0.0.1:9/v1", triage_key="k")
+    e.cases.tick(NOW + WAIT_S)
+    rest = event_case(e, NOW + 300, K1, always=False, ended=True)
+    judge(e, rest, NOW + 340, "the same kill", push=False)
+    assert len(calls(e)) == 1 and [n[0] for n in notes(e)] == [alert["id"]]
+    e.close()
+    e.store.close()
+
+
+def test_with_triage_off_a_finished_capture_is_a_note_nobody_judged(engine):
+    e = engine
+    alert = event_case(e, NOW, K1, always=True)
+    rest = event_case(e, NOW + 60, K1, always=False, ended=True)
+    e.cases.tick(NOW + 60 + WAIT_S)
+    assert len(calls(e)) == 1
+    assert notes(e) == [(alert["id"], "*Killed process* (pushed)"), (rest["id"], "*Killed process* (no verdict)")]
+
+
+def test_a_capture_is_no_repeat_of_itself_and_counts_once(told):
+    e, alert = told
+    rest = event_case(e, NOW + 300, K1, IO, always=False, ended=True)
+    assert e.cases._repeatable(rest, NOW + 300) == {} and "id %d" % alert["id"] not in e.cases.earlier_cases(rest, NOW + 300)
+    judge(e, rest, NOW + 340, "the kill again", push=True, repeats=alert["id"])
+    assert lines_of(e, alert, "again") == [] and e.store.case(alert["id"])["closed"] is not None
+    late = event_case(e, NOW + 350, K1, K2, always=True)    # nor is a later line of it, of either
+    assert e.cases._repeatable(late, NOW + 350) == {}
+    # another capture, a day later, is a repeat: once, however many events tell it
+    again = event_case(e, NOW + 86400, kill_line(9), always=True, path=OTHER)
+    assert alert["id"] in e.cases._repeatable(again, NOW + 86400)
+    judge(e, again, NOW + 86440, "the batch job again", push=True, repeats=alert["id"])
+    rest = event_case(e, NOW + 86700, kill_line(9), IO, always=False, ended=True, path=OTHER)
+    assert alert["id"] not in e.cases._repeatable(rest, NOW + 86700)
+    judge(e, rest, NOW + 86740, "the batch job again, and the disk", push=True, repeats=alert["id"])
+    assert len(lines_of(e, alert, "again")) == 1 and len(calls(e)) == 4
 
 
 def _note(engine, eid):

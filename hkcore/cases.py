@@ -289,6 +289,15 @@ def _ended_by_word(case):
             or reason.startswith(WITHDRAWN))
 
 
+def captures_of(payload):
+    """The captures an event (its stored payload) says it is of, the files that hold them: its `path`, and those of `paths`,
+    which a sender gives when one event tells lines of several. Text from outside, only compared with what the same client
+    sent; anything else there names none."""
+    sent = json.loads(payload or "{}")
+    more = sent.get("paths")
+    return {p for p in (sent.get("path"), *(more if isinstance(more, list) else ())) if isinstance(p, str) and p.strip()}
+
+
 def _case_hosts(case):
     """The hosts a case is about: a scout's filing may name several (`card` holds them all), any other case has one."""
     return case["card"].split(", ") if case["source"] == "scout" and case.get("card") else [case["host"]]
@@ -472,10 +481,13 @@ class CaseBook:
         and the items a daily look raised and the captures that pushed there, open or closed at most REPEAT_S ago.
         Not one that a word closed (_ended_by_word), an older filing of a key filed again since, a capture that was
         itself counted on another case, or one the user dismissed after it had settled (its `dismissed` line: its close
-        reason stays). One rule: what the triage model is shown (earlier_cases) and what its answer may name (_count)."""
+        reason stays). Nor another event of the case's own capture (_same_capture), or a case that such an event counts on
+        already. One rule: what the triage model is shown (earlier_cases) and what its answer may name (_count)."""
+        same = self._same_capture(case)
+        own = {case["id"], *(c["id"] for c in same), *((_verdict_of(c) or {}).get("repeats") for c in same)}
         rows = {}
         for c in self.store.cases(since=now - REPEAT_S, limit=1000000) + self.store.cases(open_only=True, limit=1000000):
-            if case["host"] not in _case_hosts(c) or c["id"] == case["id"] or _ended_by_word(c):
+            if case["host"] not in _case_hosts(c) or c["id"] in own or _ended_by_word(c):
                 continue
             if (c["kind"] == "look" and _attention(c)) or (
                     c["kind"] == "suggestion" and self.store.suggestion_by_key(c["ident"][len(IDEA_PREFIX):])["id"] == c["id"]) or (
@@ -483,6 +495,21 @@ class CaseBook:
                     and not any(ln["kind"] == "dismissed" for ln in self.store.lines(c["id"]))):
                 rows[c["id"]] = c
         return dict(sorted(rows.items()))
+
+    def _same_capture(self, case):
+        """The other cases of capture `case`'s own capture, the oldest first: those that an event of the same client opened which
+        names it too (captures_of). Read from the stored events, so it holds for the 30 days they are kept."""
+        event = self.store.event(case["event_id"]) if case["event_id"] is not None else None
+        names = captures_of(event["payload"]) if event else ()
+        return [self.store.case(cid) for cid, payload in self.store.client_captures(event["client"])
+                if cid != case["id"] and names & captures_of(payload)] if names else []
+
+    def alert_of(self, case):
+        """The last case by which the user knows of capture `case`'s capture already, or None: its sender told a line of it at
+        once, which always pushes, or an event of it has pushed. None for an event that always pushes itself: that is news."""
+        if case["kind"] != "capture" or case["always_notify"]:
+            return None
+        return next((c for c in reversed(self._same_capture(case)) if c["always_notify"] or c["decided"] == "push"), None)
 
     def earlier_cases(self, case, now):
         """The cases a capture's verdict may name as the one it repeats, as text for the triage model: a line each with
@@ -1483,7 +1510,7 @@ class CaseBook:
         if line:
             self.store.add_line(case["id"], now, line, {"push": "pushed", "quiet": KEPT_QUIET,
                                                         "digest": "to the digest"}[decision])
-        self._suffix(case, decision)
+        self._suffix(case, decision, now)
         if case["kind"] == "note" and not verdict and case["triage"] in ("off", "gave-up"):
             self._needs_claude(case["id"], now)    # no triage will settle it
         case = self.store.case(case["id"])
@@ -1494,12 +1521,15 @@ class CaseBook:
             self._ensure_fix(self.store.case(case["id"]), verdict, now)    # the case page offers it too
         return True
 
-    def _suffix(self, case, decision):
+    def _suffix(self, case, decision, now):
         """The event's note says what became of its push. A quiet one keeps the plain title: the suffix that names
-        the model is added where the text is shown (Engine.status)."""
+        the model is added where the text is shown (Engine.status). One of a capture the user knows of (alert_of) goes: the
+        alert's own note stands."""
         if case["source"] == "event" and decision in SUFFIX and case.get("finding_id") is not None:
             f = self.store.finding(case["finding_id"])
-            if f is not None and f["closed"] is None:
+            if f is not None and f["closed"] is None and decision == "quiet" and self.alert_of(case) is not None:
+                self.store.close_finding(f["id"], now)
+            elif f is not None and f["closed"] is None:
                 self.store.update_finding(f["id"], text=case["title"] + SUFFIX[decision])
 
     def _settle(self, case, now):
@@ -1635,7 +1665,7 @@ class CaseBook:
                 elif v.get("push") is False:
                     self.store.update_case(case_id, decided="quiet", decided_at=now)
                     self.store.add_line(case_id, now, "kept quiet", KEPT_QUIET)
-                    self._suffix(case, "quiet")
+                    self._suffix(case, "quiet", now)
                     self._settle(self.store.case(case_id), now)
                 else:    # a why without a push or no-push, or a push too late: it stays in the digest
                     self._settle(case, now)

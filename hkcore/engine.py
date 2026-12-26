@@ -1633,9 +1633,9 @@ class Engine:
                 self._rerun.add(key)
 
     def _close(self, row, now, resolve=True, off=""):
-        """Closes the finding and its case (every close goes through here), after its "Resolved" push when
-        it was pushed and `resolve` (a finding that departed or expired closes silently). A push that cannot be
-        queued leaves it open, so the next run tries again. `off` (the reason) says the finding's tool was turned off:
+        """Closes the finding and its case (every close goes through here, but that of an event's note which CaseBook._suffix
+        ends), after its "Resolved" push when it was pushed and `resolve` (a finding that departed or expired closes
+        silently). A push that cannot be queued leaves it open, so the next run tries again. `off` (the reason) says the finding's tool was turned off:
         nothing got better, the close is marked on its row (`closed_off`), and the case, the digest and an auto-fix
         being checked or running do not call it fixed. True when it closed."""
         if resolve and row["pushed"] and not self._resolve(row, row["tool"], row["host"], row["text"],
