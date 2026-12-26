@@ -263,8 +263,9 @@ button.action.reads { border-color: var(--line); font-weight: inherit; }    /* a
 .section + .section { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 3px; }
 .shead { display: flex; align-items: center; gap: 6px; font-size: 13.5px; }
 .shost { font-weight: 600; flex: 1; }
-.fold-hosts { flex: 1; min-width: 0; }
-/* a name is that host's tap: its line's whole height is the finger's, and a little beside it */
+/* a name is that host's tap: its line's whole height is the finger's, and a little beside it. Its box is its font's height
+   and 12 px of padding, 27 to 30 px in the fonts system-ui picks, so a line of 30 px keeps each line's taps its own */
+.fold-hosts { flex: 1; min-width: 0; line-height: 30px; }
 .fold-host { padding: 6px 3px; margin: 0 -3px; }
 .grey { color: var(--grey); margin: 4px 0; font-size: 0.9em; }
 .grey::before { content: "\25CB  "; }
