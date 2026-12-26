@@ -102,6 +102,7 @@ class FakeEl extends FakeNode {
   descendants() { return this.children.flatMap((c) => [c, ...c.descendants()]); }
 
   querySelectorAll(sel) {
+    if (/^[a-z]+$/.test(sel)) return this.descendants().filter((e) => e.tagName === sel.toUpperCase());
     const m = /^\.([\w-]+)\[data-([\w-]+)\]$/.exec(sel);
     if (!m) return [];
     return this.descendants().filter((e) => e.className.split(" ").includes(m[1]) && `data-${m[2]}` in e.attrs);
@@ -2917,7 +2918,6 @@ test("the logo's light follows the verdict, and goes grey when the page can't te
   await says([{ ...SMBD, level: "warn" }], "amber");
   await says([NOTE], "blue");
   await says([], "green");
-  statuses.push(null);    // a status that can't be read: the last colour would be a claim nobody can back
   assert.equal(document.title, "1 thing needs you · Housekeeping");    // the server's words
   const cantTell = () => {
     assert.equal(icon.getAttribute("href"), "/static/icon-grey.svg");
@@ -2925,11 +2925,11 @@ test("the logo's light follows the verdict, and goes grey when the page can't te
     assert.equal(document.title, "No status · Housekeeping");    // a laptop's tab strip shows only this
     assert.equal(document.getElementById("verdict").className, "verdict");
   };
+  statuses.push(null);    // a status that can't be read: the last colour would be a claim nobody can back
   poll();
   await settle();
   cantTell();
   await says([], "green");    // and it comes back
-});
   assert.equal(document.title, "1 thing needs you · Housekeeping");
   const realNow = Date.now;    // a request that never answers: no error, only a status that grows old
   try {
@@ -2945,6 +2945,7 @@ test("the logo's light follows the verdict, and goes grey when the page can't te
 
 test("a verdict with no tone is muted: words nobody can back now", () => {
   assert.match(CSS, /\.verdict:not\(\[class\*="t-"\]\) \{ color: var\(--muted\); \}/);
+});
 
 test("a finding the server marks look has Look into it on its row, which goes to its case; its fix button stays first", async () => {
   const look = { ...SMBD, id: 7, key: "unit:look", look: true, level: "warn", text: "a failed unit" };
@@ -2956,6 +2957,7 @@ test("a finding the server marks look has Look into it on its row, which goes to
   await settle();
   assert.deepEqual(buttons(rowOf("a failed unit")).map((b) => b.textContent), ["Restart smbd", "Look into it"]);
   assert.deepEqual(buttons(rowOf("a pending reboot")).map((b) => b.textContent), ["Look into it"]);
+  calm();
   assert.ok(named(rowOf("a pending reboot"), "Look into it").className.split(" ").includes("tap"));
   sent.length = 0;
   answers.push({ status: 202, body: { case: 301 } });
@@ -2995,6 +2997,7 @@ test("a note the server marks dismiss has Dismiss on its row: one tap, no confir
   await settle();
   assert.deepEqual(buttons(rowOf("disk stall")).map((b) => b.textContent), ["Dismiss"]);
   assert.deepEqual(buttons(rowOf("a kept reboot")), []);    // a note the server says takes no Dismiss: none
+  calm();
   const confirms = [];
   const realConfirm = window.confirm;
   window.confirm = (q) => (confirms.push(q), true);
@@ -3022,6 +3025,7 @@ test("a tool's note with no case has Dismiss on its row, after Look into it: a D
   await poll();
   await settle();
   assert.deepEqual(buttons(rowOf()).map((b) => b.textContent), ["Look into it", "Dismiss"]);
+  calm();
   sent.length = 0;
   answers.push({ status: 200, body: { ok: true, case: 77 } });
   statuses.push({ ...status(T, []), run_code: "code-9" });    // the poll after the tap: the note has gone
@@ -3040,6 +3044,7 @@ test("a fold's one Dismiss sends every case of it in one request, and the row go
   await poll();
   await settle();
   assert.match(rowOf().textContent, /Call Trace ×3/);    // the server's words, as sent
+  calm();
   sent.length = 0;
   let release;
   const held = new Promise((r) => { release = r; });
@@ -3090,6 +3095,7 @@ test("a refused note Dismiss stays on its row and can be tried again", () => wit
   statuses.push({ ...status(T, [note]), run_code: "code-9" });
   await poll();
   await settle();
+  calm();
   answers.push({ status: 400, body: { error: "no case 411" } });
   named(rowOf(), "Dismiss").click();
   await settle();
@@ -3103,6 +3109,7 @@ test("a refusal stays on the finding's row and the tap can be tried again", asyn
   statuses.push({ ...status(T, [note]), run_code: "code-9" });
   await poll();
   await settle();
+  calm();
   answers.push({ status: 404, body: { error: "finding 9 has closed: there is nothing to look into now" } });
   named(rowOf(), "Look into it").click();
   await settle();
@@ -4755,3 +4762,54 @@ test("any other button opens the panel for its run, as before: a finding's, and 
   panel.close();
   panel.on.close();
 }));
+
+// -- the page read at a glance: rows, selections, addresses -------------------------------------------------------------
+
+test("a note that slides up after a Dismiss takes no tap for a moment, and one that stays keeps its taps", () => withQueues(async () => {
+  const note = (n) => ({ ...NOTE, id: 500 + n, key: `slide-${n}`, case: 500 + n, cases: [500 + n], dismiss: true, text: `note ${n}` });
+  const notes = document.getElementById("notes");
+  const taps = () => notes.children.map((li) => [li.textContent.match(/note \d/)[0], named(li, "Dismiss").disabled || false]);
+  const shows = async (list) => {
+    statuses.push({ ...status(T, list), run_code: "code-9" });
+    await poll();
+    await settle();
+  };
+  await shows([note(1), note(2), note(3)]);
+  calm();
+  assert.deepEqual(taps(), [["note 1", false], ["note 2", false], ["note 3", false]]);
+  statuses.push({ ...status(T, [note(2), note(3)]), run_code: "code-9" });    // the poll after the tap
+  sent.length = 0;
+  named(notes.children[0], "Dismiss").click();
+  await settle();
+  assert.deepEqual(taps(), [["note 2", true], ["note 3", true]]);    // where the thumb is, another note's Dismiss
+  named(notes.children[0], "Dismiss").click();    // the second half of a double tap
+  assert.deepEqual(sent.map(([url]) => url), ["/api/cases/501/dismiss"]);
+  calm();
+  await shows([note(2), note(3)]);
+  assert.deepEqual(taps(), [["note 2", false], ["note 3", false]]);    // nothing moved: a poll dims nothing
+  await shows([note(2), note(4), note(3)]);    // a new row, and the one it pushed down
+  assert.deepEqual(taps(), [["note 2", false], ["note 4", true], ["note 3", true]]);
+  calm();
+}));
+
+test("a drag that selects text is no tap: a card stays closed, and so does an open panel's backdrop", async () => {
+  gets.keptAnswer = KEPT;
+  const panel = document.getElementById("panel");
+  panel.close();
+  window.getSelection = () => ({ isCollapsed: false });
+  try {
+    await openCve(true);
+    assert.equal(panel.open, false);
+    window.getSelection = () => ({ isCollapsed: true });    // a plain tap
+    await openCve(true);
+    assert.equal(panel.open, true);
+    window.getSelection = () => ({ isCollapsed: false });
+    panel.click();    // the drag ended past the panel's edge: the browser sends the click to the dialog
+    assert.equal(panel.open, true);
+    window.getSelection = () => ({ isCollapsed: true });
+    panel.click();
+    assert.equal(panel.open, false);
+  } finally {
+    delete window.getSelection;
+  }
+});

@@ -36,7 +36,7 @@ const historyLimit = makeLimiter(4);    // history fetches in flight, page-wide
 let polling = false;
 let pollAgain = false;    // a poll asked for while one was in flight (a tap's): it runs as soon as that one ends
 const cardCache = new Map();    // card id -> {sig, el}
-const findingCache = new Map();    // tool|host|key -> {sig, el}: an unchanged finding keeps its DOM (focus, a tap)
+const findingCache = new Map();    // tool|host|key -> {sig, el, at}: an unchanged finding keeps its DOM (focus, a tap)
 const chartCache = new Map();    // data-spec -> {at, data}
 let panelAbort = null;
 let detailShown = false;    // the panel shows a card's detail: a button in it runs in place (runAction)
@@ -313,16 +313,18 @@ function findingEl(f, now) {
 }
 
 // The findings as elements: one whose JSON is unchanged since the last poll is the same element, so a button the
-// user is pressing or has focused stays put; its "since" age is kept fresh by updateAges.
-function findingEls(list, now, seen) {
-  return list.map((f) => {
+// user is pressing or has focused stays put; its "since" age is kept fresh by updateAges. `above`: how many rows stand
+// over the first. A row that is new, or that moved (the one above it went and it slid up under the thumb that dismissed
+// it), takes no tap for a moment, as a prompt does: a note's Dismiss can't be taken back.
+function findingEls(list, now, seen, above = 0) {
+  return list.map((f, i) => {
     const id = `${f.tool}|${f.host}|${f.key}`;
     seen.add(id);
     const sig = JSON.stringify(f);
     const hit = findingCache.get(id);
-    if (hit && hit.sig === sig) return hit.el;
-    const e = findingEl(f, now);
-    findingCache.set(id, { sig, el: e });
+    const e = hit && hit.sig === sig ? hit.el : findingEl(f, now);
+    if (!hit || hit.at !== above + i) inert([...e.querySelectorAll("button")]);
+    findingCache.set(id, { sig, el: e, at: above + i });
     return e;
   });
 }
@@ -338,8 +340,6 @@ function setIcon(tone) {
   }
 }
 
-function renderSummary(s, now) {
-  const findings = s.findings || [];
 // The page can't tell how things are (a poll failed, or the last answer is old): the tab, the logo and the verdict say so,
 // not only the banner, so an old "All good" is never read as today's. The next good poll sets all three again.
 function noStatus() {
@@ -349,6 +349,8 @@ function noStatus() {
   document.title = bidiEscaped("No status · Housekeeping");
 }
 
+function renderSummary(s, now) {
+  const findings = s.findings || [];
   const need = findings.filter((f) => f.level === "warn" || f.level === "fail");
   const notes = findings.filter((f) => f.level === "note");
   const open = (s.open_cases || []).filter((c) => c && caseId(c.id));
@@ -366,7 +368,8 @@ function noStatus() {
   const seen = new Set();
   const caseSeen = new Set();
   const asking = new Set(prompts.map((p) => p.case));    // its prompt row names the case and links to it: one row, not two
-  syncChildren($("need"), [...promptRows(prompts), ...findingEls(withWhy(need), now, seen),
+  const asked = promptRows(prompts);
+  syncChildren($("need"), [...asked, ...findingEls(withWhy(need), now, seen, asked.length),
     ...own.filter((c) => !asking.has(c.id)).map((c) => cachedCase("need", c, now, caseSeen))]);
   syncChildren($("notes"), findingEls(withWhy(notes), now, seen));
   for (const id of [...findingCache.keys()]) if (!seen.has(id)) findingCache.delete(id);
@@ -1547,7 +1550,7 @@ function questionsForm(p, send, changed, warn) {
   return { els, ready, submit, buttons: rows.flatMap((row) => row.buttons.map(([, b]) => b)) };
 }
 
-// a prompt that is new, or has moved, takes no tap for this long: a double tap can't reach the next one
+// a prompt or a finding's row that is new, or has moved, takes no tap for this long: a double tap can't reach the next one
 const INERT_MS = 600;
 
 // One open prompt. `where` is "case", where `p` is the whole one, or "need", where `p` is the status's cut copy: there
@@ -2587,6 +2590,13 @@ async function poll() {
 
 // -- events ---------------------------------------------------------------------------------------------------
 
+// A drag that selected text ends in a click too, on what holds both its ends: that is no tap on the card, or on the panel's
+// backdrop, under it.
+function selecting() {
+  const sel = window.getSelection?.();
+  return Boolean(sel && !sel.isCollapsed);
+}
+
 function cardFor(target) {
   const art = target.closest("article.card");
   if (!art) return null;
@@ -2611,7 +2621,7 @@ document.addEventListener("click", (e) => {
     runAction(a, button);
     return;
   }
-  if (e.target.closest("a, summary, button, input, select, label")) return;    // its own job
+  if (e.target.closest("a, summary, button, input, select, label") || selecting()) return;    // its own job
   const hit = cardFor(e.target);
   if (hit && hit.hosts.length) openDetail(hit.card, hit.hosts);
 });
@@ -2637,7 +2647,7 @@ $("panel").addEventListener("close", () => {
   }
 });
 $("panel").addEventListener("click", (e) => {
-  if (e.target === $("panel")) closePanel();    // a tap on the backdrop
+  if (e.target === $("panel") && !selecting()) closePanel();    // a tap on the backdrop
 });
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
