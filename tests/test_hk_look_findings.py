@@ -140,7 +140,8 @@ def test_a_finding_whose_only_button_reads_has_no_fix_button_so_its_item_opens_a
     assert "- warn host: user-1000.slice failed" in e.cases.evidence_for(look, e.clock.t)    # and it has no number
     answer(e, look, {"title": "A slice failed on vps", "why": ["w"], "finding": failed})
     assert list(items_on(e)) == ["A slice failed on vps"] and look_lines(e, look) == []
-    assert e.cases.digest_parts(look["opened"], e.clock.t + 120)["look_lines"] == ["vps: needs you: A slice failed on vps"]
+    assert e.cases.digest_parts(look["opened"], e.clock.t + 120)["look_first"][:-1] == [    # [-1]: the hosts with no look yet
+        "vps: needs you: A slice failed on vps"]
 
 
 def test_fixable_reads_each_tools_latest_output_once_however_many_findings_it_has(e, monkeypatch):
