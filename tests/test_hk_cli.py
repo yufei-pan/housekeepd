@@ -188,10 +188,16 @@ def test_a_word_that_is_no_command_is_told_as_one(srv):
     code, out, err = run_hk(["statsu"], srv)    # one word may be either
     assert (code, out) == (2, "")
     assert err == "hk: no command or host named statsu (hk -h lists the commands; hosts: hub, gpu1, vm1)\n"
-    code, out, err = run_hk(["statsu", "--json", "x"], srv)
-    assert code == 2 and "unknown option: --json" in err
-    code, out, err = run_hk(["crons", "disable", "x"], srv)
-    assert (code, out, err) == (2, "", "hk: no command named crons\nUsage: hk [command] [options]   (hk -h)\n")
+    hint = "Usage: hk [command] [options]   (hk -h)\n"
+    for argv, word in ((["statsu", "--json"], "statsu"), (["statsu", "--json", "x"], "statsu"),
+                       (["histroy", "x", "--host", "hub"], "histroy"), (["crons", "disable", "x"], "crons"),
+                       (["--no-color", "crons", "disable"], "crons")):    # whatever follows it
+        assert run_hk(argv, srv) == (2, "", "hk: no command named %s\n%s" % (word, hint)), argv
+    for argv, word in ((["--no-color", "case", "12"], "case"), (["--no-color", "status"], "status"),
+                       (["-n", "5", "status"], "status"), (["--json", "Cases"], "cases")):    # a command is one
+        assert run_hk(argv, srv) == (2, "", "hk: %s is a command: options go after it\n%s" % (word, hint)), argv
+    for argv in (["gpu1", "--no-color"], ["--no-color", "gpu1"]):    # a host keeps the dashboard's options
+        assert run_hk(argv, srv)[0] == 0, argv
     code, _, err = run_hk(["a", "b"], srv, prog="hwstat")    # hwstat has no commands: its own usage
     assert code == 2 and err.startswith("Usage: hwstat [--watch]")
     srv.engine.inventory_result = [{"name": "power", "title": "Power", "changes": False, "hosts": ["hub"], "params": {}}]

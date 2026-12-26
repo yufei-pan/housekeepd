@@ -379,7 +379,7 @@ def parse_dashboard(argv, prog="hk", usage_name=None):
     """The options of `hk dashboard` / `hwstat`, the way hwstat read them. UsageError for a wrong command line."""
     usage = dash_usage(usage_name or prog)
     opts = DashOptions(bare=usage_name == "hk")
-    interval = None
+    interval = unknown = None
     positional = []
     args = list(argv)
     i = 0
@@ -388,7 +388,7 @@ def parse_dashboard(argv, prog="hk", usage_name=None):
         i += 1
         name, eq, value = a.partition("=") if a.startswith("--") else (a, "", "")
         low = name.lower() if a.startswith("--") else a
-        if a in ("-h", "--help"):
+        if a in ("-h", "--help") and not (opts.bare and positional):
             opts.help = True
             return opts
         if low == "--watch":
@@ -415,13 +415,18 @@ def parse_dashboard(argv, prog="hk", usage_name=None):
         elif a == "--":
             positional.extend(args[i:])
             break
-        elif a.startswith("-"):
-            raise UsageError("unknown option: %s" % a, usage)
+        elif a.startswith("-") and not (opts.bare and positional):    # behind a bare line's word, it is that word's own
+            unknown = unknown or a
         else:
             positional.append(a)
+    hint = "Usage: hk [command] [options]   (hk -h)"
+    if opts.bare and positional and positional[0].lower() in COMMANDS:    # an option was typed ahead of it
+        raise UsageError("%s is a command: options go after it" % positional[0].lower(), hint)
+    if unknown:
+        raise UsageError("unknown option: %s" % unknown, usage)
     if len(positional) > 1:
         if opts.bare:
-            raise UsageError("no command named %s" % positional[0], "Usage: hk [command] [options]   (hk -h)")
+            raise UsageError("no command named %s" % positional[0], hint)
         raise UsageError(None, usage)
     opts.host = positional[0] if positional else None
     if interval is not None:
