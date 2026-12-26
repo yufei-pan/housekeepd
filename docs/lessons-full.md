@@ -3376,9 +3376,9 @@ entries go last, in the same commit as the change:
   what the run read. What didn't answer reads `Not answered: OSV (HTTP 500)`, on the card and in the note alike (they were
   `Not answered: OSV did not answer (HTTP 500)` and `OSV did not answer (HTTP 500)`).
 - Why we had to change: the user accepted that a backup reading a package's files can cause a false push, on a question that
-  said "The push names the program holding the file, so it's easy to tell", and another whose pushes are "marked". Neither
-  was ever built: the finding was the same line whether a service ran the code or nobody was seen to. Both approved entries
-  of `docs/limitations.md` said otherwise for six weeks.
+  said "The push names the program holding the file, so it's easy to tell", and another limit whose pushes are "marked".
+  Neither was ever in the finding, nor so in the push: it was the same line whether a service ran the code or nobody was
+  seen to. Both approved entries of `docs/limitations.md` said otherwise for six weeks.
 - Original design was wrong because: the words of the question came from what the tool knew, and nobody looked at what it
   printed. The difference was told in the summary and the detail, which a push doesn't carry, with three fields and two
   functions to keep it.
