@@ -2838,7 +2838,7 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
 - A failed triage is tried once more. When the model answered and its reply was the bad part (no readable object, no why, a
   tool run past the last one, a reply cut at its token limit: `LLMError.answered`), the case goes back in the queue at
   once. When nothing answered (unreachable, an HTTP error, the time up, a page that is no chat answer), it waits
-  (`retry`) for the probe. The second failure gives up. All 16 failed triages the local store had kept by 2026-12-24 were
+  (`retry`) for the probe, or for the model's next answer to another case. The second failure gives up. All 16 failed triages the local store had kept by 2026-12-24 were
   of the first kind, and each had waited 2 to 52 minutes for a queue run dry and a probe.
 - **A model that does not answer is told.** Once a case has waited for the probe for `GREY_WARN_S` (10 minutes: a restart of
   the model's server takes a minute or two), the housekeepd card warns `<triage_name> has not answered since <day> <time>, <n>

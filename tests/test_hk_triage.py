@@ -891,19 +891,19 @@ def test_queue_moves_on_after_a_failed_triage(world, monkeypatch):
     monkeypatch.setattr(triage, "TRIAGE_MAX_S", 0.5)
     first = rule_case(store, book, ident="a")
     second = rule_case(store, book, ident="b")
-    llm.replies = [("hang", 3), '{"why": "second is fine"}']
+    llm.replies = [("hang", 3), '{"why": "second is fine"}', '{"why": "so is the first"}']
     stop = threading.Event()
     thread = threading.Thread(target=t.loop, args=(stop,), daemon=True)
     started = time.monotonic()
     thread.start()
     deadline = time.monotonic() + 10
-    while store.case(second)["triage"] != "done" and time.monotonic() < deadline:
+    while store.case(first)["triage"] != "done" and time.monotonic() < deadline:
         time.sleep(0.05)
     stop.set()
     thread.join(5)
     assert not thread.is_alive()
     assert store.case(second)["triage"] == "done" and time.monotonic() - started < 3
-    assert store.case(first)["triage"] == "retry"
+    assert (store.case(first)["triage"], store.case(first)["tries"]) == ("done", 1)    # after the second's answer
     assert "triage failed: timeout" in [ln["text"] for ln in store.lines(first)]
 
 
@@ -959,6 +959,20 @@ def test_a_triage_with_nothing_left_asks_no_more(world):
     assert model.given == [600, 300]
     assert [ln["text"] for ln in store.lines(cid) if ln["kind"] == "triage"] == [
         "triage failed: timeout (the triage took over 600 s)"]
+
+
+def test_an_answer_to_another_case_ends_the_wait_for_the_model(world):
+    """With the queue busy no probe is made: the waiting case stayed behind all of it, and the housekeepd card would say
+    that a model which answers does not (CaseBook.unanswered)."""
+    store, book, engine, llm, t, notifier = world
+    first, second = rule_case(store, book, ident="a"), rule_case(store, book, ident="b")
+    llm.replies = [("status", 503), '{"why": "second"}', '{"why": "first"}']
+    t.run_one(book.next_triage())
+    assert store.case(first)["triage"] == "retry" and book.unanswered() == (NOW, 1)
+    t.run_one(book.next_triage())
+    assert store.case(second)["triage"] == "done" and book.unanswered() is None
+    t.run_one(book.next_triage())
+    assert store.case(first)["triage"] == "done" and not [r for r in llm.requests if r[0] == "GET"]
 
 
 def test_retry_once_after_probe_succeeds_then_gives_up(world, monkeypatch):

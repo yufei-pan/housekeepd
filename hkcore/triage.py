@@ -974,6 +974,8 @@ class Triage:
                 reply = self.llm.chat(self._redacted(messages), effort=EFFORT)
             except LLMError as e:
                 return self._fail(cid, e.reason, e.answered)
+            if self.cases.has_retry():    # it answers: what waits for it needs no probe, nor the queue to run dry first
+                self.cases.retry_ready(self.clock())
             obj = parse_reply(reply)
             if obj is None:
                 return self._fail(cid, "bad answer", answered=True)
@@ -1006,7 +1008,8 @@ class Triage:
 
     def loop(self, stop):
         """Triages queued cases one at a time until `stop`. When none is queued and some wait for a retry, it asks
-        the model whether it answers again every PROBE_EVERY_S. Never raises."""
+        the model whether it answers again every PROBE_EVERY_S; an answer to another case says so too (`_triage`). Never
+        raises."""
         if self.llm is None:
             return
         self._stop = stop
