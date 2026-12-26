@@ -1944,59 +1944,40 @@ Claude's last text, not the model's why. A waiting prompt counts under Needs you
 or fail finding is already counted, and whatever the case's triage state. A note keeps `needs_claude` until it closes,
 and reads `Claude looked` instead of `for Claude Code` once it has a session.
 
-**What a conversation is allowed and told** (`agentrules`). Each spawn's settings are built fresh. One rule, from the
-user's words of 2026-12-12 ("only ask me permission for stuff the classifier finds potentially dangerous"): no ask of
-the core's, a deny for what is never right, and the rest to the mode, the classifier in `auto`, which is given
-housekeepd's standing changes. An ask rule prompts on every text that matches it, in `auto` too, and keeps that call
-from the classifier: in the 30 days to 2026-12-13 about 71 of the 87 command prompts of housekeepd's turns came from the
-core's own asks (one per `hk` word that wasn't a read, the root rules catching a `cd /` or " / " inside a search
-pattern), 4 came from a site's own ask rules, and 12 matched no rule of ours (their source is not known yet); 80 of
-the 87 were allowed, 6 void and 1 denied (the 137 prompts held 50 questions to the user besides). So the core has no
-ask rule at all: a run of a tool only a person starts (`hk run reboot`) goes to
-the mode like any command, and the classifier judges it in `auto` ("A turn's run of a tool only a person starts",
-below); a site's own `permissions.ask` is joined as it gives it, and is the only ask there is. `deny`, in every mode,
-refused with no prompt: each host's `off_limits`, in both the Bash form (`cat`, `ls` and `cd`) and the Read form (the
-path and everything under it), which protect the disks behind them (an `off_limits` entry with nothing but slashes and
-stars makes no rule, since it would deny every command). A deny matches words, so text that only holds such a path is
-refused too, and the turn rewords it. A walk that reaches the path without naming it (`find /`, `du /`, `ls /*`, `ls /srv`
-or `ls /srv/*` for `/srv/pool*`) is refused by no rule of ours: the mode judges it, and the prompt tells the turn not to.
-Rules on the words of a walk stood from 2026-12-13 to 12-24 and refused three commands, each an `echo` of such words (the
-user's pick, "Both go (Recommended)"). No deny is a spelling filter on a word of
-ours: what is the user's (`hk ask`, `hk prompt`, `hk prompts`, `hk tui`, `hk tool approve|reject`) is refused by the CLI
-itself under `HK_AGENT` (`agent_refusal`), however the command writes it, and so is a `hk run` with `HK_AGENT` set and
-no case number in `HK_CASE` (the server takes a run that names no case as the user's typed command, by hand; a command
-that unsets both is the approved root class). `allow` for the read verbs, `hk settle` (a
-write: it closes the note `HK_CASE` names, which is the turn's own as housekeepd sets it; `/api/settle` takes the case
-from the request and the CLI token says which turn sent it nowhere, so setting `HK_CASE` to another case's number is
-among the standing changes below, left to the classifier) and `Read` of `/var/log`, `/etc`, `/proc`, `/sys` and `/usr`
-(not the home folder). `autoMode` gives the classifier its own rules (`$defaults`) and one `soft_deny` entry,
-`STANDING_CHANGES`, in the defaults' own tag form: the quiet writes the 2026-11-04 design kept taps for ("an agent can't
-quietly approve an auto-fix, write trusted notes, or mark a security item Expected") and their kin (turning off,
-removing or back on a tool, approving or rejecting a proposed one, closing or stopping another case, accepting a
-suggestion (`hk case <id> accept`: it starts a turn that carries it out), teaching triage from a case
-(`hk case <id> noise|quiet|should-push|missed|should-have-pushed`: it writes the host notes triage trusts), setting `HK_CASE` to another case's number, `HK_AGENT`, and running a reboot (`hk run reboot`, named first, since the classifier reads the command and
-not tool.toml) or any tool later marked person-only), each by the words a turn types, unless the user's own message
-asked for it; a user's words that ask for the change clear it (its auto mode page: "Explicit user intent overrides the
-remaining soft blocks"), and so does an `autoMode.allow` entry of the user's
-own for it (the auto mode configuration page: allow rules "override matching soft_deny rules as exceptions", so a
-reboot that the user's own rule allows runs with no word of theirs).
-`--settings`' `autoMode` is a documented read scope (the auto mode page's table of where the classifier reads
-`autoMode`); whether the server-side classifier applies our entries is not verified: that page says its rules "can
-differ" from what `claude auto-mode config` shows.
-No deny keeps a secret out (2026-11-07, the user's pick "Stay root"): a turn runs as root, and on one host a root
-process can't be walled off from root's files, so the old denies of housekeepd's config and token and of the generic
-secret paths were a spelling filter a glob passed. What keeps a secret out of the model's view is the model, its
-instructions and the redaction of tool results (a hook in Claude Code's own settings). The site's `settings`
-file is joined to these: its rule lists are added after the core's, each `autoMode` list after the core's with
-`$defaults` once at its front (also a list only the site sets, which without it would replace Claude Code's own list),
-and its other keys are kept. A settings file that
-can't be read, or whose shape could lose the core's rules (`permissions` or `autoMode` not an object, a list of
-theirs not a list of strings), raises `RulesError` rather than running without them. The
-system prompt is `agent-system.md`, then the site's `notes` file, then each host's `off_limits`. A new session's first
-message has a header of ours and quotes everything else (title, evidence, verdict, timeline) under one fresh marker,
-each redacted of the config's secrets and the token patterns first, then title, evidence and timeline cut to 16 KB each
-(it goes to Anthropic). The message says itself that the quotes are data, because a session resumed in a
-terminal has no system prompt from us.
+**What a conversation is allowed and told** (`agentrules`, built fresh for each spawn). A deny for what is never right,
+an allow for the reads, and the rest to the mode: the classifier in `auto`, which is given housekeepd's standing
+changes.
+- **No ask rule of the core's** (the user, 2026-12-12: "only ask me permission for stuff the classifier finds
+  potentially dangerous"). An ask prompts on every text that matches it, in `auto` too, and keeps that call from the
+  classifier (docs/lessons.md, 2026-12-13, "No ask rule of ours where a judge that reads intent decides"). A site's own
+  `permissions.ask` is joined as it gives it, and is the only ask there is.
+- **`deny`** is each host's `off_limits` and nothing else of the core's, refused in every mode with no prompt: in the
+  Bash form (`cat`, `ls` and `cd` need it) and the Read form, the path and everything under it. An entry of slashes and
+  stars alone makes no rule, since it would deny every command. A deny matches words, so text that only holds such a
+  path is refused too, and the turn rewords it; a walk that reaches the path without naming it is the mode's to judge,
+  and the system prompt tells the turn not to (the user's pick of 2026-12-24, "Both go (Recommended)").
+- **What is the user's** (`hk ask`, `hk prompt`, `hk prompts`, `hk tui`, `hk tool approve|reject`) no rule names: the
+  CLI refuses it under `HK_AGENT` (`agent_refusal`), however the command writes it, and so it does a run or a tap with
+  no case number in `HK_CASE`.
+- **`allow`** is the read verbs of `hk`, `Read` of `/var/log`, `/etc`, `/proc`, `/sys` and `/usr` (not the home folder),
+  and one write, `hk settle`, which closes the note that `HK_CASE` names.
+- **`autoMode`** gives the classifier its own rules (`$defaults`) and one `soft_deny` entry, `STANDING_CHANGES`: what
+  the user keeps for themselves (approving an auto-fix, writing the notes that triage trusts, marking an item Expected,
+  and their kin), a turn that sets `HK_CASE` to another case's number, unsetting `HK_AGENT`, and a reboot. Each stands
+  there by the words a turn types, since the classifier reads the command and not tool.toml. The user's own message
+  clears it, and so does an `autoMode.allow` entry of theirs.
+- **No deny keeps a secret out** (the user's pick of 2026-11-07, "Stay root"): a turn is root, so a list of secret paths
+  would be a filter on spelling, which a glob passes. What keeps one out of the model's view is the model, its
+  instructions and the redaction of tool results (a hook in Claude Code's own settings).
+- **The site's `settings` file** is joined to these: its rule lists after the core's, each `autoMode` list after the
+  core's with `$defaults` once at its front (a list without it would replace Claude Code's own), its other keys as they
+  are. One that can't be read, or whose shape could lose the core's rules, raises `RulesError` rather than running
+  without them.
+- **What it is told.** The system prompt is `agent-system.md`, then the site's `notes` file, then each host's
+  `off_limits`. A new session's first message has a header of ours and quotes everything else (title, evidence, verdict,
+  timeline) under one fresh marker, each redacted first, and the title, the evidence and the timeline then cut to 16 KB
+  (it goes to Anthropic). It says itself that the quotes are data, because a session resumed in a terminal has no system
+  prompt from us.
 
 **The scout's rules.** `settings_for(config, hosts, kind)` and `system_prompt(config, hosts, kind)` take `"scout"`; any
 other kind is a general turn. Its mode is `[agent] turn_mode`, as every turn's is, so in `auto` the same
