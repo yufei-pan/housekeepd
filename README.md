@@ -860,9 +860,9 @@ swap sets off, the diff against the version you approved last and every file in 
 **Suggestions.** A suggestion is a quiet case the daily scout files: an idea for you to take or leave, never a problem.
 `hk show --suggestions` lists them. On the page they are the Suggestions section under the notes, each with its
 hosts and age, the tasks folded under it, then the scout's last line and **Look now** (`hk scout`, which needs the agent and the scout's notes file, not an `at`).
-It never pushes, and it doesn't count in "needs you" or in `hk status`'s exit, but for work you accepted that was cut off,
-and for one that counts a problem that comes back: that one is a row under Needs you, and is left out of the waiting ones
-and the tasks. The verdict only adds the count of those waiting, as in
+A suggestion never pushes (the turn you Accept it with tells you how it ended, as any turn of yours does), and it
+doesn't count in "needs you" or in `hk status`'s exit, but for work you accepted that was cut off, and for one that
+counts a problem that comes back: that one is a row under Needs you, and is left out of the waiting ones and the tasks. The verdict only adds the count of those waiting, as in
 `All good · 3 suggestions`, and `hk`'s dashboard has one dim line pointing at them. Its taps are **Accept**, **Make it a
 task** (it leaves the list and stays, with no expiry, until you Accept or Dismiss it) and **Dismiss**, with an optional
 reason, which the scout reads. The scout reads again each night what still waits, and withdraws what is done, moot or replaced. A suggestion's page shows its body as plain words and code: nothing in it can draw a button, a colour or an image. **Accept** starts Claude at once, whatever the limit on background turns. Its turns
