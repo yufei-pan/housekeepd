@@ -73,20 +73,13 @@ def _via(via):
     return via if via in VIAS or str(via).startswith("by " + TURN) else "push"
 
 
-def _args_of(row):
-    try:
-        args = json.loads(row["args"] or "{}")
-    except ValueError:
-        return {}
-    return args if isinstance(args, dict) else {}
-
-
 def _rule_of(row):
     """(host, card tool, key, fix tool, canonical args) of an offer row."""
-    return (row["host"], row["finding_tool"], row["finding_key"], row["tool"], toolspec.canonical_args(_args_of(row)))
+    return (row["host"], row["finding_tool"], row["finding_key"], row["tool"],
+            toolspec.canonical_args(json.loads(row["args"])))
 
 
-def not_confirmed_words(reason, ended=True):
+def not_confirmed_words(reason, ended):
     """What a run says when its tool ended "not confirmed" (a retry that found its unit running and started nothing, a
     restart still going, output cut at the cap): `not confirmed: <the tool's words>`, and "" for a run that was
     confirmed. `ended` is whether the tool reported: a run cut off by a restart has a `reason` too (AFTER_RESTART), but its
@@ -171,9 +164,8 @@ class SafeList:
                     return self._offer_json(row, True)
             finding = self.store.open_finding(ftool, host, fkey)    # its text now, not at the case's opening
             text = finding["text"] if finding is not None else fix.get("finding_text") or ""
-            label = fix.get("label") or toolspec.fix_label(tool, tool.name, args, known=self.config.secrets())
             code = secrets.token_urlsafe(16)
-            self.store.add_fix_code(code, fix.get("case_id"), tool.name, host, args, label, now, now + OFFER_TTL_S,
+            self.store.add_fix_code(code, fix.get("case_id"), tool.name, host, args, fix["label"], now, now + OFFER_TTL_S,
                                     kind="offer", source="card", finding_tool=ftool, finding_key=fkey,
                                     finding_text=text, card=self._card_label(ftool), run_id=fix.get("run_id"),
                                     entry_id=entry_id)
@@ -192,20 +184,17 @@ class SafeList:
     def _open_offers(self, now):
         """The open offers as they may be shown now, oldest first: less one whose fix the site's list refuses
         (CaseBook.offered, asked now; nothing is written, so it shows again once the list allows it)."""
-        return [r for r in self.store.offers(now) if self.cases.offered(r["tool"], r["host"], _args_of(r))]
+        return [r for r in self.store.offers(now) if self.cases.offered(r["tool"], r["host"], json.loads(r["args"]))]
 
     def offers(self, now, with_code=False):
         """The open offers, oldest first; the codes only `with_code` (page callers)."""
         return [self._offer_json(r, with_code) for r in self._open_offers(now)]
 
-    def case_offer(self, case_id, now, with_code):
-        """The open offer to show on a case: one it made, else one for the same finding (a later case of the same
+    def case_offer(self, case, now, with_code):
+        """The open offer to show on a case (its row): one it made, else one for the same finding (a later case of the same
         problem shows the offer an earlier one made). None when there is none."""
-        case = self.store.case(case_id)
-        if case is None:
-            return None
         rows = self._open_offers(now)
-        mine = [r for r in rows if r["case_id"] == case_id]
+        mine = [r for r in rows if r["case_id"] == case["id"]]
         if not mine and case["source"] == "finding":
             tool, _, key = (case["ident"] or "").partition("/")
             mine = [r for r in rows if (r["host"], r["finding_tool"], r["finding_key"]) == (case["host"], tool, key)]
@@ -216,7 +205,6 @@ class SafeList:
     def approve(self, *, code=None, offer_id=None, via, device, now):
         """Approves an offer, by its code (a button) or its id (`hk`, the list): the entry it makes, or the paused
         entry it resumes. LookupError for no such offer, PermissionError(OFFER_GONE) for one used or expired."""
-        via, device = _via(via), str(device or "")
         with self._lock():
             if code is not None:
                 row = self.store.fix_code(str(code))
@@ -230,18 +218,14 @@ class SafeList:
             if self.store.use_fix_code(row["code"], now, kind="offer") is None:
                 raise PermissionError(OFFER_GONE)
             rule = _rule_of(row)
-            entry = self.store.entry(row["entry_id"]) if row["entry_id"] is not None else None
-            entry = entry or self.store.entry_for(*rule)
-            if entry is None:
-                fields = dict(zip(("host", "tool", "key", "fix_tool", "fix_args"), rule))
-                eid = self.store.add_entry(
-                    **fields, card=row["card"], finding_text=row["finding_text"], label=row["label"],
-                    proposed_case=row["case_id"], proposed_run=row["run_id"], proposed_at=row["created"],
-                    approved_at=now, approved_via=via, approved_device=device, state="active")
-            else:
-                eid = entry["id"]
-                if entry["state"] != "active":
-                    self._set_active(eid, via, device, now)
+            entry = self.store.entry_for(*rule)
+            if entry is not None:
+                return self.resume(entry["id"], via, device, now)
+            fields = dict(zip(("host", "tool", "key", "fix_tool", "fix_args"), rule))
+            eid = self.store.add_entry(
+                **fields, card=row["card"], finding_text=row["finding_text"], label=row["label"],
+                proposed_case=row["case_id"], proposed_run=row["run_id"], proposed_at=row["created"],
+                approved_at=now, approved_via=_via(via), approved_device=device, state="active")
             return self.entry_json(self.store.entry(eid))
 
     # -- entries ---------------------------------------------------------------------------------------
@@ -269,7 +253,7 @@ class SafeList:
             return "the tool %s is broken: %s" % (row["fix_tool"], tool.error)
         if not tool.auto:
             return "the tool %s no longer has auto = true" % row["fix_tool"]
-        refused = refused_restart(tools, tool.name, row["host"], _args_of({"args": row["fix_args"]}))
+        refused = refused_restart(tools, tool.name, row["host"], json.loads(row["fix_args"]))
         if refused:    # the safe list says so beside the entry; run_now's door is what stops the run
             return refused
         card = tools.get(row["tool"])
@@ -306,18 +290,15 @@ class SafeList:
                 self.store.update_entry(row["id"], state="paused", paused_at=now, pause_reason=str(reason))
             return self.entry_json(self.store.entry(row["id"]))
 
-    def _set_active(self, entry_id, via, device, now):
-        """Active again, with who and when; its open "Resume auto-fix" offers have nothing left to do."""
-        self.store.update_entry(entry_id, state="active", paused_at=None, pause_reason=None, resumed_at=now,
-                                resumed_via=_via(via), resumed_device=str(device or ""))
-        self.store.void_entry_offers(entry_id, "resumed", now)
-
     def resume(self, entry_id, via, device, now):
-        """Resumes a paused entry, recording who and when (an active one is left as it is)."""
+        """Resumes a paused entry, recording who and when (an active one is left as it is); its open "Resume auto-fix"
+        offers have nothing left to do. LookupError for no such entry."""
         with self._lock():
             row = self._entry(entry_id)
             if row["state"] != "active":
-                self._set_active(row["id"], via, device, now)
+                self.store.update_entry(row["id"], state="active", paused_at=None, pause_reason=None, resumed_at=now,
+                                        resumed_via=_via(via), resumed_device=device)
+                self.store.void_entry_offers(row["id"], "resumed", now)
             return self.entry_json(self.store.entry(row["id"]))
 
     def remove(self, entry_id, now):
@@ -333,10 +314,7 @@ class SafeList:
         """The entry (any state; an active one first, then the newest) for the case's finding (its host, card tool
         and key), or the one an auto-fix case is about (`safe:<entry>:<finding>`), as entry_json, or None."""
         if case.get("source") == "safe":
-            try:
-                row = self.store.entry(int((case.get("ident") or "").split(":")[1]))
-            except (IndexError, ValueError):
-                row = None
+            row = self.store.entry(int(case["ident"].split(":")[1]))
             return None if row is None else self.entry_json(row)
         if case.get("source") != "finding":
             return None
@@ -399,12 +377,10 @@ class SafeList:
 
     def consider(self, tool, host, row, actions, now):
         """A run of card `tool` on `host` shows the open finding `row` with these buttons (its own, from this run;
-        maybe none; one that only reads is no fix, and counts as none): the start of an auto-run, {"run", "entry", "tool",
-        "host", "args"}, for the engine to run and report with run_done; or None. A problem that came back pushes and pauses here only when the run shows the
-        entry's own button, or none; a run starts only for an entry whose button is among them, and one that can't
-        run pushes and pauses. Called under the engine's lock."""
-        if row is None:
-            return None
+        maybe none; one that only reads is no fix, and counts as none): the start of an auto-run, {"run", "tool", "host",
+        "args"}, for the engine to run and report with run_done; or None. A problem that came back pushes and pauses here
+        only when the run shows the entry's own button, or none; a run starts only for an entry whose button is among them,
+        and one that can't run pushes and pauses. Called under the engine's lock."""
         key = row["ident"]
         actions = [a for a in actions if not toolspec.only_reads(self.tools.get(a["tool"]))]
         if self.store.safe_busy(host.name, key, now) is not None:    # a fix for it runs or is being checked
@@ -439,8 +415,7 @@ class SafeList:
                                               started=now, deadline=now + fix.timeout + CHECK_MAX_S,
                                               result="running")
                 self._note(row["case_id"], now, "auto-fix started: %s" % entry["label"])
-                return {"run": rid, "entry": entry["id"], "tool": fix.name, "host": host.name,
-                        "args": dict(button["args"])}
+                return {"run": rid, "tool": fix.name, "host": host.name, "args": dict(button["args"])}
         return None
 
     def _came_back(self, entry, row, last, actions, now):
@@ -503,7 +478,7 @@ class SafeList:
             self._note(run["case_id"], now, "auto-fix ran: %s%s; the finding decides" % (
                 entry["label"], not_confirmed(reason)), output)
 
-    def finding_closed(self, row, now, off=False, unseen=False):
+    def finding_closed(self, row, now, off, unseen):
         """The finding closed: a run being checked for it worked (its digest line), unless `off` (its card was turned
         off) or `unseen` (closed quietly, with no run seeing it clear): then nothing says the fix worked and the run ends
         unchecked. Called under the engine's lock, before its case closes."""
@@ -541,7 +516,7 @@ class SafeList:
         with self._lock():
             first = None
             for run in self.store.safe_runs(open_only=True):
-                if run["deadline"] is None or run["deadline"] > now:
+                if run["deadline"] > now:
                     continue
                 try:
                     self._judge(run, now)

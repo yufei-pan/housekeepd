@@ -505,9 +505,9 @@ def test_an_offer_made_before_the_list_is_not_shown_and_a_rule_for_a_listed_unit
     scheduled(e, [NIGHT], night())
     [cid] = decide(e).values()
     r, offer = e.run_from_finding("unit-restart", "vps", {"unit": "night.service"}, False, None, FINDING, confirm=True)
-    assert r.ok and offer is not None and e.safe.case_offer(cid, e.clock.t, True)["id"] == offer["id"]
+    assert r.ok and offer is not None and e.safe.case_offer(e.store.case(cid), e.clock.t, True)["id"] == offer["id"]
     listed.write_text(LIST)
-    assert e.safe.offers(e.clock.t) == [] and e.safe.case_offer(cid, e.clock.t, True) is None
+    assert e.safe.offers(e.clock.t) == [] and e.safe.case_offer(e.store.case(cid), e.clock.t, True) is None
     assert e.cases.detail(cid, e.clock.t, with_code=True)["offer"] is None
     entry = e.safe.approve(offer_id=offer["id"], via="list", device="", now=e.clock.t)    # `hk safe approve`, an old push
     assert entry["cant_run"] == CANT.removeprefix("not run: ")    # the safe list says why it will not run
