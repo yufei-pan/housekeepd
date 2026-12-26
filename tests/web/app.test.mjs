@@ -686,7 +686,7 @@ test("quiet findings are dim", async () => {
   const closed = document.getElementById("cases-closed").children;
   assert.equal(closed.length, 1);
   assert.match(closed[0].className, /case-row lvl-note quiet/);
-  assert.match(closed[0].textContent, /restic backup failed.*capture.*restic could not lock/);
+  assert.match(closed[0].textContent, /capture.*restic backup failed.*restic could not lock/);
   const dot = closed[0].children[0].className;
   assert.equal(dot, "dot c-blue quiet");
   await showCase(quietCase);    // the case view draws the same dot
@@ -4900,4 +4900,21 @@ test("a drag that selects text is no tap: a card stays closed, and so does an op
   } finally {
     delete window.getSelection;
   }
+});
+
+test("a row's text runs on under its muted tool and age, and a wide page puts its buttons at the right end", async () => {
+  statuses.length = 0;
+  statuses.push({ ...status(T, [SMBD]), run_code: "code-9", open_cases: [{ ...CASE, id: 510, needs_you: true }] });
+  await poll();
+  await settle();
+  for (const [li, words] of [[document.getElementById("need").children[0], "host · 5 min"],
+    [document.getElementById("need").children[1], "rule · 12 min"]]) {
+    const text = byClass(li, "ftext")[0];
+    assert.equal(text.children[0].className, "fmeta");    // first in the text's own element: a float beside its first line
+    assert.equal(text.children[0].textContent, words);
+    assert.deepEqual(li.children.filter((e) => e.className === "fmeta"), []);    // no column of its own
+  }
+  assert.match(CSS, /\.fmeta \{ float: right;/);
+  assert.match(CSS, /\.finding \{[^}]*grid-template-columns: auto minmax\(0, 1fr\);/);
+  assert.match(CSS, /@media \(min-width: 900px\) \{\n  \.finding:has\(> \.actions\) \{ grid-template-columns: auto minmax\(0, 1fr\) auto; \}\n  \.finding > \.actions \{ grid-column: 3; grid-row: 1 \/ span 2;/);
 });

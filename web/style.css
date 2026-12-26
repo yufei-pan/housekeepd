@@ -175,13 +175,15 @@ main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
 .verdict .dot { width: 0.55em; height: 0.55em; }
 .verdict:not([class*="t-"]) { color: var(--muted); }    /* no tone: the page can't tell (app.js noStatus) */
 
-/* One line per finding: dot, text (it wraps only when it is too long itself), then the muted "tool · age" at the
-   right. A finding with fix buttons has them on a row of their own under its text, lined up with it, so a button
-   never takes the text's width (at 390 px one squeezed it to a letter per line). */
+/* One line per finding: dot, text (it wraps only when it is too long itself) with the muted "tool · age" at the right end
+   of its first line, which the lines under it run past: with a column of its own it took a third of a phone's row all the
+   way down. A finding with buttons has them on a row of their own under its text, lined up with it, so a button
+   never takes the text's width (at 390 px one squeezed it to a letter per line); on a wide page they are at the row's
+   right end. */
 .flist { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 4px; }
 .finding {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr);
   column-gap: 10px;
   row-gap: 4px;
   align-items: baseline;
@@ -198,9 +200,17 @@ main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
 .finding > .dot { grid-column: 1; grid-row: 1; }
 .ftext { grid-column: 2; grid-row: 1; min-width: 0; overflow-wrap: anywhere; }
 .fhost { font-weight: 600; margin-right: 6px; }
-.fmeta { grid-column: 3; grid-row: 1; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.fmeta { float: right; margin-left: 10px; color: var(--muted); font-size: 13px; line-height: 20px;    /* the text's own */
+  white-space: nowrap; }
 /* Rows under the text (the triage model's why, then the fix buttons) take the next free rows in this order. */
-.finding > .actions { grid-column: 2 / -1; margin: 0 0 2px; }
+.finding > .actions { grid-column: 2; margin: 0 0 2px; }
+/* From 900 px the most a row has (Reboot, Look into it, Dismiss: 270 px) still leaves the text more than half of it. The
+   buttons take no row of their own, so a note that was three lines is one. */
+@media (min-width: 900px) {
+  .finding:has(> .actions) { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .finding > .actions { grid-column: 3; grid-row: 1 / span 2; justify-content: flex-end; max-width: 40vw;
+    margin: 0; }
+}
 .finding button.action { min-height: 30px; padding: 3px 12px; }
 
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
@@ -376,7 +386,7 @@ a.caselink:hover { color: var(--blue); text-decoration-color: currentColor; }
 .dot.quiet { background: var(--line); box-shadow: inset 0 0 0 1px var(--grey); }
 .finding.quiet .ftext, .finding.quiet a.caselink { color: var(--muted); }
 .finding.lvl-ok { border-left-color: var(--green); }
-.fwhy { grid-column: 2 / -1; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.fwhy { grid-column: 2; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .cases h2 { font-size: 1.15em; margin: 16px 0 8px; }
 .cases h3.sub { font-size: 13px; font-weight: 600; color: var(--muted); margin: 12px 0 6px; }
 .flist .empty { padding: 2px 4px; }

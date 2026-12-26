@@ -3472,7 +3472,10 @@ question the page is opened with; it stood under the sessions and the ask box, t
 gives way to its links, and the sessions are two a row, each chip one tap of 44 px on its name's link, so twelve take
 about 300 px (`style.css`, the phone block).
 
-**The home page's rows.** A finding's row that is new, or has moved (the one above it was dismissed and it slid up under the
+**The home page's rows.** A row is its dot, its text with the muted tool and age at the right end of the first line
+(`rowMeta`, a float, so a long text runs on under it: a column of its own left a phone's text 194 of 390 px all the way
+down), the why, and its buttons: under the text, and from 900 px at the row's right end, where they take no line of their
+own. A finding's row that is new, or has moved (the one above it was dismissed and it slid up under the
 thumb), takes no tap for `INERT_MS`, as a prompt does (`findingEls`): a note's Dismiss can't be taken back. A drag that
 selects text in a card ends in a click as well, which opens nothing and closes no panel (`selecting`).
 

@@ -294,9 +294,16 @@ function dismissTap(f) {
   }), say];
 }
 
-// One line: the dot, the host and text (wrapping only when the text itself is too long), its fix buttons, then the
-// tool and how long it has been open, muted at the right. The text is shown as the status sends it: a quiet one
-// already says so. `f.why` (set by renderSummary from the finding's open case) is the first why line, under it.
+// The muted words at the right end of a row's first line ("updates · 2 d"): first in the text's own element, floated
+// right, so a long text runs on under them at the row's whole width.
+function rowMeta(words, since, now) {
+  return el("span", { class: "fmeta" }, words,
+    since ? el("span", { class: "since", "data-since": since }, sinceText(since, now)) : null);
+}
+
+// One line: the dot, the tool and how long it has been open, muted at the right, the host and text (wrapping only when
+// the text itself is too long), then its buttons. The text is shown as the status sends it: a quiet one already says so.
+// `f.why` (set by renderSummary from the finding's open case) is the first why line, under it.
 function findingEl(f, now) {
   const actions = (f.actions || []).filter((a) => a && a.label && a.tool);
   const cid = caseId(f.case);
@@ -306,12 +313,10 @@ function findingEl(f, now) {
   if (f.dismiss === true && (cid || caseId(f.id))) taps.push(...dismissTap(f));
   return el("li", { class: `finding lvl-${f.level}${f.quiet ? " quiet" : ""}` },
     dotEl(f.level, f.quiet),
-    el("span", { class: "ftext" }, f.host ? el("span", { class: "fhost" }, f.host) : null,
+    el("span", { class: "ftext" }, rowMeta(f.tool, f.since, now), f.host ? el("span", { class: "fhost" }, f.host) : null,
       cid ? el("a", { href: `#case/${cid}`, class: "caselink" }, text) : text),
     f.why ? el("span", { class: "fwhy" }, withDates(shortWhy(f.why))) : null,
-    taps.length ? el("span", { class: "actions" }, taps) : null,
-    el("span", { class: "fmeta" }, f.tool,
-      f.since ? el("span", { class: "since", "data-since": f.since }, sinceText(f.since, now)) : null));
+    taps.length ? el("span", { class: "actions" }, taps) : null);
 }
 
 // The findings as elements: one whose JSON is unchanged since the last poll is the same element, so a button the
@@ -442,10 +447,9 @@ function caseRowEl(c, now, where) {
   const why = where === "row" && c.why ? shortWhy(c.why) : c.quiet ? String(c.quiet_text || "") : "";
   return el("li", { class: `finding case-row lvl-${caseLevel(c)}${quiet}`, "data-case": c.id },
     dotEl(caseLevel(c), c.quiet),
-    el("span", { class: "ftext" }, hostsText(c) ? el("span", { class: "fhost" }, hostsText(c)) : null,
+    el("span", { class: "ftext" }, rowMeta(caseMeta(c), when, now),
+      hostsText(c) ? el("span", { class: "fhost" }, hostsText(c)) : null,
       el("a", { href: `#case/${c.id}`, class: "caselink" }, c.title || `case ${c.id}`)),
-    el("span", { class: "fmeta" }, caseMeta(c),
-      when ? el("span", { class: "since", "data-since": when }, sinceText(when, now)) : null),
     why ? el("span", { class: "fwhy" }, withDates(why)) : null);
 }
 
