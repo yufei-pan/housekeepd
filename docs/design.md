@@ -346,8 +346,8 @@ it doesn't know:
   (cargo is never run: it is not on a service's PATH, and it would be a program out of a home run as root). A cargo file
   that doesn't parse costs its own home alone, and `lang_tools` names that home. The inventory's run is then not whole
   (`Not answered: cargo (<home>)`), since the rows it lacks would read as gone; the CVE watch goes on (below). A crate
-  whose key there names no registry (`path+`, `git+`) was built from a folder or a repository (`hkinv.LOCAL_CRATE`): its
-  row is like any other, and the CVE watch doesn't ask about it.
+  whose key there starts with `path+` was built from a folder (`hkinv.LOCAL_CRATE`): its row is like any other, and the
+  CVE watch doesn't ask about it. One from a git repository or another registry is asked by its name.
 - `exposed:<proto>/<port>` is the Security card's `beyond`. `exposed:vpn/*` is that of a running container, not on the
   host's network, whose network has a VPN interface, and of those on its network (below, "A container's `exposed:*`").
   `exposed:tunnel/<port>` is a listener

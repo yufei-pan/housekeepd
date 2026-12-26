@@ -254,12 +254,12 @@ change takes it. Reviewers read this first and don't raise these again.
   only names): every package of a pacman host such as Arch Linux
   (its summary also says so in words: "no feed covers Arch Linux, so its packages are not asked"; its running kernel is
   judged, and so are its Go programs that no package owns), packages from repositories the feeds don't cover (a hypervisor
-  vendor's kernel and packages, Docker Engine, a VPN's own repository, a browser vendor's, third-party multimedia repositories; a running
-  kernel from one is named, "the running kernel"), snaps, your own apps, a hand-installed Node, vendor toolkits under
-  `/opt`, source builds not running at a 6-hourly sample, an application's own code in a container, language packages
-  inside containers, a Go binary's dependencies (only its main module and standard library are asked), the main
-  module of a Go build with no version, whose own CVEs go unasked ("Go builds with no release"), and a Rust crate built
-  from a folder or a repository ("crates not from a registry"). No automatic match can
+  vendor's kernel and packages, Docker Engine, a VPN's own repository, a browser vendor's, third-party multimedia
+  repositories; a running kernel from one is named, "the running kernel"), snaps, your own apps (one that cargo built from
+  a folder is counted, "crates built from a folder"), a hand-installed Node, vendor toolkits under `/opt`, source builds
+  not running at a 6-hourly sample, an application's own code in a container, language packages inside containers, a Go
+  binary's dependencies (only its main module and standard library are asked), and the main module of a Go build with no
+  version, whose own CVEs go unasked ("Go builds with no release"). No automatic match can
   push for these; only the scout's daily reading covers them.
 - Why: no feed has most of them, and the known-exploited list has rarely named them. Arch Linux has a security tracker
   of its own, which nearly stopped being filled: of the 814 flaws CISA listed as exploited from January 2024 to
@@ -663,8 +663,8 @@ change takes it. Reviewers read this first and don't raise these again.
 ### Program names go to OSV
 - Kind: known limitation.
 - What the operator sees: the CVE watch sends package names and versions to OSV, and for the programs that aren't
-  packages it sends a name too: a Go program's module path, which can name a private code host. (A crate that cargo
-  built from a folder or a repository is not sent.)
+  packages it sends a name too: a Go program's module path, which can name a private code host, and the name of a Rust
+  crate that cargo installed, one from a private registry or repository too. (A crate built from a folder is not sent.)
 - Why: that name is how those programs are matched to a record; without it they can't be asked about at all.
 - Revisit when: OSV can be asked by hash.
 - Approved: 2026-11-06, "Accept, write it down (Recommended)".

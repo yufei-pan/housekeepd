@@ -3399,8 +3399,8 @@ entries go last, in the same commit as the change:
 ## 2026-12-26 A broken file costs what it could have said
 - Changed: `hkinv.lang_tools` returns a third part, the homes whose list of crates can't be read, where one broken list
   made all of cargo a source that didn't answer. The CVE watch names the home under Not asked, prints `unknown` for each
-  program that serves from its `.cargo/bin`, and stays whole. A crate that cargo built from a folder or a repository has a
-  source of its own there (`LOCAL_CRATE`), and is counted, not asked.
+  program that serves from its `.cargo/bin`, and stays whole. A crate that cargo built from a folder has a source of its
+  own there (`LOCAL_CRATE`), and is counted, not asked.
 - Why we had to change: one person's broken file ended every run of a host as incomplete, for as long as it stayed broken,
   and no finding of that host could close.
 - Original design was wrong because: "a source that failed" was one word for a feed that is down for an hour and for a file

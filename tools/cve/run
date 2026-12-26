@@ -70,7 +70,7 @@ COVERED_ORIGINS = ("Debian", "Ubuntu")    # apt's `o=` values OSV has records fo
 LANGUAGES = {"uv": "PyPI", "npm": "npm", "cargo": "crates.io"}
 LANGUAGE_ECOSYSTEMS = ("Go",) + tuple(LANGUAGES.values())
 NO_FEED = {"snap": ("snap", "snaps"), "flatpak": ("flatpak", "flatpaks"),
-           hkinv.LOCAL_CRATE: ("crate not from a registry", "crates not from a registry")}
+           hkinv.LOCAL_CRATE: ("crate built from a folder", "crates built from a folder")}
 DNF_COMMAND = ["dnf", "-C", "-q", "updateinfo"]
 DNF_STALE_S = 3 * 86400
 #   dnf's cache refreshes daily; three days old is a cache that stopped

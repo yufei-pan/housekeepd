@@ -1120,15 +1120,15 @@ def _npm_tools(run):
 
 
 _CRATE = re.compile(r"(\S+) (\S+) \((.*)\)")    # .crates2.json's keys: `name version (source)`
-LOCAL_CRATE = "local crate"    # lang_tools' source of one that cargo built from a folder or a git repository: another
-#   crate may have its name in the registry, so no feed answers for it
+LOCAL_CRATE = "local crate"    # lang_tools' source of one that cargo built from a folder (`path+`), one's own program:
+#   another crate may have its name in the registry, so no feed answers for it
 
 
 def _cargo_tools(user_homes, root):
     """([(source, name, version)], [homes]) from each home's `.cargo/.crates2.json`, read through the walker like uv's
-    receipts: running cargo as root would run a binary out of a home. `cargo` is the source of one from a registry
-    (`registry+https://...`, crates.io's), LOCAL_CRATE of any other. A home with no such file has no crates; the homes
-    are those whose file doesn't parse."""
+    receipts: running cargo as root would run a binary out of a home. LOCAL_CRATE is the source of one built from a
+    folder, `cargo` of any other (a registry's, a git repository's). A home with no such file has no crates; the homes are
+    those whose file doesn't parse."""
     globs = hktool.off_limits()
     found, unread = [], []
     for home in user_homes:
@@ -1142,7 +1142,7 @@ def _cargo_tools(user_homes, root):
         if not isinstance(installs, dict):    # a JSON object's keys are all strings
             unread.append(home)
             continue
-        found.extend(("cargo" if m[3].startswith("registry+") else LOCAL_CRATE, m[1], m[2])
+        found.extend((LOCAL_CRATE if m[3].startswith("path+") else "cargo", m[1], m[2])
                      for m in map(_CRATE.fullmatch, installs) if m)
     return found, unread
 

@@ -2410,14 +2410,17 @@ def test_a_broken_list_of_crates_holds_its_programs_finding_and_no_other(tool, h
     assert open_idents(watch) == {"cve:kev/program/broot"}
 
 
-def test_a_crate_built_from_a_folder_or_a_repository_is_counted_and_never_asked(tool, host, fake):
-    """The registry can hold another crate of its name, whose flaws are not this one's."""
+def test_only_a_crate_built_from_a_folder_is_counted_and_never_asked(tool, host, fake):
+    """One's own program: the registry can hold another crate of its name, whose flaws are not this one's. A crate from a
+    git repository or from another registry is asked by its name, so that a listed flaw in it does not pass."""
     crates(host, "root", {"broot 1.44.0 (registry+https://github.com/rust-lang/crates.io-index)": {},
                           "webd 0.1.0 (path+file:///src/webd)": {},
-                          "helper 0.2.0 (git+https://git.example/helper#0123abc)": {}})
+                          "helper 0.2.0 (git+https://git.example/helper#0123abc)": {},
+                          "fd-find 10.2.0 (sparse+https://index.example/)": {}})
     r = go(tool, host, fake, ["--detail"])
-    assert {q for q in asked(fake) if q[0] == "crates.io" and q[1] != "time"} == {("crates.io", "broot", "1.44.0")}
-    assert "2 crates not from a registry" in r.not_asked() and r.rc == 0
+    assert {q for q in asked(fake) if q[0] == "crates.io" and q[1] != "time"} == {
+        ("crates.io", "broot", "1.44.0"), ("crates.io", "helper", "0.2.0"), ("crates.io", "fd-find", "10.2.0")}
+    assert "1 crate built from a folder" in r.not_asked() and r.rc == 0
 
 
 def test_snaps_and_unowned_programs_are_labelled(tool, host, fake):
