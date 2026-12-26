@@ -1851,7 +1851,8 @@ class Engine:
 
     def dismiss_cases(self, case_ids, now, reason="", by=USER):
         """Dismiss, `by` a person or a Claude turn (cases.turn_name): each case closes, and whatever it is doing or waiting to
-        do stops, so a closed case can't spawn later.
+        do stops, so nothing starts on it later. Not the turn that gave the Dismiss (_stop_turn): it goes on, and a restart
+        or the usage limit carries it on.
         A tool case with an open proposal is a Reject, and its parent is told, with the reason when there is one. A
         capture's event note goes with it, silently (_close_note), also when the case had closed by itself before: the
         note's own Dismiss, and a fold's (several notes on one row), is this one. Returns the ids this tap closed

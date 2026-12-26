@@ -1805,7 +1805,7 @@ def tunnel_programs(path=None):
 
 TUNNEL_NO_LIST = ("The tunnel-programs list (_lib/%s) is missing or unreadable, so no tunnel here is looked at and "
                   "a tunnel may publish any listener (an empty list says none runs)"
-                  % TUNNEL_PROGRAMS_FILE)    # the words both cards give the state, so they say one thing
+                  % TUNNEL_PROGRAMS_FILE)    # the words `security` and `inventory` give the state, so they say one thing
 
 CMDLINE_MAX = 160    # the longest a command line is shown in a finding or a card line (masked, hktool.mask_cmdline)
 #   it bounds one long command (an `sh -c` script) taking a whole line; the cut is at the end, so the program and its
@@ -2194,7 +2194,7 @@ def read_tunnels(host_procs, other_procs, run, root, silent, programs):
     `_config_targets` read by one allow rule, so what they don't understand is unknown, never harmless; a file read
     whole that names no service publishes nothing, and that is known). The Security card takes it from here and raises
     one finding a program; read_exposure adds EVERY_LISTENER for the inventory, which names the program in a line and
-    stays whole. With no tunnel-programs list nothing is looked for (`listed` false), and each card says so
+    stays whole. With no tunnel-programs list nothing is looked for (`listed` false), and each of the two says so
     (TUNNEL_NO_LIST): a state that lasts until the list is put back, so no run is incomplete for it; read_exposure
     counts every listener as exposed meanwhile, as for targets that aren't known.
 

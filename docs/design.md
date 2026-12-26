@@ -486,7 +486,7 @@ list or `hk read inventory <host>`. Rows of `inventory.KINDS`, read without runn
   read is not that: `hkinv.tunnel_programs` gives None, no tunnel is looked for, and `read_tunnels` says so
   (`Tunnels.listed` false). It counts as "targets not known", the state the user approved: `read_exposure` gives
   the inventory `EVERY_LISTENER`, as for a config it can't read, so a service frpc publishes on loopback is
-  never counted "not exposed" because a deploy lost a file. Both cards say "The tunnel-programs list
+  never counted "not exposed" because a deploy lost a file. Both say "The tunnel-programs list
   (_lib/tunnel-programs.txt) is missing or unreadable, so no tunnel here is looked at and a tunnel may publish any
   listener (an empty list says none runs)" (`hkinv.TUNNEL_NO_LIST`), so nothing reads as "this host runs no tunnel" when
   no one has said. Like a tunnel whose targets aren't known, it is a state that lasts until someone changes a file, so
@@ -620,7 +620,7 @@ list or `hk read inventory <host>`. Rows of `inventory.KINDS`, read without runn
   too. The process list or the addresses not read is exit 3 with `note [tunnels]`.
   With no tunnel-programs list (missing or unreadable) the card raises one security warn, `tunnel:no-list` ("the
   tunnel-programs list (_lib/tunnel-programs.txt) is missing or unreadable, so what a tunnel publishes here isn't
-  reviewed"; no `/`, so no target's key, and no `unknown:`, so no program's), beside the line both cards give it. It
+  reviewed"; no `/`, so no target's key, and no `unknown:`, so no program's), beside the line that `security` and `inventory` both give it. It
   pushes once when it is new after the host's baseline; on a new host it is in the baseline (amber, no push). An
   Expected tap covers it, and so does a list with no name in it. The run stays whole, and no target is read: it says
   `unknown [tunnel:*/*]` too, so a `tunnel:<address>/<port>` finding open when the list goes holds until the list is
@@ -1750,7 +1750,8 @@ By word (`CaseBook.resolve`): a `resolved` line `by the user[: <reason>]`, the c
 close reason `resolved by the user` or `resolved by the user: <reason>`, never `dismissed` (`RESOLVED_BY` and whose word it
 was: a Claude turn's names the turn, "A turn's own tap", under "hk and hwstat"). The
 reason is redacted and cut as Dismiss's (`_reason`, 500 characters, a cut ending in `…`). `Engine.resolve_case` then stops the case's turn,
-as `dismiss_case` does and by its rule (`_stop_turn`: never the turn that gave the word), so a closed case can't spawn later.
+as `dismiss_case` does and by its rule (`_stop_turn`: never the turn that gave the word), so nothing else starts on a
+closed case. A turn that closed its own case goes on, and a restart or the usage limit carries it on like any other.
 
 **A person's own look closes on their word** (the user, 2026-12-06, on a look they had opened by Look into it at a warn
 that stays up for a day after its last flag: "cannot resolve.."; their pick "Ask housekeepd to fix it (Recommended)").
@@ -2441,8 +2442,9 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   - Claude Code's flag for a call that auto mode's check did not run on (`auto_mode_unchecked`) goes only to a host that
     declares it; housekeepd doesn't, as that would turn those calls into prompts.
 - *How a prompt ends.* An answer; a `control_cancel_request`, which voids it with no answer sent; the process's end or a
-  Stop, which void it (a Dismiss stops the turn too, and a Resolve that closes the case by the word that gave it, but
-  neither when the turn itself gave it; a Resolve whose check settles it, or leaves the case open, lets the turn go on); a restart, which voids it,
+  Stop, which void it (a Dismiss stops the turn too, and so does a Resolve that closes the case on the word given rather
+  than on a check's result. Neither stops the turn that gave the word, and a Resolve whose check settles the case, or
+  leaves it open, lets the turn go on); a restart, which voids it,
   and the turn it carries on asks again (*Restart*, above); or, on a scout, the next day's look, which denies it with
   `TAKEN_OVER`. Nothing denies a prompt by time: on a note, a Look into it or a typed ask it waits for the user, a day or a week. An answer after an hour costs a
   cold re-read of the conversation, since Claude's prompt cache keeps it an hour: a cost, never a reason to deny. Each
@@ -3389,7 +3391,7 @@ out of the case's locks, for each case this tap closed while it was open, but fo
 Dismiss (`by` is its `turn_name`): that turn ends by itself and pushes as it would have, so an accepted suggestion whose
 turn finds nothing left to do and dismisses it still tells how the Accept ended. So any other Dismiss that closes a case
 during a turn interrupts it and voids its prompts, and one that closes a `queued` or `limited` case cancels it, so a case
-a Dismiss closes can't spawn later. A Dismiss on a case that had closed already (the note of a settled capture) leaves
+such a Dismiss closes can't spawn later. A Dismiss on a case that had closed already (the note of a settled capture) leaves
 its turn, or an Ask held or queued there, alone: an Ask on a closed capture is a look the user asked for, and dismissing
 the note says "I've seen it", not "cancel my question". A finding's case refuses Dismiss (but a tool's note's, below, and a
 person's own look, whose Dismiss closes it and stops its turn) and its turn goes on, and a finding that clears closes the
