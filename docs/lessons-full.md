@@ -3207,3 +3207,36 @@ entries go last, in the same commit as the change:
   section is built from. No test read the body that is pushed, and the one that said it did read that list.
 - Lesson: when a push is replaced by a line in a summary, follow the line into the pushed body, on a summary as full as the
   real ones, and put what had no push where nothing cuts it.
+
+## 2026-12-25 A client for any server keeps one place for what one server knows
+- Changed: housekeepd.toml takes `triage_extra`, a table whose fields go into every triage request (`llm.LLM`'s `extra`)
+  and win over the client's own, all but the model, the messages and whether the reply streams. It is empty by default, and a
+  value that JSON can't hold stops the start.
+- Why we had to change: the model server one operator runs saves each prompt's cache to its disk, and in a week triage's came to
+  591 GB of writes, of which 129,000 tokens were ever read back (88 s of reading). The server has a field for it
+  (`cache_persist`), and housekeepd had no way to send one.
+- Original design was wrong because: the client's body was a fixed set of fields, the ones every server of the API's kind
+  takes. That kept the core free of any one server, and left its operator no door but a change of the core.
+- Lesson: a client for any server of a kind takes, from its config, one table of fields passed through as they are, and the
+  table wins over the client's own defaults: a field that is silently dropped is one the operator believes is set. Only what
+  the client's own reading depends on (the model, the messages, whether the reply streams) stays the client's. The core then
+  names no server, and what one server can do needs no release. Check at the start that the table can be sent at all, or its
+  mistake shows as every request failing.
+
+## 2026-12-25 A storm is one question, joined by what its reports can't help sharing
+- Changed: an event no longer always opens a case and a note. A capture whose excerpt holds the same whole kernel trace as a
+  capture still waiting for triage, on the same host and under the same pattern, becomes a `joined` line on that case. The
+  line kind was a group's; on a capture its detail is the report's excerpt, which the page draws as plain text. The model
+  gets the first excerpt whole and of the others what they say that is new, and gives one verdict. One sent with
+  `always_notify` neither joins nor is joined. The event's answer to its sender is the same.
+- Why we had to change: one evening's test run made 138 captures of the same few memory-cap kills. Each was a question of a
+  minute to a model that takes one at a time, so 116 verdicts came after the push's wait and 11 after the half hour in which
+  a late push still goes out. A real fault in that queue would have waited behind them.
+- Original design was wrong because: it took one report for one problem. That holds for a person's report and a tool's
+  finding (which has a key), and not for a watcher that reports each time a line matches.
+- Lesson: when one happening is reported over and over, let a report join the one still waiting instead of queueing behind
+  it. Join only on a mark the happening itself makes, whole: here the path the kernel took, function by function. Joining by
+  the pattern that caught it would have saved more questions and put a real stall inside a harmless storm. Join only while
+  nothing was asked or decided about the first, so no answer is given for a report it never saw; keep every report whole;
+  show the reader what differs (a disk's number is not noise); leave out what a person said always counts. Then replay every
+  stored report both ways, and look for one that comes later or is lost.

@@ -739,6 +739,13 @@ TASKS = {
 }
 
 
+# The words after a capture's header when reports joined it. With them the real model kept a storm of 15 quiet in one answer,
+# and pushed one in which a database's kill stood among a test's 11, naming it (2026-12-25).
+JOINED = ("While this case waited, %s with the same kernel trace joined it. The evidence has each after the first one's "
+          "excerpt: its time, then only those of its lines that say something no report before it said. Give one verdict for "
+          "all of them: push when any one of them needs the user, and when one is a different problem, name it in the why.")
+
+
 def _local(ts, zone):
     """`ts` as local time in `zone` (the system's zone when None), or "?"."""
     if not isinstance(ts, (int, float)):
@@ -748,10 +755,11 @@ def _local(ts, zone):
     return t.strftime("%Y-%m-%d %H:%M %Z")
 
 
-def messages_for(case, evidence, host_note, tools, fix_tools, marker, *, now=None, zone=None):
+def messages_for(case, evidence, host_note, tools, fix_tools, marker, *, now=None, zone=None, joined=0):
     """The system and user messages that open a triage. Only the case header and the user's host notes stand
     outside the markers; the title, the evidence and every tool output are quoted. The header says the time
-    now and when the case opened (a note: when it was told), in `zone` (config.zone), so the model can place ages."""
+    now and when the case opened (a note: when it was told), in `zone` (config.zone), so the model can place ages, and how
+    many reports `joined` a capture's case (CaseBook.join_event)."""
     fields = "\n".join("- " + _FIELDS[f] for f in _fields_for(case) if f != "fix" or fix_tools)
     host = case.get("host") or "?"
     system = SYSTEM % {"max_calls": MAX_CALLS, "kind": case.get("kind") or "?", "fields": fields, "host": host,
@@ -764,6 +772,7 @@ def messages_for(case, evidence, host_note, tools, fix_tools, marker, *, now=Non
         "Case: %s on host %s, %s %s." % (case.get("kind") or "?", host,
                                          "told" if case.get("kind") == "note" else "opened", when),
         *([task % {"host": host}] if task else []),
+        *([JOINED % ("1 more report" if joined == 1 else "%d more reports" % joined)] if joined else []),
         "Its title (quoted):",
         quote(_line(case.get("title") or ""), marker),
         "",
@@ -787,14 +796,65 @@ def messages_for(case, evidence, host_note, tools, fix_tools, marker, *, now=Non
 LAST_CALL = "no more tool runs: give your verdict now"
 
 
+_FRAME = re.compile(r"(\? )?([A-Za-z_][\w.]*)\+0x[0-9a-f]+/0x[0-9a-f]+")    # `? name+0x1f/0x80`: a function in a kernel trace
+
+
+def kernel_trace(excerpt):
+    """The functions of the kernel trace at each line a capture's excerpt marks as matched (firewatcher starts it with
+    `-> `), in order: the way the kernel came to that place, which every report of one happening shares. () when a marked
+    line has no whole trace: the kernel ends one with `</TASK>`, and an excerpt says where it was cut. Other programs' lines in
+    between are passed over, and so is a frame marked `?`, which the kernel itself says may be a leftover on the stack."""
+    found = []
+    for part in ("\n" + (excerpt or "")).split("\n-> ")[1:]:
+        trace, end, _ = part.partition("</TASK>")
+        names = tuple(m[2] for m in _FRAME.finditer(trace) if not m[1])
+        if not (end and names) or "\n[... " in trace:
+            return ()
+        found.append(names)
+    return tuple(found)
+
+
+# What changes from one report of a happening to the next: times, addresses, hashes, pids, sizes, counts. What says which
+# thing stays: a number under four digits inside a name or a path (`nvme1n1`, `flush-8:208`, `/lxc/101`, `101.scope`,
+# `postgresql@14`), and a long id (a container's 64 hex digits: the group below). What goes all the same: a bare number
+# after a space, a SCSI or device address too (`sd 2:0:0:0`, `dev 8:16`), four digits or more (a pid, a size), and 8 to 16
+# hex digits (a hash, a kernel address).
+_CHANGES = re.compile(r"(?<![0-9a-z])((?=\d*[a-f])[0-9a-f]{17,}(?![0-9a-z]))|\d{4}-\d\d-\d\d[T_ ][\d_:.+-]*|0x[0-9a-f]+|"
+                      r"(?<![0-9a-z])[0-9a-f]{8,16}(?![0-9a-z])|\d{4,}|\d+(?=kB)|(?<![\w:/@-])\d+(?:[.:]\d+)*")
+
+
+def _wording(line):
+    return " ".join(_CHANGES.sub(lambda m: m[1] or "#", line).split())
+
+
+def joined_reports(lines, zone, known=()):
+    """The reports that joined a capture's case (its `joined` lines among `lines`), as text for a model: each one's time,
+    then those of its excerpt's lines whose wording no report before it had. At most TOOL_OUTPUT_CAP bytes, as a tool's
+    output. Measured by replaying the stored storm of 2026-12-23: with a model taking 60 s a question the largest case's
+    came to 2.7 KB, and at 600 s a question, with up to 26 reports on one case, to 5.9 KB."""
+    said = {_wording(x) for ln in lines if ln["kind"] == "opened" for x in (ln["detail"] or "").split("\n")}
+    out = []
+    for ln in lines:
+        if ln["kind"] == "joined":
+            out.append("Another report, %s:" % _local(ln["ts"], zone))
+            for x in (ln["detail"] or "").split("\n"):
+                if _wording(x) not in said:
+                    said.add(_wording(x))
+                    out.append(x)
+    return cap_output("\n".join(out), known=known)
+
+
 def full_evidence(cases, case, now):
-    """The case's evidence (a daily look's read now), and for a capture its excerpt (the detail of its `opened` line):
-    what the triage model is told, and Claude Code too."""
+    """The case's evidence (a daily look's read now), and for a capture its excerpt (the detail of its `opened` line) and
+    what the reports that joined it add (joined_reports): what the triage model is told, and Claude Code too."""
     parts = [cases.evidence_for(case, now)]
-    for line in cases.store.lines(case["id"]):
+    lines = cases.store.lines(case["id"])
+    for line in lines:
         if line["kind"] == "opened" and line["detail"]:
             parts += ["", "Capture excerpt:", line["detail"]]
             break
+    if case.get("kind") == "capture" and any(line["kind"] == "joined" for line in lines):
+        parts += ["", joined_reports(lines, cases.zone, cases.config.secrets())]
     return "\n".join(parts)
 
 
@@ -868,9 +928,9 @@ class Triage:
             except Exception as e2:
                 self._log("recording the failed triage of case %d" % cid, e2)
 
-    def _fail(self, cid, reason):
+    def _fail(self, cid, reason, answered=False):
         if self._stop is None or not self._stop.is_set():    # cut short by the shutdown: it runs again at the next start
-            self.cases.triage_failed(cid, reason, self.clock())
+            self.cases.triage_failed(cid, reason, self.clock(), answered)
 
     def _triage(self, case):
         cid = case["id"]
@@ -887,7 +947,7 @@ class Triage:
         messages = messages_for(case, evidence, self.cases.host_note(case["host"]), belt_list,
                                 [] if case.get("kind") in NO_FIX_KINDS else
                                 fix_tools(tools, case["host"], self.engine.hosts), marker,
-                                now=self.clock(), zone=zone)
+                                now=self.clock(), zone=zone, joined=self.cases.reports_joined(case))
         # One level for every case (EFFORT). Master ran `medium` for priority 3 and up (daily looks, reviews and
         # deferred notes: the least urgent kinds) and `low` for every alert, urgent note, capture and hog. In the
         # 2026-11-07 replay of real cases, blind judges graded (0-2, all kinds) low 1.73, xhigh 1.65 and medium
@@ -907,14 +967,21 @@ class Triage:
             try:
                 reply = self.llm.chat(self._redacted(messages), effort=EFFORT)
             except LLMError as e:
-                return self._fail(cid, e.reason)
+                if e.answered:
+                    self.cases.chat_answered()
+                elif self._stop is None or not self._stop.is_set():    # a shutdown's cut is not the model's silence
+                    self.cases.chat_unanswered(e.reason, self.clock())
+                return self._fail(cid, e.reason, e.answered)
+            self.cases.chat_answered()
+            if self.cases.has_retry():    # it answers: what waits for it needs no probe, nor the queue to run dry first
+                self.cases.retry_ready(self.clock())
             obj = parse_reply(reply)
             if obj is None:
-                return self._fail(cid, "bad answer")
+                return self._fail(cid, "bad answer", answered=True)
             request = request_of(obj)
             if request is not None:
                 if calls >= MAX_CALLS:
-                    return self._fail(cid, "bad answer (a tool run after the last one)")
+                    return self._fail(cid, "bad answer (a tool run after the last one)", answered=True)
                 calls += 1
                 text, output, run_id = self._run_tool(request, case, names)
                 outputs.append(text)
@@ -934,13 +1001,14 @@ class Triage:
                                           self._today(), "\n".join([self._evidence(case), *outputs]), keys,
                                           self._known())
             if verdict is None:
-                return self._fail(cid, "bad answer (%s)" % note)
+                return self._fail(cid, "bad answer (%s)" % note, answered=True)
             self.cases.verdict(cid, verdict, note, self.clock())
             return
 
     def loop(self, stop):
         """Triages queued cases one at a time until `stop`. When none is queued and some wait for a retry, it asks
-        the model whether it answers again every PROBE_EVERY_S. Never raises."""
+        the model whether it answers again every PROBE_EVERY_S; an answer to another case says so too (`_triage`). Never
+        raises."""
         if self.llm is None:
             return
         self._stop = stop
@@ -956,7 +1024,7 @@ class Triage:
                     last = self._mono()
                     self.llm.timeout = float(REQUEST_TIMEOUT_S)
                     if self.llm.alive():
-                        self.cases.retry_ready(self.clock())
+                        self.cases.retry_ready(self.clock(), probed=True)
                         continue
             except Exception as e:
                 self._log("the triage loop", e)

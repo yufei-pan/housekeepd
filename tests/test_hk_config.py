@@ -342,6 +342,20 @@ def test_a_key_or_token_holding_a_line_feed_is_refused_naming_the_key_not_the_va
     assert (c.triage_key, c.tokens) == ("k-1", {"phone": "t-1234"})    # a trailing CR is still stripped
 
 
+@pytest.mark.parametrize("body", ['triage_extra = { cache_persist = false, options = { n = 2 } }\n',
+                                  '[triage_extra]\ncache_persist = false\noptions.n = 2\n'])
+def test_triage_extra_is_a_table_of_the_servers_own_fields(tmp_path, body):
+    assert load_config(write(tmp_path, "hk.toml", body)).triage_extra == {"cache_persist": False, "options": {"n": 2}}
+    assert load_config(None).triage_extra == {}
+
+
+@pytest.mark.parametrize("value", ['"cache_persist=false"', "true", "[1]", "{ day = 2026-01-01 }", "{ n = nan }"])
+def test_triage_extra_that_no_request_could_carry_stops_the_start(tmp_path, value):
+    """Found at the first case, it would fail every triage."""
+    with pytest.raises(ValueError, match="hk.toml: triage_extra: expected "):
+        load_config(write(tmp_path, "hk.toml", "triage_extra = %s\n" % value))
+
+
 def test_gufo_aliases_turn_triage_on(tmp_path):
     c = load_config(write(tmp_path, "hk.toml", 'gufo_url = "http://m:1/v1"\ngufo_key = "k"\ngufo_model = "x"\n'))
     assert (c.triage_url, c.triage_key, c.triage_model, c.triage_on) == ("http://m:1/v1", "k", "x", True)

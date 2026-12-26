@@ -277,7 +277,10 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 - An **event** and a **hog** push when the model says so. A hog it calls harmless goes from the page and its card, while the same
   command runs under its name, until it is judged afresh a day later. An event sent with `always_notify` always pushes. With no
   verdict in time they go to the digest, and a late "push" verdict still pushes them once. A pushed event's title is the
-  first sentence of the model's why, and its body holds the whole why.
+  first sentence of the model's why, and its body holds the whole why. Reports with the same kernel trace that come while the
+  first still waits for the model join its case, a `joined` line each with its excerpt, and get one verdict: a storm of them
+  is one note and one question, and its push ends `and N more reports, on the case`. One sent with `always_notify` never
+  joins.
 - A **problem that comes back** is counted on one case. When the model pushes an event and names an earlier case of that
   host as the same problem (a suggestion, what a daily look raised, or an event that pushed), that case opens again and
   waits under Needs you with its count, as in `(came back 4 times since 03-02, last 03-19 14:05)`; the push says it too
@@ -395,7 +398,9 @@ needs `page_url`: without it, pushes carry no button and no link to the case. Th
 that finding, or one the model proposed and housekeepd checked. The model proposes none on a security case: a restart
 ends no CVE and no unexpected listener. Your tap is the approval. The button's code works
 once, from a `page_devices` device, until its case closes or 24 hours pass; an event's case closes as it pushes, so there
-the button works on for its 24 hours, unless you dismiss the note. An open case follows its card's current
+the button works on for its 24 hours, unless you dismiss the note. While any other case stays open, its page has the button
+for as long as nobody taps it; an event's case that opens again because the problem came back gets no new button from
+its old verdict. An open case follows its card's current
 button: when the button changes, an older push's button answers "this fix has changed" and the case page has the
 new one. A second push says whether the fix worked, failed, or is not confirmed (it exited 0 but said `note` or
 `warn`, such as "still restarting", or its output was cut off). With `fix_buttons = "view"` the button opens the
@@ -529,12 +534,19 @@ opens scrolled to its end, the prompt and the reply box in view.
     triage_url = "http://127.0.0.1:8080/v1"
     triage_key = "…"
     triage_model = ""          # empty: the first model its /v1/models lists
+    triage_extra = {}          # fields your own server takes, sent with every request
     triage_name = "the model"  # what pushes, the page and hk call it ("kept quiet by <name>")
 
 Triage is on only when both `triage_url` and `triage_key` are set. The start line says `triage on at <url> (<name>)`,
 or `triage off (no triage_key)` naming what is missing.
 The keys were once called `gufo_url`, `gufo_key` and `gufo_model`; those old names are still read, and a `triage_*`
 key wins when both are set.
+
+`triage_extra` is a table of fields that go into every request beside the standard ones, for a server that knows more of
+them. Triage reads each prompt a few times within minutes and never again, so a server that saves its prompt cache to disk
+does that for nothing: `triage_extra = { cache_persist = false }` stops it where the server knows that field. A server that
+knows none of them may refuse the request, so it is empty by default. A field here of the same name as one housekeepd sends
+(`max_tokens`, `temperature`, `reasoning_effort`) takes its place; `model`, `messages` and `stream` stay housekeepd's.
 
 The model gets one case at a time and may run only read-only tools: the cards with `--detail`, `journal` and
 `unit-status`. Everything it reads is quoted as untrusted, and its answer is checked strictly: a fix must name an
@@ -567,12 +579,15 @@ restart is no fix". The list is about `unit-restart` only, and the core ships no
 offers no Restart for a failed unit that is masked (systemctl won't start it, and someone masked it on purpose): its
 finding says it is masked and that `systemctl reset-failed` clears the mark.
 
-Every triage thinks at `xhigh` and has 600 s and at most 8 tool runs. Each request asks for at most 32768 tokens,
-thinking included. A reply stopped at that limit fails the triage, and the case's timeline says `triage failed: reply
-cut at the token limit (32768 tokens)`; like any failed triage it runs once more when the model next answers. An answer
-over 1 MiB, or one still coming when the 600 s are up, fails it the same way (`answer over 1 MiB`, `timeout`). A review
-lists only the entries that need you; a suggestion naming no item of the review is dropped, and its timeline says so
-(`suggestions: 1 dropped, not an item of this review: …`).
+Every triage thinks at `xhigh` and has 600 s and at most 8 tool runs. Each request asks for at most 32768 tokens, thinking
+included (`triage_extra` can change the level and the limit). A reply stopped at that limit fails the triage, and the
+case's timeline says `triage failed: reply cut at the token limit (32768 tokens)`. An answer over 1 MiB, or one still
+coming when the 600 s are up, fails it the same way (`answer over 1 MiB`, `timeout`). A failed triage runs once more: at
+once when the model had answered and its reply was no use, else when it can be reached again. When a question has had no
+answer (the model not reached, an HTTP error, the time up) and 10 minutes pass with none answered since, the housekeepd
+card says since when and why, and how many cases wait, until one is answered; a reply that is no use is an answer. The
+digest names the hosts whose daily look is missing. A review lists only the entries that need you; a suggestion naming no
+item of the review is dropped, and its timeline says so (`suggestions: 1 dropped, not an item of this review: …`).
 
 **The daily look.** At `look_at` (07:30) the model looks over each host: processes, services, its findings and
 recent cases, and the inbox notes that are due. It writes a few lines into the digest, which waits up to 15
@@ -990,7 +1005,8 @@ the token is one of `[tokens]` in `housekeepd.toml` and its key names the client
 Only `title` is required, and `always_notify` defaults to true. The event's host is the one the client stands for, by
 its name: a watched host's name or alias, whole (`vps`) or before the last `-` (`vps-firewatcher`). A client that names no
 watched host speaks for itself, under its own name. A `host` you send decides nothing: the case's first line, which names
-the client, quotes it when it is another. firewatcher (a journal watcher) speaks this. Any answer but a 2xx means the
+the client, quotes it when it is another. firewatcher (a journal watcher) speaks this. In `excerpt`, start the line that
+matched with `-> `, as it does: that is where housekeepd looks for the kernel trace by which reports join. Any answer but a 2xx means the
 event was not taken, so its sender should tell you by itself (firewatcher does for an `always_notify` capture, and keeps
 the others in its folder and journal). A client that sent 5000 events in 24 hours gets a 429, and the housekeepd card
 names it. When another program holds `events_listen`'s port, housekeepd runs without that listener, tries it again every

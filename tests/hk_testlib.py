@@ -309,6 +309,24 @@ def unix_request(sock_path, method, path, body=None, headers=None, timeout=10):
         conn.close()
 
 
+STALLED = ("dump_stack", "fs_wait_checkpoint", "? queue_io", "writeback_inodes", "worker_thread", "ret_from_fork")
+
+
+def captured_trace(names=STALLED, *, at="08:00:00", unit="flush-8:16", end=" </TASK>", extra=(), pid=4242):
+    """A capture's excerpt as firewatcher sends one of a kernel trace: its header, the kernel's own header for the trace, the
+    matched line marked `-> `, the frames `names` (`? x`: one the kernel isn't sure of), another program's line among
+    them, and `extra` lines after. `at`, `pid` and the addresses change from one report to the next."""
+    stamp = "2026-11-01T%s+00:00 vps " % at
+    frames = [stamp + "kernel:  %s+0x%x/0x%x" % (n, pid % 97 + 16, 4096) for n in names]
+    frames.insert(2, stamp + "firewatcher[%d]: Capturing logs to /var/log/captured/2026-11/trace_2026-11-01T%s+0000.log"
+                  % (pid, at.replace(":", "_")))    # as firewatcher names a capture: by its month and time
+    return "\n".join(["Matched pattern: *Call Trace*", "Captured at: 2026-11-01T%s.%06d" % (at, pid),
+                      stamp + "kernel: CPU: %d UID: 0 PID: %d Comm: kworker" % (pid % 7, pid),
+                      stamp + "kernel: Workqueue: writeback wb_workfn (%s)" % unit,
+                      "-> " + stamp + "kernel: Call Trace:", stamp + "kernel:  <TASK>", *frames, stamp + "kernel: " + end,
+                      stamp + "kernel: RAX: 00000000%08x RBX: ffff000011112222" % pid, *(stamp + x for x in extra)])
+
+
 @dataclass
 class FakeRun:
     """A scripted manual run for FakeEngine.run_now. `error` is raised before the run (LookupError,

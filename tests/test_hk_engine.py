@@ -12,12 +12,13 @@ import zoneinfo
 
 import pytest
 
-from hk_testlib import HOSTS_TOML, FakeNtfy, make_tool, wait_until
+from hk_testlib import HOSTS_TOML, STALLED, FakeNtfy, captured_trace, make_tool, wait_until
 from hkcore.blocks import segments, strip_spans
 from hkcore.cases import HOG_AGAIN_S, WAIT_S
 from hkcore.config import AgentConfig, Config, find_host, load_hosts
+from hkcore.notify import LINE_MAX
 from hkcore.engine import (CUT_NOTE, DEBOUNCE_RUNS, EVENT_KEEP_S, EXPECT_SETTLE_S, GREY_WARN_S, HEALTH_STALE_S,
-                           METRICS_MAX, SILENT_S, UNREACHABLE, UNREACHABLE_AFTER_S, WATCHES, Engine, fold_notes)
+                           METRICS_MAX, RETRY_S, SILENT_S, UNREACHABLE, UNREACHABLE_AFTER_S, WATCHES, Engine, fold_notes)
 from hkcore.notify import Notifier, PushError, digest_text
 from hkcore.runner import RunResult
 from hkcore.store import Store
@@ -889,10 +890,11 @@ def test_a_slow_watchs_failed_run_is_repeated_in_an_hour_and_its_second_failure_
     failed = result(tool, "router", 0, exit=1, reason="exit 1: find failed")
     cut = result(tool, "router", 0, exit=255, unreachable=True, reason="unreachable: ssh exit 255")
     assert ran() == every
-    for once in (failed, cut):    # one failed run, or one a reboot cut: an hour later it has fresh data, and nobody hears of it
+    # one failed run, or one a reboot cut: an hour, or a minute, later it has fresh data, and nobody hears of it
+    for once, soon in ((failed, SILENT_S), (cut, RETRY_S)):
         watches.clock.t += every
-        assert ran(once) == SILENT_S
-        watches.clock.t += SILENT_S
+        assert ran(once) == soon
+        watches.clock.t += soon
         assert ran() == every and level_of(watches, "router", "hk:grey") is None
     watches.clock.t += every
     assert ran(failed) == SILENT_S and level_of(watches, "router", "hk:grey") is None
@@ -1280,6 +1282,138 @@ def test_event_opens_a_capture_case_and_answers_without_pushing(engine):
     assert findings(engine) == []    # gone from the page even before a tick closes it
     engine.tick(engine.clock.t)
     assert open_rows(engine) == [] and kinds(engine) == ["capture"]
+
+
+TRACE = {"title": "*Call Trace*", "always_notify": False}
+
+
+@pytest.fixture
+def judged(tmp_path):
+    """An engine with triage on, whose model no test asks."""
+    e = make_engine(tmp_path, triage_url="http://127.0.0.1:9/v1", triage_key="k")
+    yield e
+    e.close()
+    e.store.close()
+
+
+def send(e, at, client="vps-firewatcher", **kw):
+    e.clock.t = at
+    return e.on_event(client, {**TRACE, "body": "kernel: Call Trace:\n/var/log/captured/%d.log" % at,
+                               "excerpt": captured_trace(pid=int(at) % 1000), **kw}, at)
+
+
+def test_reports_of_one_happening_are_one_case(judged):
+    """Before, 137 of them in one evening were 137 questions: a model that takes a minute each answered 116 after the 180 s
+    a push waits for it, and 11 after the half hour in which a push still goes out."""
+    from hkcore.triage import Verdict
+    e = judged
+    eids = [send(e, NOW + n) for n in (0, 2, 4, 100, WAIT_S - 1)]
+    [case] = e.store.cases()
+    assert case["event_id"] == eids[0] and [f["key"] for f in findings(e)] == ["event:%d" % eids[0]]
+    joined = lines_of(e, case, "joined")
+    assert [ln["ts"] for ln in joined] == [NOW + 2, NOW + 4, NOW + 100, NOW + WAIT_S - 1]
+    assert joined[0]["text"] == ("capture from vps-firewatcher with the same kernel trace: kernel: Call Trace: "
+                                 "/var/log/captured/%d.log" % (NOW + 2))
+    assert joined[2]["detail"] == captured_trace(pid=int(NOW + 100) % 1000)    # whole
+    assert len(e.store.events(0)) == 5 and case["deadline"] == NOW + WAIT_S    # each is counted, and none puts it off
+    e.cases.verdict(case["id"], Verdict(["one test's memory cap"], push=True), None, NOW + WAIT_S)
+    assert calls(e) == [("capture", "vps: one test's memory cap",
+                         "one test's memory cap\nMatched: *Call Trace*\nkernel: Call Trace:\n/var/log/captured/%d.log\n"
+                         "and 4 more reports, on the case" % NOW, 4)]
+
+
+@pytest.mark.parametrize("second", [
+    {"client": "web1-firewatcher"}, {"title": "*panic*"}, {"always_notify": True},
+    {"excerpt": captured_trace(tuple(reversed(STALLED)))}, {"excerpt": captured_trace(STALLED[:-1])},
+    {"excerpt": captured_trace((*STALLED, "kthread"))}, {"excerpt": captured_trace(end="")}, {"excerpt": ""}])
+def test_a_report_of_anything_else_is_a_case_of_its_own(judged, second):
+    send(judged, NOW)
+    send(judged, NOW + 1, **second)
+    assert len(judged.store.cases()) == 2 and len(open_rows(judged)) == 2    # a note each too
+
+
+ONE, OOM = captured_trace(), captured_trace(("dump_stack", "oom_kill"))
+
+
+@pytest.mark.parametrize("first, second, cases", [
+    (ONE + "\n" + OOM, ONE + "\n" + OOM, 1), (ONE + "\n" + OOM, ONE, 2), (ONE, ONE + "\n" + OOM, 2),
+    (ONE + "\n" + OOM, ONE + "\n" + captured_trace(("dump_stack", "do_exit")), 2)])
+def test_every_marked_trace_has_to_match_and_as_many(judged, first, second, cases):
+    send(judged, NOW, excerpt=first)
+    send(judged, NOW + 1, excerpt=second)
+    assert len(judged.store.cases()) == cases
+
+
+def test_a_joined_line_quotes_the_host_its_sender_named_and_cuts_a_long_body(judged):
+    send(judged, NOW)
+    send(judged, NOW + 1, host="elsewhere", body="x" * 1000)
+    [case] = judged.store.cases()
+    [line] = lines_of(judged, case, "joined")
+    assert line["text"] == ('capture from vps-firewatcher (host as sent: "elsewhere") with the same kernel trace: '
+                            + "x" * LINE_MAX)
+
+
+def test_a_report_the_user_always_wants_is_joined_by_none_and_joins_none(judged):
+    for n in range(3):
+        send(judged, NOW + n, always_notify=True)
+    send(judged, NOW + 3)
+    judged.cases.tick(NOW + 3 + WAIT_S)
+    assert len(judged.store.cases()) == 4 and kinds(judged) == ["capture"] * 3
+
+
+def test_two_reports_with_no_trace_never_join(judged):
+    """An I/O error, a failed unit: nothing in them says that they are one happening."""
+    for n in range(2):
+        send(judged, NOW + n, title="*I/O error*", excerpt="-> 2026-11-01T08:00:0%d+00:00 vps kernel: I/O error, dev sdb" % n)
+    assert len(judged.store.cases()) == 2
+
+
+@pytest.mark.parametrize("over", ["asked", "waits for a retry", "gave up", "decided", "closed", "triage off"])
+def test_a_report_joins_only_a_case_that_still_waits(judged, over):
+    e = judged
+    if over == "triage off":
+        e.cases.triage_on = False    # no question to save: every report keeps its own note and case
+    send(e, NOW)
+    [first] = e.store.cases()
+    if over == "asked":
+        e.cases.triage_started(first["id"], NOW + 1)
+    elif over == "waits for a retry":    # nothing answered: its one more try is its own
+        e.cases.triage_failed(first["id"], "unreachable", NOW + 1)
+    elif over == "gave up":    # two bad answers, within seconds: a report that joined now would have no triage and no note
+        for _ in range(2):
+            e.cases.triage_failed(first["id"], "bad answer", NOW + 1, answered=True)
+        assert (e.store.case(first["id"])["triage"], e.store.case(first["id"])["decided"]) == ("gave-up", None)
+    elif over == "decided":    # to the digest, its triage still queued: a verdict may come too late for what joins now
+        e.cases.tick(NOW + WAIT_S)
+        assert e.store.case(first["id"])["triage"] == "queued"
+    elif over == "closed":
+        e.dismiss_case(first["id"], NOW + 1)
+    send(e, NOW + WAIT_S + 1)
+    assert len(e.store.cases()) == 2 and lines_of(e, first, "joined") == []
+
+
+def test_a_report_that_joins_and_one_that_repeats_are_two_things(judged):
+    """Join: another report of what a waiting case is about, told by its trace, before any verdict. Repeat: the problem came
+    back after a case was judged, told by the verdict. Neither takes the other's report."""
+    from hkcore.triage import Verdict
+    e = judged
+    send(e, NOW)
+    [old] = e.store.cases()
+    e.cases.verdict(old["id"], Verdict(["the disk stalled"], push=True), None, NOW + 60)
+    at = NOW + 86400
+    send(e, at)    # the same trace, a day later: the old case was judged, so it takes no report
+    new = next(c for c in e.store.cases() if c["id"] != old["id"])
+    assert lines_of(e, old, "joined") == [] and list(e.cases._repeatable(new, at)) == [old["id"]]
+    send(e, at + 2)
+    assert len(lines_of(e, new, "joined")) == 1
+    e.cases.verdict(new["id"], Verdict(["the disk stalled again"], push=True, repeats=old["id"]), None, at + 60)
+    assert calls(e)[-1][2].endswith("\nand 1 more report, on the case")
+    assert len(lines_of(e, old, "again")) == 1    # one happening, however many reports it made
+    assert e.store.case(old["id"])["closed"] is None    # it counts now, and waits for the user
+    send(e, at + 120)    # nor does a case that is open to count take a report: this one is judged by itself
+    assert len(e.store.cases()) == 3 and lines_of(e, old, "joined") == []
+    third = max(e.store.cases(), key=lambda c: c["id"])
+    assert list(e.cases._repeatable(third, at + 120)) == [old["id"]]    # not the one that was itself counted
 
 
 def _note(engine, eid):
@@ -2110,8 +2244,8 @@ def test_self_stats_shape(engine):
     s = engine.self_stats(engine.clock.t)
     assert set(s) == {"pid", "uptime_s", "rss_kb", "cpu_s", "cpu_s_1h", "threads", "db_bytes", "out_bytes", "pushes", "tools",
                       "tools_loaded", "tools_off", "tools_ran", "secret_paths", "broken_tools", "events_error",
-                      "events_refused"}
-    assert s["events_error"] == ""
+                      "events_refused", "triage_error"}
+    assert s["events_error"] == s["triage_error"] == ""
     assert s["tools_loaded"] == len(engine.tools) and s["tools_off"] == sum(1 for t in engine.tools.values() if t.off)
     assert s["tools_ran"] == len({t["tool"] for t in s["tools"]} & set(engine.tools)) >= 1
     assert s["secret_paths"] == []
@@ -2307,6 +2441,27 @@ def test_a_told_outage_is_over_once_no_ntfy_url_is_set(engine):
     later = NOW + 40 * 86400
     engine.last_tick = engine.started = later
     assert engine.health(later) == "" and engine.self_stats(later)["pushes"]["failing"] == ""
+
+
+def test_the_card_says_that_the_model_does_not_answer(tmp_path):
+    """Before, its outage showed nowhere: reports went to the digest with no verdict, and the looks were missing from it."""
+    e = make_engine(tmp_path, triage_url="http://127.0.0.1:9/v1", triage_key="k", triage_name="owl")
+    try:
+        e.cases.chat_unanswered("http 400", NOW + 10)
+        assert e.self_stats(NOW + 10 + GREY_WARN_S - 1)["triage_error"] == ""    # a restart of its server is over by then
+        said = "owl has not answered since %s (http 400)" % at(NOW + 10)
+        assert e.self_stats(NOW + 10 + GREY_WARN_S)["triage_error"] == said    # said with no case waiting too
+        first, second = (e.cases.open_note(text, urgent=True, now=NOW) for text in ("one", "two"))
+        e.cases.triage_failed(first, "http 400", NOW + 20)
+        assert e.self_stats(NOW + 710)["triage_error"] == said + ", a case waits"
+        e.cases.triage_failed(second, "timeout", NOW + 30)
+        e.cases.chat_unanswered("timeout", NOW + 30)    # the first is kept: since when, and why
+        assert e.self_stats(NOW + 720)["triage_error"] == said + ", 2 cases wait"
+        e.cases.chat_answered()
+        assert e.self_stats(NOW + 720)["triage_error"] == ""
+    finally:
+        e.close()
+        e.store.close()
 
 
 def test_own_cpu_over_the_last_hour(engine, monkeypatch):

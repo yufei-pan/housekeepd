@@ -555,6 +555,48 @@ def test_a_late_fix_lands_on_the_case_page(store, book, notifier):
 APP_RESTART = [{"label": "Restart", "tool": "unit-restart", "host": "vps", "args": {"unit": "app.service"}}]
 
 
+@pytest.mark.parametrize("source", ["card", "model"])
+def test_an_open_case_keeps_its_fix_when_the_code_runs_out_unused(store, book, notifier, source):
+    """Before, the page lost the button for good after a day: the card's, whose button had not changed, and the model's,
+    since a case is triaged once. The push's own button stays dead."""
+    card = source == "card"
+    cid = book.open_for_finding(finding(store), "rule", NOW, card="vps", actions=APP_RESTART if card else None)
+    book.verdict(cid, Verdict(["x"], fix=None if card else MODEL_FIX), None, NOW + 1)
+    code, over = code_of(store, cid), NOW + 1 + FIX_TTL_S
+    book.tick(over - 1)
+    assert book.detail(cid, over - 1, with_code=True)["fix"]["code"] == code
+    book.tick(over)
+    fix = book.detail(cid, over, with_code=True)["fix"]
+    assert fix["code"] != code and fix["args"] == {"unit": "app.service" if card else "coturn.service"}
+    assert store.fix_code(fix["code"])["source"] == source and store.use_fix_code(code, over) is None
+    book.tick(over + 5)
+    assert book.detail(cid, over + 5, with_code=True)["fix"]["code"] == fix["code"]    # one a day, not one a tick
+    assert store.use_fix_code(fix["code"], over + 6)
+    book.tick(over + 2 * FIX_TTL_S)
+    assert book.detail(cid, over + 2 * FIX_TTL_S)["fix"] is None    # used: as ever, no second one of itself
+
+
+def test_a_closed_case_gets_no_new_code(store, book, notifier):
+    cid, row = open_fail(store, book)
+    book.verdict(cid, Verdict(["x"], fix=MODEL_FIX), None, NOW + 1)
+    book.finding_closed(row["id"], NOW + 50)
+    settled, _ = capture(store, book)
+    book.verdict(settled, Verdict(["x"], push=True, fix=MODEL_FIX), None, NOW + 1)
+    book.tick(NOW + 2 * FIX_TTL_S)
+    assert [book.detail(c, NOW + 2 * FIX_TTL_S)["fix"] for c in (cid, settled)] == [None, None]
+
+
+def test_a_capture_that_comes_back_is_not_offered_its_old_fix(store, book, notifier):
+    """Its case opens again, weeks later if need be: the fix in its verdict was for what happened then."""
+    first = capture_at(store, book, NOW)
+    book.verdict(first, Verdict([STALL], push=True, fix=MODEL_FIX), None, NOW + 60)
+    assert store.case(first)["closed"] is not None
+    again_at(store, book, NOW + 2 * DAY, first)    # its push's code has run out by then
+    assert store.case(first)["closed"] is None
+    book.tick(NOW + 2 * DAY + 120)
+    assert book.detail(first, NOW + 2 * DAY + 120)["fix"] is None
+
+
 def test_fix_of_says_where_the_fix_came_from(book):
     case = {"host": "vps", "actions": json.dumps(APP_RESTART)}
     assert book.fix_of(case, {"fix": MODEL_FIX}) == ("unit-restart", "vps", {"unit": "app.service"}, "card")
@@ -1211,7 +1253,8 @@ def test_a_look_pushes_nothing_whatever_its_verdict_says(store, book, notifier):
     book.tick(NOW + 3600)
     assert notifier.calls == []
     assert book.digest_parts(NOW - 1, NOW + 120)["look_first"] == [    # what the digest never cuts
-        "vps: needs you: sshd allows passwords", "vps: needs you: frps restarts hourly"]
+        "vps: needs you: sshd allows passwords", "vps: needs you: frps restarts hourly",
+        "No daily look in time at %s" % ", ".join(h.name for h in HOSTS if h.name != "vps")]
 
 
 def test_digest_parts_reads_answers_since_the_last_digest(store, book, notifier):
@@ -1234,6 +1277,51 @@ def test_digest_parts_reads_answers_since_the_last_digest(store, book, notifier)
     assert len(parts["look_lines"]) == 2 * len(HOSTS)
     later = book.digest_parts(NOW + 1300, NOW + 1400)
     assert later["inbox_lines"] == [] and later["look_lines"] == [] and later["needs_claude"] == 1
+
+
+def test_the_digest_names_the_hosts_that_got_no_look(store, book):
+    """Before, a night with the model down read as a quiet one: the digest had no Daily look section and no word of it."""
+    book.maybe_look(NOW)
+    looks = {c["host"]: c["id"] for c in store.triage_rows(("queued",))}
+    for host, cid in looks.items():
+        if host == "hub":    # nothing answered: it waits, for days if need be
+            book.triage_failed(cid, "unreachable", NOW + 5)
+        elif host == "vps":    # two bad answers: it gives up
+            for n in (5, 10):
+                book.triage_failed(cid, "bad answer", NOW + n, answered=True)
+        else:
+            book.verdict(cid, Verdict(["ok"], digest=["%s is fine" % host]), None, NOW + 60)
+    assert store.case(looks["vps"])["close_reason"] == "triage gave up"
+    parts = book.digest_parts(NOW - 1, NOW + 1800)
+    assert parts["look_first"] == ["No daily look in time at hub, vps"]    # which the digest never cuts
+    assert len(parts["look_lines"]) == len(HOSTS) - 2 and all(line.endswith(" is fine") for line in parts["look_lines"])
+    book.maybe_look(NOW + DAY)    # hub's still waits, so no newer one is queued for it
+    for c in store.triage_rows(("queued",)):
+        book.verdict(c["id"], Verdict(["ok"]), None, NOW + DAY + 60)
+    # the next morning's digest names it again; vps's gave up, was told once and got a look today
+    assert book.digest_parts(NOW + 1800, NOW + DAY + 1800)["look_first"] == ["No daily look in time at hub"]
+
+
+def test_a_look_that_triage_off_closed_is_named(store, book, notifier):
+    book.maybe_look(NOW)
+    off = CaseBook(store, Config(page_url=PAGE, timezone="UTC"), HOSTS, notifier=notifier, clock=lambda: NOW)
+    assert off.digest_parts(NOW - 1, NOW + 1800)["look_first"][0].startswith("No daily look in time at hub, ")
+
+
+def test_the_models_silence_outlives_a_restart_and_ends_with_triage_off(store, book, notifier):
+    book.chat_unanswered("http 500 gk-test-key-1", NOW)    # no reason has a secret in it; redacted all the same
+    since, why, waiting = book_for(store, notifier).unanswered()
+    assert (since, waiting) == (NOW, 0) and why.startswith("http 500 ") and "gk-test-key-1" not in why
+    off = CaseBook(store, Config(page_url=PAGE, timezone="UTC"), HOSTS, notifier=notifier, clock=lambda: NOW)
+    assert off.unanswered() is None and book_for(store, notifier).unanswered() is None
+
+
+def test_a_look_the_user_dismissed_is_not_missing(store, book):
+    book.maybe_look(NOW)
+    for c in store.triage_rows(("queued",)):
+        book.dismiss(c["id"], NOW + 5) if c["host"] == "hub" else book.verdict(c["id"], Verdict(["ok"]), None, NOW + 60)
+    parts = book.digest_parts(NOW - 1, NOW + 1800)
+    assert parts["look_first"] == [] and parts["look_lines"] == []
 
 
 # -- the digest's cap, the baseline review, old open cases --------------------------------------------------

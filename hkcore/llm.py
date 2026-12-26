@@ -17,11 +17,12 @@ ANSWER_MAX = 1 << 20    # bytes of one answer. The 32,768 tokens it may hold are
 
 class LLMError(Exception):
     """`reason` is "unreachable", "timeout", "http <code>", "bad answer", "answer over 1 MiB" or
-    "reply cut at the token limit (<max_tokens> tokens)"."""
+    "reply cut at the token limit (<max_tokens> tokens)". `answered`: the server took the chat and answered it, and the
+    reply is what is bad, so asking again at once is worth it."""
 
-    def __init__(self, reason):
+    def __init__(self, reason, answered=False):
         super().__init__("llm: " + reason)
-        self.reason = reason
+        self.reason, self.answered = reason, answered
 
 
 def _shut(sock):
@@ -31,10 +32,13 @@ def _shut(sock):
 
 
 class LLM:
-    def __init__(self, url, key, model="", *, timeout):
+    def __init__(self, url, key, model="", *, timeout, extra=None):
+        """`extra`: fields for this one server (the config's `triage_extra`), sent with every chat. They win over the
+        client's own, all but `model`, `messages` and `stream`, which what is sent and read here depends on."""
         self.url = str(url).rstrip("/")
         self._key = key
         self.model = model or ""
+        self.extra = dict(extra or {})
         self.timeout = float(timeout)
         self._model_id = None
 
@@ -112,16 +116,16 @@ class LLM:
         `max_tokens` 32768: the user's figure for a reasoning model, enough for almost anything; the largest replayed
         xhigh call used 7,334 reasoning tokens (8,952 in all), and a server that preallocates KV cache per request can
         still run several requests at this size."""
-        body = {"model": self.model_id(), "messages": messages, "max_tokens": int(max_tokens), "temperature": 0.2,
-                "reasoning_effort": effort, "stream": False}
+        body = {"max_tokens": int(max_tokens), "temperature": 0.2, "reasoning_effort": effort, **self.extra,
+                "model": self.model_id(), "messages": messages, "stream": False}
         answer = self._request("POST", "/chat/completions", body)
         try:
             choice = answer["choices"][0]
             if isinstance(choice, dict) and choice.get("finish_reason") == "length":
-                raise LLMError("reply cut at the token limit (%d tokens)" % int(max_tokens))
+                raise LLMError("reply cut at the token limit (%s tokens)" % body["max_tokens"], answered=True)
             content = choice["message"]["content"]
         except (KeyError, IndexError, TypeError):
-            raise LLMError("bad answer") from None
+            raise LLMError("bad answer", answered=True) from None
         if not isinstance(content, str):
-            raise LLMError("bad answer")
+            raise LLMError("bad answer", answered=True)
         return content

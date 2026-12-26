@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from hk_testlib import HK, FakeEngine, FakeRun
+from hk_testlib import HK, FakeEngine, FakeRun, captured_trace, wait_until
 from hkcore import triage
 from hkcore.cases import WAIT_S, CaseBook
 from hkcore.config import Config, Host
@@ -757,6 +757,10 @@ def run_req(tool, **kw):
     return _json.dumps({"run": dict({"tool": tool}, **kw)})
 
 
+BAD = ['Sure! {"why": "x"}', '{"push": true}',    # no object, no why; then an answer with no words, and one cut short
+       {"choices": [{"message": {"content": None}}]}, {"choices": [{"message": {"content": "{"}, "finish_reason": "length"}]}]
+
+
 def test_a_read_the_model_chose_names_its_case_so_the_run_door_redacts_it(world):
     """The model's arguments go on an ssh command line to the host a tool reads (journal's `grep`). `Engine.run_now` redacts
     the arguments of a run that names a case (tests/test_hk_engine.py), a Claude turn's and this one's alike."""
@@ -813,16 +817,49 @@ def test_eight_runs_then_a_ninth_request_fails_the_triage(world):
     assert msgs[-1]["content"].endswith("no more tool runs: give your verdict now")
     assert "no more tool runs" not in llm.bodies()[7]["messages"][-1]["content"]
     case = store.case(cid)
-    assert case["triage"] == "retry" and case["tries"] == 1
+    assert case["triage"] == "queued" and case["tries"] == 1
     assert [ln["text"] for ln in store.lines(cid) if ln["kind"] == "triage"][-1].startswith("triage failed: bad answer")
 
 
-def test_an_unreadable_answer_fails_the_triage(world):
+@pytest.mark.parametrize("reply", BAD)
+def test_a_case_the_model_answered_badly_is_asked_again_at_once(world, reply):
+    """Every failed triage the local store ever kept (16 by 2026-12-24) was one the model had answered. Each waited up to 52
+    minutes for the queue to run dry and a probe, and two went to the digest without their verdict."""
     store, book, engine, llm, t, notifier = world
     cid = rule_case(store, book)
-    llm.replies = ['Sure! {"why": "x"}']
+    llm.replies = [reply, '{"why": "a stale lock"}']
+    stop = threading.Event()
+    thread = threading.Thread(target=t.loop, args=(stop,), daemon=True)
+    thread.start()
+    try:
+        wait_until(lambda: store.case(cid)["triage"] == "done", timeout=10)    # PROBE_EVERY_S is 120
+    finally:
+        stop.set()
+        thread.join(5)
+    assert store.case(cid)["tries"] == 1 and notifier.calls[0][2].startswith("a stale lock")
+    assert [ln["kind"] for ln in store.lines(cid)] == ["opened", "triage", "verdict", "pushed"]
+    assert not [r for r in llm.requests if r[0] == "GET"]    # nor was the model asked whether it is there
+
+
+def test_a_second_bad_answer_gives_up(world):
+    store, book, engine, llm, t, notifier = world
+    cid = rule_case(store, book)
+    llm.replies = ["no", "no"]
     t.run_one(book.next_triage())
-    assert store.case(cid)["triage"] == "retry" and notifier.calls == []
+    assert notifier.calls == []
+    t.run_one(book.next_triage())
+    assert (store.case(cid)["triage"], store.case(cid)["tries"]) == ("gave-up", 2) and book.next_triage() is None
+
+
+@pytest.mark.parametrize("reply", [("status", 503), ("raw", [b"HTTP/1.1 200 OK\r\n\r\n<html>starting</html>"])])
+def test_a_case_nothing_answered_waits_for_the_probe(world, reply):
+    """A page that is no chat answer comes from whatever stands in the model's place: asking again at once would only spend
+    the second try."""
+    store, book, engine, llm, t, notifier = world
+    cid = rule_case(store, book)
+    llm.replies = [reply]
+    t.run_one(book.next_triage())
+    assert store.case(cid)["triage"] == "retry" and book.next_triage() is None and book.has_retry()
 
 
 def test_a_cut_reply_fails_the_triage_naming_the_cut(world):
@@ -831,7 +868,7 @@ def test_a_cut_reply_fails_the_triage_naming_the_cut(world):
     half = '{"why": "w", "suggestions": [{"item": "a", "sugg'
     llm.replies = [{"choices": [{"message": {"content": half}, "finish_reason": "length"}]}]
     t.run_one(book.next_triage())
-    assert store.case(cid)["triage"] == "retry" and notifier.calls == []
+    assert store.case(cid)["triage"] == "queued" and notifier.calls == []
     failed = [ln["text"] for ln in store.lines(cid) if ln["text"].startswith("triage failed: ")]
     assert failed == ["triage failed: reply cut at the token limit (32768 tokens)"]
 
@@ -841,19 +878,19 @@ def test_queue_moves_on_after_a_failed_triage(world, monkeypatch):
     monkeypatch.setattr(triage, "TRIAGE_MAX_S", 0.5)
     first = rule_case(store, book, ident="a")
     second = rule_case(store, book, ident="b")
-    llm.replies = [("hang", 3), '{"why": "second is fine"}']
+    llm.replies = [("hang", 3), '{"why": "second is fine"}', '{"why": "so is the first"}']
     stop = threading.Event()
     thread = threading.Thread(target=t.loop, args=(stop,), daemon=True)
     started = time.monotonic()
     thread.start()
     deadline = time.monotonic() + 10
-    while store.case(second)["triage"] != "done" and time.monotonic() < deadline:
+    while store.case(first)["triage"] != "done" and time.monotonic() < deadline:
         time.sleep(0.05)
     stop.set()
     thread.join(5)
     assert not thread.is_alive()
     assert store.case(second)["triage"] == "done" and time.monotonic() - started < 3
-    assert store.case(first)["triage"] == "retry"
+    assert (store.case(first)["triage"], store.case(first)["tries"]) == ("done", 1)    # after the second's answer
     assert "triage failed: timeout" in [ln["text"] for ln in store.lines(first)]
 
 
@@ -911,6 +948,66 @@ def test_a_triage_with_nothing_left_asks_no_more(world):
         "triage failed: timeout (the triage took over 600 s)"]
 
 
+@pytest.mark.parametrize("reply, why", [(("status", 500), "http 500"), (("status", 400), "http 400"),
+                                        (("status", 429), "http 429"), (("hang", 3), "timeout")])
+def test_a_chat_with_no_answer_is_a_silence_though_the_models_list_answers(world, monkeypatch, reply, why):
+    """Before, only a case waiting for its retry said so: the list of models answered, the case was asked again within
+    2 minutes, gave up, and nothing said that the model did not answer."""
+    store, book, engine, llm, t, notifier = world
+    monkeypatch.setattr(triage, "TRIAGE_MAX_S", 0.5)
+    cid = rule_case(store, book)
+    llm.replies = [reply, reply]
+    t.run_one(book.next_triage())
+    assert t.llm.alive() and book.unanswered() == (NOW, why, 1)
+    book.retry_ready(NOW, probed=True)
+    t.run_one(book.next_triage())
+    assert store.case(cid)["triage"] == "gave-up" and book.unanswered() == (NOW, why, 0)
+
+
+def test_a_server_that_is_gone_is_a_silence(world):
+    store, book, engine, llm, t, notifier = world
+    t.llm = LLM("http://127.0.0.1:9/v1", "gk-1", "m", timeout=5)
+    rule_case(store, book)
+    t.run_one(book.next_triage())
+    assert book.unanswered() == (NOW, "unreachable", 1)
+
+
+@pytest.mark.parametrize("reply", ['{"why": "w"}', *BAD])
+def test_any_answer_ends_the_silence_a_bad_one_too(world, reply):
+    store, book, engine, llm, t, notifier = world
+    rule_case(store, book, ident="a"), rule_case(store, book, ident="b")
+    llm.replies = [("status", 503), reply]
+    t.run_one(book.next_triage())
+    assert book.unanswered() == (NOW, "http 503", 1)
+    t.run_one(book.next_triage())
+    assert book.unanswered() is None
+
+
+def test_a_chat_cut_by_the_shutdown_is_no_silence(world):
+    store, book, engine, llm, t, notifier = world
+    rule_case(store, book)
+    t._stop = threading.Event()
+    t._stop.set()
+    llm.replies = [("status", 503)]
+    t.run_one(book.next_triage())
+    assert book.unanswered() is None
+
+
+def test_an_answer_to_another_case_ends_the_wait_for_the_model(world):
+    """With the queue busy no probe is made: the waiting case stayed behind all of it, and the housekeepd card would say
+    that a model which answers does not (CaseBook.unanswered)."""
+    store, book, engine, llm, t, notifier = world
+    first, second = rule_case(store, book, ident="a"), rule_case(store, book, ident="b")
+    llm.replies = [("status", 503), '{"why": "second"}', '{"why": "first"}']
+    t.run_one(book.next_triage())
+    assert store.case(first)["triage"] == "retry" and book.unanswered() == (NOW, "http 503", 1)
+    t.run_one(book.next_triage())
+    assert store.case(second)["triage"] == "done" and book.unanswered() is None
+    assert "{model} answers again: triage requeued" in [ln["text"] for ln in store.lines(first)]
+    t.run_one(book.next_triage())
+    assert store.case(first)["triage"] == "done" and not [r for r in llm.requests if r[0] == "GET"]
+
+
 def test_retry_once_after_probe_succeeds_then_gives_up(world, monkeypatch):
     store, book, engine, llm, t, notifier = world
     monkeypatch.setattr(triage, "PROBE_EVERY_S", 0.2)
@@ -935,6 +1032,7 @@ def test_retry_once_after_probe_succeeds_then_gives_up(world, monkeypatch):
     case = store.case(cid)
     assert (case["triage"], case["tries"]) == ("gave-up", 2)
     assert len(llm.bodies()) == 2    # one try, one retry, then never again
+    assert "{model} can be reached again: triage requeued" in [ln["text"] for ln in store.lines(cid)]    # its list only
     book.tick(NOW + WAIT_S)
     assert next(ln["text"] for ln in store.lines(cid) if ln["kind"] == "no verdict") == "{model} http 503"
     assert len(notifier.calls) == 1
@@ -1153,6 +1251,117 @@ def test_a_fix_for_a_unit_only_the_captures_excerpt_names_keeps_its_button(world
     t.run_one(book.next_triage())
     assert _json.loads(store.case(cid)["verdict"])["fix"]["args"]["unit"] == "frps.service"
     assert not [ln for ln in store.lines(cid) if ln["kind"] == "fix dropped"]
+
+
+WHOLE = ("dump_stack", "fs_wait_checkpoint", "writeback_inodes", "worker_thread", "ret_from_fork")
+
+
+@pytest.mark.parametrize("excerpt, trace", [
+    (captured_trace(), (WHOLE,)),    # in order, without the frame the kernel isn't sure of, over another program's line
+    (captured_trace(at="09:13:55", unit="flush-8:32", pid=99), (WHOLE,)),    # what differs is no part of it
+    (captured_trace(("dump_stack", "asm_fault")).replace(" </TASK>", " RIP: 0010:copy_page+0x2c/0x60\n pagemap_read+0x1/0x2\n </TASK>"),
+     (("dump_stack", "asm_fault", "copy_page", "pagemap_read"),)),    # an interrupt's place in the middle
+    (captured_trace() + "\n" + captured_trace(("dump_stack", "oom_kill")), (WHOLE, ("dump_stack", "oom_kill"))),
+    (captured_trace(end=" ---"), ()),    # its end is not there
+    (captured_trace().replace("writeback_inodes", "x\n[... 12345 bytes skipped ...]\n writeback_inodes"), ()),
+    (captured_trace().replace("-> ", ""), ()),    # nothing says which line matched
+    (captured_trace() + "\n-> 2026-11-01T08:00:01+00:00 vps kernel: I/O error, dev sdb, sector 8", ()),
+    ("-> 2026-11-01T08:00:01+00:00 vps kernel: I/O error, dev sdb, sector 8", ()), ("", ()), (None, ()),
+    (captured_trace(("dump_stack", "submit_bio_wait.isra.0")), (("dump_stack", "submit_bio_wait.isra.0"),)),    # a dot
+    (captured_trace(("? asm_fault",)), ()),    # an end, and no frame the kernel is sure of
+    ("-> " + captured_trace().split("\n-> ", 1)[1], (WHOLE,))])    # the marked line is the excerpt's first
+def test_a_captures_kernel_trace_is_whole_or_nothing(excerpt, trace):
+    assert triage.kernel_trace(excerpt) == trace
+
+
+ID = "4f3a9c0d1234abcd" * 4    # as long as a container's: 64 hex digits, some runs of them all decimal
+
+
+@pytest.mark.parametrize("line, wording", [
+    ("2026-11-01T08:00:00-08:00 vps kernel: [1234567]  1234 1234567  1100  300  70 0 bash", "# vps kernel: [#] # # # # # # bash"),
+    ("oom: killed 2345678 (bash) anon-rss:312kB in docker-0123456789ab.scope", "oom: killed # (bash) anon-rss:#kB in docker-#.scope"),
+    # a container's whole id says whose kill it was, whatever stands before it
+    ("task_memcg=/docker/%s,docker-%s.scope sha256:%s id %s" % ((ID,) * 4),
+     "task_memcg=/docker/%s,docker-%s.scope sha256:%s id %s" % ((ID,) * 4)),
+    ("kill in /lxc/101 and /qemu.slice/105.scope, postgresql@14, sd 2:0:0:0, dev 8:16",
+     "kill in /lxc/101 and /qemu.slice/105.scope, postgresql@14, sd #, dev #"),
+    ("INFO: task jbd2 pid:1234 blocked at 1700000000000000000", "INFO: task jbd2 pid:# blocked at #"),
+    ("copy_page+0x2c/0x60 RAX: 00007fff00001000 log_2026-11-01T08_00_00.log", "copy_page+#/# RAX: # log_#log"),
+    ("nvme nvme1: I/O 12 QID 3 timeout, sd 4:0:0:0: [sdb1] md127 dm-3", "nvme nvme1: I/O # QID # timeout, sd #: [sdb1] md127 dm-3"),
+    ("firewatcher[99]: took 99.log, then 4242.log", "firewatcher[#]: took #.log, then #.log"),
+    ("Workqueue: writeback  wb_workfn (flush-8:208)", "Workqueue: writeback wb_workfn (flush-8:208)")])
+def test_a_lines_wording_drops_what_changes_and_keeps_a_devices_number(line, wording):
+    assert triage._wording(line) == wording
+
+
+def report(store, book, excerpt, at=NOW):
+    """What Engine.on_event does with a capture: its case's id, or the one it joined."""
+    known = book.join_event("hub", "*Call Trace*", "hub kernel: Call Trace:", excerpt, False, at, client="hub-firewatcher")
+    if known is not None:
+        return known
+    eid = store.add_event(at, "hub-firewatcher", "firewatcher", "hub", "*Call Trace*", "", False, {})
+    return book.open_for_event(eid, "hub", "*Call Trace*", "hub kernel: Call Trace:", excerpt, False, at)
+
+
+def test_the_reports_that_joined_a_capture_are_one_question(world):
+    """The model is shown the first whole, and of the others only what they say that none before them said: here another
+    disk's number, and a line of its own."""
+    store, book, engine, llm, t, notifier = world
+    first = captured_trace()
+    cid = report(store, book, first)
+    assert report(store, book, captured_trace(at="08:00:40", pid=77), NOW + 40) == cid
+    assert report(store, book, captured_trace(at="08:01:20", pid=78, unit="flush-8:32",
+                                              extra=["kernel: sdc: rejecting I/O to offline device"]), NOW + 80) == cid
+    llm.replies = ['{"why": "two disks stall", "push": true}']
+    t.run_one(book.next_triage())
+    assert book.next_triage() is None and len(llm.bodies()) == 1
+    system, user = (m["content"] for m in llm.bodies()[0]["messages"])
+    ours, quoted = user.split("Evidence:\n")
+    assert "While this case waited, 2 more reports with the same kernel trace joined it." in ours    # housekeepd's word
+    said = quoted.split("The user's own notes")[0]
+    assert first in said and said.count("\n-> ") == 1    # one trace, the first's
+    rest = said.split("Another report, ")[1:]
+    assert rest[0] == "2026-11-01 08:00 UTC:\n"    # its time: the sentence above says the rest
+    assert rest[1].splitlines()[:3] == [
+        "2026-11-01 08:01 UTC:", "2026-11-01T08:01:20+00:00 vps kernel: Workqueue: writeback wb_workfn (flush-8:32)",
+        "2026-11-01T08:01:20+00:00 vps kernel: sdc: rejecting I/O to offline device"]
+    assert [c[0] for c in notifier.calls] == ["capture"] and store.case(cid)["decided"] == "push"
+
+
+def test_a_line_is_said_once_over_all_the_joined_reports(world):
+    store, book, *_ = world
+    cid = report(store, book, captured_trace())
+    for n in (1, 2):
+        report(store, book, captured_trace(at="08:00:%d0" % n, pid=n, extra=["kernel: sdc: rejecting I/O"]), NOW + n)
+    assert triage.full_evidence(book, store.case(cid), NOW + 10).count("rejecting I/O") == 1
+
+
+def test_a_groups_joined_lines_are_no_reports(world):
+    """A group's case has `joined` lines too, one for what joined it: not a capture's excerpts."""
+    store, book, *_ = world
+    cid = rule_case(store, book)
+    store.add_line(cid, NOW, "joined", "2 more", detail="one\ntwo")
+    assert "Another report" not in triage.full_evidence(book, store.case(cid), NOW + 10)
+    assert book.reports_joined(store.case(cid)) == 0
+
+
+def test_a_capture_alone_is_asked_about_as_ever(world):
+    store, book, engine, llm, t, notifier = world
+    report(store, book, captured_trace())
+    llm.replies = ['{"why": "w", "push": false}']
+    t.run_one(book.next_triage())
+    user = llm.bodies()[0]["messages"][1]["content"]
+    assert "Another report" not in user and "joined" not in user
+
+
+def test_what_joined_is_capped_as_a_tools_output_is(world):
+    store, book, engine, llm, t, notifier = world
+    cid = report(store, book, captured_trace())
+    for n in range(4):
+        words = (chr(ord("p") + n) * 40 + " ") * 150
+        report(store, book, captured_trace(pid=n, extra=["kernel: %s%s" % (words, i * "x") for i in range(2)]), NOW + n)
+    text = triage.full_evidence(book, store.case(cid), NOW + 10)
+    assert "bytes cut ...]" in text and len(text) < 2 * triage.TOOL_OUTPUT_CAP
 
 
 def test_a_capture_is_judged_beside_the_cases_it_may_repeat(world):

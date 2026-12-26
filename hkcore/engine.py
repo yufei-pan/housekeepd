@@ -1688,7 +1688,8 @@ class Engine:
 
     def on_event(self, client, payload, now):
         """An event (a firewatcher capture): stored, shown as a note for EVENT_KEEP_S, and a capture case opened,
-        which triage judges and which pushes within WAIT_S by the rules (cases.py); nothing is pushed here. When it
+        which triage judges and which pushes within WAIT_S by the rules (cases.py); nothing is pushed here. One that says
+        again what a waiting capture said joins its case instead (CaseBook.join_event), with no note of its own. When it
         cannot be stored this raises, so the sender is told and can push it itself. `always_notify` (older senders:
         `push`) says the capture always pushes; `excerpt` is the capture's text, cut at EXCERPT_MAX bytes. A client past
         EVENTS_DAY_MAX is refused too (TooManyEvents), so a sender gone wrong doesn't fill the store.
@@ -1729,6 +1730,9 @@ class Engine:
                 self.events_refused[client] = now
                 raise TooManyEvents("%s has sent %d events in 24 h: this one is not taken" % (client, EVENTS_DAY_MAX))
             eid = self.store.add_event(now, client, source, host, title, fields["body"], always, stored)
+            if self.cases.join_event(host, title, fields["body"], excerpt, always, now, client=client,
+                                     sent_host="" if own else sent) is not None:
+                return eid    # the case it joined has its note
             fid = self.store.upsert_finding(source, host, "event:%d" % eid, key="event:%d" % eid, level="note",
                                             text=title, now=now, seen_streak=1, missing_streak=0,
                                             expires=now + EVENT_KEEP_S)
@@ -2224,6 +2228,16 @@ class Engine:
             tell_failing(self.store, stuck, now)    # from here on only a push that goes out ends it
         return "; ".join(out)
 
+    def _model_silent(self, now):
+        """What the housekeepd card says of a triage model that does not answer, or "". Not in its first GREY_WARN_S: its
+        server's restart takes a minute or two, and the next probe finds it back."""
+        silent = self.cases.unanswered()
+        if silent is None or now - silent[0] < GREY_WARN_S:
+            return ""
+        since, why, n = silent
+        said = "%s has not answered since %s (%s)" % (self.cases.triage_name, self._at(since), why)
+        return said + (", a case waits" if n == 1 else ", %d cases wait" % n) if n else said
+
     def _at(self, ts):
         return datetime.datetime.fromtimestamp(ts, self.zone).strftime("%a %H:%M")
 
@@ -2280,6 +2294,7 @@ class Engine:
                 "tools_loaded": len(self.tools), "tools_off": sum(1 for t in self.tools.values() if t.off),
                 "tools_ran": len({s["tool"] for s in tools} & set(self.tools)),
                 "events_error": self.events_error,
+                "triage_error": self._model_silent(now),
                 # listed for a day after the last refusal: what was refused is gone unless its sender kept it
                 "events_refused": sorted(c for c, t in list(self.events_refused.items()) if now - t < 86400),
                 "tools": tools, "secret_paths": self.config.secret_problems(),

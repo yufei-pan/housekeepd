@@ -44,7 +44,7 @@ REFUSED = (401, 403)    # never retried; a 429 (ntfy's burst limit, which refill
 BAD_URL = "ntfy_url is not a URL a push can go to"    # the whole reason: what urllib says quotes the URL, and so the topic
 RATE_LIMITED = "rate limited"    # a waiting push's `error` while it is held back by the window
 LOOK_WAIT_S = 900    # the digest waits at most this long past digest_at for the daily look (here, not in cases.py):
-# the look starts 30 min before the digest; every measured look closed within 5 min and review within 16
+# the look starts 30 min before the digest, and a day's last look closed at most 17 min after that (52 days to 2026-12-25)
 LOOK_LINES_MAX = 8    # lines of the looks' own in the digest, then "… N more on the page"; never what needs the user
 TOLD_FAILING = "pushes_failing_told"    # meta key: the [since, reason] that health last gave for pushes that fail
 

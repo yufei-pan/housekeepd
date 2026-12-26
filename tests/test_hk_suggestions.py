@@ -441,7 +441,16 @@ def test_dismiss_with_a_reason_is_kept(store, book, scout):
     assert any(ln["kind"] == "dismissed" and "no" in ln["text"] for ln in store.lines(cid))
     long = filed(book, scout, key="long")
     book.dismiss(long, NOW, "r" * 900)
-    assert store.case(long)["close_reason"] == "dismissed: " + "r" * DISMISS_REASON_MAX
+    assert store.case(long)["close_reason"] == "dismissed: " + "r" * (DISMISS_REASON_MAX - 1) + "…"    # the cut shows
+
+
+@pytest.mark.parametrize("reason, kept", [("f" * DISMISS_REASON_MAX, "f" * DISMISS_REASON_MAX),
+                                          ("not now " * 100, "not now " * 61 + "not now…")])
+def test_a_reason_is_cut_at_a_word_and_only_when_it_is_too_long(store, book, reason, kept):
+    for close, word in ((book.dismiss, "dismissed"), (book.resolve, "resolved by the user")):
+        cid = book.open_ask("hello", NOW)
+        close(cid, NOW, reason)
+        assert store.case(cid)["close_reason"] == "%s: %s" % (word, kept)
 
 
 def test_dismiss_reason_is_one_clean_redacted_line(store, book, scout):

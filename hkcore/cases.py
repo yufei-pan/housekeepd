@@ -22,10 +22,10 @@ import urllib.parse
 from hkcore import scrub
 from hkcore.blocks import _BIDI_CHARS, one_line, strip_spans
 from hkcore.config import find_host
-from hkcore.notify import ACTIONS_MAX, BODY_MAX, LINE_MAX, PRIORITY, clean_text, cut_marked
+from hkcore.notify import ACTIONS_MAX, BODY_MAX, LINE_MAX, PRIORITY, clean_text, cut_marked, cut_words
 from hkcore.store import IDEA_PREFIX, KEEP_30D, MODEL
 from hkcore.toolspec import canonical_args, expected_list, fix_label, overlay_file
-from hkcore.triage import cap_output, decides_push, find_tool, refused_restart
+from hkcore.triage import cap_output, decides_push, find_tool, kernel_trace, refused_restart
 
 WAIT_S = 180    # from the case opening to its push, at the latest
 #   at xhigh, every triage's level: a simulation of the real alerts of 2026-11-03 to 11-07, with xhigh replay times,
@@ -44,15 +44,16 @@ HOG_AGAIN_S = 86400    # at most one hog case per (host, key) per day
 #   a day: of 189 gaps between stretches of one hog (2026-11-02 to 11-14) 93% are inside 24 h with no break that splits
 #   episodes; at 24 h the stretches opened 51 cases in 12 days, at 12 h it would be 72, at 6 h 96; a nightly job recurs
 #   every 24 to 27.6 h, so each night gets its case
-FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long; a capture's, past its settling
+FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long; a capture's, past its settling. An open
+#   case's page then gets a new one for the same fix (tick)
 #   the maintainer's pick (2026-11-07): a push read the next morning still works (the one fix code used in the
 #   measured week was used 173 s after it was issued)
 ASK_IDLE_CLOSE_S = 7 * 86400    # an idle ask with no open prompt closes after this long with no new line
-#   a week with no line. Not measured: the longest of 24 asks (2026-11-02 to 11-14) was open 0.8 days, so none came
-#   near it; look again about 2026-12-14
+#   a week with no line. No ask came near it: the longest of 41 (to 2026-12-25) was open 0.8 days. What it does end is
+#   accepted suggestions nobody closed (IDEA_DONE_IDLE): 25 of 57 by then
 ASK_CODE_TTL_S = 86400    # an Ask Claude button's code lasts this long
 #   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works). Not
-#   measured: none of 199 codes issued (2026-11-02 to 11-14) was used; look again at the first one used
+#   measured: none of the 446 codes in the store on 2026-12-25 was ever used
 ASK_LABEL = "Ask Claude"
 TEXT_MAX = 16384    # bytes of typed words an ask takes; here so `hk` can read it: it can't import the agent
 #   16 times the longest measured ask (2,696 bytes, p95 965)
@@ -62,7 +63,7 @@ EXCERPT_MAX = 16384    # bytes of a capture's excerpt kept on its case
 #   the sender's own cap is 16 KiB too, so the whole event stays under the route's 64 KiB
 SENT_HOST_MAX = 253    # characters of the host name an event's sender gave: the longest a DNS name can be (RFC 1035)
 HOST_NOTES_MAX = 8192    # bytes (UTF-8) of one host's notes for the triage model
-#   not measured: one host has notes, 361 bytes (2026-11-14); look again about 2026-12-14
+#   over 4 times the longest of three hosts' notes, 1,694 bytes (2026-12-25)
 TITLE_IN_NOTE = 80    # characters of a case title quoted in a Noise or Should-have-pushed line
 FIX_GONE = "this fix was already used or has expired"
 FIX_CHANGED = "this fix has changed: open the case for the current one"
@@ -104,11 +105,13 @@ AFTER_WORDS = {"today": 0, "tomorrow": 1}
 
 IDEA_KEY = re.compile(r"[a-z0-9][a-z0-9:._-]{0,80}")    # a suggestion's key, once read tolerantly (idea_key)
 IDEA_EXPIRE_S = 30 * 86400    # a waiting suggestion closes `expired` this long after its last timeline line
-#   a month, the scout design's line. Not measured: the oldest suggestion is 8 days old (2026-11-14), so none has
-#   come near it; look again about 2026-12-14
-DISMISS_REASON_MAX = 500    # characters of a Dismiss's (or a Resolve's) reason kept
+#   a month, the scout design's line: twice the longest any of 57 suggestions waited for its first tap, 14.8 days
+#   (2026-12-25; the median is 2.8)
+DISMISS_REASON_MAX = 500    # characters of a Dismiss's (or a Resolve's) reason kept, a longer one cut and marked with `…`
+#   104 of the 111 kept by 2026-12-25 were shorter
 RESOLVED_BY_USER = "resolved by the user"    # a case the user's word closed as fixed: never `dismissed`
 RESOLVED_BY_LOOK = "resolved by the daily look"    # an item a look raised, which a later look's check found gone
+SILENT = "triage_silent"    # meta key: [when a chat question first got no answer, why], "" once one has an answer
 CHECK_LINE = "the user's check"    # the start of a Resolve check's timeline line
 NO_RESOLVE = {    # kinds that never take Resolve, and why: each has its own words for how it ends
     "tool": "a tool case is approved or rejected, not resolved",
@@ -387,9 +390,9 @@ def _first_sentence(why):
 
 
 def _reason(text, secrets):
-    """A person's reason for a Dismiss or a Resolve as it is kept: one line, redacted before the cut, so no part of a
-    secret survives it."""
-    return scrub.redact(one_line(clean_text(text or "")), secrets)[:DISMISS_REASON_MAX].rstrip()
+    """A reason as it is kept (a person's for a Dismiss or a Resolve, the model's silence): one line, redacted before the cut, so no part of a
+    secret survives it, and a cut at a word that shows (cut_words)."""
+    return cut_words(scrub.redact(one_line(clean_text(text or "")), secrets), DISMISS_REASON_MAX)
 
 
 def _same_title(title):
@@ -442,6 +445,8 @@ class CaseBook:
         self.triage_name = getattr(config, "triage_name", "") or "the model"
         now = clock()
         with self._lock:
+            if not self.triage_on:    # nothing asks now: what was kept would read as news once triage is on again
+                self.store.meta_set(SILENT, "")
             for c in self.store.triage_rows(("running", "queued", "retry")):
                 if not self.triage_on:    # the url or key was taken out: these cases are triage off now
                     self.store.update_case(c["id"], triage="off")
@@ -579,14 +584,46 @@ class CaseBook:
                 always_notify=int(bool(always_notify)))
             if finding_id is not None:
                 self.store.set_finding_case(finding_id, cid)
-            by = " from " + client if client else ""
-            if sent_host:    # the sender's own text: in quotes, on one line, cut
-                known = self.config.secrets()
-                by += " (host as sent: %s)" % json.dumps(scrub.head(sent_host, SENT_HOST_MAX, known))
-            self.store.add_line(cid, now, "opened", "capture%s: %s%s" % (by, title, " (always notify)" if always_notify
-                                                                           else ""),
+            self.store.add_line(cid, now, "opened", "capture%s: %s%s" % (
+                self._sent_by(client, sent_host), title, " (always notify)" if always_notify else ""),
                                 detail=scrub.cut(excerpt, EXCERPT_MAX, self.config.secrets()) if excerpt else None)
             return cid
+
+    def _sent_by(self, client, sent_host):
+        """` from <client>`, and the host its sender named when that is not the case's own (its own text: quoted, cut)."""
+        by = " from " + client if client else ""
+        if sent_host:
+            by += " (host as sent: %s)" % json.dumps(scrub.head(sent_host, SENT_HOST_MAX, self.config.secrets()))
+        return by
+
+    def join_event(self, host, title, body, excerpt, always_notify, now, *, client="", sent_host=""):
+        """The id of the waiting case this report of a capture joined, or None: then it opens its own (open_for_event). It joins
+        while that case waits to be judged (queued and undecided, so for at most WAIT_S), and only when host and pattern are
+        the same and both excerpts hold the same whole kernel trace (triage.kernel_trace): a storm of one happening is then
+        one question. It becomes a `joined` line there, its excerpt whole. Never one that always pushes: that is the user's
+        word on it. Another thing than _count, which counts on an old case what a verdict says came back: that one is
+        decided `push`, and this one undecided."""
+        trace = () if always_notify else kernel_trace(excerpt)
+        if not trace:
+            return None
+        with self._locked():
+            for case in self.store.triage_rows(("queued",)):
+                if (case["kind"], case["host"], case["title"], case["decided"]) != ("capture", host, title, None) \
+                        or case["always_notify"]:
+                    continue
+                first = next((ln["detail"] for ln in self.store.lines(case["id"]) if ln["kind"] == "opened"), "")
+                if kernel_trace(first) == trace:
+                    known = self.config.secrets()
+                    line = scrub.head(one_line(body or ""), LINE_MAX, known)
+                    self.store.add_line(case["id"], now, "joined", "capture%s with the same kernel trace%s" % (
+                        self._sent_by(client, sent_host), ": " + line if line else ""),
+                                        detail=scrub.cut(excerpt, EXCERPT_MAX, known))
+                    return case["id"]
+        return None
+
+    def reports_joined(self, case):
+        """How many reports have joined a capture's case (join_event)."""
+        return sum(ln["kind"] == "joined" for ln in self.store.lines(case["id"])) if case["kind"] == "capture" else 0
 
     # -- the inbox and the daily look ------------------------------------------------------------------------
 
@@ -1020,8 +1057,8 @@ class CaseBook:
 
     def digest_parts(self, since, now):
         """What the digest adds (Notifier.maybe_digest's `extras`), for what happened since the last digest:
-        - `look_first`: what the looks opened that still needs the user, `<host>: needs you: <title>`, then one line for
-          what they closed; the digest never cuts these (none had a push);
+        - `look_first`: what the looks opened that still needs the user, `<host>: needs you: <title>`, then the hosts with no
+          daily look, in one line, then one line for what the looks closed; the digest never cuts these (none had a push);
         - `look_lines`: the daily looks' own digest lines, `<host>: <line>`, in host order;
         - `inbox_lines`: `<title>: <why's first line>` per note answered since then, open or closed;
         - `needs_claude`: open cases waiting for Claude Code;
@@ -1040,11 +1077,17 @@ class CaseBook:
                 rows.setdefault(c["id"], c)
             order = {name: i for i, name in enumerate(self._host_names())}
             cases = sorted(rows.values(), key=lambda c: (order.get(c["host"], len(order)), c["opened"], c["id"]))
-            # what the looks opened that still needs the user, then one line for what they closed (it left Needs you; a
-            # day of many closes is still one line); each look's own lines go apart, as only those may be cut. Each in
-            # host order
+            # what the looks opened that still needs the user, then the hosts with no look (a digest with fewer looks reads as
+            # a quiet morning), then one line for what they closed (it left Needs you; a day of many closes is still one
+            # line); each look's own lines go apart, as only those may be cut. Each in host order
             look_first = ["%s: needs you: %s" % (c["host"], c["title"]) for c in cases
                           if _attention(c) and c["closed"] is None and c["opened"] >= since]
+            # a look still open is named every day, however old: no newer one is queued while it waits
+            missing = [c["host"] for c in cases if c["kind"] == "look" and c["ident"] == "daily"
+                       and (c["closed"] is None or c["opened"] >= since)
+                       and (c["close_reason"] or "") in ("", "triage gave up", "triage off")]
+            if missing:
+                look_first.append("No daily look in time at %s" % ", ".join(missing))
             closed = ["%s: %s" % (c["host"], c["title"]) for c in cases if _resolved_by_look(c) and c["closed"] >= since]
             if closed:
                 names = "; ".join(closed)
@@ -1272,6 +1315,9 @@ class CaseBook:
             event = self.store.event(case["event_id"]) if case.get("event_id") is not None else None
             lines.append(_first_paragraph(case["evidence"]) if case["source"] == "scout" else
                          (event or {}).get("body") or "")
+        more = self.reports_joined(case)    # the body above is the first report's, and the why may be about another
+        if more:
+            lines.append("and %d more report%s, on the case" % (more, "" if more == 1 else "s"))
         kind = PUSH_KIND.get(case["kind"], case["kind"])
         page = self.config.page_url
         fix = None if self._spent(case) else self._ensure_fix(case, verdict, now)    # no button that dies at once
@@ -1520,9 +1566,16 @@ class CaseBook:
     def tick(self, now):
         """Every open, undecided case past its deadline is decided without a verdict. One that has its verdict
         already, or a security case whose item is gone again (its push could not be queued then), is due at once.
-        An idle ask or scout with no new line for ASK_IDLE_CLOSE_S and no open prompt closes; suggestions age."""
+        An idle ask or scout with no new line for ASK_IDLE_CLOSE_S and no open prompt closes; suggestions age.
+        A fix nobody tapped in its code's time gets a new code while its case is open: the page keeps the button, and the
+        old push's stays dead."""
         with self._locked():
             self._judge_auto_fixes(now)
+            for case in self.store.cases_whose_fix_ran_out(now):
+                try:
+                    self._ensure_fix(case, _verdict_of(case), now)
+                except Exception as e:    # a fix that can't be offered never stops a case from being decided
+                    self._log("the fix of case %d" % case["id"], e)
             for case in reversed(self.store.cases(open_only=True, limit=1000000)):    # the oldest pushes first
                 if case["kind"] in ("ask", "scout") and case["agent_state"] == "idle":
                     self._close_if_idle(case, now)
@@ -2302,14 +2355,15 @@ class CaseBook:
         with self._lock:
             self.store.update_case(case_id, triage="running")
 
-    def triage_failed(self, case_id, reason, now):
-        """The first failure waits for a retry once the triage model answers again; the second gives up."""
+    def triage_failed(self, case_id, reason, now, answered=False):
+        """The first failure goes back in the queue at once when the model `answered` and only its reply was bad, and else
+        waits for a retry once the model answers again; the second gives up."""
         with self._locked():
             case = self.store.case(case_id)
             if case is None:
                 return
             tries = (case["tries"] or 0) + 1
-            state = "retry" if tries == 1 else "gave-up"
+            state = "gave-up" if tries > 1 else "queued" if answered else "retry"
             self.store.add_line(case_id, now, "triage", "triage failed: %s" % reason)
             if case["closed"] is not None:
                 self.store.update_case(case_id, tries=tries)
@@ -2323,12 +2377,37 @@ class CaseBook:
                     self._needs_claude(case_id, now)
             self._settle(self.store.case(case_id), now)
 
-    def retry_ready(self, now):
-        """The triage model answers again: every case waiting for its retry goes back in the queue."""
+    def chat_unanswered(self, reason, now):
+        """A chat question to the triage model got no answer: the first one since the last answered is kept."""
+        with self._lock:
+            if not self.store.meta_get(SILENT):
+                self.store.meta_set(SILENT, json.dumps([now, _reason(reason, self.config.secrets())]))
+
+    def chat_answered(self):
+        """The triage model answered a chat question, well or badly."""
+        with self._lock:
+            if self.store.meta_get(SILENT):
+                self.store.meta_set(SILENT, "")
+
+    def unanswered(self):
+        """(since when, why, how many cases wait for a retry) while no chat question to the triage model has had an
+        answer since `since`, else None. Its list of models says nothing here: a server that gives it and refuses or
+        holds every chat is as silent."""
+        with self._lock:
+            kept = self.store.meta_get(SILENT)
+            if not kept:
+                return None
+            since, why = json.loads(kept)
+            return since, why, len(self.store.triage_rows(("retry",)))
+
+    def retry_ready(self, now, probed=False):
+        """Every case waiting for its retry goes back in the queue: the triage model answers again, or (`probed`) it
+        can be reached again, as its list of models says."""
         with self._lock:
             for c in self.store.triage_rows(("retry",)):
                 self.store.update_case(c["id"], triage="queued")
-                self.store.add_line(c["id"], now, "triage", MODEL + " answers again: triage requeued")
+                self.store.add_line(c["id"], now, "triage", MODEL + (
+                    " can be reached again" if probed else " answers again") + ": triage requeued")
 
     # -- what triage reads ------------------------------------------------------------------------------
 

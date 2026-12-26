@@ -522,8 +522,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - What the operator sees: both need an edit of `unit-restart/no-fix.txt` while a case is open. (1) A case that
   already held a `Restart <unit>` code when the list came to name the unit offers Resolve only while the unit is
   listed, and no other fix, even when the triage model named one the list allows. That lasts until the unit leaves
-  the list (the same Restart is back), the case closes or the code expires (24 hours); after it expires the model's
-  fix still waits for a later verdict. (2) A restart that only the triage model named (the card prints no button
+  the list (the same Restart is back), the case closes or the code expires (24 hours; the model's fix then takes its
+  place, once the card's button is gone). (2) A restart that only the triage model named (the card prints no button
   for it), in a verdict that came while the list refused it (the unit listed, or a typo in the list), gets no code
   then and is not offered after the list lets it again, until a later verdict. `hk run unit-restart` does it by
   hand. A restart the card offers is back at the card's next run.
@@ -668,7 +668,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: the count on a problem that comes back ("came back 4 times since ...") can be higher than the
   number of times it happened: when one occurrence makes two events and the model names the same case for both, each
-  counts. The case lists every one with its time, so two close together can be seen.
+  counts. The case lists every one with its time, so two close together can be seen. (Reports with the same kernel trace
+  that come while the first still waits for its verdict are one case, and count once.)
 - Why: nothing in an event says that it belongs to an earlier one. On the one real case seen the two events of one disk
   stall came 78 minutes apart, and a waiting time long enough to join them would also join two real stalls.
 - Revisit when: a count is misleading in practice, or events begin to carry something that names their occurrence.

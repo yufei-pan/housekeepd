@@ -100,7 +100,8 @@ def test_an_item_naming_the_reboot_note_with_its_button_opens_no_case(e):
     assert look_lines(e, look) == ["still shown as finding %d (%s): Reboot vps to load kernel 2" % (reboot, REBOOT)]
     parts = e.cases.digest_parts(look["opened"], e.clock.t + 120)
     assert parts["look_lines"] == ["vps: kernel 2 is waiting for a reboot"]
-    assert parts["look_first"] == []    # no "needs you" line: there is no case of its own
+    [others] = parts["look_first"]    # no "needs you" line: there is no case of its own
+    assert others.startswith("No daily look in time at ") and "vps" not in others
 
 
 def test_what_the_look_numbers_is_what_the_page_lists_with_a_fix_button(e):
@@ -160,7 +161,7 @@ def test_an_item_naming_a_finding_without_a_number_opens_its_case_as_ever(e):
     answer(e, look, *[{"title": "about %s" % name, "finding": number} for name, number in named.items()])
     assert sorted(items_on(e)) == sorted("about %s" % name for name in named)    # each opened, as on master
     assert look_lines(e, look) == []
-    assert e.cases.digest_parts(look["opened"], e.clock.t + 120)["look_first"] == [
+    assert e.cases.digest_parts(look["opened"], e.clock.t + 120)["look_first"][:-1] == [    # [-1]: the hosts with no look yet
         "vps: needs you: about %s" % name for name in named]
 
 

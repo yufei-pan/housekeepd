@@ -1659,7 +1659,7 @@ draws them dim where Resolve would be (not for the kinds that have their own wor
 
 By word (`CaseBook.resolve`): a `resolved` line `by the user[: <reason>]`, the case decided `none` if it wasn't, and the
 close reason `resolved by the user` or `resolved by the user: <reason>` (`RESOLVED_BY_USER`), never `dismissed`. The
-reason is redacted and cut as Dismiss's (`_reason`, 500 characters). `Engine.resolve_case` then stops the case's turn,
+reason is redacted and cut as Dismiss's (`_reason`, 500 characters, a cut ending in `…`). `Engine.resolve_case` then stops the case's turn,
 as `dismiss_case` does, so a closed case can't spawn later.
 
 **A person's own look closes on their word** (the user, 2026-12-06, on a look they had opened by Look into it at a warn
@@ -1759,6 +1759,41 @@ before any close line it causes; a reason goes on that line and after the close 
 answer is `{check, words, closed, run}`. A person's own look or a detector's case that the check left open closes by their
 word then (above, "A person's own look closes on their word"). The daily look's evidence says how each closed case closed
 (`closed (<reason>)`), so a fixed case never reads like a dismissed one; `hk case` and the page show `close_reason` already.
+
+**One storm, one question.** Something that goes wrong in a loop is reported again every few seconds. In one evening a
+test run made 138 captures, each a case and a question of about a minute: 116 of the verdicts came after the 180 s a push
+waits, and 11 after the half hour in which a push still goes out. So a report that says again what a waiting capture said
+joins its case (`Engine.on_event`, `CaseBook.join_event`): a `joined` line there with its excerpt whole, and no case and no
+note of its own (its event is stored and counted as ever).
+- **What makes two alike:** the same host, the same pattern, and the same kernel trace at the line the capture matched,
+  function by function in order (`triage.kernel_trace`). The trace must be whole: it ends with the kernel's `</TASK>`, and
+  the excerpt was not cut inside it. A frame the kernel marks `?` doesn't count (it may be a leftover on the stack). With no
+  such trace nothing joins, so an I/O error or a failed unit always has its own question, and so does a trace from a kernel
+  that prints no `</TASK>`. A pattern alone would put a real stall inside a harmless storm.
+- **When:** while the first case waits unasked and undecided (triage `queued`, `decided` empty), so within `WAIT_S`. No
+  report is put off: the verdict comes when the first one's does, and the push at the first one's deadline at the latest.
+- **Never one sent with `always_notify`,** as the first or as a later one: that is the operator's word that it pushes.
+- **What the model is shown** (`triage.full_evidence`, Claude Code too): the first excerpt whole, and of each other report its
+  time and those of its lines whose wording no report before it had (`joined_reports`). `_wording` leaves out what changes
+  each time (times, addresses, hashes, pids, sizes) and keeps what says which thing: a number under four digits inside a name
+  or a path (`nvme1n1`, `flush-8:208`, `/lxc/101`, `postgresql@14`) and a container's 64-digit id, so another disk or another
+  container shows. A bare number after a space goes, a SCSI address (`sd 2:0:0:0`) and a device number (`dev 8:16`) too. One
+  sentence outside the quotes asks for one verdict on them all, a push when any one needs the user, and the name of one that
+  is a different problem. The push of such a case ends `and N more reports, on the case`: the log path above that line is
+  the first report's.
+- **Measured** on the 421 captures the local store held (52 days), through this code with a model that takes 60 s a
+  question: 65 joined, all on that evening, whose 138 questions became 73. The median wait for a verdict fell from 1,021 s to 148
+  and none passed half an hour (39 did). None of the 65 had been worth a push. No disk stall, no I/O error and no
+  `always_notify` capture joined or was joined, and no verdict came later than without it. On the real model a joined storm of 15 was
+  kept quiet in one question of 45 s, and one with a database's kill put among a test's 11 was pushed, naming it.
+- **What it can hide:** two stalls with one trace inside three minutes share a question, and the model may miss what tells
+  them apart. And what it is shown of the later reports is capped as a tool's output is (`TOOL_OUTPUT_CAP`, 16 KB): past
+  that the middle is cut, so among very many reports that each say something new, one can be left out. Every report stands
+  whole on the case.
+
+A report that joins and one that repeats (next) are two things, and neither takes the other's: joining is decided by the
+trace, before any verdict, on a case nobody has judged; counting is decided by a verdict, on a case that was decided `push`.
+A storm that repeats an earlier problem is therefore counted there once.
 
 **A problem that comes back is counted on one case.** An event's case settles within minutes, so a disk that stalled nine
 times had nine closed cases, and the suggestion the user had answered "Watch only for now" had closed itself as idle. The
@@ -2607,7 +2642,8 @@ sections point to it.
 - **While the rule refuses a unit, an open case keeps what it has.** Nothing is voided and no line is written for the
   list, also under a typo. A code the rule hides stays the case's one code (`refresh_actions` leaves it, whatever the
   card shows): the case offers Resolve only, and no other fix takes the hidden one's place, until the rule lets it
-  again, the case closes or the code expires (24 hours). An approved safe-list rule stays and never starts.
+  again, the case closes or the code expires (24 hours; an open case that is no capture's then gets a code for the fix it
+  has now, once the rule lets that). An approved safe-list rule stays and never starts.
 - **When the rule lets the unit again** (it is taken off the list, a typo is fixed): a code that is still valid shows
   again at once, the same code, so the button of a push already sent works again; an open offer shows again too. What
   a card's run dropped comes back at its next run, and from then on the ordinary rules of a case's fix apply
@@ -2711,7 +2747,10 @@ refused is refused, token or not. `hk` sends no login header.
 
 The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
 listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`). `POST
-/api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. A capture's case
+/api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. While its case is
+open, one that nobody used is then followed by a new one for the case's fix (`CaseBook.tick`, `Store.cases_whose_fix_ran_out`),
+so the case page keeps its button; the old push's button stays dead, and a used code has no second one. Not a capture's
+case: an open one may have come back weeks after its verdict, and that fix was for what happened then. A capture's case
 settles in the step that queues its push, so its code outlives that close (`CaseBook._close`'s `keep_fix`) and dies with its 24
 hours, its use, or a Dismiss of the capture's note; the case page draws the button for as long as the server sends one, on a
 closed case too. Until 2026-12-24 that button was dead before it reached the phone. An open case
@@ -2896,6 +2935,25 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   /models`, answered in
   milliseconds) keeps `REQUEST_TIMEOUT_S`, 10 s, and runs every `PROBE_EVERY_S` (120 s, about one xhigh call's p90 with
   2 in flight) while a case waits for its retry.
+- A failed triage is tried once more. When the model answered and its reply was the bad part (no readable object, no why, a
+  tool run past the last one, a reply cut at its token limit: `LLMError.answered`), the case goes back in the queue at
+  once. When nothing answered (unreachable, an HTTP error, the time up, a page that is no chat answer), it waits
+  (`retry`) for the probe, or for the model's next answer to another case. The timeline says which: `<name> can be reached
+  again: triage requeued` after the probe, which asks only for the list of models, and `<name> answers again` after an
+  answer. The second failure gives up. All 16 failed triages the local store had kept by 2026-12-24 were
+  of the first kind, and each had waited 2 to 52 minutes for a queue run dry and a probe.
+- **A model that does not answer is told.** The first chat question that gets no answer (unreachable, an HTTP error, the
+  time up, a page that is no chat answer) is kept with its time and reason in one stored value (meta `triage_silent`, so it
+  outlives a restart; `CaseBook.chat_unanswered`), and any chat answer clears it, one that is no use too (`chat_answered`).
+  Once it is `GREY_WARN_S` old (10 minutes: a restart of the model's server takes a minute or two) the housekeepd card
+  warns `<triage_name> has not answered since <day> <time> (<reason>)`, with `, <n> cases wait` when some wait in `retry`
+  (`/api/self`'s `triage_error`, from `CaseBook.unanswered`). The list of models counts for nothing here: a server that
+  gives it and refuses or holds every chat is silent too. With nothing left to ask, the line stays until a question is
+  answered, at the latest the next morning's look. A chat cut by the daemon's own shutdown is not counted, and a start with
+  triage off clears the value. It does not push, and `/api/health` leaves it out: housekeepd does its own work without the
+  model. The digest's daily look begins `No daily look in time at <hosts>`: every daily look still open, however old (no
+  newer one is queued while it waits), and each one opened since the last digest that triage gave up on or that was closed
+  as triage off.
 - Everything it reads (logs, captures, tool output) may be written by an attacker. It is quoted between random
   markers, and the system message says never to follow it. Only the case header and the host's notes are trusted.
 - The verdict is checked strictly: the fields each case kind allows, a fix as above, and no `unit-restart` of a target or
@@ -2917,6 +2975,12 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   by the case's kind (a review and a look take no fix: `suggestions` and `attention`), and its text leaves the kind out,
   since the page and `hk case` add it. A look's `resolved` keeps only an id with a why (`triage._resolved`); the store
   says which ids it may close (`CaseBook._look_resolved`).
+- `triage_extra` (a table in housekeepd.toml, `LLM.extra`) goes into every chat request and wins over the client's own
+  fields (`max_tokens`, `temperature`, `reasoning_effort`), all but `model`, `messages` and `stream`, which what is sent
+  and read depends on; OpenAI's own client does the same with its `extra_body`. What only the operator's server knows is
+  theirs to say, and the core names no server. It was made for a server
+  that saved 591 GB of triage's prompts to its disk in a week and read 129,000 tokens of them back, 88 s of reading: its
+  field `cache_persist = false` keeps them in memory alone. A value that JSON can't hold is refused at the start.
 - `llm.py` uses `http.client`, which reads no proxy settings and follows no redirect, so the key goes only to
   `triage_url`. Errors never quote the key. What the server sends is bounded: an answer over 1 MiB (`ANSWER_MAX`, eight
   times what 32768 tokens come to) fails the triage as `answer over 1 MiB`, and a request's time is for all of it, its
@@ -2938,6 +3002,9 @@ A capture's verdict has `why`, `push`, `repeats` (the id of the earlier case it 
 on one case", under Cases) and `fix`. The earlier cases stand in the quoted evidence, capped as a tool's output is, and are no
 place a fix's unit may be named: they name other days' units. The local store's fullest host had 37 such lines, 6.7 KB, when
 this was built.
+
+Reports with the same kernel trace that come while a capture's case waits are one question ("One storm, one question", under
+Cases).
 
 **The daily look.** At `look_at` each reachable host gets a look case: processes, services, its findings and recent
 cases, and the inbox notes that are due. Its lines go into the digest, which waits up to 15 minutes for them.
@@ -2988,9 +3055,11 @@ it; the scout reviews it, through `listeners:<host>`.
 `notify.Notifier.queue()` only writes a row; `pump()` sends on its own thread. Rows survive a restart.
 
 - At most 4 pushes per 10 minutes (`WINDOW_MAX`, `WINDOW_S`: notification flood control, the user's choice of
-  2026-11-07). The rest merge into one summary push, which names every security alert by title and has no buttons. A
-  prompt's push (kind `prompt`) and the digest neither count toward it nor wait for it (`WINDOW_FREE`): a person is
-  blocked on a prompt, and a summary can't carry its Allow. In the measured week only prompts were ever held by it.
+  2026-11-07). The rest merge into one summary push, which has no buttons. It lists their titles, security alerts first,
+  as many as `BODY_MAX` holds (24 in every full one so far), and its last line says how many more the page has
+  (`notify.summary_text`). A prompt's push (kind `prompt`) and the digest neither count toward the 4 nor wait for them
+  (`WINDOW_FREE`): a person is blocked on a prompt, and a summary can't carry its Allow. In the measured week only prompts
+  were ever held by it.
 - The pump runs every second (`PUMP_S`): at 15 s every push waited 9.4 s at the median for it.
 - **A group's case** pushes once for each run that brings a new member. On an open case that is one more push
   (`CaseBook.group_changed`): the title has the new count and the body starts `<n> more since the last push`. A case
@@ -3067,7 +3136,8 @@ it; the scout reviews it, through `listeners:<host>`.
 - With `fix_buttons = "view"` every button, Allow, Deny and Ask Claude included, is a VIEW link to `#case/<id>`.
 - The digest goes once a day at `digest_at`. Its first lines had no push, so no size cut drops them: what the daily looks
   raised (`look_first`), `<host>: needs you: <title>` for each attention item opened since the last digest and still open
-  (host order), then one line for the items the looks closed since then (their close reason starts `resolved by the daily
+  (host order), then the hosts with no daily look (Triage, "A model that does not answer is told"), then one line for the
+  items the looks closed since then (their close reason starts `resolved by the daily
   look: `), `Closed by the daily look: <n> (<host>: <title>; ...)`, the items joined by `; ` when that fits `LINE_MAX` and
   `see the page` when not; then `Claude waits for your answer:`, one line per prompt that had no push (above). Then open
   warnings, the daily look's own digest lines (`Daily look:`, host order, at most 8, then `… N more on the page`), inbox

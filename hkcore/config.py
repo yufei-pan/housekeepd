@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 import datetime
 import functools
 import ipaddress
+import json
 import os
 from pathlib import Path
 import re
@@ -218,6 +219,17 @@ def _devices(value):
     return tuple(found)
 
 
+def _json_fields(value):
+    """A table that goes into a request as JSON, with nothing in it that JSON can't hold."""
+    if not isinstance(value, dict):
+        raise ValueError("expected a table, such as { cache_prompt = true }")
+    try:
+        json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError):
+        raise ValueError("expected only text, numbers, true or false, lists and tables (JSON has no date and no nan)") from None
+    return value
+
+
 FIX_BUTTONS = {"http": "http", "post": "http", "run": "http", "view": "view", "open": "view", "case": "view"}
 
 
@@ -339,6 +351,7 @@ class Config:
     triage_url: str = ""    # the triage model's OpenAI-compatible API (also read as gufo_url)
     triage_key: str = ""    # its key (also gufo_key); triage is on only with both url and key
     triage_model: str = ""    # empty means the first id its /models lists (also gufo_model)
+    triage_extra: dict = field(default_factory=dict)    # fields of the operator's own server, sent with every triage request
     triage_name: str = "the model"    # what texts call the triage model, as written
     fix_buttons: str = "http"    # a push's fix button: "http" runs it on the tap, "view" opens the case instead
     digest_at: datetime.time = datetime.time(8, 0)
@@ -477,6 +490,7 @@ def load_config(path=None):
         for key in ("gufo_" + attr, "triage_" + attr):
             get(key, _one_line if attr == "key" else text,
                 lambda v, name="triage_" + attr: setattr(c, name, v.strip() or getattr(c, name)))
+    get("triage_extra", _json_fields, lambda v: setattr(c, "triage_extra", v))
     get("triage_name", text, lambda v: setattr(c, "triage_name", v.strip() or Config.triage_name))
     get("fix_buttons", _fix_buttons, lambda v: setattr(c, "fix_buttons", v))
     get("page_devices", _devices, lambda v: setattr(c, "page_devices", v))
