@@ -109,6 +109,7 @@ DISMISS_REASON_MAX = 500    # characters of a Dismiss's (or a Resolve's) reason 
 #   104 of the 111 kept by 2026-12-25 were shorter
 RESOLVED_BY_USER = "resolved by the user"    # a case the user's word closed as fixed: never `dismissed`
 RESOLVED_BY_LOOK = "resolved by the daily look"    # an item a look raised, which a later look's check found gone
+SILENT = "triage_silent"    # meta key: [when a chat question first got no answer, why], "" once one has an answer
 CHECK_LINE = "the user's check"    # the start of a Resolve check's timeline line
 NO_RESOLVE = {    # kinds that never take Resolve, and why: each has its own words for how it ends
     "tool": "a tool case is approved or rejected, not resolved",
@@ -384,7 +385,7 @@ def _first_sentence(why):
 
 
 def _reason(text, secrets):
-    """A person's reason for a Dismiss or a Resolve as it is kept: one line, redacted before the cut, so no part of a
+    """A reason as it is kept (a person's for a Dismiss or a Resolve, the model's silence): one line, redacted before the cut, so no part of a
     secret survives it, and a cut at a word that shows (cut_words)."""
     return cut_words(scrub.redact(one_line(clean_text(text or "")), secrets), DISMISS_REASON_MAX)
 
@@ -439,6 +440,8 @@ class CaseBook:
         self.triage_name = getattr(config, "triage_name", "") or "the model"
         now = clock()
         with self._lock:
+            if not self.triage_on:    # nothing asks now: what was kept would read as news once triage is on again
+                self.store.meta_set(SILENT, "")
             for c in self.store.triage_rows(("running", "queued", "retry")):
                 if not self.triage_on:    # the url or key was taken out: these cases are triage off now
                     self.store.update_case(c["id"], triage="off")
@@ -1049,7 +1052,7 @@ class CaseBook:
 
     def digest_parts(self, since, now):
         """What the digest adds (Notifier.maybe_digest's `extras`), for what happened since the last digest:
-        - `look_lines`: the hosts whose look has not ended, in one line, then the daily looks' digest lines, `<host>: <line>`,
+        - `look_lines`: the hosts with no daily look, in one line, then the daily looks' digest lines, `<host>: <line>`,
           in host order;
         - `inbox_lines`: `<title>: <why's first line>` per note answered since then, open or closed;
         - `needs_claude`: open cases waiting for Claude Code;
@@ -1074,10 +1077,12 @@ class CaseBook:
             # own lines; each in host order
             look_lines = ["%s: needs you: %s" % (c["host"], c["title"]) for c in cases
                           if _attention(c) and c["closed"] is None and c["opened"] >= since]
-            missing = [c["host"] for c in cases if c["kind"] == "look" and c["ident"] == "daily" and c["opened"] >= since
+            # a look still open is named every day, however old: no newer one is queued while it waits
+            missing = [c["host"] for c in cases if c["kind"] == "look" and c["ident"] == "daily"
+                       and (c["closed"] is None or c["opened"] >= since)
                        and (c["close_reason"] or "") in ("", "triage gave up", "triage off")]
             if missing:    # first: a digest with fewer looks reads as a quiet morning
-                look_lines.insert(0, "No daily look at %s: %s gave none in time" % (", ".join(missing), self.triage_name))
+                look_lines.insert(0, "No daily look in time at %s" % ", ".join(missing))
             closed = ["%s: %s" % (c["host"], c["title"]) for c in cases if _resolved_by_look(c) and c["closed"] >= since]
             if closed:
                 names = "; ".join(closed)
@@ -2379,21 +2384,37 @@ class CaseBook:
                     self._needs_claude(case_id, now)
             self._settle(self.store.case(case_id), now)
 
-    def unanswered(self):
-        """(since when, how many): the open cases that wait for the triage model to answer again, and when it first did not
-        answer one of them. None when no case waits for it."""
+    def chat_unanswered(self, reason, now):
+        """A chat question to the triage model got no answer: the first one since the last answered is kept."""
         with self._lock:
-            waiting = [c["id"] for c in self.store.triage_rows(("retry",))]
-            failed = [ln["ts"] for cid in waiting for ln in self.store.lines(cid)
-                      if ln["kind"] == "triage" and ln["text"].startswith("triage failed: ")]
-        return (min(failed), len(waiting)) if failed else None
+            if not self.store.meta_get(SILENT):
+                self.store.meta_set(SILENT, json.dumps([now, _reason(reason, self.config.secrets())]))
 
-    def retry_ready(self, now):
-        """The triage model answers again: every case waiting for its retry goes back in the queue."""
+    def chat_answered(self):
+        """The triage model answered a chat question, well or badly."""
+        with self._lock:
+            if self.store.meta_get(SILENT):
+                self.store.meta_set(SILENT, "")
+
+    def unanswered(self):
+        """(since when, why, how many cases wait for a retry) while no chat question to the triage model has had an
+        answer since `since`, else None. Its list of models says nothing here: a server that gives it and refuses or
+        holds every chat is as silent."""
+        with self._lock:
+            kept = self.store.meta_get(SILENT)
+            if not kept:
+                return None
+            since, why = json.loads(kept)
+            return since, why, len(self.store.triage_rows(("retry",)))
+
+    def retry_ready(self, now, probed=False):
+        """Every case waiting for its retry goes back in the queue: the triage model answers again, or (`probed`) it
+        can be reached again, as its list of models says."""
         with self._lock:
             for c in self.store.triage_rows(("retry",)):
                 self.store.update_case(c["id"], triage="queued")
-                self.store.add_line(c["id"], now, "triage", MODEL + " answers again: triage requeued")
+                self.store.add_line(c["id"], now, "triage", MODEL + (
+                    " can be reached again" if probed else " answers again") + ": triage requeued")
 
     # -- what triage reads ------------------------------------------------------------------------------
 

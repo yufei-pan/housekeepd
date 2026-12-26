@@ -973,7 +973,12 @@ class Triage:
             try:
                 reply = self.llm.chat(self._redacted(messages), effort=EFFORT)
             except LLMError as e:
+                if e.answered:
+                    self.cases.chat_answered()
+                elif self._stop is None or not self._stop.is_set():    # a shutdown's cut is not the model's silence
+                    self.cases.chat_unanswered(e.reason, self.clock())
                 return self._fail(cid, e.reason, e.answered)
+            self.cases.chat_answered()
             if self.cases.has_retry():    # it answers: what waits for it needs no probe, nor the queue to run dry first
                 self.cases.retry_ready(self.clock())
             obj = parse_reply(reply)
@@ -1025,7 +1030,7 @@ class Triage:
                     last = self._mono()
                     self.llm.timeout = float(REQUEST_TIMEOUT_S)
                     if self.llm.alive():
-                        self.cases.retry_ready(self.clock())
+                        self.cases.retry_ready(self.clock(), probed=True)
                         continue
             except Exception as e:
                 self._log("the triage loop", e)

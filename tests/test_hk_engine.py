@@ -2062,19 +2062,19 @@ def test_health_and_the_card_say_that_pushes_fail(engine):
 
 def test_the_card_says_that_the_model_does_not_answer(tmp_path):
     """Before, its outage showed nowhere: reports went to the digest with no verdict, and the looks were missing from it."""
-    from hkcore.triage import Verdict
     e = make_engine(tmp_path, triage_url="http://127.0.0.1:9/v1", triage_key="k", triage_name="owl")
     try:
-        first, second = (e.cases.open_note(text, urgent=True, now=NOW) for text in ("one", "two"))
-        e.cases.triage_failed(first, "bad answer", NOW + 5, answered=True)    # it answered: nothing is down
-        e.cases.verdict(first, Verdict(["x"]), None, NOW + 6)
-        e.cases.triage_failed(second, "unreachable", NOW + 10)
+        e.cases.chat_unanswered("http 400", NOW + 10)
         assert e.self_stats(NOW + 10 + GREY_WARN_S - 1)["triage_error"] == ""    # a restart of its server is over by then
-        said = "owl has not answered since %s, " % at(NOW + 10)
-        assert e.self_stats(NOW + 10 + GREY_WARN_S)["triage_error"] == said + "a case waits"
-        e.cases.triage_failed(e.cases.open_note("three", urgent=True, now=NOW + 700), "timeout", NOW + 710)
-        assert e.self_stats(NOW + 710)["triage_error"] == said + "2 cases wait"
-        e.cases.retry_ready(NOW + 720)
+        said = "owl has not answered since %s (http 400)" % at(NOW + 10)
+        assert e.self_stats(NOW + 10 + GREY_WARN_S)["triage_error"] == said    # said with no case waiting too
+        first, second = (e.cases.open_note(text, urgent=True, now=NOW) for text in ("one", "two"))
+        e.cases.triage_failed(first, "http 400", NOW + 20)
+        assert e.self_stats(NOW + 710)["triage_error"] == said + ", a case waits"
+        e.cases.triage_failed(second, "timeout", NOW + 30)
+        e.cases.chat_unanswered("timeout", NOW + 30)    # the first is kept: since when, and why
+        assert e.self_stats(NOW + 720)["triage_error"] == said + ", 2 cases wait"
+        e.cases.chat_answered()
         assert e.self_stats(NOW + 720)["triage_error"] == ""
     finally:
         e.close()

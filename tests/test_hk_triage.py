@@ -770,6 +770,10 @@ def run_req(tool, **kw):
     return _json.dumps({"run": dict({"tool": tool}, **kw)})
 
 
+BAD = ['Sure! {"why": "x"}', '{"push": true}',    # no object, no why; then an answer with no words, and one cut short
+       {"choices": [{"message": {"content": None}}]}, {"choices": [{"message": {"content": "{"}, "finish_reason": "length"}]}]
+
+
 def test_a_read_the_model_chose_names_its_case_so_the_run_door_redacts_it(world):
     """The model's arguments go on an ssh command line to the host a tool reads (journal's `grep`). `Engine.run_now` redacts
     the arguments of a run that names a case (tests/test_hk_engine.py), a Claude turn's and this one's alike."""
@@ -828,10 +832,6 @@ def test_eight_runs_then_a_ninth_request_fails_the_triage(world):
     case = store.case(cid)
     assert case["triage"] == "queued" and case["tries"] == 1
     assert [ln["text"] for ln in store.lines(cid) if ln["kind"] == "triage"][-1].startswith("triage failed: bad answer")
-
-
-BAD = ['Sure! {"why": "x"}', '{"push": true}',    # no object, no why; then an answer with no words, and one cut short
-       {"choices": [{"message": {"content": None}}]}, {"choices": [{"message": {"content": "{"}, "finish_reason": "length"}]}]
 
 
 @pytest.mark.parametrize("reply", BAD)
@@ -961,6 +961,51 @@ def test_a_triage_with_nothing_left_asks_no_more(world):
         "triage failed: timeout (the triage took over 600 s)"]
 
 
+@pytest.mark.parametrize("reply, why", [(("status", 500), "http 500"), (("status", 400), "http 400"),
+                                        (("status", 429), "http 429"), (("hang", 3), "timeout")])
+def test_a_chat_with_no_answer_is_a_silence_though_the_models_list_answers(world, monkeypatch, reply, why):
+    """Before, only a case waiting for its retry said so: the list of models answered, the case was asked again within
+    2 minutes, gave up, and nothing said that the model did not answer."""
+    store, book, engine, llm, t, notifier = world
+    monkeypatch.setattr(triage, "TRIAGE_MAX_S", 0.5)
+    cid = rule_case(store, book)
+    llm.replies = [reply, reply]
+    t.run_one(book.next_triage())
+    assert t.llm.alive() and book.unanswered() == (NOW, why, 1)
+    book.retry_ready(NOW, probed=True)
+    t.run_one(book.next_triage())
+    assert store.case(cid)["triage"] == "gave-up" and book.unanswered() == (NOW, why, 0)
+
+
+def test_a_server_that_is_gone_is_a_silence(world):
+    store, book, engine, llm, t, notifier = world
+    t.llm = LLM("http://127.0.0.1:9/v1", "gk-1", "m", timeout=5)
+    rule_case(store, book)
+    t.run_one(book.next_triage())
+    assert book.unanswered() == (NOW, "unreachable", 1)
+
+
+@pytest.mark.parametrize("reply", ['{"why": "w"}', *BAD])
+def test_any_answer_ends_the_silence_a_bad_one_too(world, reply):
+    store, book, engine, llm, t, notifier = world
+    rule_case(store, book, ident="a"), rule_case(store, book, ident="b")
+    llm.replies = [("status", 503), reply]
+    t.run_one(book.next_triage())
+    assert book.unanswered() == (NOW, "http 503", 1)
+    t.run_one(book.next_triage())
+    assert book.unanswered() is None
+
+
+def test_a_chat_cut_by_the_shutdown_is_no_silence(world):
+    store, book, engine, llm, t, notifier = world
+    rule_case(store, book)
+    t._stop = threading.Event()
+    t._stop.set()
+    llm.replies = [("status", 503)]
+    t.run_one(book.next_triage())
+    assert book.unanswered() is None
+
+
 def test_an_answer_to_another_case_ends_the_wait_for_the_model(world):
     """With the queue busy no probe is made: the waiting case stayed behind all of it, and the housekeepd card would say
     that a model which answers does not (CaseBook.unanswered)."""
@@ -968,9 +1013,10 @@ def test_an_answer_to_another_case_ends_the_wait_for_the_model(world):
     first, second = rule_case(store, book, ident="a"), rule_case(store, book, ident="b")
     llm.replies = [("status", 503), '{"why": "second"}', '{"why": "first"}']
     t.run_one(book.next_triage())
-    assert store.case(first)["triage"] == "retry" and book.unanswered() == (NOW, 1)
+    assert store.case(first)["triage"] == "retry" and book.unanswered() == (NOW, "http 503", 1)
     t.run_one(book.next_triage())
     assert store.case(second)["triage"] == "done" and book.unanswered() is None
+    assert "{model} answers again: triage requeued" in [ln["text"] for ln in store.lines(first)]
     t.run_one(book.next_triage())
     assert store.case(first)["triage"] == "done" and not [r for r in llm.requests if r[0] == "GET"]
 
@@ -999,6 +1045,7 @@ def test_retry_once_after_probe_succeeds_then_gives_up(world, monkeypatch):
     case = store.case(cid)
     assert (case["triage"], case["tries"]) == ("gave-up", 2)
     assert len(llm.bodies()) == 2    # one try, one retry, then never again
+    assert "{model} can be reached again: triage requeued" in [ln["text"] for ln in store.lines(cid)]    # its list only
     book.tick(NOW + WAIT_S)
     assert next(ln["text"] for ln in store.lines(cid) if ln["kind"] == "no verdict") == "{model} http 503"
     assert len(notifier.calls) == 1

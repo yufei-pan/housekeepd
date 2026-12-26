@@ -2267,9 +2267,9 @@ class Engine:
         silent = self.cases.unanswered()
         if silent is None or now - silent[0] < GREY_WARN_S:
             return ""
-        since, n = silent
-        return "%s has not answered since %s, %s" % (self.cases.triage_name, self._at(since),
-                                                    "a case waits" if n == 1 else "%d cases wait" % n)
+        since, why, n = silent
+        said = "%s has not answered since %s (%s)" % (self.cases.triage_name, self._at(since), why)
+        return said + (", a case waits" if n == 1 else ", %d cases wait" % n) if n else said
 
     def _at(self, ts):
         return datetime.datetime.fromtimestamp(ts, self.zone).strftime("%a %H:%M")

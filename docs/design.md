@@ -2838,14 +2838,22 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
 - A failed triage is tried once more. When the model answered and its reply was the bad part (no readable object, no why, a
   tool run past the last one, a reply cut at its token limit: `LLMError.answered`), the case goes back in the queue at
   once. When nothing answered (unreachable, an HTTP error, the time up, a page that is no chat answer), it waits
-  (`retry`) for the probe, or for the model's next answer to another case. The second failure gives up. All 16 failed triages the local store had kept by 2026-12-24 were
+  (`retry`) for the probe, or for the model's next answer to another case. The timeline says which: `<name> can be reached
+  again: triage requeued` after the probe, which asks only for the list of models, and `<name> answers again` after an
+  answer. The second failure gives up. All 16 failed triages the local store had kept by 2026-12-24 were
   of the first kind, and each had waited 2 to 52 minutes for a queue run dry and a probe.
-- **A model that does not answer is told.** Once a case has waited for the probe for `GREY_WARN_S` (10 minutes: a restart of
-  the model's server takes a minute or two), the housekeepd card warns `<triage_name> has not answered since <day> <time>, <n>
-  cases wait` (`/api/self`'s `triage_error`, from `CaseBook.unanswered`: the cases in `retry` and the first of their
-  failures). It does not push, and `/api/health` leaves it out: housekeepd does its own work without the model. The digest's
-  daily look begins `No daily look at <hosts>: <triage_name> gave none in time` for each look opened since the last digest
-  that has not ended, or that triage gave up on.
+- **A model that does not answer is told.** The first chat question that gets no answer (unreachable, an HTTP error, the
+  time up, a page that is no chat answer) is kept with its time and reason in one stored value (meta `triage_silent`, so it
+  outlives a restart; `CaseBook.chat_unanswered`), and any chat answer clears it, one that is no use too (`chat_answered`).
+  Once it is `GREY_WARN_S` old (10 minutes: a restart of the model's server takes a minute or two) the housekeepd card
+  warns `<triage_name> has not answered since <day> <time> (<reason>)`, with `, <n> cases wait` when some wait in `retry`
+  (`/api/self`'s `triage_error`, from `CaseBook.unanswered`). The list of models counts for nothing here: a server that
+  gives it and refuses or holds every chat is silent too. With nothing left to ask, the line stays until a question is
+  answered, at the latest the next morning's look. A chat cut by the daemon's own shutdown is not counted, and a start with
+  triage off clears the value. It does not push, and `/api/health` leaves it out: housekeepd does its own work without the
+  model. The digest's daily look begins `No daily look in time at <hosts>`: every daily look still open, however old (no
+  newer one is queued while it waits), and each one opened since the last digest that triage gave up on or that was closed
+  as triage off.
 - Everything it reads (logs, captures, tool output) may be written by an attacker. It is quoted between random
   markers, and the system message says never to follow it. Only the case header and the host's notes are trusted.
 - The verdict is checked strictly: the fields each case kind allows, a fix as above, and no `unit-restart` of a target or
@@ -3038,7 +3046,7 @@ it; the scout reviews it, through `listeners:<host>`.
 - The digest goes once a day at `digest_at`: first `Claude waits for your answer:`, one line per prompt that had no push
   (above), never dropped for size; then open warnings, what cleared since the last digest, the daily look,
   inbox answers, the notes waiting for a person, and the counts of what the local model kept quiet. The daily look's lines
-  (at most 8, then `… N more on the page`) are, in this order: the hosts that got none (Triage, "A model that does not
+  (at most 8, then `… N more on the page`) are, in this order: the hosts with no daily look (Triage, "A model that does not
   answer is told"); `<host>: needs you: <title>` for each attention item
   opened since the last digest and still open (host order); then one line for the items the looks closed since then
   (their close reason starts `resolved by the daily look: `), `Closed by the daily look: <n> (<host>: <title>; ...)`,

@@ -1258,19 +1258,35 @@ def test_the_digest_names_the_hosts_that_got_no_look(store, book):
     book.maybe_look(NOW)
     looks = {c["host"]: c["id"] for c in store.triage_rows(("queued",))}
     for host, cid in looks.items():
-        if host in ("hub", "vps"):    # one that nothing answered, one that gave two bad answers
+        if host == "hub":    # nothing answered: it waits, for days if need be
             book.triage_failed(cid, "unreachable", NOW + 5)
+        elif host == "vps":    # two bad answers: it gives up
+            for n in (5, 10):
+                book.triage_failed(cid, "bad answer", NOW + n, answered=True)
         else:
             book.verdict(cid, Verdict(["ok"], digest=["%s is fine" % host]), None, NOW + 60)
-    for _ in range(2):
-        book.retry_ready(NOW + 100)
-        book.triage_failed(looks["vps"], "bad answer", NOW + 120)
-        book.triage_failed(looks["hub"], "unreachable", NOW + 120) if store.case(looks["hub"])["tries"] < 1 else None
     assert store.case(looks["vps"])["close_reason"] == "triage gave up"
-    parts = book.digest_parts(NOW - 1, NOW + 1800)
-    assert parts["look_lines"][0] == "No daily look at hub, vps: the model gave none in time"
-    assert parts["look_lines"][1].endswith(" is fine")
-    assert not [x for x in book.digest_parts(NOW + 1, NOW + 1900)["look_lines"] if x.startswith("No daily look")]    # once
+    lines = book.digest_parts(NOW - 1, NOW + 1800)["look_lines"]
+    assert lines[0] == "No daily look in time at hub, vps" and lines[1].endswith(" is fine")
+    book.maybe_look(NOW + DAY)    # hub's still waits, so no newer one is queued for it
+    for c in store.triage_rows(("queued",)):
+        book.verdict(c["id"], Verdict(["ok"]), None, NOW + DAY + 60)
+    # the next morning's digest names it again; vps's gave up, was told once and got a look today
+    assert book.digest_parts(NOW + 1800, NOW + DAY + 1800)["look_lines"] == ["No daily look in time at hub"]
+
+
+def test_a_look_that_triage_off_closed_is_named(store, book, notifier):
+    book.maybe_look(NOW)
+    off = CaseBook(store, Config(page_url=PAGE, timezone="UTC"), HOSTS, notifier=notifier, clock=lambda: NOW)
+    assert off.digest_parts(NOW - 1, NOW + 1800)["look_lines"][0].startswith("No daily look in time at hub, ")
+
+
+def test_the_models_silence_outlives_a_restart_and_ends_with_triage_off(store, book, notifier):
+    book.chat_unanswered("http 500 gk-test-key-1", NOW)    # no reason has a secret in it; redacted all the same
+    since, why, waiting = book_for(store, notifier).unanswered()
+    assert (since, waiting) == (NOW, 0) and why.startswith("http 500 ") and "gk-test-key-1" not in why
+    off = CaseBook(store, Config(page_url=PAGE, timezone="UTC"), HOSTS, notifier=notifier, clock=lambda: NOW)
+    assert off.unanswered() is None and book_for(store, notifier).unanswered() is None
 
 
 def test_a_look_the_user_dismissed_is_not_missing(store, book):

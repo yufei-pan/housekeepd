@@ -562,14 +562,15 @@ restart is no fix". The list is about `unit-restart` only, and the core ships no
 offers no Restart for a failed unit that is masked (systemctl won't start it, and someone masked it on purpose): its
 finding says it is masked and that `systemctl reset-failed` clears the mark.
 
-Every triage thinks at `xhigh` and has 600 s and at most 8 tool runs. Each request asks for at most 32768 tokens,
-thinking included. A reply stopped at that limit fails the triage, and the case's timeline says `triage failed: reply
-cut at the token limit (32768 tokens)`. An answer over 1 MiB, or one still coming when the 600 s are up, fails it the
-same way (`answer over 1 MiB`, `timeout`). A failed triage runs once more: at once when the model had answered and its reply
-was no use, else when it next answers. When it has not answered for 10 minutes, the housekeepd card says since when and
-how many cases wait, and the digest names the hosts whose daily look is missing. A review
-lists only the entries that need you; a suggestion naming no item of the review is dropped, and its timeline says so
-(`suggestions: 1 dropped, not an item of this review: …`).
+Every triage thinks at `xhigh` and has 600 s and at most 8 tool runs. Each request asks for at most 32768 tokens, thinking
+included (`triage_extra` can change the level and the limit). A reply stopped at that limit fails the triage, and the
+case's timeline says `triage failed: reply cut at the token limit (32768 tokens)`. An answer over 1 MiB, or one still
+coming when the 600 s are up, fails it the same way (`answer over 1 MiB`, `timeout`). A failed triage runs once more: at
+once when the model had answered and its reply was no use, else when it can be reached again. When a question has had no
+answer (the model not reached, an HTTP error, the time up) and 10 minutes pass with none answered since, the housekeepd
+card says since when and why, and how many cases wait, until one is answered; a reply that is no use is an answer. The
+digest names the hosts whose daily look is missing. A review lists only the entries that need you; a suggestion naming no
+item of the review is dropped, and its timeline says so (`suggestions: 1 dropped, not an item of this review: …`).
 
 **The daily look.** At `look_at` (07:30) the model looks over each host: processes, services, its findings and
 recent cases, and the inbox notes that are due. It writes a few lines into the digest, which waits up to 15

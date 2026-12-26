@@ -108,7 +108,7 @@ def judge_self(data):
     if num(p.get("sent_today")) >= PUSH_CAP_WARN:
         out.append(Finding("warn", "push-cap", "%d pushes sent today, near the daily cap of %d"
                            % (p["sent_today"], num(p.get("daily_cap"), 100))))
-    if data.get("triage_error"):    # "the model has not answered since Mon 12:25, 3 cases wait"
+    if data.get("triage_error"):    # "the model has not answered since Mon 12:25 (http 500), 3 cases wait"
         out.append(Finding("warn", "triage", cell(data["triage_error"], 200)))
     if data.get("events_error"):
         out.append(Finding("warn", "events", "no event can arrive (a firewatcher's captures): %s"
