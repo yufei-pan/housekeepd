@@ -3255,6 +3255,12 @@ entries go last, in the same commit as the change:
   a late push still goes out. A real fault in that queue would have waited behind them.
 - Original design was wrong because: it took one report for one problem. That holds for a person's report and a tool's
   finding (which has a key), and not for a watcher that reports each time a line matches.
+- Measured on the 421 captures the local store held (52 days), through this code with a model that takes 60 s a
+  question: 65 joined, all on that evening, whose 138 questions became 73. The median wait for a verdict fell from 1,021
+  s to 148, and none passed half an hour (39 did). None of the 65 had been worth a push. No disk stall, no I/O error and
+  no `always_notify` capture joined or was joined, and no verdict came later than without it. On the real model a joined
+  storm of 15 was kept quiet in one question of 45 s, and one with a database's kill put among a test's 11 was pushed,
+  naming it.
 - Lesson: when one happening is reported over and over, let a report join the one still waiting instead of queueing behind
   it. Join only on a mark the happening itself makes, whole: here the path the kernel took, function by function. Joining by
   the pattern that caught it would have saved more questions and put a real stall inside a harmless storm. Join only while

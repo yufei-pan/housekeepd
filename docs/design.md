@@ -1830,11 +1830,6 @@ note of its own (its event is stored and counted as ever).
   sentence outside the quotes asks for one verdict on them all, a push when any one needs the user, and the name of one that
   is a different problem. The push of such a case ends `and N more reports, on the case`: the log path above that line is
   the first report's.
-- **Measured** on the 421 captures the local store held (52 days), through this code with a model that takes 60 s a
-  question: 65 joined, all on that evening, whose 138 questions became 73. The median wait for a verdict fell from 1,021 s to 148
-  and none passed half an hour (39 did). None of the 65 had been worth a push. No disk stall, no I/O error and no
-  `always_notify` capture joined or was joined, and no verdict came later than without it. On the real model a joined storm of 15 was
-  kept quiet in one question of 45 s, and one with a database's kill put among a test's 11 was pushed, naming it.
 - **What it can hide:** two stalls with one trace inside three minutes share a question, and the model may miss what tells
   them apart. And what it is shown of the later reports is capped as a tool's output is (`TOOL_OUTPUT_CAP`, 16 KB): past
   that the middle is cut, so among very many reports that each say something new, one can be left out. Every report stands
