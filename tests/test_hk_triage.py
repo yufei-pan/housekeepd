@@ -357,12 +357,15 @@ def test_a_hogs_triage_is_told_when_a_process_is_stuck():
     """With the note's age and CPU alone the local model called a test stuck for 12 days stuck, and still kept it quiet:
     the prompt says that one is pushed. The words are the ones replayed on real cases: about CPU notes only, or the
     model pushed a job holding memory as stuck. Of what not to push it names only what the user's notes call noise: with a
-    sentence that a shorter run, or a service at its work, is not stuck, it kept a hung service run quiet."""
+    sentence that a shorter run, or a service at its work, is not stuck, it kept a hung service run quiet. A line of those
+    notes stands for the job's later runs, whose port, date or folder differs, and for no other job of the program."""
     user = messages_for(dict(RULE, kind="hog"), "", "", [], [], "m")[1]["content"]
     assert ("A CPU note says how long ago its process started and how much CPU it has used since. For a CPU note only: "
             "a test, a script or a one-shot job that has kept a core busy for days since it started is stuck, since it "
             "never ends by itself and nothing else tells the user, so push it, however idle the host is, unless the "
-            "user's notes call it noise.\nIts title (quoted):") in user
+            "user's notes call it noise. A `noise:` line in the notes names a job, not one run of it: it covers a later "
+            "run whose command differs only in a pid, a port, a date, a temporary folder or a session's id. Another test "
+            "file, project, subcommand or input is another job, which the line says nothing about.\nIts title (quoted):") in user
 
 
 REVIEW = {"kind": "review", "host": "hub"}

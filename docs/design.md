@@ -1621,10 +1621,12 @@ sample's own read of `/proc/<pid>/stat`, and the age from the kernel's boot cloc
 does `/proc/uptime`. The note holds the first 160 characters of the command (`HOG_COMMAND_MAX`). A Noise or
 Should-have-pushed tap writes the job into the host's notes, not the run (`cases.taught_words`): `noise: "python3 busy on the
 CPU: python3 /srv/backup/verify.py --all"`, or `using much memory`, without the pid, the share and the ages, which are
-another's at the job's next run. The line so covers every later run of that command, and says nothing of another command
-of the same program, unless the two are alike through all 160 characters. Of several processes of one name at 90 % or
-more, the note describes the one that has used the most CPU since its start, with that one's share: a fresh burst reading
-higher for the half-second sample would else hide an old spin. A hog's triage is told (`triage.TASKS`) to push a test, a
+another's at the job's next run. The model judges each later run by that line, and is told what it covers: the same
+job when only a pid, a port, a date, a temporary folder or a session's id differs, and not another test file, project,
+subcommand or input of the program (two commands alike through all 160 characters are one job to it). Of several
+processes of one name at 90 % or more, the note describes the one that has used the most CPU since its start, with
+that one's share: a fresh burst reading higher for the half-second sample would else hide an old spin. A hog's triage
+is told (`triage.TASKS`) to push a test, a
 script or a one-shot job that a CPU
 note shows busy at a core for days, which never ends by itself and which nothing else reports, unless the user's notes
 call it noise; how long "days" is, is the model's judgement. Beyond the notes' word it is told nothing about what not to
