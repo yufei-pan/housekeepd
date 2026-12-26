@@ -5724,7 +5724,7 @@ test("the hosts with nothing to read share a card's last line, as old as the old
   assert.deepEqual(headsOf(art), ["hub", "vm1"]);
   const line = art.children.at(-1);
   assert.deepEqual(byClass(line, "fold-host").map((e) => [e.textContent, e.attrs["data-host"]]), [["router", "router"], ["vps", "vps"]]);
-  assert.equal(byClass(line, "fold-hosts")[0].text, ", : ok");    // the stand-in keeps an element's own words apart from its children's
+  assert.equal(byClass(line, "fold-hosts")[0].text, ", :\u00a0ok");    // the stand-in keeps an element's own words apart from its children's
   assert.equal(byClass(line, "dot")[0].className, "dot c-green");
   assert.deepEqual(agesOf(art), ["1 min ago", "3 min ago", "30 min ago"]);
   assert.ok(!byClass(art, "md").some((e) => /router says|vps says/.test(e.text)));

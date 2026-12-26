@@ -632,7 +632,7 @@ function cardTimes(card) {
 function foldedEl(card, folded) {
   const names = folded.flatMap((s, i) => [i ? ", " : "", el("span", { class: "fold-host", "data-host": s.host }, s.host)]);
   return el("div", { class: "section" }, el("div", { class: "shead" }, el("span", { class: "dot c-green" }),
-    el("span", { class: "fold-hosts" }, ...names, ": ok"), ageSpan(cardTimes(card).at(-1))));
+    el("span", { class: "fold-hosts" }, ...names, ":\u00a0ok"), ageSpan(cardTimes(card).at(-1))));
 }
 
 function cardEl(card) {
