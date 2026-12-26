@@ -2549,7 +2549,7 @@ that names a case is a model's: a turn's (`hk` sends `HK_CASE`) or triage's.
   root, and its rules narrow it without walling it in"); one that runs `systemctl`, or writes what a `page_only` tool
   writes, never reaches it, so a site says in its agents' notes what is not theirs to do. `hk run` itself refuses a
   turn's run with no case number in `HK_CASE`.
-- The door also asks whether a container is held (*Holding a container back*).
+- The door also asks whether a container may be held (*Holding a container back*).
 
 **A fix and its code.** The model proposes no fix on a look, a review or a security case: no fix tool ends a CVE or an
 unexpected listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`).

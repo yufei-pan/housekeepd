@@ -1196,7 +1196,8 @@ safe-list rule, and triage never proposes one.
     journalctl fails or the journal holds not one line of the run, a run that ended success gets
     `note … could not tell whether the step hand-off was taken`.
   - The 120 s age starts when `update-retry` writes the file. A unit whose start waits on an `After=` dependency
-    for longer than that runs every step, and is reported the same way.
+    for longer than that runs every step, and is reported the same way. Past 85 min the tool no longer waits for it,
+    and says `has not started` (below).
 
   No state outlives the one run. A retry that is cut off leaves nothing behind, so the next nightly run runs every
   step.
@@ -1241,7 +1242,7 @@ safe-list rule, and triage never proposes one.
     card judges it;
   - `note <unit> has not started after 85 min: it waits behind another job`: the unit's invocation is still the one from
     before, so the previous run's result and journal are never read. It is no confirmation either: the run comes when
-    that job ends, and the Updates card judges it;
+    that job ends, does every step (the hand-off file is gone by then), and the Updates card judges it;
   - `note <unit> is running now, so nothing was started; the Updates card will judge it`: no start, no hand-off file,
     and no pause at once of an approved auto-fix (the finding decides at the check deadline).
 
