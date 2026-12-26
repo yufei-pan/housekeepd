@@ -884,7 +884,7 @@ marked seeded and not reviewed.
                              packages (it says so; --kind package lists them); words search names and sources, and
                              a -- anywhere on the line makes every word a word, so `hk inv -- web1` searches it on
                              every host; --changes says what was new, changed or gone in that window, newest first (a
-                             container no unit runs, with --rm or restart policy no, comes and goes and is no change);
+                             container no unit runs, with --rm or restart policy no, is no change);
                              a host not read whole inside the window gets a line of its own on stderr, first, and
                              "nothing changed" names only the hosts that were, never one that wasn't; --limit cuts both, and says so on stderr, first
     hk cases [--open]        one line per case, with the model's why

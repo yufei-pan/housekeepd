@@ -1060,8 +1060,8 @@ class Store:
         - `changed`: a row opened after `since` with an earlier row of its key, `was` being the version it replaced;
         - `gone`: its newest row went at or after `since` and no row of its key is open.
 
-        What is flagged `throwaway` (the inventory tool's word for a container that no unit runs and that doesn't come
-        back once it stops, as one started with `--rm`) comes and goes, and is no change: its row is still listed."""
+        What is flagged `throwaway` (the inventory tool's word for a container that no unit runs and that is not
+        started again once it stops, one started with `--rm` among them) is no change: its row is still listed."""
         if host is not None:
             hosts = [host]
         one_host, args = ("AND host IN (%s)" % ",".join("?" * len(hosts)), tuple(hosts)) if hosts is not None else ("", ())
