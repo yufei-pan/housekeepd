@@ -28,6 +28,8 @@ GREP_SPLIT = re.compile(r"\\?\|")
 PATTERN_CHARS = frozenset(".*+?()[]{}^$\\")
 #   a pattern's other characters: a search holding one says it was matched as plain text, for the same reason
 LINE_MAX = 1000        # characters per line shown
+#   MAX_LINES of them, as ASCII, are 400,000 bytes: under half of the 1 MiB at which a run's output is no longer kept
+#   (runner.OUTPUT_CAP): the newest lines come last, and are the ones that cap would drop
 TIMEOUT_S = 55         # inside the tool's 60 s, with run_cmd's 4 s to end it: some measured runs reached the old 25 s
 STAMP = re.compile(r"\d{4}-\d\d-\d\dT[0-9:.]+(?:[+-][0-9:]+|Z)?(?=\s)")    # a short-iso line's time
 DAY = re.compile(r"\d{4}-\d\d-\d\d(?!\d)")    # a `since` that starts as a date (2026-11-24, 2026-11-24 10:00)
@@ -158,7 +160,14 @@ def container_lines(out, err):
 
 
 def clip(line):
-    return line if len(line) <= LINE_MAX else line[:LINE_MAX - 1] + "…"
+    """`line` in at most LINE_MAX characters, marked with an ellipsis where it was cut: at its last space or tab when that
+    lies in the second half, as `notify.cut_words` cuts, else where it is. A key holds neither, so one across the cut goes
+    whole: a part of it would be known by no rule of the redaction, which reads the line after this."""
+    if len(line) <= LINE_MAX:
+        return line
+    cut = line[:LINE_MAX - 1]
+    space = max(cut.rfind(" "), cut.rfind("\t"))
+    return (cut[:space] if space >= LINE_MAX // 2 else cut) + "…"
 
 
 def main(argv=None, run=run_cmd, out=None, now=None):

@@ -189,15 +189,26 @@ def test_a_word_that_is_no_command_is_told_as_one(srv):
     assert (code, out) == (2, "")
     assert err == "hk: no command or host named statsu (hk -h lists the commands; hosts: hub, gpu1, vm1)\n"
     hint = "Usage: hk [command] [options]   (hk -h)\n"
-    for argv, word in ((["statsu", "--json"], "statsu"), (["statsu", "--json", "x"], "statsu"),
-                       (["histroy", "x", "--host", "hub"], "histroy"), (["crons", "disable", "x"], "crons"),
-                       (["--no-color", "crons", "disable"], "crons")):    # whatever follows it
+    for argv, word in ((["statsu", "--json", "x"], "statsu"), (["histroy", "x", "--host", "hub"], "histroy"),
+                       (["histroy", "x", "-h"], "histroy"), (["crons", "disable", "x"], "crons"),
+                       (["--no-color", "crons", "disable"], "crons")):    # a second word: whatever follows it
         assert run_hk(argv, srv) == (2, "", "hk: no command named %s\n%s" % (word, hint)), argv
+    # One word and options it doesn't take: a host or a slip, and the words are true for both.
+    for argv, word, option in ((["gpu1", "--json"], "gpu1", "--json"), (["statsu", "--json"], "statsu", "--json"),
+                               (["gpu1", "--no-color", "--bogus=1", "-h"], "gpu1", "--bogus=1")):
+        assert run_hk(argv, srv) == (2, "", "hk: no command named %s, and a host's dashboard takes no %s\n%s"
+                                     % (word, option, hint)), argv
     for argv, word in ((["--no-color", "case", "12"], "case"), (["--no-color", "status"], "status"),
-                       (["-n", "5", "status"], "status"), (["--json", "Cases"], "cases")):    # a command is one
-        assert run_hk(argv, srv) == (2, "", "hk: %s is a command: options go after it\n%s" % (word, hint)), argv
+                       (["-n", "5", "status"], "status"), (["--json", "Cases"], "cases"),
+                       (["--no-color", "case", "-h"], "case")):    # a command is one
+        assert run_hk(argv, srv) == (2, "", "hk: %s is a command: it comes first (hk %s -h lists its options)\n%s"
+                                     % (word, word, hint)), argv
+        assert run_hk([word, "-h"], srv)[0] == 0, word    # what it points at
     for argv in (["gpu1", "--no-color"], ["--no-color", "gpu1"]):    # a host keeps the dashboard's options
         assert run_hk(argv, srv)[0] == 0, argv
+    helped = run_hk(["dashboard", "-h"], srv)[1].replace("Usage: hk dashboard ", "Usage: hk ")
+    for argv in (["gpu1", "-h"], ["gpu1", "--help"], ["--no-color", "gpu1", "-h"], ["ops@gpu1", "-h"]):
+        assert run_hk(argv, srv) == (0, helped, ""), argv    # and its help
     code, _, err = run_hk(["a", "b"], srv, prog="hwstat")    # hwstat has no commands: its own usage
     assert code == 2 and err.startswith("Usage: hwstat [--watch]")
     srv.engine.inventory_result = [{"name": "power", "title": "Power", "changes": False, "hosts": ["hub"], "params": {}}]

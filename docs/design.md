@@ -3071,10 +3071,10 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   A server that sends no `finish_reason` is read as before. Lines are never cut: a push carries the whole why, bounded
   only by `notify.BODY_MAX` (4000 bytes; ntfy takes 4096), and when the body is over it the why is cut and ends in `…`
   (`notify.cut_marked`); the page shows the lines whole (a 200-character cut once ended advice mid-word). The digest's
-  look and inbox lines are not cut by a count of their own either: over `BODY_MAX` whole lines go, saying "… N more
-  on the page". A review
-  asks only for the entries that need the user, with each `item` copied from the evidence, and keeps them all (a cap
-  of 40 once pushed real listeners out behind "setuid: fine" lines). Its items are checked against the store's items
+  look lines are not cut by a count of their own either, and an inbox line only when it is over 700 characters
+  (`INBOX_LINE_MAX`, under Pushes and the digest): over `BODY_MAX` whole lines go, saying "… N more on the page". A
+  review asks only for the entries that need the user, with each `item` copied from the evidence, and keeps them all (a
+  cap of 40 once pushed real listeners out behind "setuid: fine" lines). Its items are checked against the store's items
   of the reviewed tools (`review_keys`): `<tool> <key>`, the evidence's own form, becomes the key, a `# …` comment the
   model copied after an item is dropped, and anything else is dropped, a `suggestions` line counting it. The review
   does not read the seeded expected list: the scout does, through `listeners:<host>`, so one question has one answer.
@@ -3458,6 +3458,9 @@ a transcript), as claude-scrub does.
   cost follows the limit, not the text.
   `test_a_cut_at_any_offset_of_any_rule_keeps_what_it_keeps_hidden` pins it for every rule, at every offset, both ways,
   plain, JSON-escaped, colour-coded and CRLF.
+  One cut comes before all of these, on the host that is read, where no value is known: the `journal` tool cuts a line
+  over 1,000 characters at its last space or tab when that lies in the second half, so a key across the cut goes whole.
+  A line with neither there is cut where it is.
 - **Changes.** Each `secrets()` call walks the paths and stats each file (about 0.15 ms for 30 files). A file is read again
   only when its path, inode, mtime, ctime or size changed, so a key added later counts at once, without a restart; and one
   that could not be read is asked again at each call, so a moment out of file descriptors costs its key no longer.
@@ -3587,16 +3590,18 @@ what is stored, and a text that was read and edited is saved as it is; a secret 
 /api/notes/<host>`, the page's Save and `hk notes HOST --set`) carries `read`, the notes the client was shown, next to
 `text`: one text, or a list of texts. The save is taken when the notes read as one of them, each as the door shows it;
 otherwise the answer is a 409 `stale`, "the notes or a secret changed since you read them: reload the notes", so a line
-appended between the read and the save is never lost. The page sends every text it has read or sent since its last
-answer, so after a save whose answer was lost the next one is taken, whatever was typed since. The 200 answer carries
-`notes`, the notes as stored: the page starts that list anew with it, and replaces its text by it when the person didn't
-type on meanwhile. A save with no `read` is taken as it is. `hk notes HOST --set TEXT --read
-FILE` sends the notes as `read` when FILE (`-` stdin) is what `hk notes HOST` prints for them now, and FILE itself
-otherwise (so a change since is a 409); without `--read` it sends the notes as they are now. `hk notes HOST --append`
-posts only the new line to `POST /api/notes/<host>/append`, added at the server, whose answer carries `notes` as a save's
-does. Both say so when what was stored is not what they sent (part of it hidden). (Until 2026-12-25 the store kept a
-secret typed into notes, the GET showed it as a numbered marker, and a save put it back: docs/lessons-full.md, "Notes
-are stored as they are shown".) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
+appended between the read and the save is never lost. The page sends the text it read and, each once, every text it has
+sent since that may be stored with no `notes` back (no answer, a server's error of 500 or up, a 200 without them), so
+after a save whose answer was lost the next one is taken, whatever was typed since. A refusal (400, 409, 413) is an
+answer that stored nothing and adds nothing: a list of refused texts soon passes what the route reads. The 200 answer
+carries `notes`, the notes as stored: the page starts that list anew with it, and replaces its text by it when the
+person didn't type on meanwhile. A save with no `read` is taken as it is. `hk notes HOST --set TEXT --read FILE` sends
+the notes as `read` when FILE (`-` stdin) is what `hk notes HOST` prints for them now, and FILE itself otherwise (so a
+change since is a 409); without `--read` it sends the notes as they are now. `hk notes HOST --append` posts only the new
+line to `POST /api/notes/<host>/append`, added at the server, whose answer carries `notes` as a save's does. Both say so
+when what was stored is not what they sent (part of it hidden). (Until 2026-12-25 the store kept a secret typed into
+notes, the GET showed it as a numbered marker, and a save put it back: docs/lessons-full.md, "Notes are stored as they
+are shown".) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
 
 **What a person approves is what runs.** No client gets a prompt's raw command any more: the door would redact it into
 `shown`. A prompt the door changes carries `differs` and `allow_why`, the server's sentence (`agent.ALLOW_WHY`, the
@@ -4108,9 +4113,10 @@ A send cut short (a body past what the route reads) is still read for the answer
 no answer is "not answering".
 Its exit codes are part of its interface: 0 ok, 1 something needs you or an error answer, 2 a wrong command line,
 3 housekeepd not answering, and for `hk run` the tool's own exit. A line with no command word is the dashboard, its one
-word a host; with anything behind that word that the dashboard doesn't take (a second word, another option) it is told
-`no command named X`, and a command typed behind an option is told that options go after it. Started as `hwstat`, it is
-`hk dashboard` with that name's options. `term.py` draws the dashboard; it replaces every control character in tool
+word a host (`-h` behind it is the dashboard's help). With a second word it is told `no command named X`; with only an
+option behind the word that the dashboard doesn't take, `no command named X, and a host's dashboard takes no --json`,
+which is true for a host and for a slip. A command typed behind an option is told that it comes first. Started as
+`hwstat`, it is `hk dashboard` with that name's options. `term.py` draws the dashboard; it replaces every control character in tool
 output before drawing, so planted escape sequences never reach the terminal. A table costs the cells its rows have: no
 more of them are read than the terminal has columns (the last one read holds the rest of its row), and a column that
 would start past the terminal's width isn't lined up, so one wide cell widens no other row. A finding's line starts
