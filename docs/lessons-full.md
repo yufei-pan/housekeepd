@@ -3370,17 +3370,23 @@ entries go last, in the same commit as the change:
 
 ## 2026-12-26 Who a piece of work is for is kept with the work
 - Changed: the end of a turn pushes when it comes 2 minutes or more after a person's first word or tap: typed words as
-  before, and now Accept, Look into it, a look started now, an Approve or a Reject, and an answer to the turn's question. A
-  turn that a restart or the usage limit cuts stays the person's (`agent_push_result` 1 in its row): its end pushes, its
-  question rings at night, and its failure is `Claude failed: <the case's title>`, never "A turn nobody asked for failed".
-  A turn that waits for an answer is carried on after every restart, where a second one gave it up.
+  before, and now Accept, Look into it, a look started now (one that a Claude turn starts with `hk scout` too: the route
+  doesn't say who called), an Approve or a Reject, and an answer to the turn's question. That time is in a new column,
+  `cases.agent_asked_at`, written where they ask and cleared at the turn's end or a Stop, so a restart, the usage limit or a
+  daemon killed outright changes nothing: the end still pushes, a failure is `Claude failed: <the case's title>`, never "A
+  turn nobody asked for failed", and the turn says that it waits for the limit though another case has named that reset. A
+  turn that waits for an answer is carried on after every restart, where a second one gave it up; its question rings at
+  night too. The version before opens the store, and leaves the column as it finds it.
 - Why we had to change: the user tapped Accept, put the phone away and heard nothing, though some of those turns had ended
   by leaving them a step. A question asked again after a restart at night waited for the digest, though they had started
-  that turn a minute before. And a question that waited for them was gone after two restarts.
+  that turn a minute before, and one that waited for them would have been given up at the second restart.
 - Original design was wrong because: whose turn it was lived in the process that ran it, as three marks (typed words, a
   tap that reached it, a start by housekeepd), and each rule read some of them. The process ends before the turn does at
-  every restart and every limit, and a new one knows only the words it was handed.
-- Lesson: who a piece of work is for is a fact about the work, so keep it where the work is kept, and write it at every
-  point where whoever does the work can end before it is done (a restart, a limit, a queue). Then every rule that asks "does
-  somebody wait for this" reads that one answer. Ask what each way of asking (a word, a tap, an answer) should get, from
-  the start: a rule written for one of them misses the others in silence.
+  every restart and every limit, and a new one knows only the words it was handed. The first try kept one time in the
+  process and wrote the row at each cut. Its review found four cuts that didn't write: a kill in the first 2 minutes, a tap
+  on a turn at work, a tap on one that waited for the limit, and a verdict told to a turn that had just finished.
+- Lesson: who a piece of work is for is a fact about the work, known in full at the moment they ask. Write it there and
+  then, once, where the work is kept. A list of the points where the worker can end before the work does is never complete
+  (2026-11-06, "never a mark each writer must carry", said so already), and a write at the asking needs no such list. Ask
+  what each way of asking (a word, a tap, an answer) should get, from the start: a rule written for one of them misses the
+  others in silence.

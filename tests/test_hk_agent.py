@@ -102,9 +102,9 @@ def runner(tmp_path, fake, clock):
 
 @pytest.fixture
 def marks():
-    """[typed] of each spawn claimed, in order: whether it starts with a person's mark (`typed_at` set at the claim, as
-    typed words set it: no slot, its result pushed past TYPED_PUSH_S), which its argv doesn't show, since every turn runs
-    in `turn_mode`. A typed word written later to a process that started untyped (`_flush` sets `typed_at` then) reads
+    """[typed] of each spawn claimed, in order: whether it starts with a person's mark (`typed` set at the claim, as
+    typed words set it: no slot), which its argv doesn't show, since every turn runs
+    in `turn_mode`. A typed word written later to a process that started untyped (`_flush` sets `typed` then) reads
     False here, as the spawn started without it. Set on the class, so a runner a test builds anew (a restart) records
     too, and by a patch of its own, which a test's `monkeypatch.undo()` leaves in place."""
     seen = []
@@ -112,7 +112,7 @@ def marks():
 
     def spy(self, *args, **kw):
         proc = claim(self, *args, **kw)
-        seen.append(proc.typed_at is not None)
+        seen.append(proc.typed)
         return proc
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(AgentRunner, "_claim", spy)
@@ -5851,7 +5851,7 @@ def test_restart_with_no_command_goes_idle_with_a_line(tmp_path, fake, clock, da
     assert len(fake.spawns()) == 1
 
 
-def test_a_close_writes_whose_turn_it_cut_and_nothing_else(tmp_path, fake, clock, daemon):
+def test_no_store_write_after_close(tmp_path, fake, clock, daemon):
     cid = mid_turn(daemon, fake)
     runner = daemon.runner
     wait_until(lambda: row(runner, cid)["agent_why"] == "working")    # the text's last write, after its line shows
@@ -5865,7 +5865,7 @@ def test_a_close_writes_whose_turn_it_cut_and_nothing_else(tmp_path, fake, clock
     proc = reader_of(runner, cid)
     runner.close()
     proc.reader.join(5)
-    assert not proc.reader.is_alive() and wrote == [("UPDATE cases SET agent_push_result=? WHERE id=?", (1, cid))]
+    assert not proc.reader.is_alive() and wrote == []
     assert state(runner, cid) == "running"
 
 
@@ -6666,12 +6666,6 @@ def test_a_failed_turn_doesnt_quote_an_older_turns_words(runner, fake, clock):
     assert push["body"] == "open the case"
 
 
-def its_end_is_due(runner, clock):
-    """Past TYPED_PUSH_S from now, with the tick that notes it."""
-    clock.t += runner.TYPED_PUSH_S
-    runner.tick(clock.t)
-
-
 def start_as(runner, clock, how):
     """A turn a person asks for with no push of its own: typed words, a tap (Look into it), the tap of a tool's verdict."""
     if how == "typed":
@@ -6693,10 +6687,12 @@ def test_a_turn_a_person_started_pushes_its_end_past_2_minutes_and_not_before(ru
     settle(runner, clock, start_as(runner, clock, how))
     assert result_pushes(runner) == [] and runner.TYPED_PUSH_S == 120    # they still have the page open
     cid = start_as(runner, clock, how)
+    assert row(runner, cid)["agent_asked_at"] == clock.t
     wait_until(lambda: "long" in texts(runner, cid, "claude"))
-    its_end_is_due(runner, clock)
+    clock.t += runner.TYPED_PUSH_S
     settle(runner, clock, cid)
     assert [p[1:3] for p in result_pushes(runner)] == [("hub: Claude finished: %s" % row(runner, cid)["title"], "long")]
+    assert row(runner, cid)["agent_asked_at"] is None
 
 
 def test_a_long_turn_nobody_asked_for_pushes_no_end(runner, fake, clock):
@@ -6704,7 +6700,8 @@ def test_a_long_turn_nobody_asked_for_pushes_no_end(runner, fake, clock):
     cid = stuck_note(runner, clock)
     runner.tick(clock.t)    # a pick-up
     wait_until(lambda: "long" in texts(runner, cid, "claude"))
-    its_end_is_due(runner, clock)
+    assert row(runner, cid)["agent_asked_at"] is None
+    clock.t += runner.TYPED_PUSH_S
     settle(runner, clock, cid)
     assert result_pushes(runner) == []
 
@@ -6717,41 +6714,158 @@ def test_a_pick_up_a_person_answered_pushes_its_end_2_minutes_after_the_answer(r
     prompt = waiting_prompt(runner, clock, cid)
     clock.t += 3600    # it waited an hour: that doesn't count
     runner.answer(prompt_id=prompt["id"], allow=True, who="page", now=clock.t)
+    assert row(runner, cid)["agent_asked_at"] == clock.t
     wait_until(lambda: "on it" in texts(runner, cid, "claude"))
-    runner.tick(clock.t)
-    assert row(runner, cid)["agent_push_result"] == 0
-    its_end_is_due(runner, clock)
+    clock.t += runner.TYPED_PUSH_S
     gate.write_text("")
     settle(runner, clock, cid)
     assert [p[1:3] for p in result_pushes(runner)] == [("hub: Claude finished: a note", "on it")]
 
 
-@THEIRS
-@pytest.mark.parametrize("end", ["a restart", "a crash"])
-def test_a_persons_long_turn_a_restart_carries_on_still_pushes(tmp_path, fake, clock, daemon, how, end):
-    play(fake, WORKING, [{"text": "carried on"}] + GOOD)
-    runner = daemon.boot()
-    cid = start_as(runner, clock, how)
-    wait_until(lambda: "working" in texts(runner, cid, "claude"))
-    its_end_is_due(runner, clock)
-    runner = daemon.boot() if end == "a restart" else daemon.crash()    # a crash writes nothing at its end
+def test_the_first_word_or_tap_counts_not_the_last(runner, fake, clock, gate):
+    """Typed, its question answered 100 s later, over at 150 s."""
+    play(fake, [{"ask": BASH}, {"text": "on it"}, {"wait_file": str(gate)}] + GOOD)
+    typed = clock.t
+    cid = runner.ask(None, "go", typed)
+    prompt = asked(runner, cid)
+    clock.t = typed + 100
+    runner.answer(prompt_id=prompt["id"], allow=True, who="page", now=clock.t)
+    wait_until(lambda: "on it" in texts(runner, cid, "claude"))
+    runner.look(cid, clock.t)    # a tap too
+    assert row(runner, cid)["agent_asked_at"] == typed
+    clock.t = typed + 150
+    gate.write_text("")
     settle(runner, clock, cid)
-    assert [p[2] for p in result_pushes(runner)] == ["carried on"]
+    assert [p[2] for p in result_pushes(runner)] == ["on it"]
 
 
-# -- who asked for a turn doesn't change when a restart or the limit cuts it ------------------------------------------
+@pytest.mark.parametrize("meets", ["running", "limited"])
+def test_a_look_tapped_on_a_pick_up_makes_its_end_the_persons(runner, fake, clock, gate, meets):
+    """It starts nothing, but the person who tapped it waits for what comes."""
+    reset = clock.t + 600
+    found = [{"text": "found it"}, {"wait_file": str(gate)}] + GOOD
+    play(fake, *([out_of_limit(reset)] if meets == "limited" else []), found)
+    cid = stuck_note(runner, clock)
+    runner.tick(clock.t)
+    if meets == "limited":
+        settle(runner, clock, cid, "limited")
+    else:
+        wait_until(lambda: "found it" in texts(runner, cid, "claude"))
+    runner.look(cid, clock.t)
+    assert len(fake.spawns()) == 1 and row(runner, cid)["agent_push_result"] == 0
+    clock.t = reset
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert [p[2] for p in result_pushes(runner) if "out of limit" not in p[1]] == ["found it"]
+
+
+@pytest.mark.parametrize("tapped", [True, False], ids=["a person's tap", "a Claude turn's decision"])
+@pytest.mark.parametrize("meets", ["idle", "running", "closing", "limited", "queued"])
+def test_a_verdict_makes_the_turn_a_persons_only_when_a_person_tapped_it(one_slot, fake, clock, gate, meets, tapped):
+    """Whatever the verdict meets, the row says whose the turn is, and so what is said when it fails."""
+    runner, reset = one_slot, clock.t + 600
+    fails = [{"text": "working"}, {"wait_file": str(gate)}, {"exit": 3}]
+    before = {"closing": [closing_run(gate)], "limited": [out_of_limit(reset)], "queued": [[{"wait_file": str(gate)}] + GOOD]}
+    play(fake, *before.get(meets, []), fails)
+    if meets == "queued":
+        pick(runner, note(runner, clock), clock.t)    # it has the one slot
+    cid = note(runner, clock)
+    if meets != "idle":
+        pick(runner, cid, clock.t)    # nobody asked
+    if meets == "running":
+        wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    elif meets in ("closing", "limited"):
+        settle(runner, clock, cid, meets)
+    assert state(runner, cid) == ("" if meets == "idle" else meets) and row(runner, cid)["agent_asked_at"] is None
+    runner.tell(cid, "The tool hk-x was approved.", clock.t, tapped=tapped)
+    assert row(runner, cid)["agent_asked_at"] == (clock.t if tapped else None)
+    clock.t = reset
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert [p[1] for p in result_pushes(runner) if "out of limit" not in p[1]] == [
+        "hub: Claude failed: a note" if tapped else "hub: Claude Code is failing"]
+
+
+@pytest.mark.parametrize("ends", ["done", "stopped", "stopped while limited", "stopped, then a restart",
+                                  "stopped, tapped as it leaves, then a restart"])
+def test_whose_a_turn_was_goes_with_its_end_and_with_a_stop(tmp_path, fake, clock, daemon, gate, ends):
+    """The next turn on the case, which nobody asked for, is nobody's: its end says nothing."""
+    first = {"done": GOOD, "stopped": WORKING, "stopped while limited": out_of_limit(clock.t + 600)}.get(ends, LEAVING)
+    play(fake, first, [{"text": "by itself"}, {"wait_file": str(gate)}] + GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    if ends == "stopped while limited":
+        settle(runner, clock, cid, "limited")
+    elif ends != "done":
+        wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    if ends != "done":
+        clock.t += runner.TYPED_PUSH_S
+        runner.stop_turn(cid, "", clock.t)
+        assert row(runner, cid)["agent_asked_at"] is None
+    if "tapped" in ends:
+        runner.look(cid, clock.t)
+    if "restart" in ends:
+        runner = daemon.boot()
+    else:
+        settle(runner, clock, cid)
+    assert state(runner, cid) == "idle" and row(runner, cid)["agent_asked_at"] is None
+    pick(runner, cid, clock.t)
+    wait_until(lambda: "by itself" in texts(runner, cid, "claude"))
+    clock.t += runner.TYPED_PUSH_S
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert [p for p in result_pushes(runner) if "out of limit" not in p[1]] == []
 
 
 @THEIRS
-def test_a_turn_cut_by_a_restart_in_its_first_minutes_pushes_its_end(tmp_path, fake, clock, daemon, how):
-    play(fake, WORKING, [{"text": "carried on"}] + GOOD)
+def test_a_start_that_a_stop_crossed_and_that_fails_is_no_outage(runner, fake, clock, monkeypatch, how):
+    """The Stop has taken whose turn it was out of the row, and whoever tapped it was there."""
+    def crossed(*args, **kw):
+        runner.stop_turn(next(iter(runner._procs)), "", clock.t)
+        raise OSError("no")
+    monkeypatch.setattr(agent_module.subprocess, "Popen", crossed)
+    cid = start_as(runner, clock, how)
+    assert state(runner, cid) == "idle" and not runner._procs
+    assert result_pushes(runner) == [] and not runner._failing(clock.t)
+
+
+# -- who asked for a turn, and when, doesn't change when it is cut ----------------------------------------------------
+
+
+@THEIRS
+@pytest.mark.parametrize("cut", ["a restart", "a crash"])
+@pytest.mark.parametrize("ends", ["past 2 minutes", "before"])
+def test_the_2_minutes_hold_across_a_cut(tmp_path, fake, clock, daemon, gate, how, cut, ends):
+    """When they asked stands in the row from that moment, so nothing has to be written at the cut: a daemon killed
+    outright writes nothing there."""
+    play(fake, WORKING, [{"text": "carried on"}, {"wait_file": str(gate)}] + GOOD)
     runner = daemon.boot()
     cid = start_as(runner, clock, how)
     wait_until(lambda: "working" in texts(runner, cid, "claude"))
     clock.t += 30
-    runner = daemon.boot()
+    runner = daemon.boot() if cut == "a restart" else daemon.crash()
+    wait_until(lambda: "carried on" in texts(runner, cid, "claude"))
+    if ends == "past 2 minutes":
+        clock.t += runner.TYPED_PUSH_S - 30
+    gate.write_text("")
     settle(runner, clock, cid)
-    assert [p[2] for p in result_pushes(runner)] == ["carried on"] and row(runner, cid)["agent_push_result"] == 0
+    assert [p[2] for p in result_pushes(runner)] == (["carried on"] if ends == "past 2 minutes" else [])
+    assert row(runner, cid)["agent_asked_at"] is None
+
+
+@pytest.mark.parametrize("long", [True, False], ids=["past 2 minutes", "before"])
+def test_an_end_that_the_daemons_stop_caught_is_told_once_by_the_next_start(tmp_path, fake, clock, daemon, gate, long):
+    play(fake, [{"text": "all done"}] + GOOD + [{"wait_file": str(gate)}])
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: runner._procs[cid].over)
+    clock.t += runner.TYPED_PUSH_S if long else 30
+    told = []
+    for _ in range(3):
+        runner = daemon.boot()
+        told += [p[1:3] for p in result_pushes(runner)]
+    assert told == ([("hub: Claude finished: go", "all done")] if long else [])
+    assert state(runner, cid) == "idle" and row(runner, cid)["agent_asked_at"] is None and len(fake.spawns()) == 1
 
 
 @THEIRS
@@ -6762,6 +6876,7 @@ def test_a_start_the_stop_caught_before_it_ran_stays_the_persons(tmp_path, fake,
     daemon.stop.set()
     cid = start_as(runner, clock, how)
     assert state(runner, cid) == "queued" and fake.spawns() == []
+    clock.t += runner.TYPED_PUSH_S    # a reboot's time
     runner = daemon.boot()
     runner.tick(clock.t)
     settle(runner, clock, cid)
@@ -6782,19 +6897,37 @@ def test_a_turn_the_limit_refused_pushes_its_end_when_it_carries_on(runner, fake
 
 
 @THEIRS
+def test_a_persons_turn_says_that_it_waits_for_the_limit_though_another_case_named_the_reset(runner, fake, clock, how):
+    reset = clock.t + 3600
+    play(fake, out_of_limit(reset), out_of_limit(reset))
+    first = stuck_note(runner, clock)
+    runner.tick(clock.t)    # nobody asked for this one
+    settle(runner, clock, first, "limited")
+    assert len(pushes(runner)) == 1
+    settle(runner, clock, start_as(runner, clock, how), "limited")
+    assert [p[1:3] for p in pushes(runner)] == [
+        ("hub: Claude is out of limit", "carries on at %s" % hhmm(runner, reset))] * 2
+
+
+@THEIRS
+@pytest.mark.parametrize("fails", ["dies", "can't start"])
 @pytest.mark.parametrize("cut", ["the limit", "a restart"])
-def test_a_persons_carry_on_that_fails_says_so_and_is_no_outage(tmp_path, fake, clock, daemon, how, cut):
+def test_a_persons_carry_on_that_fails_says_so_and_is_no_outage(tmp_path, fake, clock, daemon, monkeypatch, how, cut, fails):
     reset = clock.t + 600
-    play(fake, out_of_limit(reset) if cut == "the limit" else WORKING, [{"exit": 3}], GOOD)
+    play(fake, out_of_limit(reset) if cut == "the limit" else WORKING, *([[{"exit": 3}]] if fails == "dies" else []), GOOD)
     runner = daemon.boot()
     cid = start_as(runner, clock, how)
     if cut == "the limit":
         settle(runner, clock, cid, "limited")
-        clock.t = reset
     else:
         wait_until(lambda: "working" in texts(runner, cid, "claude"))
-        runner = daemon.boot()
-    settle(runner, clock, cid)
+    with monkeypatch.context() as patch:
+        if fails == "can't start":
+            patch.setattr(agent_module.subprocess, "Popen", lambda *a, **kw: (_ for _ in ()).throw(OSError("no")))
+        clock.t = reset
+        if cut == "a restart":
+            runner = daemon.boot()
+        settle(runner, clock, cid)
     assert [p[1] for p in result_pushes(runner) if "out of limit" not in p[1]] == [
         "hub: Claude failed: %s" % row(runner, cid)["title"]]
     assert not runner._failing(clock.t)
@@ -6844,8 +6977,9 @@ def test_a_turn_nobody_asked_for_stays_nobodys_after_a_cut(tmp_path, fake, clock
     else:
         runner = daemon.boot()
     waiting_prompt(runner, clock, cid)
-    its_end_is_due(runner, clock)
-    assert "prompt" not in [p[0] for p in pushes(runner)] and row(runner, cid)["agent_push_result"] == 0
+    clock.t += runner.TYPED_PUSH_S
+    runner.tick(clock.t)
+    assert "prompt" not in [p[0] for p in pushes(runner)] and row(runner, cid)["agent_asked_at"] is None
     assert len(runner.digest_parts()["prompt_lines"]) == 1
     os.killpg(runner._procs[cid].popen.pid, 15)    # the fake CLI this test started
     settle(runner, clock, cid)
@@ -6861,47 +6995,29 @@ def test_a_tapped_look_that_finds_its_session_gone_stays_the_persons(runner, fak
     fake.forget_sessions()
     runner.look(cid, clock.t)
     wait_until(lambda: "looked afresh" in texts(runner, cid, "claude"))
-    its_end_is_due(runner, clock)
+    clock.t += runner.TYPED_PUSH_S
     settle(runner, clock, cid)
     assert len(fake.spawns()) == 3 and [p[2] for p in result_pushes(runner)] == ["looked afresh"]
 
 
-@pytest.mark.parametrize("waits", ["limited", "queued"])
-def test_a_verdict_tapped_on_a_case_that_waits_makes_its_turn_the_persons(one_slot, fake, clock, gate, waits):
-    """No process is there to be told whose it is, so the row is."""
-    runner = one_slot
-    reset = clock.t + 600
-    play(fake, out_of_limit(reset) if waits == "limited" else [{"wait_file": str(gate)}] + GOOD, [{"exit": 3}])
-    cid = note(runner, clock)
-    if waits == "limited":
-        pick(runner, cid, clock.t)
-        settle(runner, clock, cid, "limited")
-    else:
-        busy = note(runner, clock)
-        pick(runner, busy, clock.t)
-    runner.tell(cid, "The tool hk-x was approved.", clock.t, tapped=True)
-    assert state(runner, cid) == waits and row(runner, cid)["agent_push_result"] == 1
-    gate.write_text("")
-    clock.t = reset
-    settle(runner, clock, cid)
-    assert [p[1] for p in result_pushes(runner) if "out of limit" not in p[1]] == ["hub: Claude failed: a note"]
+ANSWERS = {"Which color?": "red", "Which fruits?": ["apple"]}
 
 
-def test_a_question_comes_back_after_every_restart(tmp_path, fake, clock, daemon):
+@pytest.mark.parametrize("cut", ["a restart", "a crash"])
+def test_a_question_comes_back_after_every_restart(tmp_path, fake, clock, daemon, cut):
     asks = [{"question": QUESTIONS}]
     play(fake, asks, asks, asks, asks, asks + GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
     for restarts in range(1, 5):
         wait_until(lambda: state(runner, cid) == "waiting")
-        runner = daemon.boot()
+        runner = daemon.boot() if cut == "a restart" else daemon.crash()
         wait_until(lambda: len(fake.spawns()) == restarts + 1)
         assert row(runner, cid)["agent_continued"] == 0    # a turn that waits is no turn the restart cut at its work
         assert result_pushes(runner) == []
     prompt = waiting_prompt(runner, clock, cid)
     assert [p[0] for p in pushes(runner)] == ["prompt"]
-    runner.answer(prompt_id=prompt["id"], allow=True, answers={"Which color?": "red", "Which fruits?": ["apple"]},
-                  who="page", now=clock.t)
+    runner.answer(prompt_id=prompt["id"], allow=True, answers=ANSWERS, who="page", now=clock.t)
     settle(runner, clock, cid)
     assert row(runner, cid)["agent_last"] == "ok" and not [t for t in texts(runner, cid, "agent") if "again" in t]
 
@@ -7922,8 +8038,8 @@ def test_a_typed_reply_that_cannot_be_written_keeps_its_mark_across_the_restart(
 
 
 def test_a_restart_that_fails_after_a_typed_reply_to_an_untyped_turn_is_no_outage(tmp_path, fake, clock, daemon, marks):
-    """The restart carries a person's word on typed, so its failure is not "a turn nobody asked for failed": the push says
-    that this turn failed, not that Claude Code is failing, and the next pick-up starts at once, with no hour's wait."""
+    """The restart carries a person's word on typed, so its failure is not "a turn nobody asked for failed": nothing pushes
+    that Claude Code is failing, and the next pick-up starts at once, with no hour's wait."""
     play(fake, [{"ask": BASH}], [{"exit": 3}], GOOD)
     runner = daemon.boot()
     cid = look_case(runner, clock)
@@ -7935,7 +8051,7 @@ def test_a_restart_that_fails_after_a_typed_reply_to_an_untyped_turn_is_no_outag
     settle(runner, clock, cid)
     assert marks == [False, True] and row(runner, cid)["agent_last"] == "failed"
     assert runner.store.meta_get(agent_module.FAILING_KEY) is None and not runner._failing(clock.t)
-    assert [p[1] for p in result_pushes(runner)] == ["hub: Claude failed: something"]
+    assert result_pushes(runner) == []    # a person's turn failing is no outage: no push
     stuck = stuck_note(runner, clock)
     runner.tick(clock.t)
     wait_until(lambda: len(fake.spawns()) == 3)    # no hold: the pick-up starts on this tick
@@ -8315,13 +8431,18 @@ def test_after_an_answer_the_turns_next_question_pushes(runner, fake, clock, ask
     assert [p[0] for p in pushes(runner)][before:] == ["prompt"] and runner.digest_parts() == {"prompt_lines": []}
 
 
-def test_a_tap_that_comes_as_a_turn_closes_counts_for_the_turn_that_takes_it(runner, fake, clock, gate):
+@pytest.mark.parametrize("cut", [False, True], ids=["", "a restart before it has left"])
+def test_a_tap_that_comes_as_a_turn_closes_counts_for_the_turn_that_takes_it(tmp_path, fake, clock, daemon, gate, cut):
     play(fake, closing_run(gate), [{"ask": BASH}] + GOOD)
+    runner = daemon.boot()
     clock.t = on_day_12(runner, "01:30")
     cid = stuck_note(runner, clock)
     runner.tick(clock.t)
     in_closing(runner, clock, cid)
     runner.tell(cid, "the tool was approved", clock.t, tapped=True)
+    if cut:
+        runner = daemon.boot()
+        runner.tick(clock.t)
     gate.write_text("")
     wait_until(lambda: len(fake.spawns()) == 2)
     waiting_prompt(runner, clock, cid)

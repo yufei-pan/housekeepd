@@ -755,8 +755,9 @@ Anything else is a link, "Claude is waiting", and the page shows what would run.
 queued. Every case's push gains an Ask Claude button when the agent is on and there is room, and so does a fix's result
 that didn't work: its code is one look at that case, for 24 hours, even after the case closes. A look from a push pushes
 its result when the turn ends, and so does every turn of yours that ends 2 minutes or more after your first word or tap: one
-you typed or tapped for (Accept, Look into it, Look now, a tool's Approve or Reject), or one whose question you answered. A
-restart or the usage limit in between doesn't lose this (the end then pushes however soon it comes), and a Stop cancels it. With `fix_buttons = "view"` all of these buttons are links to the case.
+you typed or tapped for (Accept, Look into it, Look now, a tool's Approve or Reject), or one whose question you
+answered. A restart or the usage limit in between doesn't change this, and a Stop cancels it. With
+`fix_buttons = "view"` all of these buttons are links to the case.
 
 **Your Claude Code sessions.** The strip under the page's verdict lists the Claude Code sessions open on the hub, oldest
 first, so a chip never moves under your finger: its name (a link to its Remote Control page on claude.ai, when Remote

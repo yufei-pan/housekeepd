@@ -1685,6 +1685,39 @@ def test_an_older_housekeepd_reads_and_writes_a_case_past_the_listed_column(tmp_
     s.close()
 
 
+def test_an_older_database_gains_the_agent_asked_at_column(tmp_path):
+    path = tmp_path / "h.sqlite"
+    Store(path).close()
+    db = sqlite3.connect(str(path))
+    db.execute("ALTER TABLE cases DROP COLUMN agent_asked_at")
+    db.execute("INSERT INTO cases (id, kind, agent_state) VALUES (1, 'ask', 'running')")
+    db.commit()
+    db.close()
+    s = Store(path)
+    assert s.case(1)["agent_asked_at"] is None    # a turn from before it is nobody's, as it was after a restart then
+    s.update_case(1, agent_asked_at=NOW)
+    assert s.case(1)["agent_asked_at"] == NOW
+    s.close()
+
+
+def test_an_older_housekeepd_reads_and_writes_a_case_past_the_agent_asked_at_column(tmp_path):
+    """The way back: an older build names its columns and doesn't know this one, so it opens the store and ends the turn."""
+    path = tmp_path / "h.sqlite"
+    s = Store(path)
+    cid = s.add_case(host="hub", source="ask", kind="ask", title="t", agent_state="running", agent_asked_at=NOW)
+    s.close()
+    db = sqlite3.connect(str(path))
+    db.row_factory = sqlite3.Row
+    db.execute("UPDATE cases SET agent_state='idle', agent_last='ok', agent_push_result=0 WHERE id=?", (cid,))
+    db.execute("INSERT INTO cases (host, source, kind, title) VALUES ('hub', 'ask', 'ask', 'its own')")
+    db.commit()
+    assert dict(db.execute("SELECT * FROM cases WHERE id=?", (cid,)).fetchone())["agent_state"] == "idle"
+    db.close()
+    s = Store(path)
+    assert s.case(cid)["agent_state"] == "idle" and s.case(cid + 1)["agent_asked_at"] is None
+    s.close()
+
+
 # -- a group's members -----------------------------------------------------------------------------------------------
 
 def test_set_group_takes_and_clears_members(store):

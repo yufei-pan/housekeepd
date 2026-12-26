@@ -704,7 +704,6 @@ def test_a_long_look_pushes_its_end_only_to_the_person_who_started_it(runner, fa
     cid = the_scout(runner)
     wait_until(lambda: len(texts(runner, cid, "claude")) >= 1)
     clock.t += runner.TYPED_PUSH_S
-    runner.tick(clock.t)
     again = restarted(runner) if cut else runner
     try:
         settle(again, clock, cid)
@@ -862,8 +861,7 @@ def test_a_turn_cut_off_by_a_restart_continues_with_the_scout_notes_unreadable(r
     try:
         wait_until(lambda: len(fake.spawns()) == 2)
         settle(again, clock, cid)
-        assert row(again, cid)["agent_last"] == "ok"
-        assert [args[1] for args, _ in again.notifier.pushes] == ["hub: Claude finished: a question"]
+        assert row(again, cid)["agent_last"] == "ok" and again.notifier.pushes == []
     finally:
         again.close()
 
@@ -966,8 +964,7 @@ def test_a_session_gone_on_a_resume_with_a_persons_word_starts_the_look_over_as_
     (folder / "go.2").write_text("")
     wait_until(lambda: len(fake.spawns()) == 3)    # the first look, the --resume that found no session, the new one
     assert "--session-id" in fake.spawns()[2]["argv"] and is_the_scouts(fake.spawns()[2])
-    # the person's word is still typed: past TYPED_PUSH_S this turn pushes its result, as the word would on a live look
-    assert runner._procs[cid].typed_at is not None
+    assert runner._procs[cid].typed    # the person's word is still typed, though the look stays the scout's
     release.write_text("")
     settle(runner, clock, cid)
     assert row(runner, cid)["close_reason"] == "looked"
@@ -1112,8 +1109,7 @@ def test_a_reply_running_at_a_restart_runs_with_the_scout_notes_unreadable(build
         wait_until(lambda: len(fake.spawns()) == 3)
         settle(again, clock, cid)
         assert row(again, cid)["agent_last"] == "ok" and "scout.md" not in " ".join(texts(again, cid, "agent"))
-        assert [args[1:3] for args, _ in again.notifier.pushes[len(before):]] == [
-            ("hub: Claude finished: Scout: 2026-11-01", REPLY_SAID)]
+        assert again.notifier.pushes == before
     finally:
         again.close()
 
