@@ -586,6 +586,17 @@ def test_a_closed_case_gets_no_new_code(store, book, notifier):
     assert [book.detail(c, NOW + 2 * FIX_TTL_S)["fix"] for c in (cid, settled)] == [None, None]
 
 
+def test_a_capture_that_comes_back_is_not_offered_its_old_fix(store, book, notifier):
+    """Its case opens again, weeks later if need be: the fix in its verdict was for what happened then."""
+    first = capture_at(store, book, NOW)
+    book.verdict(first, Verdict([STALL], push=True, fix=MODEL_FIX), None, NOW + 60)
+    assert store.case(first)["closed"] is not None
+    again_at(store, book, NOW + 2 * DAY, first)    # its push's code has run out by then
+    assert store.case(first)["closed"] is None
+    book.tick(NOW + 2 * DAY + 120)
+    assert book.detail(first, NOW + 2 * DAY + 120)["fix"] is None
+
+
 def test_fix_of_says_where_the_fix_came_from(book):
     case = {"host": "vps", "actions": json.dumps(APP_RESTART)}
     assert book.fix_of(case, {"fix": MODEL_FIX}) == ("unit-restart", "vps", {"unit": "app.service"}, "card")
