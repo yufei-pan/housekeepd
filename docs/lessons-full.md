@@ -3347,3 +3347,12 @@ entries go last, in the same commit as the change:
 - Lesson: when a person's word on one case is kept for later ones, keep what names the thing across its sightings (a name,
   a command) and leave out what is one sighting's (a pid, a share, an age, a time). Then check that what is kept still
   tells two things apart, back to the place that first cut it.
+
+## 2026-12-25 Every write of a text the door may change answers with what was stored
+- Changed: `POST /api/notes/<host>/append` answers `{"ok": true, "notes": <the notes as stored>}`, as a whole save does (it
+  was `{"ok": true}`), and `hk notes HOST --append` says when part of its line is stored as `[redacted]`.
+- Why we had to change: a line whose password was hidden was "added" with no word of it, while `--set` said so.
+- Original design was wrong because: the answer was made for the one writer that needed it, the page's save and its next
+  `read`, and the second route kept its bare `ok`.
+- Lesson: when a store may change what it was given, every route that writes there answers with what it kept, from one
+  place, so no client can say "saved" of a text that was not.

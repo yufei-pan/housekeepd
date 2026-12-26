@@ -2171,9 +2171,10 @@ class CaseBook:
             return self._store_notes(host, str(text), now)
 
     def append_notes(self, host, text, now):
-        """`text` added as a new line at the end of a host's notes (`hk notes HOST --append`). TooLong over the limit."""
+        """`text` added as a new line at the end of a host's notes (`hk notes HOST --append`); gives the notes as they are
+        stored (_store_notes). TooLong over the limit."""
         with self._locked():
-            self._store_notes(host, _add_line(self.store.host_note(host), str(text)), now)
+            return self._store_notes(host, _add_line(self.store.host_note(host), str(text)), now)
 
     def _store_notes(self, host, text, now):
         """Stores a host's notes as the door shows them, and gives them: what is read is what is stored, so a text that

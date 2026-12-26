@@ -1454,9 +1454,9 @@ class Engine:
         return self.cases.set_notes(self._notes_host(host), text, now, read)
 
     def append_notes(self, host, text, now):
-        """Adds `text` as a new line to a host's notes (any case of its name). LookupError for an unknown
-        host, cases.TooLong over the limit."""
-        self.cases.append_notes(self._notes_host(host), text, now)
+        """Adds `text` as a new line to a host's notes (any case of its name), and gives them as stored. LookupError for an
+        unknown host, cases.TooLong over the limit."""
+        return self.cases.append_notes(self._notes_host(host), text, now)
 
     # -- one-tap fixes -------------------------------------------------------------------------------------
 

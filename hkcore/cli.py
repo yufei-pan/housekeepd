@@ -1168,7 +1168,7 @@ NOTES_HELP = """%s
 The notes the triage model reads for each host (the page edits them too; "Noise" and "Should have pushed" taps add
 lines). With no HOST, every host's notes. With HOST, that host's notes as they are.
 --set TEXT replaces that host's notes; --append TEXT adds TEXT as a new line. TEXT `-` reads stdin.
-A secret in TEXT is not kept: it is saved as `[redacted]`.
+A secret in TEXT is not kept: it is saved as `[redacted]`, and hk says so.
 --read FILE names the `hk notes HOST` output TEXT was edited from: if the notes changed since, the save is refused
 (reload and edit again).
 A host's notes are at most 8192 bytes. --json prints housekeepd's answer (notes and Expected items).
@@ -1887,13 +1887,14 @@ def cmd_notes(client, argv):
     answer = client.post_json(path, {"text": text} if change == "--append" else {"text": text, "read": read})
     if "--json" in found:
         say(json.dumps(answer) + "\n")
-    elif change == "--append":
-        say(term.safe("%s: line added to the notes" % host) + "\n")
     else:    # the answer's notes are the notes as stored: hidden where the door hides
         stored = answer.get("notes")
         stored = stored if isinstance(stored, str) else text
-        note = "" if stored == text else ": part of it looks like a secret and is stored as [redacted]"
-        say(term.safe("%s: notes saved (%d bytes)%s" % (host, len(stored.encode()), note)) + "\n")
+        added = change == "--append"
+        whole = stored.endswith(text) if added else stored == text
+        done = "line added to the notes" if added else "notes saved (%d bytes)" % len(stored.encode())
+        note = "" if whole else ": part of it looks like a secret and is stored as [redacted]"
+        say(term.safe("%s: %s%s" % (host, done, note)) + "\n")
     return 0
 
 

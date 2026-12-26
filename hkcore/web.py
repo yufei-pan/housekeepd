@@ -643,18 +643,16 @@ class _Handler(BaseHTTPRequestHandler):
             if not add and read is not None and not isinstance(read, str):
                 raise _Reply(400, "read: the notes as read, as text")
             try:
-                if add:
-                    srv.engine.append_notes(unquote(m.group(1)), text, now)
-                    answer = {"ok": True}
-                else:    # the notes as they are stored now: the client's next `read`
-                    answer = {"ok": True, "notes": srv.engine.set_notes(unquote(m.group(1)), text, now, read)}
+                stored = (srv.engine.append_notes(unquote(m.group(1)), text, now) if add
+                          else srv.engine.set_notes(unquote(m.group(1)), text, now, read))
             except LookupError as e:
                 raise _Reply(404, str(e))
             except TooLong as e:
                 raise _Reply(413, str(e))
             except NotesStale as e:
                 raise _Reply(409, str(e), code="stale")
-            self._json(200, answer)
+            # the notes as they are stored now: a save's next `read`, and what says whether a part of the text is hidden
+            self._json(200, {"ok": True, "notes": stored})
             return True
         if path == "/api/expected":
             self._method(method, "POST")

@@ -502,6 +502,7 @@ class FakeEngine:
         if len(whole.encode()) > HOST_NOTES_MAX:
             raise TooLong("host notes are at most %d bytes" % HOST_NOTES_MAX)
         self.notes_result["notes"][name] = whole
+        return whole
 
     def dismiss_case(self, case_id, now, reason="", by="the user"):
         return self.cases.dismiss(case_id, now, reason, by)

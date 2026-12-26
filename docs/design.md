@@ -3506,9 +3506,9 @@ them: reload the notes", so a line appended between the read and the save is nev
 the notes as stored: the page replaces its text by it when the person didn't type meanwhile and takes it as its next
 `read`, and keeps the old `read` otherwise. A save with no `read` is taken as it is. `hk notes HOST --set TEXT --read
 FILE` sends the notes as `read` when FILE (`-` stdin) is what `hk notes HOST` prints for them now, and FILE itself
-otherwise (so a change since is a 409); without `--read` it sends the notes as they are now. It says so when what was
-stored differs from what it sent (part of it hidden). `hk notes HOST --append`
-posts only the new line to `POST /api/notes/<host>/append`, added at the server. (Until 2026-12-25 the store kept a
+otherwise (so a change since is a 409); without `--read` it sends the notes as they are now. `hk notes HOST --append`
+posts only the new line to `POST /api/notes/<host>/append`, added at the server, whose answer carries `notes` as a save's
+does. Both say so when what was stored is not what they sent (part of it hidden). (Until 2026-12-25 the store kept a
 secret typed into notes, the GET showed it as a numbered marker, and a save put it back: docs/lessons-full.md, "Notes
 are stored as they are shown".) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
 

@@ -332,8 +332,8 @@ each run of its base64 becomes `[redacted]`, and the text between them stays. So
 (`grep --color` on a common letter, `bat`), or with only a terminal code between it and the word before it.
 Host notes are stored as they are shown: a secret typed into them is saved as `[redacted]`, and a save made after the notes
 changed is refused ("reload the notes"). With `hk notes HOST --set TEXT`, add `--read FILE` (the `hk notes HOST` output you
-edited) so a change in between is refused too; `hk notes HOST --append` adds a line at the server, and `--set` says when
-part of what it saved is hidden. A value under 8 characters in
+edited) so a change in between is refused too; `hk notes HOST --append` adds a line at the server. Both say when part of
+what they saved is hidden. A value under 8 characters in
 those files is left alone. A path that doesn't exist (yet) doesn't stop the start: the housekeepd card goes amber
 and names it, and nothing in it is redacted until it is back.
 

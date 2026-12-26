@@ -3526,8 +3526,9 @@ def test_host_notes_are_stored_as_the_door_shows_them(agent_srv):
     status, said = page_post(agent_srv, "/api/notes/hub", {"text": typed, "read": notes_of(agent_srv)})
     assert status == 200 and said["notes"] == "db pass [redacted]\npassword: [redacted]\nkeep it"
     assert said["notes"] == notes_of(agent_srv) == store.host_note("hub")
-    assert call(agent_srv, "POST", "/api/notes/HUB/append", {"text": "deploy with " + tok}) == (200, {"ok": True})
+    status, answer = call(agent_srv, "POST", "/api/notes/HUB/append", {"text": "deploy with " + tok})
     shown = notes_of(agent_srv)
+    assert (status, answer) == (200, {"ok": True, "notes": shown})    # an append's answer is a save's: what is stored
     assert shown == said["notes"] + "\ndeploy with [redacted]" == store.host_note("hub")
     lines = shown.split("\n")    # read, edited and saved: the markers are text like any other
     assert page_post(agent_srv, "/api/notes/hub", {"text": "\n".join(lines[::-1]), "read": shown})[0] == 200
