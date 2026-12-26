@@ -2575,9 +2575,9 @@ async function loadTools() {
       return e;
     });
     for (const name of [...toolCache.keys()]) if (!seen.has(name)) toolCache.delete(name);
-    syncChildren($("tools"), els.length ? els : [el("p", { class: "dim" }, "No tools.")]);
+    syncChildren($("tool-list"), els.length ? els : [el("p", { class: "dim" }, "No tools.")]);
   } catch (e) {
-    if (!toolsAt) $("tools").replaceChildren(el("p", { class: "error" }, `Could not load the tools: ${e.message}`));
+    if (!toolsAt) $("tool-list").replaceChildren(el("p", { class: "error" }, `Could not load the tools: ${e.message}`));
   } finally {
     toolsBusy = false;
     if (toolsAgain) {

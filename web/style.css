@@ -634,7 +634,9 @@ textarea.notes-text {
 /* -- tools ------------------------------------------------------------------------------------------- */
 
 .tools h2 { font-size: 1.15em; margin: 28px 0 8px; }
-#tools { scroll-margin-top: 80px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }    /* a long log line scrolls in its box, not the page */
+.tools-safe { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; }
+.tools-safe .toplink { flex: none; }
+#tool-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }    /* a long log line scrolls in its box, not the page */
 details.tool {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -704,7 +706,19 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   .sess-shell { position: absolute; inset: 0 0 0 auto; display: flex; align-items: center; padding: 0 10px; }    /* 47 px wide */
   .sess-folder { display: none; }
   .sess-agent, .sess-note, .sess-label { grid-column: 1 / -1; }
-  .sess-turn { flex: 1; align-items: center; }
+  .sess-turn { flex: 1; align-items: center; min-height: 44px; }
+  /* A row's link is the whole row but its buttons, as a chip's is. A prompt's title and its last line, "Open the case",
+     both lead there. */
+  .finding { position: relative; min-height: 44px; align-content: center; }
+  .finding a.caselink { text-decoration: none; }    /* a whole screen of underlined lines reads badly: a mark says it leads on */
+  .finding:has(a.caselink) .fmeta::after { content: "  \203A"; }
+  .finding a.caselink::after { content: ""; position: absolute; inset: 0; }
+  .finding button { position: relative; z-index: 1; }
+  .prompt p:not(.prompt-title) > a.caselink { display: inline-flex; align-items: center; min-height: 44px; }
+  .prompt-title a.caselink { position: relative; }
+  .prompt-title a.caselink::after { content: ""; position: absolute; inset: -15px 0; }    /* 15 px of text, 45 px of tap */
+  input, select { min-height: 44px; font-size: 16px; }    /* iOS zooms into a field under 16 px */
+  .field.check label { flex: 1; display: flex; align-items: center; min-height: 44px; }
   /* The top-level toggles (a timeline line's fold, Evidence) are full taps; a tool's header inside the open
      "<model> ran N tools" fold stays compact. */
   .timeline > li > details.tl-fold > summary, .ev-fold > summary, .log details > summary {

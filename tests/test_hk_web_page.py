@@ -94,9 +94,7 @@ def test_the_verdict_comes_first_then_the_sessions_the_ask_box_and_what_needs_yo
 def test_the_header_links_to_the_tools_far_down_the_page():
     html = (WEB / "index.html").read_text()
     head = html[html.index("<header"):html.index("</header>")]
-    assert '<a class="toplink" href="#tools">Tools</a>' in head and '<div id="tools">' in html
-    css = (WEB / "style.css").read_text()
-    assert re.search(r"#tools \{ scroll-margin-top: \d+px;", css)    # its heading comes along
+    assert '<a class="toplink" href="#tools">Tools</a>' in head and '<section id="tools" class="tools">' in html
 
 
 def test_page_references_only_local_files():

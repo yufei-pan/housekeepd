@@ -1830,7 +1830,7 @@ const BASH = { id: 500, case: 300, host: "hub", kind: "tool", tool: "Bash", say:
   cut: false, differs: false, allow_why: "", description: "", subagent: "", questions: [], opened: T - 5 };
 
 test("a long line of a run in the Tools list scrolls in its own box, and the page keeps its width", () => {
-  assert.match(CSS, /#tools \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);    // an `auto` column is as wide as its longest line
+  assert.match(CSS, /#tool-list \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);    // an `auto` column is as wide as its longest line
 });
 
 test("a case opens at the real bottom on its first open, under the prompt and the live line drawn after the rest",
@@ -2534,7 +2534,7 @@ async function showTools(...tools) {
   confirms.length = 0;
 }
 
-const toolRow = (name) => document.getElementById("tools").children.find((d) => d.textContent.includes(name));
+const toolRow = (name) => document.getElementById("tool-list").children.find((d) => d.textContent.includes(name));
 
 test("a tool's Run form offers the hosts the server lists, whatever the status holds", async () => {
   // the server sends "all" and "any" as the fleet's names (Engine.inventory), so the page has no case of its own
@@ -5000,6 +5000,21 @@ test("on a phone a case's title keeps four lines of the screen at most, and a de
   const at = CSS.indexOf("@media (max-width: 600px)");
   assert.match(CSS.slice(at), /\.case-title \{ display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; \}/);
   assert.doesNotMatch(CSS.slice(0, at), /line-clamp/);
+});
+
+test("on a phone every control is a 44 px tap: a row's link is its whole row, and a field is 16 px so iOS doesn't zoom", () => {
+  const at = CSS.indexOf("@media (max-width: 600px)");
+  const phone = CSS.slice(at);
+  assert.match(phone, /\.toplink \{ min-height: 44px;/);
+  assert.match(phone, /\.finding \{ position: relative; min-height: 44px;/);
+  assert.match(phone, /\.finding a\.caselink::after \{ content: ""; position: absolute; inset: 0; \}/);
+  assert.match(phone, /\.finding button \{ position: relative; z-index: 1; \}/);    // its buttons stay taps of their own
+  assert.match(phone, /\.finding:has\(a\.caselink\) \.fmeta::after \{ content: "  \\203A"; \}/);    // the mark that it leads on
+  assert.match(phone, /\n  input, select \{ min-height: 44px; font-size: 16px; \}/);
+  assert.match(phone, /\.field\.check label \{[^}]*min-height: 44px;/);
+  assert.match(phone, /\.sess-turn \{[^}]*min-height: 44px;/);
+  assert.match(phone, /\.prompt p:not\(\.prompt-title\) > a\.caselink \{[^}]*min-height: 44px;/);
+  assert.doesNotMatch(CSS.slice(0, at), /caselink::after/);    // a desktop's row keeps its text for the mouse to select
 });
 
 // The last test of the file: the module it loads takes over the page's listeners from the first.
