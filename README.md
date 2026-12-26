@@ -503,7 +503,8 @@ stays.
 
 **Expected.** On a security case, **Expected** (or `hk case <id> expected`) marks its item fine from then on, and takes
 back an alert of its case that has not gone out yet. On a group it marks all of them, and a later new one still alerts. The
-item's card runs again 10 seconds after your last such tap, so many in a row run it once.
+item's card runs again 10 seconds after your last such tap, so many in a row run it once. The mark lives in housekeepd's
+database, not in your expected lists: add a listener to its host's list to keep it for good.
 
 **Resolve.** When you or Claude fixed what a case is about, tap **Resolve** (or `hk resolve <id> [reason]`). On a case
 about a finding (a failing check, a security item, a hog) it runs that finding's check on its host now, and the case
@@ -1510,11 +1511,6 @@ Each is explained in `docs/limitations.md`.
 - A shut-down XFS at an off-limits path gets no finding: off-limits paths are never touched.
 - While a FUSE daemon holds a request it took and never answers, one stuck host-tool process (about 8 MB, adding 1 to
   the load average) stays per such filesystem, until the daemon answers or dies or the kernel cuts the connection off.
-- The upgrade that gives each mount a metric name of its own renames, once, the disk metrics of every mount whose path
-  holds a character other than ASCII letters, digits and `/`, whose slug is over 54 characters, or that is `/root`:
-  its old series stops and a new one starts, and `disk-trend` judges it again after 4 h (at 80% full or more it prints
-  an `unknown` line until then). Deploy with no `disk-fast:` finding open and no two mounts on a host whose old names
-  match.
 - On a host whose update program reboots it (`hktool.REBOOT_UPDATER`) and whose journal lives in RAM, the Updates card
   reads "update ok" after any reboot: a failed update followed by another reboot shows "update ok" and closes its
   warn, until the next scheduled run.
@@ -1536,8 +1532,6 @@ Each is explained in `docs/limitations.md`.
 - Anyone who reads your ntfy topic can copy a fix button into a fake push. It still runs only that one proposed
   fix, once, on your tap from a `page_devices` device. A prompt's push carries the whole command too, and a copied
   Allow answers only that one open prompt, once, from such a device. A CVE push names the CVE and the host on the topic.
-- Expected taps live in housekeepd's database, not in your expected lists. Add an item to the list to keep it for
-  good.
 - `hk tell` works only on the hub, as root.
 - A listener that names itself, or its script, like a known program on that port doesn't push.
 - Once a program's UDP ports in the ephemeral range are Expected (`listen:udp/ephemeral:<program>`), a new UDP port it

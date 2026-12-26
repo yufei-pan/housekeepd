@@ -6,11 +6,13 @@ change takes it. Reviewers read this first and don't raise these again.
 
 ### A fail push in flight when its problem clears gets no "Resolved"
 - Kind: known limitation.
-- What the operator sees: in rare timing, a `fail` push is being sent at the moment its finding clears. The phone
-  gets the fail and no "Resolved" after it. The next digest lists it under "Cleared since the last digest".
+- What the operator sees: in rare timing, a `fail` push is being sent, or is next in the same round of sends, at the
+  moment its finding clears. The phone gets the fail and no "Resolved" after it. The next digest lists it under
+  "Cleared since the last digest".
 - Why: a fail push is withdrawn when its finding clears, and "Resolved" follows only a fail that reached the phone.
-  A push already being sent cannot be withdrawn. Closing that window means locking the send against the resolve,
-  for a window of one send (at most about 10 s).
+  A push already being sent cannot be withdrawn, nor one behind it in the round: the pump reads the list of due pushes
+  once, then sends them one by one. Closing that window means locking the sends against the resolve for a whole round of
+  the pump (each send takes at most about 10 s).
 - Revisit when: this is seen in practice.
 - Approved: 2026-11-01, the maintainer ticked "Resolved race in flight".
 
@@ -41,15 +43,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: a flaky host pauses an entry more than once.
 - Approved: 2026-11-14, "Accept, write it down (Recommended)".
 
-### An Expected tap lives in housekeepd's database
-- Kind: known limitation.
-- What the operator sees: **Expected** on a security case (or `hk case <id> expected`) marks the item fine in
-  housekeepd's own store. The site's `security/expected/<host>.txt` lists are not edited and stay the reviewed
-  source; a reinstall keeps the taps. To keep an item for good in the reviewed list, add it there by hand.
-- Why: a tap on the phone cannot make a reviewed change to the site's files, and the lists are what a review reads.
-- Revisit when: housekeepd can propose edits to the lists.
-- Approved: 2026-11-03, "Record both (Recommended)".
-
 ### `hk tell` works only on the hub
 - Kind: known limitation.
 - What the operator sees: `hk tell` (a note into housekeepd's inbox) works only on the host housekeepd runs on, as
@@ -67,8 +60,7 @@ change takes it. Reviewers read this first and don't raise these again.
   (`comm`) and, for an interpreter, the script or module from its command line. A process can set all of these
   itself, and checking the binary or the script's contents would mean hashing executables on every host on every
   run.
-- Revisit when: a listener is seen disguising itself, or housekeepd starts checking listening processes'
-  executables and full script paths.
+- Revisit when: a listener is seen disguising itself.
 - Approved: 2026-11-03, "Add the script for interpreters (Recommended)", whose option said "Nothing that renames
   itself on purpose can be caught, and that gets written down as a known limitation."
 
@@ -779,10 +771,12 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: a miss comes from a burst of alerts, or from an alert that arrives while a capture is mid-triage: rule,
   security and urgent cases already go first in the queue (`P_ALERT`, `P_URGENT`). A second triage lane doesn't help:
   the model server's throughput is fixed (two requests decode at about half speed each), so an alert run beside a
-  look finishes about when it would have after waiting. At xhigh, a simulation of the real alerts of 2026-11-03 to
-  11-07 missed 0.2% to 0.8% on an idle server (verdicts p50 48 s, p99 132 s), and 10% to 23% with the server
-  shared the whole time; sampled every 10 s for 6,465 samples (2026-11-07 18:44 to 11-08 14:33), the server was busy
-  1.8% of the time and never held two requests at once.
+  look finishes about when it would have after waiting. Measured from 2026-11-03 to 12-26, 455 of 644 security pushes
+  went without a why, all but two of them on seven days when one cause gave dozens of items at once: most often a
+  program's random UDP ports (one finding a program since 2026-12-12), and 145 set-uid files of one container store (one
+  finding a store since 2026-12-25). A flood of captures waits too: of 138 in one evening (2026-12-23) 116 had their
+  verdict after 180 s, and 11 after 30 min, too late for a push verdict to push (none was one; since 2026-12-25 captures
+  with one kernel trace are one question).
 - Revisit when: a security or rule push goes without its why more than once a month.
 - Approved: 2026-11-08, the maintainer picked "Keep 180 s (Recommended)".
 
@@ -1309,21 +1303,3 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: such a process is seen on a real host, or the operator wants the kernel's timeout.
 - Approved: 2026-11-23, decided on the user's behalf (not their words; they may reverse it): as written, with a README
   line; no kernel timeout set.
-
-### The upgrade that gives each mount a metric name of its own renames some mounts' disk metrics once
-- Kind: known limitation.
-- What the operator sees, once, at that upgrade: a mount's disk metrics (`disk_pct.`, `inode_pct.`, `disk_gap.`) get
-  new names if its path (as mountinfo gives it, with no empty part) holds a character other than ASCII letters, digits
-  and `/` (an `_`, a `-`, a space), if its slug is over 54 characters, or if it is `/root`. Its old series stops and a
-  new one starts (the store keeps the old one, and `hk history` reads either). `disk-trend` judges it after 4 h of
-  samples, and until then prints `unknown [disk-fast:<new name>]` for it where it is at 80% or more. An open "fills in
-  about N h" under an old name no other mount keeps is held by `unknown` lines while its last sample is in the 6 h
-  window (if that was at 80% or more), then closes. Where two mounts shared a name before and one keeps it, for up to
-  6 h `disk-trend` can print a false "fills in about N h" for the keeper where it is at 80% or more. `docs/design.md`,
-  "The disks' metrics and `disk-trend`", has the whole rule.
-- Why: an alias from each old name to its new one would be code and state kept for good, for a few hours once.
-  Deployed with no `disk-fast:` finding open and no two mounts on a host whose old names match, the upgrade costs only
-  the 4 h.
-- Revisit when: the names change again.
-- Approved: 2026-11-23, decided on the user's behalf (not their words; they may reverse it): as written, with a README
-  line.

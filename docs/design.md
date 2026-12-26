@@ -243,7 +243,7 @@ name, the key of its `disk-fast:` finding. A slug holds no `-`, so a kept name n
 share a name only through a hash collision. Two names meet where a reader puts them together: `disk-trend`, over the
 names with a sample in its 6 h window (a false trend), and the store, which keeps a name's series for a year (`hk
 history` reads any span). Two of n hashed names share a hash with odds about n² / 2³³. For scale, one host's own
-`disk_pct` names in the store (the old names, so a guide, not a bound): about 1,090 in its busiest 6 h (nearly all
+`disk_pct` names in the store (by an older rule, so a guide, not a bound): about 1,090 in its busiest 6 h (nearly all
 throwaway mounts of tests), about 1 in 7,000 at that n; 1,533 in all, about 1 in 3,650. So `/srv/a_b`, `/srv/a-b` and `/root` are
 hashed, and never `/srv/a/b`'s `srv_a_b` or the root's `root`.
 `disk-trend` judges each filesystem from 6 h of its `disk_pct` samples and reads the `disk_gap` names with a sample in
@@ -257,20 +257,6 @@ known yet); below 80% they could make no finding and are skipped. `disk-trend` e
 answer, the card is not reporting, or a history can't be read. It takes a name as it is, and its words say `/` for
 `root` and the name for any other: none is turned back into a path, as a hashed one can't be and one an older card
 wrote (a slug) may hold an `_` that was not a `/`.
-The names before this one (the slug of each path, cut at 64 with its family) are replaced once, at the upgrade. A
-mount gets new names if its path (as mountinfo gives it, with no empty part) holds a character other than ASCII
-letters, digits and `/`, if its slug is over 54 characters, or if it is `/root`; every other mount keeps its names. A renamed mount's new series starts under its new
-name (the store keeps the old one, and `hk history` reads either); `disk-trend` judges it after 4 h of samples, and
-until then prints `unknown [disk-fast:<new name>]` for it where it is at 80% or more. Where no other mount keeps its
-old name, the old series stops, and an open `disk-fast:` finding under that name is held by `unknown` lines while its
-last sample is in the 6 h window (if that was at 80% or more), then closes. Where two mounts shared a name before and
-one keeps it, the kept name's series goes on with the keeper's fill:
-- the renamed one's open `disk-fast:` finding under that name is judged on the keeper's trend from then on, so it
-  closes once that trend makes none, though the renamed mount may be as full as before;
-- the keeper's 6 h window holds the name's samples from before the upgrade, which were each run's last value written
-  under the name (in path order, so often the other mount's: `/root` sorts after `/`, `/srv/a_b` after `/srv/a/b`).
-  Where those sit below the keeper's own fill, its series steps up, and for up to 6 h `disk-trend` can print a false
-  "fills in about N h" for the keeper where it is at 80% or more.
 
 **An SSD that can't be read.** SMART health is read with `smartctl -n standby,3`, so a disk that sleeps is never woken
 for it: it answers with exit status 3 (`SSD_ASLEEP`), as does one whose question about the power mode fails, which
@@ -2168,8 +2154,8 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   row's; a live row's copy reads as nothing, so nothing is named twice). A word written to Claude Code waits
   in its own queue, where forgetting it drops nothing: a plain interrupt ends the turn and the CLI then runs what was
   queued, even with stdin closed at once (probed on 2.1.325, 2026-11-14). So when this process's `init` listed
-  `interrupt_cancel_queued_v1` (`CANCELS`, not in the public docs), the interrupt says `cancel_queued: true`; the CLI
-  then drops what waits and answers `{"still_queued": [], "cancelled": [<uuids>]}`, and no queued turn runs (the user's
+  `interrupt_cancel_queued_v1` (`CANCELS`: in the Agent SDK's docs, 2.1.219 on), the interrupt says `cancel_queued:
+  true`; the CLI then drops what waits and answers `{"still_queued": [], "cancelled": [<uuids>]}`, and no queued turn runs (the user's
   pick 2026-11-14, "Cancel queued words"). Nothing but the first message is written before the first `init`
   (`_flush`), so before it nothing has listed the capability and the interrupt goes plain: it aborts the first
   message's turn before any model call (probed, 2.1.325), which is the stopped turn's, and the CLI ends with its

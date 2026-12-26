@@ -63,7 +63,8 @@ CANCEL_WAIT_S = 1.0    # for a cancelling interrupt's answer, which lists the wo
 # 3 to 9 ms, and one during model output, 2 ms); a Stop tap waits this long at most, and past it the line says the
 # cancel wasn't confirmed
 CANCELS = "interrupt_cancel_queued_v1"    # in `system/init`'s capabilities: an interrupt can cancel the messages that
-# wait, and its answer lists the uuids of those it cancelled (probed on 2.1.325, 2026-11-14; not in the public docs)
+# wait, and its answer lists the uuids of those it cancelled (probed on 2.1.325, 2026-11-14; in the Agent SDK's public
+# docs, "Requires Claude Code v2.1.219 or later", read 2026-12-26)
 LIMIT_RETRY_S = 3600    # a `limited` case tries again this often when its reset is unknown or further off, or at its
 # reset if that comes first; also how long pick-ups wait after a failed turn nobody asked for. One failed try an hour costs
 # a spawn, and with the maintainer's plan a limit is rare (the maintainer's pick, 2026-11-07). Not measured: one limit
