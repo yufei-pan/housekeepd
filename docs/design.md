@@ -1378,7 +1378,7 @@ decided by Approve and Reject. After either decision the parent conversation (`H
 case); an open one does. A decision stands whatever becomes of that turn. A Claude turn that dismisses a `tool` case takes
 the tool back ("A turn's own tap", under "hk and hwstat"): the proposal is `rejected` with its reason, the case closes
 `withdrawn by Claude Code, working on case <n>[: <reason>]`, and the parent is told that, in the turn's name and with
-nothing against proposing it again.
+nothing against proposing it again, unless the turn that took it back is the parent case's own.
 
 **Remove** is decided by the `agent_tools` row, never by the live tool, so a tool folded into the repo can still be removed:
 its folder and row go and the repo tool stays. `clear_replaced_by` turns on what it replaced, and they are due at once. A

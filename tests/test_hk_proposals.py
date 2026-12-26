@@ -650,6 +650,17 @@ def test_a_turns_dismiss_of_a_tool_with_no_reason_makes_none_up(engine, fake):
     assert told(engine, fake, cid)[0] == "Claude Code, working on case 12, withdrew your tool mine."
 
 
+def test_a_turn_that_takes_back_its_own_tool_is_not_told_so(engine, fake):
+    """Its conversation knows what it just did: a word of it would start one more turn."""
+    cid = parent_case(engine, fake)
+    made = propose(engine, parent=cid)
+    assert engine.dismiss_case(made["case"], NOW + 3, "a typo in it", turn_name(cid)) is True
+    assert engine.store.proposal(made["proposal"])["state"] == "rejected"
+    assert engine.store.case(made["case"])["close_reason"] == "withdrawn by %s: a typo in it" % turn_name(cid)
+    parent = engine.store.case(cid)
+    assert (parent["agent_state"], parent["agent_held"]) == ("idle", None) and len(fake.spawns()) == 1
+
+
 def test_failed_reload_says_so_and_it_is_live_next_start(engine, monkeypatch):
     made = propose(engine)
     real = toolspec.load_all

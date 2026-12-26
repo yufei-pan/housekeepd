@@ -15,7 +15,7 @@ import unicodedata
 
 from hkcore import agentrules, blocks, durable, scrub, toolspec, triage
 from hkcore.blocks import one_line
-from hkcore.cases import USER
+from hkcore.cases import USER, turn_name
 from hkcore.store import CASES_KEEP_S
 from hkcore.toolspec import HOSTS_TOOL, PROPOSAL_BYTES_MAX
 
@@ -685,9 +685,9 @@ class Proposals:
     def _tell(self, row, approved, reason, now, *, tapped=False, by=USER):
         """The parent conversation hears the verdict in a turn it starts or joins (`tell`: untyped, unless a typed reply
         held for the case goes along), if its case is still open: closing a case means it is done, so none is started for one the
-        user closed. The decision stands whatever becomes of that."""
+        user closed. Nor does a case hear what its own turn did (`by`). The decision stands whatever becomes of that."""
         parent = None if row["parent_case"] is None else self.store.case(row["parent_case"])
-        if parent is None or parent["closed"] is not None:
+        if parent is None or parent["closed"] is not None or by == turn_name(parent["id"]):
             return
         text = agentrules.tool_verdict_message(row["name"], approved, reason, by)
         try:
