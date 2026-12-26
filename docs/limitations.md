@@ -842,7 +842,8 @@ change takes it. Reviewers read this first and don't raise these again.
   - in a run's live output alone, the lines of a key before its END line when its BEGIN line is not in the output, nor a
     first line that marks a key (as above): the stored copy hides them;
   - percent-encoded, when no key file holds it: a private key; a token with a `:` or `$` in it (Telegram, FCM, a password
-    hash); one right after a delimiter (`%3D`) whose rule refuses a start after a letter or digit;
+    hash); one right after a delimiter (`%3D`) whose rule refuses a start after a letter or digit; a value that only the
+    name or the flag before it gives away (`password%3D...`, a URL's own password);
   - a password on a command line that stands far behind its command, a long token between them counted whole: `curl` with
     `-u name:password` (or `--user`) more than about 300 characters later, `mysql` (or `mariadb`, `mysqldump`, `mysqladmin`)
     or `docker login` (`podman login`) with `-p`, or `redis-cli` with `-a`, more than about 200; or one of these flags on a

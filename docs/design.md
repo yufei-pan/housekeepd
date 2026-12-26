@@ -3171,11 +3171,11 @@ a transcript), as claude-scrub does.
 - **Known values as writers write them.** A known value is looked for in each form one writer gives it (`scrub._forms`):
   as it is; in JSON, its non-ASCII letters escaped or not, `/` as PHP escapes it, `&<>` as Go does, as .NET does (`+` as
   `\u002B`), and JSON inside JSON; with non-ASCII letters as PyYAML escapes them (`\xE9`); in a URL, a path, a form or
-  `encodeURIComponent`, the hex in either case; in HTML, its quotes as Python, Go (`&#34;`) or XML (`&apos;`) writes them
-  and `+` as Go's templates do; in Python's repr and `ascii()`; as a shell writes it (a quote inside single quotes, typed
-  or as `shlex` does; in double quotes, as `declare -p` and `export -p` print; `printf %q`); and with a quote doubled, as
-  SQL, YAML and CSV write it. Each is a plain string search, so the cost follows the text's length whatever it holds. A
-  value of letters and digits has one form.
+  `encodeURIComponent`, or a browser's form (`~` as `%7E`), the hex in either case; in HTML, its quotes as Python, Go
+  (`&#34;`), PHP (`&#039;`) or XML (`&apos;`) writes them and `+` as Go's templates do; in Python's repr and `ascii()`;
+  as a shell writes it (a quote inside single quotes, typed or as `shlex` does; in double quotes, as `declare -p` and
+  `export -p` print; `printf %q`); and with a quote doubled, as SQL, YAML and CSV write it. Each is a plain string search,
+  so the cost follows the text's length whatever it holds. A value of letters and digits has one form.
 - **Cuts where text is stored.** A cut half of a token no longer matches its rule, and a value whose label was cut away has
   none. So text that is cut before the door (a capture's excerpt, a fix's or an auto-fix's output and its reason, a group's
   evidence, a look's or a review's evidence, a note's title, a teach line's quoted title, a rule's words, a fix label's

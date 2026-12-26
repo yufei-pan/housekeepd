@@ -301,16 +301,18 @@ def _dotnet_escape(m):    # a piece of json.dumps' text as .NET's JSON writes it
 def _forms(v):
     """A known value as text holds it: as it is, and as one writer writes it: JSON (its non-ASCII letters escaped or not,
     `/` as PHP escapes it, `&<>` as Go does, as .NET does, JSON inside JSON), PyYAML's escapes of non-ASCII letters, a
-    URL (what each program leaves as it is differs: a `/`, a space as `+`, JavaScript's `!'()*`; either case of the hex),
-    HTML (its quotes as Python, Go or XML writes them, `+` as Go's templates do), Python's repr and ascii(), a shell (a
-    quote inside its single quotes, as typed or as shlex writes it; its double quotes, as `declare -p` and `export -p`
-    print; `printf %q`), and a quote doubled, as SQL, YAML and CSV do. A value of letters and digits has one form."""
+    URL (what each program leaves as it is differs: a `/`, a space as `+`, JavaScript's `!'()*`, a browser's form `*` and
+    never `~`; either case of the hex), HTML (its quotes as Python, Go, PHP or XML writes them, `+` as Go's templates do),
+    Python's repr and ascii(), a shell (a quote inside its single quotes, as typed or as shlex writes it; its double
+    quotes, as `declare -p` and `export -p` print; `printf %q`), and a quote doubled, as SQL, YAML and CSV do. A value of
+    letters and digits has one form."""
     js, raw = json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1]
-    urls = [quote_plus(v, errors="replace"), *(quote(v, safe, errors="replace") for safe in ("", "/", "!'()*"))]
+    urls = [quote_plus(v, errors="replace"), quote_plus(v, "*", errors="replace").replace("~", "%7E"),
+            *(quote(v, safe, errors="replace") for safe in ("", "/", "!'()*"))]
     page = html.escape(v)
     go = page.replace("&#x27;", "&#39;").replace("&quot;", "&#34;")
     return {v, js, raw, json.dumps(js)[1:-1], js.replace("/", "\\/"), page, page.replace("&#x27;", "&#39;"),
-            page.replace("&#x27;", "&apos;"), go, go.replace("+", "&#43;"),
+            page.replace("&#x27;", "&apos;"), page.replace("&#x27;", "&#039;"), go, go.replace("+", "&#43;"),
             re.sub("[&<>]", lambda m: "\\u%04x" % ord(m.group()), raw),
             re.sub(r"""\\\\|\\"|\\u....|[&'+<>`]""", _dotnet_escape, js),
             re.sub(r"[^\x00-\x7e]", _yaml_escape, raw), repr(v)[1:-1], ascii(v)[1:-1],

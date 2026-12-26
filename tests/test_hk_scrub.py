@@ -506,6 +506,11 @@ def _csv_field(value):
     return field[1:-1] if field.startswith('"') else field
 
 
+def _browser_form(value):    # as the URL standard has it: letters, digits and `*-._` stay, a space is `+`
+    return "".join(chr(b) if b in _FORM_STAYS else "+" if b == 32 else "%%%02X" % b for b in value.encode())
+
+
+_FORM_STAYS = (_string.ascii_letters + _string.digits + "*-._").encode()
 WRITERS = {
     "as it is": lambda v: v, "JSON": lambda v: json.dumps(v)[1:-1],
     "JSON as JavaScript writes it": lambda v: json.dumps(v, ensure_ascii=False)[1:-1],
@@ -514,8 +519,10 @@ WRITERS = {
     .replace(">", "\\u003e"),
     "a URL's query": lambda v: _urlparse.quote(v, safe=""), "a URL's path": lambda v: _urlparse.quote(v),
     "a form": lambda v: _urlparse.quote_plus(v), "encodeURIComponent": lambda v: _urlparse.quote(v, safe="!'()*"),
+    "a browser's form (URLSearchParams)": _browser_form,
     "a URL in lower-case hex": lambda v: re.sub("%..", lambda m: m.group().lower(), _urlparse.quote(v, safe="")),
     "HTML": _html.escape, "HTML with a decimal quote": lambda v: _html.escape(v).replace("&#x27;", "&#39;"),
+    "PHP's htmlspecialchars": lambda v: _html.escape(v).replace("&#x27;", "&#039;"),
     "shlex.quote": lambda v: _shlex.quote(v)[1:-1], "a shell's single quotes, as typed": lambda v: v.replace("'", "'\\''"),
     "repr": lambda v: repr(v)[1:-1], "Python's ascii()": lambda v: ascii(v)[1:-1], "a CSV file": _csv_field,
     "bash's declare -p": lambda v: _declared('v=$1; declare -p v', v),
