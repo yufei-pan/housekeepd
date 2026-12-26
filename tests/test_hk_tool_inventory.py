@@ -2013,7 +2013,25 @@ def test_a_unit_whose_first_program_a_package_owns_has_no_version_and_its_childr
         r = world.go(tool)
         assert r.row("binary", "proc", "watcher.service")[3:] == ("", "running service")
         assert r.row("binary", "proc", child)[3].startswith("sha256:") and r.flags("binary", "proc", child) == ["running"]
+        assert " 1 running from no package" in r.text and r.parsed.metrics["running_unowned"] == 1    # one program
         shutil.rmtree(world.root / ("proc/%d" % pid))
+
+
+def test_a_service_says_what_a_packages_own_program_in_it_exposes(tool, tunnel):
+    """A venv on the distro's Python under a launcher that no package owns: the program that listens is its package's
+    row, and the service's row says it is exposed too. A unit whose first program a package owns has no such row for
+    it: its row is made by a program no package owns."""
+    unit = "0::/system.slice/board.service\n"
+    tunnel.put("opt/uv/uv", "elf launcher")
+    tunnel.owned["/usr/bin/python3.13"] = "openssh-server"    # any package of the world's
+    tunnel.proc(400, "/opt/uv/uv", cgroup=unit, start=100)
+    tunnel.proc(401, "/usr/bin/python3.13", argv=["python3.13", "/srv/board/.venv/bin/gunicorn", "app:app"], cgroup=unit,
+                start=200)
+    tunnel.ss = listener("127.0.0.1", 41013, "gunicorn", 401)    # a target of the tunnel's config
+    r = tunnel.go(tool)
+    assert r.flags("binary", "proc", "board.service") == ["running", "service", "exposed:tunnel/41013"]
+    assert "exposed:tunnel/41013" in r.flags("package", "dpkg", "openssh-server")
+    assert r.names("binary") == ["/opt/tun/tunnelc", "board.service"] and " 2 running from no package" in r.text
 
 
 # -- listeners no row took ---------------------------------------------------------------------------------------------

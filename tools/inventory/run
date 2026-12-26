@@ -119,14 +119,16 @@ def binary_version(p, cut, root):
 
 
 def process_rows(rows, procs, owned, whole, pkgs_ok, by_pid, source, root):
-    """Each process's flags on its package's row, or on a `binary` row of its own; the pids whose flags landed on a row.
-    With `whole` false, nobody can say a process has no owner, so it makes no row (the card says why, so its pids count
-    as taken); the same when the packages weren't listed, and an owned process has no row to take its flags. A unit's row
-    has the flags of every unowned program in it, so a service that a launcher starts says what it exposes, and the
-    version of the program that started first (by start time: pids wrap, so the lowest isn't the oldest; the pid breaks a
-    tie), or none when a package owns that one, whose row says it: a passing child can't change it. Every other unowned
-    program in the unit has a row of its own too, named as if it had no unit."""
-    versions, first, taken = {}, {}, set()
+    """Each process's flags on its package's row, or on a `binary` row of its own; the pids whose flags landed on a row,
+    and the names of the unit rows that stand for no program of their own. With `whole` false, nobody can say a process
+    has no owner, so it makes no row (the card says why, so its pids count as taken); the same when the packages weren't
+    listed, and an owned process has no row to take its flags. A unit has a row when a program in it is unowned, and
+    that row has the flags of every program in the unit, a package's own too once the first one is unowned, so a service
+    that a launcher starts says what it exposes. Its version is that of the program that started first (by start time:
+    pids wrap, so the lowest isn't the oldest; the pid breaks a tie), or none when a package owns that one, whose row
+    says it: a passing child can't change it, and the row stands for no program of its own (the card counts its child's
+    row). Every other unowned program in the unit has a row of its own too, named as if it had no unit."""
+    versions, first, taken, flags_only = {}, {}, set(), set()
     for p in sorted(procs, key=lambda p: (p.start or math.inf, p.pid)):    # a start that can't be read (0) is the youngest
         if p.unit:
             first.setdefault(p.unit, p.exe)
@@ -139,12 +141,16 @@ def process_rows(rows, procs, owned, whole, pkgs_ok, by_pid, source, root):
                 rows.add("package", source, name, flags=flags)
             if has_row or not pkgs_ok:
                 taken.add(p.pid)
+            if p.unit and whole and owned.get(first[p.unit]) is None:    # the unit's row, made by its first program
+                rows.add("binary", "proc", p.unit, flags=flags)
             continue
         if not whole:
             taken.add(p.pid)
             continue
         if p.unit and first[p.unit] != p.exe:
             name, _, extra = hkinv.row_name(p)
+            if owned.get(first[p.unit]) is not None:
+                flags_only.add(name)
             rows.add("binary", "proc", name, flags=flags + extra)
             p = p._replace(unit="")
         name, cut, extra = hkinv.row_name(p)
@@ -152,7 +158,7 @@ def process_rows(rows, procs, owned, whole, pkgs_ok, by_pid, source, root):
             versions[p.exe, cut] = binary_version(p, cut, root)
         rows.add("binary", "proc", name, versions[p.exe, cut], flags + extra)
         taken.add(p.pid)
-    return taken
+    return taken, flags_only
 
 
 def unit_rows(rows, root, run, silent):
@@ -259,7 +265,7 @@ def main(argv=None, root="/", run=run_cmd, out=None):
     owned, owners_ok = hkinv.owners([p.exe for p in host_procs], info, run)
     if not owners_ok:
         silent.append("package owners")
-    taken = process_rows(rows, host_procs, owned, owners_ok, pkgs_ok, by_pid, source, root)
+    taken, flags_only = process_rows(rows, host_procs, owned, owners_ok, pkgs_ok, by_pid, source, root)
 
     unit_rows(rows, root, run, silent)
     place_rows(rows, root)
@@ -281,7 +287,7 @@ def main(argv=None, root="/", run=run_cmd, out=None):
 
     packages = rows.count("package")
     kept = sum(not c.throwaway for c in ctrs)
-    running = rows.count("binary", "proc")
+    running = rows.count("binary", "proc") - len(flags_only)
     report = Report()
     report.md("%d packages, %d containers, %d running from no package" % (packages, kept, running))
     if unknown:
