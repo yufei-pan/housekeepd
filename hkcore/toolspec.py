@@ -633,9 +633,10 @@ def _label_value(value, cut=True, known=()):
 
 
 def only_reads(tool: Tool | None) -> bool:
-    """A known tool that changes nothing and takes no confirm (`journal`): its button on a finding is a look, which runs at
-    one tap, and never the finding's fix (CaseBook.fix_of, SafeList.consider)."""
-    return tool is not None and not (tool.changes or tool.needs_confirm)
+    """A known, working tool that changes nothing and takes no confirm (`journal`): its button on a finding is a look,
+    which runs at one tap, and never the finding's fix (CaseBook.fix_of, SafeList.consider, Engine.fixable). One whose
+    file did not load has no `changes` to go by, so it is none."""
+    return tool is not None and not tool.error and not (tool.changes or tool.needs_confirm)
 
 
 def fix_label(tool: Tool | None, tool_name: str, args: dict, cut: bool = True, known=()) -> str:

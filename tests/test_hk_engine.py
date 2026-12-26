@@ -3919,6 +3919,17 @@ def test_status_says_which_button_only_reads(labelled, tmp_path):
                                                                 ("Odd", False)]
 
 
+def test_a_broken_tools_button_is_no_look_and_its_case_keeps_the_fix(labelled, tmp_path):
+    # a tool.toml that does not parse leaves `changes` unread: that is no tool that changes nothing
+    cid, code = app_case(labelled)
+    (tmp_path / "tools" / "unit-restart" / "tool.toml").write_text('title = "x\n')
+    assert labelled.reload_tools()["ok"] is True and labelled.tools["unit-restart"].error
+    feed(labelled, "host", "vps", [APP], extra=button("app.service"))
+    [f] = [f for f in labelled.status(labelled.clock.t)["findings"] if f["key"] == "unit:app.service"]
+    assert [a["reads"] for a in f["actions"]] == [False]    # the page keeps its edge and asks before it
+    assert labelled.store.case_fix_code(cid, labelled.clock.t)["code"] == code
+
+
 def test_status_fix_label_is_not_cut(labelled):    # R28
     unit = "u" * 120 + ".service"
     feed(labelled, "host", "vps", ["warn [unit:app.service] x"], extra=button(unit))

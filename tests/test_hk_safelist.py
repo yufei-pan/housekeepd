@@ -1001,16 +1001,19 @@ def test_engine_tick_judges_auto_fixes_even_when_expiring_findings_raises(engine
     assert seen == [engine.clock.t]
 
 
-@pytest.mark.parametrize("change, why", [("auto", "no longer has auto = true"), ("error", "is broken: bad toml"),
+@pytest.mark.parametrize("change, why", [("auto", "no longer has auto = true"), ("error", "is broken: "),
                                           ("gone", "is not installed")])
 def test_tool_losing_auto_pushes_cant_run_and_pauses(engine, change, why):
     eid = add_entry(engine)
     tool = engine.tools["unit-restart"]
     if change == "gone":
         del engine.tools["unit-restart"]
-    else:
-        engine.tools["unit-restart"] = dataclasses.replace(tool, **({"auto": False} if change == "auto"
-                                                                    else {"error": "bad toml"}))
+    elif change == "auto":
+        engine.tools["unit-restart"] = dataclasses.replace(tool, auto=False)
+    else:    # as a tool breaks: its file does not parse, so its `changes` and `auto` are never read
+        (engine.config.tools_dirs[0] / "unit-restart" / "tool.toml").write_text('title = "x\n')
+        assert engine.reload_tools()["ok"] is True
+        assert engine.tools["unit-restart"].error and not engine.tools["unit-restart"].changes
     sight(engine, WARN)
     assert restarts(engine) == []
     assert engine.store.entry(eid)["state"] == "paused"
