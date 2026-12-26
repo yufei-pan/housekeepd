@@ -2581,184 +2581,103 @@ card's host.
 
 **Units whose restart is no fix.** The whole rule is written here, once: the README, the code's comments and the other
 sections point to it.
-- **The rule** is `triage.refused_restart(tools, tool, host, args)`. For a run of `unit-restart` it gives the words
-  `unit-restart <unit> <why>` when the unit is a target, when it stops or isolates the host (`stops_host`), when it is on the site's list, and for any
-  unit while that list can't be read (it may name the unit); for every other run it gives None. It reads the unit as
-  the run does (`resolve_args`) and asks `triage.restart_refusal` for it. The answer is worked out at each ask and
-  written nowhere.
-- **The tool has two rules of its own** (`tools/unit-restart/run`), asked on the host as the run starts. It takes no
-  target, not by hand either: a target stands for a state of the host, not for a program. And it restarts a unit that is
-  meant to run: one that runs (or is on its way up or down), failed, is enabled or generated (a quadlet, an fstab mount),
-  or has run since boot (`InactiveEnterTimestamp`: a unit that a timer, a socket or another unit starts). Any other only
-  for a person's own run (`hktool.by_hand()`): exit 2, saying the state it is in. So `HOST_STOPPING_UNITS` names only
-  services that can have failed or run since boot, such as a suspend: any other unit that stops the host has not run
-  since boot, and the tool refuses it by that. It waits 90 s for `systemctl restart` (`RESTART_S`: one start that waits for a
-  part of its own to fail took 62 s, and at 40 s the answer was "still restarting"), and says what it does before it waits,
-  so the page and `hk run` show a line meanwhile.
-- **The list** is `unit-restart/no-fix.txt`, the winning copy across the tool's layers (`site_no_fix`, read as
-  utf-8-sig); no file lists nothing, and the core ships none. Every word on a line that is not a comment names a unit,
-  in any case and with `.service` or not, and a template (`backup@.service`) names its instances. A word that can't be
-  a unit name (`nightly-backup.servise`: a name with a dot must end in one of systemd's eleven unit types,
-  systemd.unit(5) "Valid unit names"), or a file that can't be read, makes the rule refuse every unit, and its words
-  quote the line and the word. A well-formed name that matches no unit is nothing to housekeepd: only the hosts know
-  their units, and a site's test pins each entry it relies on.
-- **Asked where a card's text is made.** `buttons.ButtonFilter` (the action block on the run's walker in `Engine._run`,
-  on every run) takes a refused `unit-restart` button out of the run's text and leaves one dim line, `button
-  dropped: unit-restart <unit> <why>`. So nothing made from that run has the button: no finding row, case, push,
-  safe-list offer or auto-run, no card detail, no `hk read`. That text is the record of its run: it changes at the
-  card's next run (the host card runs every minute), not when the list does.
-- **Asked where a stored restart is shown:** a finding row's buttons (`Engine._actions`), a case's code on the case
-  page and in a push (`CaseBook.detail` and `_ensure_fix`, through `CaseBook.offered`), the safe list's open offers
-  (`SafeList.offers`, `case_offer`) and an approved rule's `can't run: ...` words (`SafeList.cant_run`). A refused
-  restart is not drawn there, however old it is, with no wait for a card's run. Approving an offer for a refused unit
-  (by its id with `hk safe`, or from an older push) is not refused: it makes a rule that says `can't run`. Text kept
-  from an earlier run (`keep_detail`) is not asked again; no shipped tool keeps a restart button, and a tap on one is
-  refused at the door.
-- **Asked where a run starts:** `Engine.run_now`, the door of every run but a card's own (its scheduled run and the
-  Resolve check's, which take no arguments and restart nothing). It raises `ValueError("not run: unit-restart <unit>
-  <why>")` unless the run is `by_hand`, a required keyword, so no caller can skip the question. `/api/run` takes
-  `by_hand` as a boolean (absent is false); only `hk run` and the Tools list (the page's and `hk tui`'s) send it. A run
-  that names a case is a model's (`hk` sends a Claude turn's case from `HK_CASE`, and triage names the case it reads
-  for), and the door refuses a restart that is no fix for it, `by_hand` or not. What each caller answers:
-  - a finding's button, or a button in a detail view: 400 with the words, nothing runs, no offer follows;
-  - a fix code's tap: 202, the code is used, and the case's timeline and the result push say `Restart <unit> failed:
-    not run: ...` (`run_fix` has no check of its own: one place decides what runs);
-  - a Claude turn's `hk run` (it names its case): 400, exit 2, with the words; the person runs it by hand (`hk run`,
-    the Tools list);
-  - an auto-run: `could not run`, and its rule pauses with the words. A rule starts only from a button in its card's
-    run text, which the filter has already cleared, so this needs the list to change during that run, or a button
-    `parse()` reads and the filter does not (no shipped tool prints one).
+- **The rule** is `triage.refused_restart(tools, tool, host, args)`. It gives the words `unit-restart <unit> <why>` for
+  a run of `unit-restart` on a target, on a unit that stops or isolates the host (`stops_host`), on one the site's list
+  names, and on any unit while that list can't be read; for every other run None. It is worked out at each ask and
+  written nowhere: an answer kept would outlive the list.
+- **The list** is `unit-restart/no-fix.txt`, the winning copy across the tool's layers (`site_no_fix` says how it is
+  read); the core ships none. A word that can't be a unit's name, or a file that can't be read, makes the rule refuse
+  every unit, and its words quote the line and the word.
+- **Asked where a card's text is made.** `buttons.ButtonFilter`, on every run (`Engine._run`), takes a refused button
+  out of the text and leaves one dim line, so nothing made from that run has the button: no finding's row, case, push,
+  offer, auto-run or detail. That text is the record of its run: it changes at the card's next run, not when the list
+  does.
+- **Asked where a stored restart is shown:** a finding row's buttons (`Engine._actions`), a case's code on its page and
+  in its push (`CaseBook.offered`), the safe list's open offers, and an approved rule's `can't run: ...` words.
+  Approving an offer for a refused unit (by its id, or from an older push) is not refused: it makes a rule that says
+  `can't run`. A detail kept from an earlier run (`keep_detail`) isn't asked again; a tap there meets the door.
+- **Asked where a run starts:** by `Engine.run_now`, the door (the table below).
+- **Not asked by the verdict's check.** `_check_fix` drops only a restart of a target or of a unit that stops the host.
+  A model's fix for a listed unit stays in the verdict, gets no code while the rule refuses it, and no line says so: the
+  case offers Resolve only.
+- **What an edit of the list does to an open case:** nothing is written. A code the rule hides stays the case's one
+  code, so no other fix takes its place, until the rule lets it again (then the same code works, an old push's button
+  too), the case closes or the code runs out. A button that a card's run dropped is back at its next run; a restart that
+  only the model named, in a verdict of that time, waits for a later verdict (docs/limitations.md, "A case's fix lags an
+  edit of the no-restart list"). An approved safe-list rule stays, and starts nothing: no button in its card's text
+  names its fix.
+- **The tool has two rules of its own,** asked on the host (`tools/unit-restart/run`): it takes no target, not by hand
+  either, and it restarts a unit that isn't meant to run (`not_meant_to_run`) only for a person's own run
+  (`hktool.by_hand()`).
+- All of this is about `unit-restart` only: a tool that starts its own unit (the updates' Retry) follows its own rules.
 
-  Any other `hk run`, one typed in a Claude Code session in the user's own terminal included, is by hand. A turn's own
-  `hk` has `HK_AGENT` set, and there `hk run` refuses to run with no case number in `HK_CASE` (so `env -u HK_CASE hk
-  run ...`, however it is spelled, never reaches the server as a typed run). A turn that clears both (`env -i`, `sudo`),
-  or posts to `/api/run` itself with the CLI token it can read, reaches the server as a typed run and the restart
-  runs; a turn that restarts with `systemctl` never reaches the server at all. Only the agent's notes ask a turn not to
-  (the approved "The agent runs as root" class). A page tab opened before `by_hand` existed can't restart a listed unit
-  from the Tools list until it is reloaded.
-- **Not asked: the verdict's fix check.** Of the restart rules `_check_fix` drops only a restart of a target or of a unit
-  that stops or isolates the host, and never asks the site's list (it drops other fixes for its own reasons: a tool that is no fix, one
-  no automatic path starts, a host or unit the case doesn't name). A model's fix for a listed unit stays in the verdict
-  as the model wrote it (a Claude turn's first message quotes the verdict), gets no code while the rule refuses it, and
-  no timeline line says so: the case offers Resolve only.
-- **While the rule refuses a unit, an open case keeps what it has.** Nothing is voided and no line is written for the
-  list, also under a typo. A code the rule hides stays the case's one code (`refresh_actions` leaves it, whatever the
-  card shows): the case offers Resolve only, and no other fix takes the hidden one's place, until the rule lets it
-  again, the case closes or the code expires (24 hours; an open case that is no capture's then gets a code for the fix it
-  has now, once the rule lets that). An approved safe-list rule stays and never starts.
-- **When the rule lets the unit again** (it is taken off the list, a typo is fixed): a code that is still valid shows
-  again at once, the same code, so the button of a push already sent works again; an open offer shows again too. What
-  a card's run dropped comes back at its next run, and from then on the ordinary rules of a case's fix apply
-  (`refresh_actions`): the finding row has its button again; a code that is no longer the case's fix is void (`fix
-  changed`); a decided case with no valid code gets one for the card's button (`fix offered`). A restart that only the
-  model named, in a verdict that came while the rule refused it, gets no code until a later verdict: until then that
-  case offers Resolve only, and `hk run` does it by hand. An approved rule starts again as any rule does (for a problem
-  first seen after its approval or Resume that no auto-run has answered), unless it is paused: a problem that came back
-  soon after a rule's last auto-run pauses it, listed or not, and a paused rule waits for Resume.
-- The list is about `unit-restart` only: a tool that starts its own unit (the updates' Retry) follows its own rules.
+**Tools only a person starts.** `person_only = true` in a tool.toml (the shipped `reboot`) keeps the tool off every
+automatic path. Each check reads the mark from the tool it found by name, at each ask, and stores its answer nowhere.
+- At load (`toolspec`) it needs `changes = true`, since a scheduled run never passes the door, and can't have `auto`, so
+  the safe list never holds it. Triage never lists it (`fix_tools`) and drops a fix that names it (`_check_fix`), and
+  `CaseBook.offered` says no, so no case gets a code for it and no push a button.
+- The door runs it `by_hand`, or for a tap on a finding's own button, which it checks itself: the finding is open, this
+  very run (tool, host, canonical arguments) is one of its card's buttons now (`_button_fix`), and the request names no
+  case. The arguments count: the Updates note's Reboot carries `if_pending=true`, so a tap that leaves it out is
+  refused.
+- It keeps the automatic paths off the tool. It does not claim that a person is behind every `by_hand` run.
 
-**Tools only a person starts.** A tool whose tool.toml says `person_only = true` (the shipped `reboot`) is kept off
-every automatic path. It runs only when asked by hand (`hk run <tool> --host <host>`, typed or in a Claude turn; the
-Tools list) or by a tap on its button on an open finding. Each check below reads the mark from the tool it found by name, in any case, at each ask, and stores its answer nowhere.
-- **At load** (`toolspec`): it needs `changes = true` (a card's scheduled run never passes the door, so the mark would
-  mean nothing there), and `auto` beside it makes a broken tool. So the safe list, which runs only `auto` tools, can
-  never hold it, and a run of it earns no offer (`SafeList.offer_for_fix`).
-- **Triage:** `fix_tools` never lists it, and `_check_fix` drops a fix that names it anyway: `fix dropped: <tool> is
-  started by no automatic path (a fix code, a rule, triage)`.
-- **Where a fix is shown or sent:** `CaseBook.offered` says no, so no case gets a code for it, whether from its card's
-  button (Look into it copies the finding's buttons onto its case, as data) or from a verdict. The case page shows no fix
-  button for it, no push carries it as a one-tap action, and the case offers Resolve only.
-- **At the door** (`Engine.run_now`): unless the run is `by_hand`, it raises `ValueError("not run: <tool> is started by
-  no automatic path (…): …")`, naming what does start it, except for a tap on a finding's own button, which the door
-  checks itself. `run_from_finding` passes its finding on, and the door runs the tool only when that finding is open,
-  this very run (tool, host, canonical arguments) is one of its card's current buttons (`_button_fix`, as `_actions`
-  draws them now), and the request names no case. A button drawn before its finding closed, or a run on another finding or host, is refused. Leaving `finding` out
-  can only refuse. The arguments are part of the match: the Updates note's Reboot button carries `if_pending=true` (the
-  tool then reboots only if a reboot is still pending, or when its check could not run: `hktool.pending_reboot` gives
-  None, not ""), so the tap must send it back, and a tap with none is refused.
+**A turn's run of a tool only a person starts** passes the door as a typed one does, and nothing of the core's asks or
+refuses: the permission mode judges the command (the classifier in `auto`, nobody in `bypassPermissions`), and a site's
+own rules for it apply (the user's pick of 2026-12-13, "The classifier (Recommended)"). A person's Allow is on a
+command's text, and tying it to a run would take a reading of that text that two reviews found wrong in every part
+(docs/lessons.md, 2026-12-13, "An Allow on a command's text can't be bound to a run").
 
-  What each caller gets:
-  - the finding's button, on the home page or in its card's detail view: it runs, after its one confirm, with no offer;
-  - `hk run` and the Tools list, the page's or `hk tui`'s (`by_hand`): it runs;
-  - a Claude turn's `hk run` (it names its case): it runs, as a typed one does ("A turn's run of a tool only a person
-    starts", below);
-  - a fix code's tap (a code can't be made for it; one kept from before the mark): 202, the code is used, and the
-    case's timeline and the result push say `<label> failed: not run: …`;
-  - an auto-run: none can exist, since the tool can't be `auto`.
+**Tools only the page starts.** `page_only = true` is for a tool whose run records the user's own word (an answer to a
+question that waits for them), which any session that can run `hk` could otherwise write for them. It runs only for a
+request the page made.
+- The web layer knows who asks (`_user`): `page` is the configured login on a `page_devices` device, `cli` the CLI token
+  that every `hk` sends. The login is looked at first: with it a token changes nothing, and a refused login is refused.
+  `/api/run` hands the door its keyword `page` from that alone, never from the body or the arguments.
+- At load it needs `changes` or `needs_confirm`: neither is ever scheduled, and a page run of either takes the page's
+  one confirm and the run code. It can't have `auto`. Triage and `CaseBook.offered` leave it out as they do a
+  `person_only` one.
+- The door asks it before it reads the arguments, and in place of `person_only`: a detail view's button may be for no
+  finding, and must run.
+- The terminal draws such a button as `(only on the page)`, with no `hk run` line (`term.PAGE_ONLY`).
 
-  As with the no-restart list, any other `hk run`, one typed in a Claude Code session in the user's own terminal
-  included, is by hand.
+**Who may start what.** `Engine.run_now` is the one door of every run but a card's own (its scheduled run and the
+Resolve check's, which take no arguments and restart nothing). `by_hand` is a required keyword, so no caller can skip
+the question; `/api/run` takes it as a boolean, false when absent, and only `hk run` and the Tools lists send it. A run
+that names a case is a model's: a turn's (`hk` sends `HK_CASE`) or triage's.
 
-  What the rule guards: triage's fixes, the safe list, a case's fix codes and a push's one-tap fix actions: every path
-  that starts with no person. It does so because a `person_only` tool is never offered as a proposed fix
-  (`CaseBook.offered`, which every fix shown or sent asks, and triage's `fix_tools` and `_check_fix`), can't be `auto`,
-  and passes the door only `by_hand` or for its own open button. What it does not guard: a Claude turn's `hk run`, which
-  runs like a typed one, and a root process. A Claude turn runs as root and could reboot a host with `ssh` or `systemctl reboot` as well as through `hk
-  run`. The rule keeps the automatic paths off the tool; it does not claim a person is behind every `by_hand` run.
+| What starts the run | A restart that is no fix | `person_only` | `page_only` |
+|---|---|---|---|
+| The page's Tools list (`by_hand`) | runs | runs | runs |
+| `hk run`, typed, and `hk tui`'s tools (`by_hand`) | runs | runs | refused |
+| `hk run` in a Claude turn (`by_hand`, names its case) | refused | runs | refused |
+| A finding's button, on its row or in its card's detail | refused | runs while it is that finding's button | runs from the page |
+| A button for no finding, in a card's detail | refused | refused | runs from the page |
+| A fix code (a case's or a push's button) | refused | refused | refused |
+| The safe list's auto-run | none: its button is out of the card's text (met at the door it is refused, and its rule pauses) | none: never `auto` | none: never `auto` |
+| Triage's reads | none: not on its belt | none: not on its belt | none: not on its belt |
 
-**A turn's run of a tool only a person starts.** The user's pick of 2026-12-13 ("The classifier (Recommended)"). The door
-doesn't tell a Claude turn's `hk run` of a `person_only` tool from a typed one: it reads the request's `by_hand` as sent,
-and nothing of the core's asks or refuses. The permission mode judges the command, the classifier in `auto` (a prompt in
-`default`), as it judges any command, and a site's own rules for the tool (an allow in its `autoMode`, a
-`permissions.ask`) apply as they would to any. A person's Allow after a block is the person's word for that command, and
-nothing of the core's refuses the run after it: an Allow is on a command's text, and tying it to a run would take a
-reading of that text that two reviews found wrong in every part (docs/lessons.md, 2026-12-13, "An Allow on a command's
-text can't be bound to a run"). What stays for a turn is a restart that is no fix: refused for any run that names a case (above), and
-`hk run` refuses a turn's run with no case number in `HK_CASE`, so a turn that unsets it does not reach the door as a
-typed one. A turn that clears both marks (`env -i`, `sudo`), or posts to `/api/run` itself with the CLI token it can read
-(a root turn can), reaches the door as a typed run: the approved "The agent runs as root" class. A site whose turns run
-in `bypassPermissions` has no gate at all there, as for `ssh host reboot`.
+- Refused is `ValueError("not run: ...")`, a 400 whose words `hk` prints with exit 2, and nothing runs. A fix code's tap
+  still answers 202 and uses the code: the case's timeline and the result push say `<label> failed: not run: ...`, since
+  one place decides what runs. No code is made for a marked tool; one can be left from before its mark.
+- None of the three is a wall against a root process. A turn that clears both its marks (`env -i`, `sudo`), or posts to
+  `/api/run` with the CLI token it can read, reaches the door as a typed run (docs/limitations.md, "The agent runs as
+  root, and its rules narrow it without walling it in"); one that runs `systemctl`, or writes what a `page_only` tool
+  writes, never reaches it, so a site says in its agents' notes what is not theirs to do. `hk run` itself refuses a
+  turn's run with no case number in `HK_CASE`.
 
-**Tools only the page starts.** A tool whose tool.toml says `page_only = true` goes further: it runs only for a request
-the page made, so no `hk run` reaches it, the one typed in the user's own terminal included. It is for a tool whose run
-records the user's own word (an answer to a question waiting for them), where any agent session that can run `hk`
-could otherwise write that word for them. The web layer knows who asks (`_user`): `page` is the configured login on a
-`page_devices` device, `cli` the CLI token, which every `hk` on the host sends. The login is checked first: a request
-with the page's login from a listed device is the page's even if it carries the token too, and one whose login is
-refused is refused, token or not. `hk` sends no login header.
-- **At load** (`toolspec`): it needs `changes = true` or `needs_confirm = true`. Neither is ever scheduled (a scheduled
-  run never passes the door), and a page run of either takes the page's one confirm and carries the run code
-  (`Engine.tool_needs_code`). `auto` beside it makes a broken tool, as for `person_only`.
-- **Triage and fixes:** as for `person_only`: `fix_tools` never lists it, `_check_fix` drops a fix that names it (`fix
-  dropped: <tool> runs only from the page`; for a `needs_confirm` tool with no `changes`, which is no fix tool at all,
-  `fix dropped: <tool> is not a fix tool`), and `CaseBook.offered` says no, so no case gets a code for it and no push
-  carries it.
-- **At the door** (`Engine.run_now`, and `run_from_finding`, which passes it on): a keyword `page`, False unless given,
-  which `/api/run` sets from `who == "page"`, never from the request's body or arguments. Without it the door raises
-  `ValueError("not run: <tool> runs only from the page (a tap or the Tools list there)")` before it reads the arguments.
-  For a `page_only` tool this replaces the `person_only` check: a detail view's button may be for no finding, and must
-  run.
-
-  What each caller gets:
-  - the page's Tools list, a finding's button on the home page and a button in a card's detail view: it runs, after the
-    page's one confirm;
-  - `hk run`, by hand or in a Claude turn (the CLI token): 400, exit 2, with the words; a terminal client that speaks with
-    the CLI token can list the tool (`page_only` in `/api/tools`) but never run it;
-  - a fix code (none can be made for it; one kept from before the mark), a safe-list run (none can be approved, as it
-    can't be `auto`) and triage's reads: refused at the door with the same words.
-
-  What it does not guard: like `person_only`, it is no wall against a root process (docs/limitations.md, "The agent
-  runs as root, and its rules narrow it without walling it in"). A root process on the host can send the page's identity
-  headers through the root socket, or write what the tool writes itself; a site that uses the mark tells its agents in
-  their notes that the tool's file is the user's. What it stops is the CLI token, so every `hk run` (a Claude turn's
-  too), a fix code, triage and the safe list.
-
-  The terminal does not draw a command that is refused: `hk` reads `page_only` from `/api/tools` (`term.PAGE_ONLY`)
-  and a button of such a tool, in a finding or a detail view, shows `(only on the page)` where its `hk run` line
-  would stand.
-
-The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
-listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`). `POST
-/api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. While its case is
-open, one that nobody used is then followed by a new one for the case's fix (`CaseBook.tick`, `Store.cases_whose_fix_ran_out`),
-so the case page keeps its button; the old push's button stays dead, and a used code has no second one. Not a capture's
-case: an open one may have come back weeks after its verdict, and that fix was for what happened then. A capture's case
-settles in the step that queues its push, so its code outlives that close (`CaseBook._close`'s `keep_fix`) and dies with its 24
-hours, its use, or a Dismiss of the capture's note; the case page draws the button for as long as the server sends one, on a
-closed case too. Until 2026-12-24 that button was dead before it reached the phone. An open case
-follows its card's current button: when the button changes, the old code is void and a tap on it is 410 "this fix has
-changed". The result is a second push: worked (exit 0 and every status line `ok`), failed (a bad exit, a timeout or a
-`fail` line), or not confirmed (a `note` or `warn` line, or its output was cut off).
+**A fix and its code.** The model proposes no fix on a look, a review or a security case: no fix tool ends a CVE or an
+unexpected listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`).
+`POST /api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. While its
+case is open, one that nobody used is then followed by a new one for the case's fix (`CaseBook.tick`,
+`Store.cases_whose_fix_ran_out`), so the case page keeps its button; the old push's button stays dead, and a used code
+has no second one. Not a capture's case: an open one may have come back weeks after its verdict, and that fix was for
+what happened then. A capture's case settles in the step that queues its push, so its code outlives that close
+(`CaseBook._close`'s `keep_fix`) and dies with its 24 hours, its use, or a Dismiss of the capture's note; the case page
+draws the button for as long as the server sends one, on a closed case too. Until 2026-12-24 that button was dead before
+it reached the phone. An open case follows its card's current button: when the button changes, the old code is void and
+a tap on it is 410 "this fix has changed". The result is a second push: worked (exit 0 and every status line `ok`),
+failed (a bad exit, a timeout or a `fail` line), or not confirmed (a `note` or `warn` line, or its output was cut off).
 
 **The safe list** (`hkcore/safelist.py`). A fix that worked can become a rule housekeepd applies by itself:
 - **What qualifies.** The fix was the card's own button for its finding (source `card`, never the model's), on the
