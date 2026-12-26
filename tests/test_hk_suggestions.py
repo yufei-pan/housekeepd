@@ -893,14 +893,16 @@ class Phone:
             self.engine.store.close()
 
     def until(self, cid, state):
-        """The case's row, once its turn is in that state, the clock moving only for what waits on it."""
+        """The case's row, once its turn is in that state, the clock moving only for what waits on it. An `idle` turn's
+        threads have ended too: the row says `idle` before the reader queues the push of that end."""
         def there():
             agent = self.engine.agent
             proc = agent._procs.get(cid)
             if proc is None or proc.close_at is not None:
                 self.t += agent.CLOSE_GRACE_S
             agent.tick(self.t)
-            return self.engine.store.case(cid)["agent_state"] == state
+            return self.engine.store.case(cid)["agent_state"] == state and (
+                state != "idle" or not any(t.name == "hk-agent-%d" % cid for t in threading.enumerate()))
         wait_until(there)
         return self.engine.store.case(cid)
 
