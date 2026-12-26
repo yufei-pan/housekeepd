@@ -10,8 +10,6 @@ import subprocess
 import sys
 import textwrap
 import threading
-import time
-import timeit
 
 import pytest
 
@@ -1265,16 +1263,28 @@ def test_a_name_of_line_breaks_is_put_together_whatever_it_is_made_of():
         assert [l for l in hkinv._ss_lines(text) if l] == [l for l in plain(text) if l], repr(text)
 
 
-def test_a_socket_held_many_times_is_read_in_one_pass():
-    """32,000 descriptors of one listener whose process's name is line breaks: the steps go with the text's length."""
-    def text(n):
-        return "tcp LISTEN 0 5 0.0.0.0:80 0.0.0.0:* users:(%s)\n" % ",".join('("x\n\n\n",pid=77,fd=%d)' % i for i in range(n))
+class Read(str):
+    """A text that adds up the characters read of it, of the pieces it is cut into and of what is put together from them."""
+    chars = 0
 
-    def cpu(n):
-        return min(timeit.repeat(lambda: hkinv.parse_ss(text(n)), number=1, repeat=3, timer=time.process_time))
-    got = hkinv.parse_ss(text(100))
-    assert [(s.port, s.pids) for s in got] == [(80, [77])]
-    assert cpu(16000) < 8 * cpu(4000) + 0.002    # four times the text: 4 when it goes with the length, 16 with its square
+    def counted(name):
+        def method(self, *args):
+            Read.chars += len(self)
+            got = getattr(str, name)(self, *args)
+            return [Read(p) for p in got] if isinstance(got, list) else Read(got) if isinstance(got, str) else got
+        return method
+    splitlines, split, rstrip, endswith, __contains__, __add__ = map(
+        counted, ("splitlines", "split", "rstrip", "endswith", "__contains__", "__add__"))
+
+
+def test_a_socket_held_many_times_is_read_in_one_pass():
+    """4,000 descriptors of one listener whose process's name is line breaks: 12,001 pieces. Counted, not timed, as a busy
+    host blurs a clock. Each piece is read at most five times: cut from the text, split into fields, looked at for a users
+    list, stripped, and its end looked at. A line read again at each of its pieces is read thousands of times."""
+    text = "tcp LISTEN 0 5 0.0.0.0:80 0.0.0.0:* users:(%s)\n" % ",".join('("x\n\n\n",pid=77,fd=%d)' % i for i in range(4000))
+    Read.chars = 0
+    assert [(s.port, s.pids) for s in hkinv.parse_ss(Read(text))] == [(80, [77])]
+    assert len(text) < Read.chars <= 5 * len(text)
 
 
 def test_an_sctp_socket_is_read_as_the_others():
