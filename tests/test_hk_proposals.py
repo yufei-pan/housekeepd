@@ -649,6 +649,18 @@ def test_a_newer_proposal_replaces_an_open_one(engine):
     assert (installed(engine) / "extra").exists()
 
 
+@pytest.mark.parametrize("then", ["approved", "replaced"])
+def test_a_proposal_whose_case_never_opened_is_decided_as_any_other(engine, then):
+    """housekeepd ended between a proposal's row and its case: there is no case to close."""
+    made = propose(engine)
+    engine.store.update_proposal(made["proposal"], case_id=None)
+    if then == "approved":
+        assert engine.proposals.approve(made["proposal"], "cli", NOW + 1)["loaded"] is True
+    else:
+        assert propose(engine)["case"] is not None
+    assert engine.store.proposal(made["proposal"])["state"] == then
+
+
 def test_dismiss_on_a_tool_case_means_reject(engine, fake):
     cid = parent_case(engine, fake)
     made = propose(engine, parent=cid)
