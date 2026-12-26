@@ -53,7 +53,8 @@ NIGHT_FROM = datetime.time(1, 0)    # from here to `digest_at` a prompt of a tur
 PROMPT_PUSH_S = 20    # a prompt still open after this long pushes, so someone at the page isn't pinged: half of the
 # measured prompts were answered within 9.2 s and 36% were still open at 20 s (2026-11-07)
 TYPED_PUSH_S = 120    # a person's turn this long after their first word or tap pushes its result when it ends: 79% of
-# measured turns ended inside it, so a person still at the page sees the result there (2026-11-07)
+# measured turns ended inside it, so a person still at the page sees the result there (2026-11-07). An Accept's end pushes
+# however soon (`Engine.accept_case`)
 STOP_TERM_S = 10    # a stopped process with no exit after this long gets SIGTERM. 0 of 343 process starts (2026-11-05 to
 # 12-25) needed it after a good turn, which would have left a line on the case (`tick`); a user Stop that needs it leaves
 # none. 10 s is far past an interrupt's answer, so one still there ignored it
@@ -893,8 +894,8 @@ class AgentRunner:
 
     def _wants_result(self, case, now):
         """This turn's end, at `now`, pushes: it comes TYPED_PUSH_S or more after a person's first word or tap (`_reached`), or
-        `agent_push_result` says so: 1, a tap on a push asked for it; 2, a pick-up of an urgent or security note, which
-        pushes only while the note is open: Claude settling it is "no push" (a digest line instead)."""
+        `agent_push_result` says so: 1, a tap on a push or an Accept asked for it; 2, a pick-up of an urgent or security
+        note, which pushes only while the note is open: Claude settling it is "no push" (a digest line instead)."""
         asked_at, push = case["agent_asked_at"], case["agent_push_result"]
         return asked_at is not None and now - asked_at >= self.TYPED_PUSH_S or push == 1 \
             or push == 2 and case["closed"] is None
@@ -926,9 +927,9 @@ class AgentRunner:
 
     def look(self, case_id, now, *, push_result=False, pickup=False, words=""):
         """The no-words start: find out what happened. A live turn, or a case waiting for the limit to lift, makes it a
-        no-op, but the tap still counts: that turn is a person's now (`_reached`), and with `push_result` (a tap on a push)
-        its end pushes however soon. Both are kept in the row, so a restart keeps them. A person's look (every caller but
-        `_pick_up`) starts at once, typed only when a typed reply held for the case goes along, and takes no slot:
+        no-op, but the tap still counts: that turn is a person's now (`_reached`), and with `push_result` (a tap on a push,
+        an Accept) its end pushes however soon. Both are kept in the row, so a restart keeps them. A person's look (every
+        caller but `_pick_up`) starts at once, typed only when a typed reply held for the case goes along, and takes no slot:
         `max_running` limits only the starts nobody asked for at that moment. A case queued for a slot starts now, with what it holds. `pickup` is
         `_pick_up`'s: it starts only a note still open and untouched, only into a free slot, and an urgent or security
         note says in the row that its turn's end pushes. `words` take NO_WORDS' place in the first message. False when no

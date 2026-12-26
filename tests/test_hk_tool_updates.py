@@ -197,6 +197,7 @@ def test_a_good_runs_notes_are_notes_on_the_card_and_its_reboot_lines_are_not(mo
     assert blocks(text)["status"] == ["\n".join(["note [update-note:%s] %s" % (BLE, BLE),
                                                  "note [update-note:%s] %s" % (FIRMWARE, FIRMWARE),
                                                  "note [reboot] reboot pending (kernel 6.14.8-1-pve -> 6.14.11-2-pve)"])]
+    assert blocks(text)["metrics"] == ["ok 1"]    # stored for a look back at the nights
     assert [c for c in sd.calls if c[0] == "journalctl"] == [run_read(NOTES_ID)]
     rc, text = go(["--detail"], sd, has=has_only("apt-get"), release="6.14.8-1-pve", tmp=tmp_path, boot_dir=str(boot))
     assert "```log" not in text and "note [update-note:%s]" % BLE in text    # --detail logs a failed or stale run only
@@ -311,6 +312,7 @@ def test_a_stale_runs_notes_with_no_answer_keep_its_stale_warn_but_its_detail_re
     sd = Systemd(units, {NOTES_ID: GPU1_RUN}, silent=JOURNALCTL, silent_rc=rc)
     rc_, text = go([], sd, now=later)
     assert rc_ == 3 and strip_spans(text).startswith("update stale · Sun 04:01 PST\n")
+    assert blocks(text)["metrics"] == ["ok 0"]
     assert blocks(text)["status"] == ["warn [update-stale:update.service] update.service has not run since "
                                       "Sun 2026-11-01 04:01 PST"]
     assert ("notes of update.service not read: journalctl for update.service's log gave no answer"
@@ -325,6 +327,7 @@ def test_a_unit_that_never_ran_is_not_read_for_notes(monkeypatch):
                   "update.timer": {"LoadState": "loaded", "LastTriggerUSec": "n/a"}})
     rc, text = go([], sd)
     assert rc == 0 and "update-never:update.service" in text and "update-note" not in text
+    assert "metrics" not in blocks(text)    # no night to tell of
     assert [c for c in sd.calls if c[0] == "journalctl"] == [RESULT_CALL]    # the closing line's look, no run's journal
 
 
@@ -341,6 +344,7 @@ def test_a_failed_run_keeps_its_warn_and_retry_and_shows_its_notes(monkeypatch):
     assert [(a.tool, a.args, a.for_key) for a in actions_of(text)] == [
         ("update-retry", {"unit": "update.service", "steps": '["agent-cli (ops)"]'}, "update:update.service")]
     assert [c for c in sd.calls if c[0] == "journalctl"] == [run_read(GPU1_ID)]
+    assert blocks(text)["metrics"] == ["ok 0"]
 
 
 def test_notes_push_nothing_and_never_reach_needs_you(tmp_path, monkeypatch):
