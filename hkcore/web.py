@@ -32,6 +32,7 @@ import hmac
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -1437,9 +1438,11 @@ class _Handler(BaseHTTPRequestHandler):
     def _when(self, text, name):
         """A timestamp, or an ISO date/time (local time unless it names a zone)."""
         try:
-            return float(text)
+            t = float(text)
         except ValueError:
-            pass
+            t = None
+        if t is not None and math.isfinite(t):    # `nan` and `inf` are numbers to Python and no time: refused below
+            return t
         try:
             t = datetime.datetime.fromisoformat(text)
         except ValueError:

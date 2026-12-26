@@ -613,6 +613,23 @@ def test_a_history_in_slices_counts_back_from_its_end_and_begins_no_earlier_than
         assert (code, json.loads(body)["error"]) == (400, "points: expected a whole number above 0"), bad[:9]
 
 
+def test_a_window_wholly_before_the_history_is_asked_as_it_was_and_has_no_data(srv):
+    e, end = srv.engine, 1793523600
+    e.metric_hosts_result = {"power.soc_pct": ["hub"]}
+    e.history_result = {("power.soc_pct", "hub"): []}
+    e.first_result = {("power.soc_pct", "hub"): end + 3600}    # the oldest sample is from after the window
+    code, _, body = unix_request(srv.sock, "GET", "/api/history?metric=power.soc_pct&to=%d&points=48" % end, headers=user(srv))
+    got = json.loads(body)
+    assert (code, got["first"], got["from"], got["to"], got["points"], got["last"]) == (200, None, end - 86400, end, [], None)
+
+
+def test_a_time_that_is_no_number_of_seconds_is_refused(srv):
+    srv.engine.metric_hosts_result = {"m": ["hub"]}
+    for q in ("to=nan", "to=inf", "from=-inf", "from=NaN", "from=1&to=1e999"):
+        code, _, body = unix_request(srv.sock, "GET", "/api/history?metric=m&" + q, headers=user(srv))
+        assert code == 400 and "expected an ISO time" in json.loads(body)["error"], (q, code, body)
+
+
 def test_a_historys_holes_follow_how_often_the_metrics_tool_runs(srv):
     e, end = srv.engine, 1793523600
     e.metric_hosts_result = {"power.soc_pct": ["hub"]}
