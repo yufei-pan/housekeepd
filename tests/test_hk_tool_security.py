@@ -300,7 +300,7 @@ def test_ss_failing_fails_the_tool(monkeypatch, capsys):
     assert rc == 1 and text == "" and "ss -HltnupS failed" in capsys.readouterr().err
 
 
-# -- a listener that only this host and its containers reach ------------------------------------------------------
+# -- a listener on container networks only ------------------------------------------------------------------------
 
 def link(name, kind=None, *ips, master=None, **fields):
     """One interface as `ip -d -j addr` prints it (iproute2 6.1 to 7.4 on real hosts), the fields the tool reads."""
@@ -343,18 +343,18 @@ DOCKER = addrs(bridge("docker0", "198.51.100.1", "fe80::1"), veth("veth1", "dock
 SSHD = tcp("0.0.0.0:22", u("sshd"))
 
 
-def test_a_listener_only_the_host_and_its_containers_reach_is_named_on_the_card_and_is_no_finding(vps_env):
+def test_a_listener_on_container_networks_only_is_named_on_the_card_and_is_no_finding(vps_env):
     text, found = listeners_of(ss(SSHD, tcp("198.51.100.1:41931", u("testd")), udp("203.0.113.1:41932", u("other")),
                                   tcp("[::ffff:198.51.100.1]:41933", u("mapped")), tcp("[fe80::1]%docker0:41934", u("local"))), DOCKER)
     assert found == [] and "```status" not in text
     assert text.startswith("1 listening port beyond loopback and the tailnet, all expected")
-    assert ("Only this host and its containers reach, not on the list: local on [fe80::1]%docker0 port 41934/tcp, mapped on "
+    assert ("On container networks only, not on the list: local on [fe80::1]%docker0 port 41934/tcp, mapped on "
             "[::ffff:198.51.100.1] port 41933/tcp, other on 203.0.113.1 port 41932/udp, testd on 198.51.100.1 port 41931/tcp\n") in text
     # the interface `ss` names decides for an address two bridges hold, one of which leads out
     both = addrs(bridge("docker0", "fe80::1"), bridge("br0", "fe80::1"), link("eth1", None, master="br0"))
     assert listeners_of(ss(SSHD, tcp("[fe80::1]%docker0:41934", u("local"))), both)[1] == []
-    text, _ = listeners_of(ss(*[tcp("198.51.100.1:%d" % (41000 + n), u("testd")) for n in range(11)]), DOCKER)
-    assert text.count("port 410") == mod.ALONE_SHOWN and "port 41007/tcp and 3 more\n" in text
+    text, _ = listeners_of(ss(*[tcp("198.51.100.1:%d" % (41000 + n), u("testd")) for n in range(17)]), DOCKER)
+    assert text.count("port 410") == mod.ALONE_SHOWN == 14 and "port 41013/tcp and 3 more\n" in text
 
 
 def test_the_detail_lists_them_apart_and_a_list_line_or_a_tap_covers_one(vps_env, tmp_path):
@@ -362,7 +362,7 @@ def test_the_detail_lists_them_apart_and_a_list_line_or_a_tap_covers_one(vps_env
     here = ss(SSHD, tcp("198.51.100.1:41931", u("testd")), tcp("198.51.100.1:41932", u("other")), tcp("198.51.100.1:41933", u("tapped")))
     text, found = listeners_of(here, DOCKER, ["--detail", "expected=listen:tcp/41933:tapped"], expected_dir=tmp_path)
     assert found == [] and "not on the list: other on 198.51.100.1 port 41932/tcp\n" in text
-    log = text.split("```log listeners that only this host and its containers reach\n")[1].split("```")[0].splitlines()
+    log = text.split("```log listeners on container networks only\n")[1].split("```")[0].splitlines()
     assert log == ["tcp 198.51.100.1:41931  testd  = tcp 41931 testd  # mine", "tcp 198.51.100.1:41932  other  not on the list",
                    "tcp 198.51.100.1:41933  tapped  = expected in housekeepd"]
 
@@ -397,7 +397,7 @@ def test_every_other_listener_is_judged_as_ever(vps_env, ip, bound):
     text, [f] = listeners_of(ss(SSHD, tcp(bound + ":41931", u("testd"))), ip)
     assert (f.level, f.key, f.kind, f.text) == (
         "warn", "listen:tcp/41931:testd", "security", "testd listens on %s port 41931/tcp, not on the expected list" % bound)
-    assert text.startswith("2 listening ports beyond loopback and the tailnet, 1 not expected") and "Only this host" not in text
+    assert text.startswith("2 listening ports beyond loopback and the tailnet, 1 not expected") and "container networks only" not in text
 
 
 def test_a_program_that_listens_on_a_card_too_is_a_finding_for_what_leads_out(vps_env):
@@ -600,7 +600,7 @@ def test_whole_tool_on_python_39(tmp_path):
     assert r.returncode == 0, r.stderr
     assert "warn [listen:tcp/10676:cockpit.socket] cockpit.socket listens on * port 10676/tcp, not on the expected list" in r.stdout
     assert r.stdout.startswith("44 listening ports")
-    assert "Only this host and its containers reach, not on the list: testd on 198.51.100.1 port 41931/tcp\n" in r.stdout
+    assert "On container networks only, not on the list: testd on 198.51.100.1 port 41931/tcp\n" in r.stdout
 
 
 def test_the_tunnel_cards_paths_run_on_python_39(tmp_path):

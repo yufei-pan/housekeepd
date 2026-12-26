@@ -522,13 +522,17 @@ it doesn't know:
   gone. The Security card, the inventory and the CVE watch share this read (`hkinv.read_sockets`), so all three say
   the same of one socket. A listener the kernel holds is still there; nothing is stored between runs, and a second
   read that fails fails the Security run as the first would (and leaves the inventory's and the CVE watch's sockets
-  unanswered, as a failing first read does). A listener that only the host and its containers reach is no finding, so it
-  has no item, no case and no push; the card names it (at most 8, `ALONE_SHOWN`), and `--detail` lists them in a block of
+  unanswered, as a failing first read does). A listener on a container network only is no finding, so it
+  has no item, no case and no push; the card names it (at most 14, `ALONE_SHOWN`: the most seen at once was 14, on
+  2026-12-21), and `--detail` lists them in a block of
   their own (`split`; the user's pick of 2026-12-24, "Yes, show them on the card only (Recommended)": of 24 listener pushes in
   eight weeks 11 were test servers bound so, and none of the 24 was a threat). It is bound to a private address (RFC 1918, RFC
   4193, link-local) that no interface holds but bridges whose every port is a container's: a veth with its other end in
   another network namespace. `ip -d -j addr` says so on the host itself (`container_bridges`), asked only when a socket is
-  bound to a private address. A bridge with a network card, a bond, a VLAN, a tunnel or a VM's tap on it, one whose public
+  bound to a private address. A bridge with no port counts too: Docker's have none while no container is up, and so does a
+  VM's bridge while the VM is off, until it starts. What is checked is the interfaces, not who can send there: a machine
+  that routes to such an address through the host, by hand, may still reach it. A bridge with a network card, a bond, a
+  VLAN, a tunnel or a VM's tap on it, one whose public
   address may be routed to the host, a wildcard bind, and a host where `ip` doesn't answer or says something else are judged by
   the list as ever. When the same program later listens where something outside reaches it, that is its first sighting, and
   it pushes. A tunnel's target at such an address is reviewed as any target is, and the inventory's `exposed:*` flags don't

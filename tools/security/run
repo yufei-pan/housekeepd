@@ -4,7 +4,7 @@ beyond loopback and the tailnet, checked against the host's expected list (expec
 port a tunnel running here publishes.
 
 A socket on 127.0.0.0/8, ::1 or lo, or on the tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48, tailscale0), is ignored.
-One that only this host and its containers reach, on a private address of a bridge with nothing but containers on it (split,
+One on a container network only, on a private address of a bridge with nothing but containers on it (split,
 container_bridges), is named on the card when it is not on the list, and is no finding: it never pushes, and nor would a
 real container opened there (the user's pick, 2026-12-24).
 Every other one ("beyond": *, 0.0.0.0, [::], LAN, public, link-local, any other bridge; an SCTP one reads as `*`, as `ss`
@@ -79,7 +79,7 @@ SHARED = frozenset(("kernel", "systemd", "docker-proxy", "frps", "rootlessport",
 #   public port of each frp client's proxy; rootlessport, pasta (pasta.avx2 on CPUs with it) and slirp4netns hold the
 #   ports rootless podman and Docker publish, as docker-proxy does (named as their binaries). A socket any of these
 #   holds keeps its port, whoever else holds it too
-ALONE_SHOWN = 8    # listeners the card names as reached from this host alone; the most seen at once was 7 (to 2026-12-25)
+ALONE_SHOWN = 14    # listeners the card names as on container networks only; the most seen at once was 14 (2026-12-21)
 
 
 # -- readers ---------------------------------------------------------------------------------------------
@@ -181,7 +181,7 @@ def container_bridges(text):
 
 
 def split(socks, run):
-    """(sockets, sockets): those to be judged, and those that only this host and its containers reach, each bound to a
+    """(sockets, sockets): those to be judged, and those on container networks only, each bound to a
     private address that no interface but a container bridge holds. `ip` is asked only when a socket is bound to a private
     address; when it doesn't answer, or not as we read it, every socket is to be judged."""
     at = [hkinv.listening(s)[0] for s in socks]
@@ -338,13 +338,12 @@ def card_line(matches, tapped=()):
 
 
 def alone_line(matches, tapped=()):
-    """The card's line for the listeners that only this host and its containers reach (split) and that are not on the list,
-    or "" with none."""
+    """The card's line for the listeners on container networks only (split) that are not on the list, or "" with none."""
     names = sorted(set("%s on %s port %d/%s" % (m.unit or clean_name(m.sock.names[0]), addr_text(m.sock), m.sock.port, m.sock.proto)
                        for m in matches if unexpected(m, tapped)))
     if not names:
         return ""
-    return "Only this host and its containers reach, not on the list: %s%s" % (
+    return "On container networks only, not on the list: %s%s" % (
         ", ".join(names[:ALONE_SHOWN]), " and %d more" % (len(names) - ALONE_SHOWN) if len(names) > ALONE_SHOWN else "")
 
 
@@ -572,7 +571,7 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
     if hktool.detail(argv):
         report.log(detail_lines(matches, tapped), "listeners beyond loopback and the tailnet")
         if alone:
-            report.log(detail_lines(alone, tapped, "not on the list"), "listeners that only this host and its containers reach")
+            report.log(detail_lines(alone, tapped, "not on the list"), "listeners on container networks only")
         if tunnels.targets:
             report.log(tunnel_detail(tunnels, expected, tapped, socks, ctrs), "targets published by a tunnel")
     if silent:

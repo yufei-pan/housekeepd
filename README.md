@@ -267,8 +267,8 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   wait is not pushed. "Resolved" comes once when it clears, if its push reached the phone.
 - A **security alert** always pushes, once per new item: a new listener (its port and its program), setuid file (or
   container store that holds some, once for the whole store) or login address. What is there at the first run is the
-  baseline and never pushes. A listener that only the host itself and its containers reach (bound to a private address of a
-  bridge with nothing but containers on it, as Docker's networks are) never does either: the Security card names it when it
+  baseline and never pushes. A listener on a container network only (bound to a private address of a bridge with
+  nothing but containers on it, as Docker's networks are) never does either: the Security card names it when it
   is not on the list. That holds for a real container opened there too.
 - A **watch that goes silent** pushes once: `security`, `logins` or `setuid` with nothing but failed runs for an hour,
   while its host answers. `setuid`, a daily one, runs again an hour after a failed run. "Resolved" comes with the next
