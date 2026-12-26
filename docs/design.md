@@ -3590,16 +3590,18 @@ what is stored, and a text that was read and edited is saved as it is; a secret 
 /api/notes/<host>`, the page's Save and `hk notes HOST --set`) carries `read`, the notes the client was shown, next to
 `text`: one text, or a list of texts. The save is taken when the notes read as one of them, each as the door shows it;
 otherwise the answer is a 409 `stale`, "the notes or a secret changed since you read them: reload the notes", so a line
-appended between the read and the save is never lost. The page sends every text it has read or sent since its last
-answer, so after a save whose answer was lost the next one is taken, whatever was typed since. The 200 answer carries
-`notes`, the notes as stored: the page starts that list anew with it, and replaces its text by it when the person didn't
-type on meanwhile. A save with no `read` is taken as it is. `hk notes HOST --set TEXT --read
-FILE` sends the notes as `read` when FILE (`-` stdin) is what `hk notes HOST` prints for them now, and FILE itself
-otherwise (so a change since is a 409); without `--read` it sends the notes as they are now. `hk notes HOST --append`
-posts only the new line to `POST /api/notes/<host>/append`, added at the server, whose answer carries `notes` as a save's
-does. Both say so when what was stored is not what they sent (part of it hidden). (Until 2026-12-25 the store kept a
-secret typed into notes, the GET showed it as a numbered marker, and a save put it back: docs/lessons-full.md, "Notes
-are stored as they are shown".) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
+appended between the read and the save is never lost. The page sends the text it read and, each once, every text it has
+sent since that may be stored with no `notes` back (no answer, a server's error of 500 or up, a 200 without them), so
+after a save whose answer was lost the next one is taken, whatever was typed since. A refusal (400, 409, 413) is an
+answer that stored nothing and adds nothing: a list of refused texts soon passes what the route reads. The 200 answer
+carries `notes`, the notes as stored: the page starts that list anew with it, and replaces its text by it when the
+person didn't type on meanwhile. A save with no `read` is taken as it is. `hk notes HOST --set TEXT --read FILE` sends
+the notes as `read` when FILE (`-` stdin) is what `hk notes HOST` prints for them now, and FILE itself otherwise (so a
+change since is a 409); without `--read` it sends the notes as they are now. `hk notes HOST --append` posts only the new
+line to `POST /api/notes/<host>/append`, added at the server, whose answer carries `notes` as a save's does. Both say so
+when what was stored is not what they sent (part of it hidden). (Until 2026-12-25 the store kept a secret typed into
+notes, the GET showed it as a numbered marker, and a save put it back: docs/lessons-full.md, "Notes are stored as they
+are shown".) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
 
 **What a person approves is what runs.** No client gets a prompt's raw command any more: the door would redact it into
 `shown`. A prompt the door changes carries `differs` and `allow_why`, the server's sentence (`agent.ALLOW_WHY`, the
