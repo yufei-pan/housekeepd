@@ -1594,7 +1594,8 @@ def case_text(c, detail=False, unfold="--detail"):
     out += _proposal_lines(c.get("proposal"))
     fix = c.get("fix") if isinstance(c.get("fix"), dict) else None
     if fix and fix.get("label"):
-        out.append("\n" + term.safe("Fix: %s (one tap on the page or the push)" % fix["label"]) + "\n")
+        # the name is the page's: a push's button has the tool's, which may be longer, so none is said for it
+        out.append("\n" + term.safe("Fix: %s (one tap)" % fix["label"]) + "\n")
     lines = c.get("lines") or []
     if lines:
         out.append("\nTimeline:\n")

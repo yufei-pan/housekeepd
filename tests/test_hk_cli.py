@@ -861,7 +861,7 @@ def test_hk_case_folds_tool_output(srv, book):
     assert out.splitlines()[0].startswith("case %d · hub · rule · open · opened " % cid)
     assert "restic backup failed" in out.splitlines()[1]
     for text in ("fail Backups: restic backup failed", "Why (owl):", "  restic could not lock the repo:",
-                 "  a stale lock from the 03:00 run", "  - unlock it", "Fix: Run: unit-restart restic",
+                 "  a stale lock from the 03:00 run", "  - unlock it", "Fix: Run: unit-restart restic (one tap)\n",
                  "journal unit=restic.service", "▸ 3 lines of output folded (--detail shows them)"):
         assert text in out, text
     assert "l2" not in out and "SECRETFIXCODE123" not in out and "\x1b" not in out
