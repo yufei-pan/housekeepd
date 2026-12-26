@@ -93,7 +93,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
 | `guests` | Proxmox VMs and containers on a host |
 | `inventory` | what is on each host, every 6 hours: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes; housekeepd keeps the rows as the host's history |
-| `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (no feed covers a pacman host's packages, so its card says they are not asked; the running kernel of a pacman host is judged by the known-exploited list's kernel entries, and that of a RHEL-family host by Red Hat's record of each for its main product, which Rocky and Alma follow, an entry Red Hat doesn't judge for its release counted as not judged; a RHEL host on extended support may see a kernel flaw it already fixed shown as open, naming the main release's newer build or, where the main product says the flaw stands, no build ("no fix yet" with Red Hat's word, or "no fix" for Will not fix and Out of support scope), until it runs the main release's fix, once Red Hat lists one there); pushes only what is known to be exploited and runs (a flaw nobody is known to exploit comes with the nightly update, and the scout reads for the rare one that can't wait); its card is one summary line (counting what it could not tell), the findings, and two lines where they apply (a source that didn't answer; a known-exploited push Debian rates unimportant), and its detail names the rest |
+| `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (no feed covers a pacman host's packages, so its card says they are not asked; the running kernel of a pacman host is judged by the known-exploited list's kernel entries, and that of a RHEL-family host by Red Hat's record of each for its main product, which Rocky and Alma follow, an entry Red Hat doesn't judge for its release counted as not judged; a RHEL host on extended support may see a kernel flaw it already fixed shown as open, naming the main release's newer build or, where the main product says the flaw stands, no build ("no fix yet" with Red Hat's word, or "no fix" for Will not fix and Out of support scope), until it runs the main release's fix, once Red Hat lists one there); pushes only what is known to be exploited and runs (a flaw nobody is known to exploit comes with the nightly update, and the scout reads for the rare one that can't wait); its card is one summary line (counting what it could not tell), the findings, each saying how the watch knows that its thing is live (`seen in rsync`), and two lines where they apply (a source that didn't answer; a known-exploited push Debian rates unimportant), and its detail names the rest |
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
 | `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files (a container store in a folder of its own is one finding, with its count; a walk that was cut short warns), new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
 | `journal`, `unit-status` | read-only evidence the triage model may ask for; `journal` reads a container's log too (`unit=docker:web-db`) |
@@ -182,9 +182,11 @@ of strings, each a literal folder and a file pattern with only `*` and `?` in it
 it, so `conf.d/` is the file named `conf.d`; a pattern with `[` or `\` is an include the reader doesn't take, since Go
 and Python differ on what it picks; a relative one is against the program's working folder); those files are read by the
 same steps, one level deep, and an included file with only comments publishes nothing.
-`inventory` says `Exposure not known: <program>` for a tunnel program whose targets aren't known, flags every listener
-on that host as exposed through the tunnel meanwhile, and its run stays whole (the
-Security card says it on its card, below). With the file missing or unreadable,
+`inventory` puts `exposed:*` on the row of what listens, the kernel's own included (an NFS server's port); an exposed
+listener whose program has no row (one in a sandbox) is named on the card, `Exposed, by no program listed here:
+<program>:<port>`. It says `Exposure not known: <program>` for a tunnel program whose targets aren't known, flags every
+listener on that host as exposed through the tunnel meanwhile, and its run stays whole (the Security card says it on its
+card, below). With the file missing or unreadable,
 which tunnels run isn't known: both cards say "The tunnel-programs list
 (_lib/tunnel-programs.txt) is missing or unreadable, so no tunnel here is looked at and a tunnel may publish any listener
 (an empty list says none runs)", `security` raises one finding, `tunnel:no-list`, and `inventory` flags every listener as exposed through a tunnel, as for targets
@@ -556,7 +558,7 @@ opens scrolled to its end, the prompt and the reply box in view.
 
     triage_url = "http://127.0.0.1:8080/v1"
     triage_key = "…"
-    triage_model = ""          # empty: the first model its /v1/models lists
+    triage_model = ""          # empty: the first model its /v1/models lists, asked with each question
     triage_extra = {}          # fields your own server takes, sent with every request
     triage_name = "the model"  # what pushes, the page and hk call it ("kept quiet by <name>")
 
@@ -1598,8 +1600,8 @@ Each is explained in `docs/limitations.md`.
   is judged by nothing for the CVE watch: a known-exploited CVE only it loads stays in the card's detail under "Known
   exploited, no service runs it", with no push (unless its package counts as live another way: a setuid or setgid file,
   scripts or architecture-independent files, or a file list not read whole). An exposed listener of one in the host's
-  network namespace reads "Exposure not known" on the inventory; one in a network namespace of its own (an LXC or nspawn
-  container with its own address) is not seen at all. A chroot into a folder of the host's own tree that holds a system of its own counts as the host's, but the tree's
+  network namespace reads "Exposed, by no program listed here" on the inventory; one in a network namespace of its own
+  (an LXC or nspawn container with its own address) is not seen at all. A chroot into a folder of the host's own tree that holds a system of its own counts as the host's, but the tree's
   own packages are never judged. A process in the host's mount namespace (a packaged browser's sandboxed children) is
   the host's whatever its root, and one that chroots itself into a folder of the host's own tree (avahi) is the host's
   in any mount namespace while that folder stands.
@@ -1619,15 +1621,19 @@ Each is explained in `docs/limitations.md`.
   refused.
 - A kept container is one that isn't started with `--rm` and has a restart policy other than `no` (or none), or that a
   unit runs (a `PODMAN_SYSTEMD_UNIT` label); the CVE watch skips every other container as throwaway, as it does a
-  stopped kept container; the card's detail counts both under Not asked, and its summary in `N more not asked`.
+  stopped kept container; the card's detail counts both under Not asked, and its summary in `N more not asked`. A kept
+  container that stops while the watch runs (a restart too) is not judged that time: an open finding on it stays, and the
+  card counts a known-exploited CVE that only it might run as `not judged`.
 - A CVE pushes only when it is known to be exploited, however exposed its program is: a new remote flaw nobody is known to
   exploit comes with the nightly update, and only the scout's nightly reading looks for one that can't wait for it.
 - A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,
   or has a setuid or setgid file of as the tool runs (every 6 hours), or that is all scripts, jars or the like, or ships
-  Python, Perl, PHP or Ruby code beside its library (those push whenever installed, unused bindings too); a library loaded per job or on demand stays in the card's detail under "Known exploited, no service runs it", and a
-  program reading a package's files then (a backup) can make it count.
+  Python, Perl, PHP or Ruby code beside its library (those push whenever installed, unused bindings too, and say
+  "scripts: their use can't be seen"); a library loaded per job or on demand stays in the card's detail under "Known
+  exploited, no service runs it", and a program reading a package's files then (a backup) can make it count: the push
+  names it ("seen in rsync").
 - A process in a kept container still mapping a library that an upgrade inside it replaced makes every known-exploited
-  CVE in that container push, marked "counted live, not read", until the container restarts.
+  CVE in that container push, marked "what runs it couldn't be read", until the container restarts.
 - A known-exploited CVE pushes even when Debian rates it `unimportant`; the card says so beside the push, and one
   Expected tap ends it.
 - A host's packages and a kept container's are judged by the feeds alone, so a CVE the distribution says doesn't apply to
@@ -1654,8 +1660,8 @@ Each is explained in `docs/limitations.md`.
   the old code until they are; the card's detail lists the programs on replaced files. The kernel's stays until the reboot.
 - Two things of one name on a host (a Docker and a Podman container, or two copies of a program no package owns) are
   one thing to the CVE watch: one case, and the second one's copy of a CVE doesn't push.
-- The CVE watch sends package names and versions to OSV, and a Go program's module path and a local Rust crate's name
-  too; a module path can name a private code host.
+- The CVE watch sends package names and versions to OSV, and a Go program's module path too, which can name a private code
+  host.
 - The scout can't watch a video: it reads a video's title and description and what people wrote about it, never
   what's said in it.
 - The scout can raise a dismissed idea again under a new key and other words; dismiss it with "duplicate", and it

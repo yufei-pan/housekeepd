@@ -3457,3 +3457,54 @@ entries go last, in the same commit as the change:
   know which of two there is.
 - Lesson: a client whose write got no answer doesn't know what is stored. Let its next write name every state its own
   writes could have left, and refuse only a state that is none of them.
+
+## 2026-12-26 What a question says the user will see is a test
+- Changed: a CVE watch's finding says how the watch knows that its thing is live, in brackets after the package and in
+  its group's words: `openssl 3.0-1 (seen in rsync); fixed in 3.0-2`, `(setuid or setgid: <files>)`, `(scripts: their use
+  can't be seen)`, `(what runs it couldn't be read)`. A program's name there is held to the tool's own characters and 20
+  of them, and the watch's own processes are `the CVE watch itself`. The summary counts `N known exploited, M of them
+  live` (it told three kinds apart), with `K not judged` for what only a container that stopped under the watch might
+  run; `--detail` has one section of them (it had three), and the summary's `M read, N with a fix` is gone, which counted
+  what the run read. What didn't answer reads `Not answered: OSV (HTTP 500)`, on the card and in the note alike (they
+  were `Not answered: OSV did not answer (HTTP 500)` and `OSV did not answer (HTTP 500)`).
+- Why we had to change: the user accepted that a backup reading a package's files can cause a false push, on a question that
+  said "The push names the program holding the file, so it's easy to tell", and another limit whose pushes are "marked".
+  Neither was ever in the finding, nor so in the push: it was the same line whether a service ran the code or nobody was
+  seen to. Both approved entries of `docs/limitations.md` said otherwise for six weeks.
+- Original design was wrong because: the words of the question came from what the tool knew, and nobody looked at what it
+  printed. The difference was told in the summary and the detail, which a push doesn't carry, with three fields and two
+  functions to keep it.
+- Lesson: when a person accepts a limit because of what they will be shown, a test pins those words where they will read
+  them, in the change that writes the entry.
+
+## 2026-12-26 "Not known" is for what is not known
+- Changed: the inventory puts the `exposed:*` flags of what the kernel listens on (an NFS server's port, a WireGuard
+  tunnel's) on the kernel's own row, and names an exposed listener whose program has no row on a card line of its own,
+  `Exposed, by no program listed here: <program>:<port>`. Both stood under `Exposure not known`, which now names only a
+  tunnel program or a container whose exposure really can't be told.
+- Why we had to change: whoever looked for what is exposed read the rows, as the scout is told to, and an NFS server open to
+  the network was on none of them; the card's line said that nobody knew.
+- Original design was wrong because: the line was made for a listener with no row to flag, and took its words from another
+  line that was already there for what couldn't be read.
+- Lesson: "not known" is said only of what was looked for and not found out. What is known and has no place gets a place.
+
+## 2026-12-26 A broken file costs what it could have said
+- Changed: `hkinv.lang_tools` returns a third part, the homes whose list of crates can't be read, where one broken list
+  made all of cargo a source that didn't answer. The CVE watch names the home under Not asked, prints `unknown` for each
+  program that serves from its `.cargo/bin`, and stays whole. A crate that cargo built from a folder has a source of its
+  own there (`LOCAL_CRATE`), and is counted, not asked.
+- Why we had to change: one person's broken file ended every run of a host as incomplete, for as long as it stayed broken,
+  and no finding of that host could close.
+- Original design was wrong because: "a source that failed" was one word for a feed that is down for an hour and for a file
+  that nobody repairs.
+- Lesson: that of 2026-12-24, "A read that decides one finding holds that finding, not the card", for a list with many
+  owners: ask what the unread part could have said, and hold that alone.
+
+## 2026-12-26 What another program may change is asked for each time
+- Changed: with no `triage_model`, the first name the model's server lists is asked for with each chat. It was asked for
+  once and kept until housekeepd was restarted.
+- Why we had to change: a model served under a new name was asked for by its old one, and triage gave up on every case until
+  a restart, while the check that asks whether the server is there said yes.
+- Original design was wrong because: it saved a request of a few milliseconds beside one of minutes, and nothing ended what
+  it kept.
+- Lesson: a name another program gives is asked for each time it is used, unless something says when what was kept is over.

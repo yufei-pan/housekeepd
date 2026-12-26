@@ -35,8 +35,8 @@ BODY_MAX = 32 << 20    # bytes of one answer: 23 times the largest real question
 RUN_MAX = 320 << 20    # bytes one Feeds reads in all, tries and pages included: over 4 times the real run
 ANSWER_S = 120    # seconds for one whole answer: a 19 MB one took 21
 READ_BYTES = 1 << 16    # one read: small enough that a trickle meets its deadline between reads
-PAUSE_S = 5    # between tries
-#   Not measured: no figures yet (2026-11-14); look again about 2026-12-14
+PAUSE_S = 5    # between tries: enough so far. In the 30 days to 2026-12-26, some 840 scheduled runs, none ended for want
+#   of OSV's or CISA's answer (a try that failed and was made good isn't recorded)
 
 # An ancient version that must have hits, by the part of the ecosystem before its first ":". An ecosystem with no canary
 # can't be asked: OSV answers zero for a release it doesn't know, which would read as all clear. Measured 2026-11-06:
@@ -483,7 +483,7 @@ class Feeds:
             answer = self._fetch(url, absent=_redhat_absent)
             if answer is not _ABSENT and not (isinstance(answer, dict) and answer.get("name") == cve
                                               and all(isinstance(answer.get(k, []), list) for k in _REDHAT_LISTS)):
-                raise NotAnswered("a record of an unknown shape")
+                raise NotAnswered("%s's record has an unknown shape" % cve)
             return answer
         return self._tried(once)
 

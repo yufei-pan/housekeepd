@@ -30,6 +30,7 @@ WHY = {"template": hkinv.SHAPE_TEMPLATE, "ini": hkinv.SHAPE_INI, "toml": hkinv.S
        "twice": hkinv.SHAPE_TWICE, "proxies": hkinv.SHAPE_PROXIES, "no target": hkinv.SHAPE_NO_TARGET,
        "target": hkinv.SHAPE_TARGET, "includes": hkinv.SHAPE_INCLUDES, "empty": hkinv.SHAPE_EMPTY,
        "include": hkinv.TUNNEL_INCLUDE}
+SHAPES = [phrase for name, phrase in vars(hkinv).items() if name.startswith("SHAPE_")]    # every one the reader has
 
 Form = namedtuple("Form", "name files main truth whys reads")
 FORMS = []
@@ -278,7 +279,7 @@ def test_every_named_form_is_read_as_frp_reads_it_or_is_targets_not_known(f):
 def test_the_forms_are_named_once_and_every_why_has_one():
     assert len({f.name for f in FORMS}) == len(FORMS)
     assert {w for f in FORMS for w in f.whys} == set(WHY)
-    assert {WHY[w] for w in WHY} - {hkinv.TUNNEL_INCLUDE} == set(hkinv.TUNNEL_SHAPES)
+    assert {WHY[w] for w in WHY} - {hkinv.TUNNEL_INCLUDE} == set(SHAPES)
 
 
 def test_no_form_frp_loads_is_a_silent_miss():
@@ -289,8 +290,8 @@ def test_no_form_frp_loads_is_a_silent_miss():
 
 def test_every_shape_phrase_is_about_one_thing():
     """A phrase joins the card's whys with ", ", so it holds none."""
-    assert len(set(hkinv.TUNNEL_SHAPES)) == len(hkinv.TUNNEL_SHAPES)
-    assert all("," not in why and "(" not in why for why in hkinv.TUNNEL_SHAPES + (hkinv.TUNNEL_ARGS, hkinv.TUNNEL_NO_CONFIG))
+    assert len(set(SHAPES)) == len(SHAPES)
+    assert all("," not in why and "(" not in why for why in SHAPES + [hkinv.TUNNEL_ARGS, hkinv.TUNNEL_NO_CONFIG])
 
 
 # --- random configs, against frp's rule applied to the parsed tree

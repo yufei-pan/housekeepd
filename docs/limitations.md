@@ -244,12 +244,13 @@ change takes it. Reviewers read this first and don't raise these again.
   dependencies, and what no package holds inside containers (an image's own programs), and language packages, which it
   only names): every package of a pacman host such as Arch Linux
   (its summary also says so in words: "no feed covers Arch Linux, so its packages are not asked"; its running kernel is
-  judged, and so are its Go programs), packages from repositories the feeds don't cover (a hypervisor vendor's kernel and
-  packages, Docker Engine, a VPN's own repository, a browser vendor's, third-party multimedia repositories; a running
-  kernel from one is named, "the running kernel"), snaps, your own apps, a hand-installed Node, vendor toolkits under
-  `/opt`, source builds not running at a 6-hourly sample, an application's own code in a container, language packages
-  inside containers, a Go binary's dependencies (only its main module and standard library are asked), and the main
-  module of a Go build with no version, whose own CVEs go unasked ("Go builds with no release"). No automatic match can
+  judged, and so are its Go programs that no package owns), packages from repositories the feeds don't cover (a hypervisor
+  vendor's kernel and packages, Docker Engine, a VPN's own repository, a browser vendor's, third-party multimedia
+  repositories; a running kernel from one is named, "the running kernel"), snaps, your own apps (one that cargo built from
+  a folder is counted, "crates built from a folder"), a hand-installed Node, vendor toolkits under `/opt`, source builds
+  not running at a 6-hourly sample, an application's own code in a container, language packages inside containers, a Go
+  binary's dependencies (only its main module and standard library are asked), and the main module of a Go build with no
+  version, whose own CVEs go unasked ("Go builds with no release"). No automatic match can
   push for these; only the scout's daily reading covers them.
 - Why: no feed has most of them, and the known-exploited list has rarely named them. Arch Linux has a security tracker
   of its own, which nearly stopped being filled: of the 814 flaws CISA listed as exploited from January 2024 to
@@ -441,14 +442,14 @@ change takes it. Reviewers read this first and don't raise these again.
     detail under "Known exploited, no service runs it", with no push (unless that package counts as live another way: a
     setuid or setgid file, scripts or architecture-independent files, or a file list not read whole), a package database
     in its root is never read, and an exposed listener of it in the host's network namespace is named on the inventory
-    under "Exposure not known"; one in a network namespace of its own (an LXC or nspawn container with its own address) is not seen at
-    all. (A throwaway container is left out by design.)
+    under "Exposed, by no program listed here"; one in a network namespace of its own (an LXC or nspawn container with
+    its own address) is not seen at all. (A throwaway container is left out by design.)
   - A program a kept container runs in a sandbox of its own under that container (off the container's root) is not
     one of the container's processes: a known-exploited CVE in a package of the container's own that only it loads
     stays in the card's detail under "Known exploited, no service runs it" (naming the container's package), with no
     push, as "A known-exploited CVE in a container's library pushes only while it is live" says. On a container's host network
-    an exposed listener of the child reads "Exposure not known" on the inventory; on a bridge the child's listener isn't
-    read at all.
+    an exposed listener of the child reads "Exposed, by no program listed here" on the inventory; on a bridge the child's
+    listener isn't read at all.
   - A program chrooted into a folder of the host's tree that holds a system of its own (a debootstrap-style tree)
     counts as the host's: its programs are named under "Not asked" by path (a Go binary is asked by its build
     info), but the tree's own package database and libraries are never judged.
@@ -551,15 +552,17 @@ change takes it. Reviewers read this first and don't raise these again.
   push unless it happens to be loaded then; it sits in the card's detail under "Known exploited, no service runs it",
   which names the containers that hold it. A source whose packages there are all architecture-independent (pure Python, Perl or PHP,
   jars), or one of whose installed packages ships Python, Perl, PHP or Ruby code (by its suffix, or an executable
-  whose first line starts one of those interpreters), pushes wherever it is installed, used or not, and the card calls
-  it "held as interpreted code": so unused bindings beside a library push too. Docs and data don't count, nor (ours)
+  whose first line starts one of those interpreters), pushes wherever it is installed, used or not, and the push says
+  "scripts: their use can't be seen": so unused bindings beside a library push too. Docs and data don't count, nor (ours)
   the hooks for the crash reporter, the debugger and the packaging checker under `/usr/share/apport`, `/usr/share/gdb`,
   `/usr/share/gcc*` and `/usr/share/lintian`, which no service runs and which Ubuntu ships for most sources. A
-  container counts as having everything it holds live, as before, when that can't be told: its main process unknown (or
-  on the host's root), a name both docker and podman use, none of its counted processes' maps read, or its hit
-  packages' file lists not read whole (the card's summary counts such a container in `N file lists not read whole`, and its detail names it). Two more ways it can push for a package
-  nothing uses have entries of their own: "A file held open when the watch runs counts its package as in use" and "A
-  replaced library in a container makes its known-exploited hits push".
+  container counts as having everything it holds live, as before, when that can't be told (the push says "what runs it
+  couldn't be read"): its main process on the host's root, a name both docker and podman use, none of its counted
+  processes' maps read, or its hit packages' file lists not read whole (the card's summary counts such a container in `N
+  file lists not read whole`, and its detail names it). One that stops while the watch runs (a restart too) is not judged
+  that time: an open finding on it stays, nothing new is pushed, and a CVE that only it might run counts as `not judged`
+  on the card. Two more ways it can push for a package nothing uses have entries of their own: "A file held open when the watch runs counts its package as in use" and "A replaced library
+  in a container makes its known-exploited hits push".
 - Why: every package on an image's disk counted as running, so any listed CVE in a library nothing loads pushed: on
   2026-11-11, two pushes for a database image's XSLT library, which only an optional extension uses and no process had
   mapped. Open files count because a JVM reads its `.jar` files through them and maps none. Interpreted code is read and
@@ -597,7 +600,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: any process holding a package's file open when the watch runs (every 6 hours), a backup or an
   indexer going through `/usr` for example, makes that package count as in use, on the host or in a container. So a
-  known-exploited package nothing uses can push. The push names the program holding the file. A folder held open counts
+  known-exploited package nothing uses can push. The push names the program holding the file ("openssl 3.0-1 (seen in
+  rsync)", at most three, the rest counted). A folder held open counts
   like a file when its package lists it with nothing under it (an empty `conf.d`, or `/etc` for a package whose files all
   sit deeper): a dpkg or rpm list can't tell such a folder from a file. A folder with anything of the package under it
   doesn't count.
@@ -616,8 +620,9 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: when a process in a kept container still maps a library file that an upgrade inside the
   container replaced, the watch can't tell which package that code came from, so every known-exploited hit in that
-  container pushes, marked "counted live, not read", used or not. Restarting the container clears it. Hosts don't work
-  this way.
+  container pushes, marked "what runs it couldn't be read", used or not. Restarting the container clears it. Only code
+  under `/usr` counts, where packages keep theirs: a library that a program unpacks to `/tmp`, loads and deletes does not.
+  Hosts don't work this way.
 - Why: the replaced file is no longer in any package's list, and ignoring it could miss a hit whose code is exactly
   that file. Containers are rarely upgraded in place, and this fails toward a push.
 - Revisit when: it pushes falsely.
@@ -649,8 +654,8 @@ change takes it. Reviewers read this first and don't raise these again.
 ### Program names go to OSV
 - Kind: known limitation.
 - What the operator sees: the CVE watch sends package names and versions to OSV, and for the programs that aren't
-  packages it sends a name too: a Go program's module path, and a local Rust crate's name. A module path can name a
-  private code host.
+  packages it sends a name too: a Go program's module path, which can name a private code host, and the name of a Rust
+  crate that cargo installed, one from a private registry or repository too. (A crate built from a folder is not sent.)
 - Why: that name is how those programs are matched to a record; without it they can't be asked about at all.
 - Revisit when: OSV can be asked by hash.
 - Approved: 2026-11-06, "Accept, write it down (Recommended)".

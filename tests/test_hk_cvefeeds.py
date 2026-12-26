@@ -1267,10 +1267,10 @@ def test_redhat_record_absent_is_either_of_red_hats_404s_whatever_its_text(fake,
     (("status", 500), "HTTP 500"),
     (("redirect", "https://elsewhere.example/x.json"), "HTTP 302"),
     (("raw", b"<html>"), "an answer that isn't JSON"),
-    (("json", []), "a record of an unknown shape"),
-    (("json", {"name": "CVE-2026-1002"}), "a record of an unknown shape"),    # another CVE's
-    (("json", {"name": "CVE-2026-1001", "affected_release": {}}), "a record of an unknown shape"),
-    (("json", {"name": "CVE-2026-1001", "package_state": None}), "a record of an unknown shape"),
+    (("json", []), "CVE-2026-1001's record has an unknown shape"),    # which one: the list has dozens
+    (("json", {"name": "CVE-2026-1002"}), "CVE-2026-1001's record has an unknown shape"),    # another CVE's
+    (("json", {"name": "CVE-2026-1001", "affected_release": {}}), "CVE-2026-1001's record has an unknown shape"),
+    (("json", {"name": "CVE-2026-1001", "package_state": None}), "CVE-2026-1001's record has an unknown shape"),
 ])
 def test_redhat_record_not_answered(fake, feeds, pauses, reply, why):
     fake.replies["/redhat"] = [reply] * 3

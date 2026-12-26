@@ -832,11 +832,14 @@ def test_cargo_is_read_from_each_homes_file_and_never_run(tool, world):
 @pytest.mark.parametrize("text", ["", "not json", "[]", '{"installs": 3}', '{"other": {}}', '{"installs": [1]}',
                                   '{"installs": ["a 1.0.0 (registry+x)"]}', '{"installs": null}', '{"installs": "abc"}',
                                   '{"installs": [["a"]]}', '{"installs": true}', '[{"installs": {}}]'])
-def test_a_crates_file_that_does_not_parse_is_a_silent_source_and_a_missing_one_is_none(tool, world, text):
+def test_a_crates_file_that_does_not_parse_names_its_home_and_a_missing_one_is_none(tool, world, text):
+    """The rows it would have given would read as gone, so the run isn't whole; the other homes' are there."""
+    crates(world, "home/kim", {"fd-find 10.2.0 (registry+x)": {}})
     assert world.go(tool).rc == 0
     world.put("root/.cargo/.crates2.json", text)
     r = world.go(tool)
-    assert r.rc == 3 and "Not answered: cargo" in r.text
+    assert r.rc == 3 and "Not answered: cargo (/root)" in r.text.splitlines()
+    assert r.row("tool", "cargo", "fd-find")[3] == "10.2.0"
 
 
 def test_a_crates_file_keeps_to_the_off_limits_list(tool, world, monkeypatch):
@@ -985,7 +988,7 @@ def test_a_host_network_container_takes_its_processes_listeners(tool, world):
     r = world.go(tool)
     flags = r.flags("container", "docker", "hostnet")
     assert "exposed:tcp/41900" in flags and "exposed:tcp/41901" not in flags and "exposed:tcp/41902" not in flags
-    assert "Exposure not known" not in r.text
+    assert "Expos" not in r.text
 
 
 def test_a_host_network_container_unmatched_says_so_on_the_card(tool, world):
@@ -1964,13 +1967,13 @@ def test_one_program_in_a_unit_and_outside_it_has_a_version_per_row_whatever_the
         shutil.rmtree(world.root / ("proc/%d" % outside))
 
 
-def test_a_failed_package_list_does_not_put_every_owned_listener_on_the_exposure_line(tool, world):
+def test_a_failed_package_list_does_not_put_every_owned_listener_on_the_card(tool, world):
     world.owned["/usr/sbin/sshd"] = "openssh-server"
     world.proc(150, "/usr/sbin/sshd")
     world.ss = listener("0.0.0.0", 41022, "sshd", 150)
     world.answers[("dpkg-query", "-W")] = (1, "", "dpkg-query: error: no database\n")
     r = world.go(tool)
-    assert r.rc == 3 and "Not answered: packages" in r.text and "Exposure not known" not in r.text
+    assert r.rc == 3 and "Not answered: packages" in r.text and "Exposed, by" not in r.text
 
 
 def test_a_later_passing_child_cannot_change_the_units_version(tool, world):
@@ -2037,15 +2040,34 @@ def test_a_service_says_what_a_packages_own_program_in_it_exposes(tool, tunnel):
 
 # -- listeners no row took ---------------------------------------------------------------------------------------------
 
-def test_a_listener_in_a_root_of_its_own_and_a_kernel_socket_say_exposure_is_not_known(tool, world):
+def test_a_listener_in_a_root_of_its_own_is_named_as_exposed_by_no_program_listed(tool, world):
+    """What is known is said: it is exposed. Only its program has no row to say so on."""
     other = world.container_root("jail")
     world.proc(210, "/opt/jail/daemon", root=other)
-    world.ss = listener("0.0.0.0", 41353, "daemon", 210) + "tcp LISTEN 0 64 0.0.0.0:41204 0.0.0.0:*\n"
+    world.ss = listener("0.0.0.0", 41353, "daemon", 210) + listener("127.0.0.1", 41354, "daemon", 210)
     r = world.go(tool)
-    assert r.rc == 0
-    line = [ln for ln in r.text.splitlines() if ln.startswith("Exposure not known:")][0]
-    assert "daemon:41353" in line and "kernel:41204" in line
+    assert r.rc == 0 and "Exposed, by no program listed here: daemon:41353" in r.text.splitlines()
+    assert "Exposure not known" not in r.text
     assert not any(f.startswith("exposed:") for key in r.rows for f in r.rows[key][4].split())
+
+
+def test_what_the_kernel_listens_on_is_on_the_kernels_row(tool, world):
+    """An NFS server's port belongs to no process. Whoever looks for what is exposed reads the rows, so it is on one."""
+    world.ss = ("tcp LISTEN 0 64 0.0.0.0:41204 0.0.0.0:*\n" "udp UNCONN 0 0 [::]:41205 [::]:*\n"
+                "tcp LISTEN 0 64 127.0.0.1:41206 0.0.0.0:*\n")
+    r = world.go(tool)
+    assert r.flags("kernel", "uname", "linux") == ["running", "exposed:tcp/41204", "exposed:udp/41205"]
+    assert r.rc == 0 and "Exposed, by" not in r.text and "Exposure not known" not in r.text
+
+
+def test_an_unlisted_listener_and_a_tunnel_not_read_are_two_lines(tool, world, monkeypatch):
+    world.proc(210, "/opt/jail/daemon", root=world.container_root("jail"))
+    world.proc(331, "/opt/tun/tunnelc", argv=["tunnelc"])    # no config named
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    world.ss = listener("127.0.0.1", 41353, "daemon", 210)    # what the tunnel may publish, as every listener here
+    r = world.go(tool)
+    assert "Exposed, by no program listed here: daemon:41353" in r.text.splitlines()
+    assert "Exposure not known: tunnelc" in r.text.splitlines()
 
 
 @pytest.mark.parametrize("comm", ["node-MainThread", "MainThread"])    # Node 26 and Node 24
@@ -2053,29 +2075,31 @@ def test_a_node_listener_no_row_took_is_named_node(tool, world, comm):
     """Node names its main thread, and so its process, after itself: the card says `node`."""
     world.proc(210, "/usr/local/bin/node", comm=comm, argv=["node", "/srv/site/serve.mjs"], root=world.container_root("jail"))
     world.ss = listener("0.0.0.0", 41353, comm, 210)
-    assert "Exposure not known: node:41353" in world.go(tool).text
+    assert "Exposed, by no program listed here: node:41353" in world.go(tool).text
 
 
-def test_a_listener_a_row_took_is_not_said_to_be_unknown(tool, world):
+def test_a_listener_a_row_took_is_on_no_line_of_the_card(tool, world):
     world.proc(211, "/opt/web/server")
     world.ss = listener("0.0.0.0", 41354, "server", 211) + listener("127.0.0.1", 41355, "server", 211)
     r = world.go(tool)
-    assert "Exposure not known" not in r.text and "exposed:tcp/41354" in r.flags("binary", "proc", "/opt/web/server")
+    assert "Expos" not in r.text and "exposed:tcp/41354" in r.flags("binary", "proc", "/opt/web/server")
 
 
 def test_a_kernel_socket_on_loopback_is_not_exposed(tool, world):
     world.ss = "tcp LISTEN 0 64 127.0.0.1:41204 0.0.0.0:*\n"
-    assert "Exposure not known" not in world.go(tool).text
+    r = world.go(tool)
+    assert r.flags("kernel", "uname", "linux") == ["running"] and "Expos" not in r.text
 
 
 ORPHAN = "tcp LISTEN 0 64 0.0.0.0:41204 0.0.0.0:*\n"    # no process: what `ss -p` shows for a socket opened mid-read
 
 
-def test_a_socket_with_no_process_gone_by_the_second_read_is_not_said_to_be_unknown(tool, world):
+def test_a_socket_with_no_process_gone_by_the_second_read_is_not_the_kernels(tool, world):
     """The inventory reads `ss` as the Security card does (hkinv.read_sockets), so both say the same of one socket."""
     world.ss_reads = [(0, ORPHAN, "")]
     r = world.go(tool)
-    assert r.rc == 0 and "Exposure not known" not in r.text and [c[0] for c in world.calls].count("ss") == 2
+    assert r.rc == 0 and r.flags("kernel", "uname", "linux") == ["running"]
+    assert [c[0] for c in world.calls].count("ss") == 2
 
 
 def test_a_socket_the_second_read_names_is_its_process_and_not_the_kernels(tool, world):
@@ -2083,13 +2107,14 @@ def test_a_socket_the_second_read_names_is_its_process_and_not_the_kernels(tool,
     world.ss_reads = [(0, ORPHAN, "")]
     world.ss = listener("0.0.0.0", 41204, "server", 212)
     r = world.go(tool)
-    assert "Exposure not known" not in r.text and "exposed:tcp/41204" in r.flags("binary", "proc", "/opt/web/server")
+    assert r.flags("kernel", "uname", "linux") == ["running"]
+    assert "exposed:tcp/41204" in r.flags("binary", "proc", "/opt/web/server")
 
 
 def test_a_socket_with_no_process_still_there_in_the_second_read_is_the_kernels(tool, world):
     world.ss_reads = [(0, ORPHAN, "")]
     world.ss = ORPHAN
-    assert "Exposure not known: kernel:41204" in world.go(tool).text
+    assert world.go(tool).flags("kernel", "uname", "linux") == ["running", "exposed:tcp/41204"]
 
 
 def test_a_failing_second_read_leaves_sockets_unanswered(tool, world):
@@ -2097,7 +2122,7 @@ def test_a_failing_second_read_leaves_sockets_unanswered(tool, world):
     read as not answered (exit 3)."""
     world.ss_reads = [(0, ORPHAN, ""), (124, "", "")]
     r = world.go(tool)
-    assert r.rc == 3 and "Not answered: sockets" in r.text and "Exposure not known" not in r.text
+    assert r.rc == 3 and "Not answered: sockets" in r.text and "exposed:" not in r.raw
 
 
 # -- tunnel programs that can't be read as a tunnel ----------------------------------------------------------------------

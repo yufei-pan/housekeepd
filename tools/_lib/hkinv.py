@@ -1119,15 +1119,18 @@ def _npm_tools(run):
     return [(name, _str(_dict(item).get("version"))) for name, item in _dict(value.get("dependencies")).items()], True
 
 
-_CRATE = re.compile(r"(\S+) (\S+) \(.*\)")    # .crates2.json's keys: `name version (source)`
+_CRATE = re.compile(r"(\S+) (\S+) \((.*)\)")    # .crates2.json's keys: `name version (source)`
+LOCAL_CRATE = "local crate"    # lang_tools' source of one that cargo built from a folder (`path+`), one's own program:
+#   another crate may have its name in the registry, so no feed answers for it
 
 
 def _cargo_tools(user_homes, root):
-    """([(name, version)], ok) from each home's `.cargo/.crates2.json`, read through the walker like uv's receipts: running
-    cargo as root would run a binary out of a home. A home with no such file has no crates; one that doesn't parse
-    hasn't answered."""
+    """([(source, name, version)], [homes]) from each home's `.cargo/.crates2.json`, read through the walker like uv's
+    receipts: running cargo as root would run a binary out of a home. LOCAL_CRATE is the source of one built from a
+    folder, `cargo` of any other (a registry's, a git repository's). A home with no such file has no crates; the homes are
+    those whose file doesn't parse."""
     globs = hktool.off_limits()
-    found, ok = [], True
+    found, unread = [], []
     for home in user_homes:
         data = _read(root, home + "/.cargo/.crates2.json", VERSION_FILE_LIMIT, globs)
         if data is None:
@@ -1137,10 +1140,11 @@ def _cargo_tools(user_homes, root):
         except (ValueError, RecursionError, KeyError, TypeError):
             installs = None
         if not isinstance(installs, dict):    # a JSON object's keys are all strings
-            ok = False
+            unread.append(home)
             continue
-        found.extend(m.group(1, 2) for m in map(_CRATE.fullmatch, installs) if m)
-    return found, ok
+        found.extend((LOCAL_CRATE if m[3].startswith("path+") else "cargo", m[1], m[2])
+                     for m in map(_CRATE.fullmatch, installs) if m)
+    return found, unread
 
 
 def _snap_tools(run):
@@ -1192,20 +1196,19 @@ def _uv_tools(user_homes, root):
 
 
 def lang_tools(run, user_homes, root="/"):
-    """([(source, name, version)], [sources that didn't answer]) from npm, snap and flatpak, and uv's and cargo's own files
-    in `user_homes`. A program that isn't there answers with none; one that can't start, or says something else, hasn't
-    answered."""
+    """([(source, name, version)], [sources that didn't answer], [homes whose list of crates can't be read]) from npm, snap
+    and flatpak, and uv's and cargo's own files in `user_homes`. A program that isn't there answers with none; one that
+    can't start, or says something else, hasn't answered. A home's broken list says nothing of the other homes, and it can
+    stay so for months, so it is no silent source."""
     found, silent = [("uv",) + t for t in _uv_tools(user_homes, root)], []
-    crates, ok = _cargo_tools(user_homes, root)
-    found.extend(("cargo",) + tuple(t) for t in crates)
-    if not ok:
-        silent.append("cargo")
+    crates, unread = _cargo_tools(user_homes, root)
+    found += crates
     for source, read in (("npm", _npm_tools), ("snap", _snap_tools), ("flatpak", _flatpak_tools)):
         tools, ok = read(run)
         found.extend((source,) + tuple(t) for t in tools)
         if not ok:
             silent.append(source)
-    return found, silent
+    return found, silent, unread
 
 
 # -- sockets and processes (the Security card's, shared with the inventory) ------------------------------------------
@@ -1279,8 +1282,8 @@ def settled(first, again):
 
 
 def read_sockets(run):
-    """(rc, sockets, stderr) from `ss -HltnupS`, the one reading the Security card, the inventory and the CVE watch
-    share, so that all three say the same of a socket. `ss -p` reads every process's open files before it lists the
+    """(rc, sockets, stderr) from `ss -HltnupS`, the one reading the Security card and the inventory share, so that both
+    say the same of a socket. `ss -p` reads every process's open files before it lists the
     sockets (iproute2 6.15, seen with strace), so a socket opened in between has no process and reads as the kernel's.
     That made 38 one-run findings `listen:udp/<port>:kernel` on four hosts and 2 `listen:tcp/<port>:kernel` on one,
     from 2026-11-04 to 11-14, each on an ephemeral port and each gone by the next run. So when a socket has no process,
@@ -1634,9 +1637,10 @@ SOCKETS_LIMIT = 16 << 20
 
 
 def listens(pid, proc="/proc"):
-    """Whether a process holds a listening TCP or an unconnected UDP socket, which `ss -l` lists too, in its own network
-    namespace, which a container's is and `ss` on the host doesn't see: /proc/<pid>/net lists that namespace's sockets,
-    its fds name its own. One that calls out over TCP or connected UDP doesn't listen."""
+    """Whether a process holds a listening TCP or an unconnected UDP socket in its own network namespace, be it the host's
+    or a container's, which `ss` on the host doesn't see: /proc/<pid>/net lists that namespace's sockets, its fds name
+    its own. One that calls out over TCP or connected UDP doesn't listen. SCTP, which `ss -l` lists too, is not read: a
+    program that listens on that alone reads as not listening."""
     inodes = {t[8:-1] for _, t in _fd_targets(pid, proc) if t.startswith("socket:[")}
     for name, state in _LISTENING.items() if inodes else ():
         for line in _text(_proc_text("%s/%s/net/%s" % (proc, pid, name), SOCKETS_LIMIT)).splitlines()[1:]:
@@ -1883,8 +1887,6 @@ SHAPE_NO_TARGET = "a service with no target"    # frp publishes a plugin with no
 SHAPE_TARGET = "a target we can't read"    # a value frp fills from its environment, a port that is no port
 SHAPE_INCLUDES = "includes in a form we don't read"
 SHAPE_EMPTY = "nothing in it we read"    # empty or only comments: the main config may not be frp's file
-TUNNEL_SHAPES = (SHAPE_TEMPLATE, SHAPE_INI, SHAPE_TOML, SHAPE_NAME, SHAPE_TWICE, SHAPE_PROXIES, SHAPE_NO_TARGET,
-                 SHAPE_TARGET, SHAPE_INCLUDES, SHAPE_EMPTY)
 
 
 def _ini_section(line):
@@ -1951,7 +1953,7 @@ def _config_targets(data, main=True):
     """({(ip, port)}, [`includes` entries], {shape, ...}) from a tunnel config's bytes, `main` for the file on frp's
     command line and false for one its `includes` names (frp follows only the main config's `includes`, so an included
     file's are checked for their shape and given as none); no shape means it was read whole. Those files hold tokens: the
-    file is read by frp 0.72.0's own steps or it is a shape (TUNNEL_SHAPES), and nothing of it is kept.
+    file is read by frp 0.72.0's own steps or it is a shape (SHAPE_*), and nothing of it is kept.
     - A template (`{{`) is one: frp fills it in before it reads the text. So is INI, in a main config: frp asks go-ini
       first, and a `[common]` section line makes the whole file INI to it (`_ini_section`), even one inside a TOML
       string. Neither is read on: what the text says is not what frp reads.
@@ -2150,12 +2152,13 @@ def tunneled(sock, targets, ips):
 
 
 def exposed_flags(socks, targets, own):
-    """{pid: [exposed:* words]}, each word once, for the listeners in `socks`."""
+    """{pid: [exposed:* words]}, each word once, for the listeners in `socks`; the kernel's own, which no process holds,
+    under None."""
     ips = {_ip(a) for a in own}
     found = {}
     for sock in socks:
         for flag in sock_flags(sock, targets, ips):
-            for pid in sock.pids:
+            for pid in sock.pids or [None]:
                 words = found.setdefault(pid, [])
                 if flag not in words:
                     words.append(flag)
@@ -2265,21 +2268,19 @@ def unknown_text(unknown):
 
 
 def unclaimed(socks, procs, taken, targets, ips):
-    """`name:port` of each exposed listener held by a pid not in `taken`, and `kernel:<port>` of one the kernel holds.
-    `taken` is what the caller has accounted for: the host's processes (the inventory leaves out an owned process whose
-    package has no row, when the package list was answered) and the members of a host-network container. What is left
-    is a process with a root and a mount namespace of its own that no container claims and that isn't chrooted into a
-    folder of the host's tree, and one whose root can't be read (`processes` and `chrooted` skip it). A card line says
-    so, since a row would be a false "not exposed". Only a listener in the host's network namespace is in `socks` at
-    all: one in a network namespace of its own (a container with an address of its own) is never seen."""
+    """`name:port` of each exposed listener held by a pid not in `taken`, which is what the caller has a row for: the
+    host's processes (the inventory leaves out an owned process whose package has no row, when the package list was
+    answered) and the members of a host-network container. What is left is a process with a root and a mount namespace of
+    its own that no container claims and that isn't chrooted into a folder of the host's tree, and one whose root can't be
+    read (`processes` and `chrooted` skip it). It has no row to flag, so a card line names it. A listener the kernel holds
+    has the kernel's row (`exposed_flags`). Only a listener in the host's network namespace is in `socks` at all: one in a
+    network namespace of its own (a container with an address of its own) is never seen."""
     comm = {p.pid: program_name(p.comm, p.exe, p.argv) for p in procs}
     found = set()
     for sock in socks:
         if not sock_flags(sock, targets, ips):
             continue
-        for pid in sock.pids or [None]:
-            if pid is None:
-                found.add("kernel:%d" % sock.port)
-            elif pid not in taken:
+        for pid in sock.pids:
+            if pid not in taken:
                 found.add("%s:%d" % (clean_name(comm.get(pid) or (sock.names or ["pid %d" % pid])[0], 20), sock.port))
     return found

@@ -7,7 +7,7 @@ timeout = "10m"    # the longest run took 281 s (2026-12-19, no containers), wit
 host = "all"
 user = "root"
 triage = false
-keep_detail = true    # 3 to 42 s a run, nearly all of it the feeds; --detail adds nothing measurable (2026-11-11, every host)
+keep_detail = true    # 8 to 79 s a run (2026-12-24 to 26, every host), nearly all of it the feeds; --detail adds nothing measurable (2026-11-11)
 
 [params]
 expected = { type = "text", default = "", description = "Keys housekeepd's Expected taps cover (the engine fills this on every run)" }

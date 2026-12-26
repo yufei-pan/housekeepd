@@ -30,7 +30,7 @@ address this host doesn't hold is named as a running container's when one holds 
 then, for those words alone), else only as an address this host doesn't hold. The
 readers and the judge take text, so the tests feed them `ss -HltnupS` fixtures; process names are untrusted (they appear
 in the warn text and the detail log only). When a socket has no process, `ss` runs a second time, and the socket counts
-only if that read still holds it (hkinv.read_sockets, the reading the inventory and the CVE watch share). `ss` or
+only if that read still holds it (hkinv.read_sockets, the reading the inventory shares). `ss` or
 `systemctl list-sockets` failing (any exit but 0) fails the run, exit 1 with the reason on stderr: what either printed
 is no whole answer, and a failed run opens and closes nothing while the card greys. Where systemd isn't the init
 (`/run/systemd/system` isn't a folder: sd_booted(3)'s own test, so a host with no systemctl too) there are no socket

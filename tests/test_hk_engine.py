@@ -3088,7 +3088,7 @@ CVE_INFO = "status security known=hide"
 SIX_H = 6 * 3600
 KEV_A = "warn [cve:kev/webd:CVE-2026-1001] CVE-2026-1001 known exploited (VendorA Widget): webd"
 KEV_B, KEV_C = KEV_A.replace("CVE-2026-1001", "CVE-2026-1002"), KEV_A.replace("CVE-2026-1001", "CVE-2026-1003")
-FEED_DOWN = "note [cve:not-asked] OSV did not answer (HTTP 500)"
+FEED_DOWN = "note [cve:not-asked] Not answered: OSV (HTTP 500)"
 
 
 @pytest.fixture
@@ -3294,7 +3294,7 @@ def test_the_card_hides_a_security_line_until_the_baseline_is_taken(watch):
     cve_run(watch, [KEV_A], note=FEED_DOWN, exit=3)
     assert watch.store.meta_get("baseline:cve:hub") is None
     text = "\n".join(card_lines(watch))
-    assert "CVE-2026-1001" not in text and "```status security" not in text and "OSV did not answer" in text
+    assert "CVE-2026-1001" not in text and "```status security" not in text and "Not answered: OSV" in text
 
 
 def test_the_card_keeps_an_ok_line_and_a_core_key_before_the_baseline(watch):
@@ -4307,7 +4307,7 @@ def test_a_fix_shipping_while_the_real_tool_was_off_is_no_news(watch, tmp_path, 
         off_and_on(watch)
         hit(fake, record("DEBIAN-" + A, name="webd", fixed="1.0-2"),
             record("DEBIAN-" + other, name="webd", fixed="1.0-2"), name="webd", version="1.0-1")
-        assert run().text.count("webd 1.0-1; fixed in 1.0-2") == 2
+        assert run().text.count("webd 1.0-1 (seen in webd); fixed in 1.0-2") == 2
         wait(watch)
     assert kinds(watch) == ["security"] and lines_of(watch, case, "joined") == []
 
