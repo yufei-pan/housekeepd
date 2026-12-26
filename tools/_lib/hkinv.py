@@ -1279,8 +1279,8 @@ def settled(first, again):
 
 
 def read_sockets(run):
-    """(rc, sockets, stderr) from `ss -HltnupS`, the one reading the Security card, the inventory and the CVE watch
-    share, so that all three say the same of a socket. `ss -p` reads every process's open files before it lists the
+    """(rc, sockets, stderr) from `ss -HltnupS`, the one reading the Security card and the inventory share, so that both
+    say the same of a socket. `ss -p` reads every process's open files before it lists the
     sockets (iproute2 6.15, seen with strace), so a socket opened in between has no process and reads as the kernel's.
     That made 38 one-run findings `listen:udp/<port>:kernel` on four hosts and 2 `listen:tcp/<port>:kernel` on one,
     from 2026-11-04 to 11-14, each on an ephemeral port and each gone by the next run. So when a socket has no process,
@@ -1634,8 +1634,8 @@ SOCKETS_LIMIT = 16 << 20
 
 
 def listens(pid, proc="/proc"):
-    """Whether a process holds a listening TCP or an unconnected UDP socket, which `ss -l` lists too, in its own network
-    namespace, which a container's is and `ss` on the host doesn't see: /proc/<pid>/net lists that namespace's sockets,
+    """Whether a process holds a listening TCP or an unconnected UDP socket, as `ss -l` lists them, in its own network
+    namespace, be it the host's or a container's, which `ss` on the host doesn't see: /proc/<pid>/net lists that namespace's sockets,
     its fds name its own. One that calls out over TCP or connected UDP doesn't listen."""
     inodes = {t[8:-1] for _, t in _fd_targets(pid, proc) if t.startswith("socket:[")}
     for name, state in _LISTENING.items() if inodes else ():
