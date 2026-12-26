@@ -522,8 +522,9 @@ class CaseBook:
 
     def told(self, case):
         """What the user knows of capture `case`'s capture, for the triage model: (case id, when, what its event said) of
-        each of its alerts."""
-        return [(c["id"], c["opened"], self.store.event(c["event_id"])["body"] or c["title"]) for c in self.alerts_of(case)]
+        each of its alerts. Redacted here, as the model's message cuts them all together (messages_for)."""
+        return [(c["id"], c["opened"], scrub.redact(self.store.event(c["event_id"])["body"] or c["title"],
+                                                    self.config.secrets())) for c in self.alerts_of(case)]
 
     def earlier_cases(self, case, now):
         """The cases a capture's verdict may name as the one it repeats, as text for the triage model: a line each with

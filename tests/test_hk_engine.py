@@ -1570,6 +1570,16 @@ def test_two_alerts_and_their_capture_are_two_pushes_and_two_notes(told):
     assert notes(e) == [(c["id"], "*Killed process* (pushed)") for c in (first, second)]
 
 
+def test_what_an_alert_said_is_redacted_and_never_empty(judged):
+    """The model's message cuts the alerts' words, all together: a stored value across the cut would leave a piece there."""
+    e = judged
+    e.config.secrets = lambda: ("correct horse battery",)
+    event_case(e, NOW, K1, always=True, says=[K1 + " with correct horse battery"])
+    e.on_event("vps-firewatcher", {**capture_event(K2, always=True), "body": ""}, NOW + 1)
+    rest = event_case(e, NOW + 300, K1, K2, always=False, ended=True)
+    assert [said.split("\n")[0] for *_, said in e.cases.told(rest)] == [K1 + " with [redacted]", "*Killed process*"]
+
+
 def test_an_alert_held_back_until_its_capture_was_judged_pushes_as_ever(judged):
     """firewatcher's push limit can hold a line for six minutes, and its capture ends after five."""
     e = judged
