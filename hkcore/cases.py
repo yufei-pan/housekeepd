@@ -1027,7 +1027,9 @@ class CaseBook:
 
     def digest_parts(self, since, now):
         """What the digest adds (Notifier.maybe_digest's `extras`), for what happened since the last digest:
-        - `look_lines`: the daily looks' digest lines, `<host>: <line>`, in host order;
+        - `look_first`: what the looks opened that still needs the user, `<host>: needs you: <title>`, then one line for
+          what they closed; the digest never cuts these (none had a push);
+        - `look_lines`: the daily looks' own digest lines, `<host>: <line>`, in host order;
         - `inbox_lines`: `<title>: <why's first line>` per note answered since then, open or closed;
         - `needs_claude`: open cases waiting for Claude Code;
         - `quiet`: {"capture": n, "hog": m} the triage model kept quiet;
@@ -1045,17 +1047,17 @@ class CaseBook:
                 rows.setdefault(c["id"], c)
             order = {name: i for i, name in enumerate(self._host_names())}
             cases = sorted(rows.values(), key=lambda c: (order.get(c["host"], len(order)), c["opened"], c["id"]))
-            # what the looks opened that still needs the user comes first (the 8-line cap never cuts it before a
-            # routine line), then one line for what they closed (it left Needs you; a day of many closes is still one
-            # line, so it costs the looks' own lines at most that one, and 8 needs-you lines cut it), then each look's
-            # own lines; each in host order
-            look_lines = ["%s: needs you: %s" % (c["host"], c["title"]) for c in cases
+            # what the looks opened that still needs the user, then one line for what they closed (it left Needs you; a
+            # day of many closes is still one line); each look's own lines go apart, as only those may be cut. Each in
+            # host order
+            look_first = ["%s: needs you: %s" % (c["host"], c["title"]) for c in cases
                           if _attention(c) and c["closed"] is None and c["opened"] >= since]
             closed = ["%s: %s" % (c["host"], c["title"]) for c in cases if _resolved_by_look(c) and c["closed"] >= since]
             if closed:
                 names = "; ".join(closed)
-                look_lines.append("Closed by the daily look: %d (%s)" % (
+                look_first.append("Closed by the daily look: %d (%s)" % (
                     len(closed), names if len(names) <= LINE_MAX else "see the page"))    # the names, if one line holds them
+            look_lines = []
             for c in cases:
                 if c["kind"] == "look" and c["ident"] == "daily" and (c["closed"] or 0) >= since:
                     look_lines += ["%s: %s" % (c["host"], line) for line in (_verdict_of(c) or {}).get("digest") or []]
@@ -1073,7 +1075,7 @@ class CaseBook:
             for c in cases:
                 if c["decided"] == "quiet" and c["kind"] in quiet and (c["decided_at"] or 0) >= since:
                     quiet[c["kind"]] += 1
-            return {"look_lines": look_lines, "inbox_lines": inbox,
+            return {"look_first": look_first, "look_lines": look_lines, "inbox_lines": inbox,
                     "needs_claude": sum(1 for c in cases
                                         if c["closed"] is None and _claude_label(c) == "for Claude Code"),
                     "quiet": quiet, "agent_tools_line": self._agent_tools_line(now),

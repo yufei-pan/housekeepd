@@ -1191,7 +1191,7 @@ def test_a_look_pushes_nothing_whatever_its_verdict_says(store, book, notifier):
     assert all(c["kind"] == "look" and c["ident"] == "daily" for c in store.triage_rows(("queued",)))
     book.tick(NOW + 3600)
     assert notifier.calls == []
-    assert book.digest_parts(NOW - 1, NOW + 120)["look_lines"][:2] == [    # what the phone gets: the digest's first lines
+    assert book.digest_parts(NOW - 1, NOW + 120)["look_first"] == [    # what the digest never cuts
         "vps: needs you: sshd allows passwords", "vps: needs you: frps restarts hourly"]
 
 
@@ -1219,7 +1219,7 @@ def test_digest_parts_reads_answers_since_the_last_digest(store, book, notifier)
 
 # -- the digest's cap, the baseline review, old open cases --------------------------------------------------
 
-def test_attention_cases_reach_the_digest_inside_the_8_line_cap(store, book):
+def test_attention_cases_reach_the_digest_outside_the_8_line_cap(store, book):
     book.maybe_look(NOW)
     for c in store.triage_rows(("queued",)):
         att = [{"title": "frps restarts hourly", "why": "a crash loop"}] if c["host"] == "vps" else []
@@ -1227,16 +1227,16 @@ def test_attention_cases_reach_the_digest_inside_the_8_line_cap(store, book):
             att = [{"title": "sshd allows passwords"}]
         book.verdict(c["id"], Verdict(["ok"], digest=["%s is fine" % c["host"]], attention=att), None, NOW + 60)
     parts = book.digest_parts(NOW - 1, NOW + 120)
-    assert parts["look_lines"][:3] == ["hub: needs you: sshd allows passwords",
-                                       "vps: needs you: frps restarts hourly",    # first: the cap never cuts them
-                                       "hub: hub is fine"]
+    assert parts["look_first"] == ["hub: needs you: sshd allows passwords", "vps: needs you: frps restarts hourly"]
+    assert parts["look_lines"][:1] == ["hub: hub is fine"] and len(parts["look_lines"]) == len(HOSTS)
     [plain] = [c for c in store.cases(limit=100) if c["title"] == "frps restarts hourly"]
     book.dismiss(plain["id"], NOW + 130)
-    assert "vps: needs you: frps restarts hourly" not in book.digest_parts(NOW - 1, NOW + 140)["look_lines"]
-    assert not [x for x in book.digest_parts(NOW + 100, NOW + 140)["look_lines"] if "needs you" in x]    # once
+    assert "vps: needs you: frps restarts hourly" not in book.digest_parts(NOW - 1, NOW + 140)["look_first"]
+    assert book.digest_parts(NOW + 100, NOW + 140)["look_first"] == []    # once
     from hkcore.notify import digest_text
     body = digest_text({"verdict": {"text": "x"}, "findings": []}, {}, 0, PAGE, extras=parts)[1]
-    assert body.count("needs you:") <= 2 and "… " in body    # counted in the 8 lines
+    assert body.splitlines()[:2] == parts["look_first"]
+    assert "more on the page" not in body    # the 7 lines of the looks' own fit the 8: the two above take none of them
 
 
 def test_a_baseline_taken_after_the_first_review_is_reviewed_too(store, book):
@@ -1278,7 +1278,7 @@ def test_the_look_sees_old_open_cases_and_does_not_raise_them_again(store, book)
         "still open: SSHD allows  passwords", "still open: frps restarts hourly"]
 
 
-def test_needs_you_lines_survive_the_8_line_cap(store, book):
+def test_needs_you_lines_stand_before_the_looks_own_eight(store, book):
     book.maybe_look(NOW)
     for c in store.triage_rows(("queued",)):    # every host writes 3 routine lines; kvm, the last, needs the user
         att = [{"title": "kvm's disk is failing"}] if c["host"] == "kvm" else []
@@ -1288,9 +1288,10 @@ def test_needs_you_lines_survive_the_8_line_cap(store, book):
     body = digest_text({"verdict": {"text": "x"}, "findings": []}, {}, 0, PAGE,
                        extras=book.digest_parts(NOW - 1, NOW + 120))[1]
     lines = body.splitlines()
+    assert lines[0] == "kvm: needs you: kvm's disk is failing"    # the last host's, and first in the body
     look = lines.index("Daily look:")
-    assert lines[look + 1] == "kvm: needs you: kvm's disk is failing"
-    assert lines[look + 9] == "… %d more on the page" % (3 * len(HOSTS) + 1 - 8)
+    assert lines[look + 1] == "hub: hub line 0"
+    assert lines[look + 9] == "… %d more on the page" % (3 * len(HOSTS) - 8)
 
 
 # -- the daily look closes what its check found gone --------------------------------------------------------------
@@ -1644,19 +1645,22 @@ def test_the_digest_says_in_one_line_what_the_looks_closed_after_what_needs_you(
         book.verdict(c["id"], Verdict(["ok"], digest=["%s line %d" % (c["host"], i) for i in range(3)], attention=att,
                                       resolved=gone), None, day + 60)
     parts = book.digest_parts(day, day + 120)
+    assert parts["look_first"] == ["kvm: needs you: kvm's disk is failing",
+                                   "Closed by the daily look: 1 (vps: Reboot pending on vps)"]
     lines = parts["look_lines"]
-    assert lines[:3] == ["kvm: needs you: kvm's disk is failing", "Closed by the daily look: 1 (vps: Reboot pending on vps)",
-                         "hub: hub line 0"] and len(lines) == 3 * len(HOSTS) + 2
+    assert lines[:1] == ["hub: hub line 0"] and len(lines) == 3 * len(HOSTS)
     from hkcore.notify import digest_text
     text = digest_text({"verdict": {"text": "x"}, "findings": []}, {}, 0, PAGE, extras=parts)[1].splitlines()
-    at = text.index("Daily look:")    # a quiet fleet: the body says it
+    assert text[:2] == parts["look_first"]    # a quiet fleet: the body says it first
+    at = text.index("Daily look:")
     assert text[at + 1:at + 4] == lines[:3]
-    assert not [x for x in book.digest_parts(day + 100, day + 200)["look_lines"] if "Closed" in x]    # once
+    assert book.digest_parts(day + 100, day + 200)["look_first"] == []    # once
     book.resolve(items_on(store, "kvm")["kvm's disk is failing"]["id"], day + 300, "a new disk")    # the user's own
-    assert book.digest_parts(day + 200, day + 400)["look_lines"] == []
+    later = book.digest_parts(day + 200, day + 400)
+    assert later["look_first"] == [] and later["look_lines"] == []
 
 
-def test_many_closes_stay_one_line_and_never_push_the_looks_own_lines_out_of_the_digests_eight(store, book):
+def test_many_closes_stay_one_line_and_take_none_of_the_looks_own_eight(store, book):
     look = look_of(store, book, "vps", NOW)
     titles = ["a long item title, number %d" % n for n in range(9)]    # 9 names: more than one line holds
     book.verdict(look["id"], Verdict(["x"], attention=[{"title": t} for t in titles]), None, NOW + 60)
@@ -1671,11 +1675,49 @@ def test_many_closes_stay_one_line_and_never_push_the_looks_own_lines_out_of_the
     from hkcore.notify import digest_text
     text = digest_text({"verdict": {"text": "x"}, "findings": []}, {}, 0, PAGE,
                        extras=book.digest_parts(day, day + 120))[1].splitlines()
+    assert text[:2] == ["kvm: needs you: kvm's disk is failing", "Closed by the daily look: 9 (see the page)"]
     at = text.index("Daily look:")
-    assert text[at + 1:at + 9] == [    # the 8 lines the digest keeps
-        "kvm: needs you: kvm's disk is failing", "Closed by the daily look: 9 (see the page)", "hub: hub line 0",
-        "hub: hub line 1", "hub: hub line 2", "router: router line 0", "router: router line 1", "router: router line 2"]
-    assert text[at + 9] == "… %d more on the page" % (2 + 3 * len(HOSTS) - 8)
+    assert text[at + 1:at + 9] == [    # the 8 lines of the looks' own the digest keeps
+        "hub: hub line 0", "hub: hub line 1", "hub: hub line 2", "router: router line 0", "router: router line 1",
+        "router: router line 2", "vm1: vm1 line 0", "vm1: vm1 line 1"]
+    assert text[at + 9] == "… %d more on the page" % (3 * len(HOSTS) - 8)
+
+
+def test_a_morning_as_full_as_a_real_one_still_brings_the_phone_what_the_looks_raised_and_closed(store, book):
+    """Two dozen open findings alone near fill the body, and every other section has lines of its own, so the digest
+    cuts all it may. What a look says needs the user, and what it closed, had no push: the pushed body holds both."""
+    from hkcore.notify import BODY_MAX, Notifier
+    look = look_of(store, book, "vps", NOW)
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "Reboot pending on vps"}]), None, NOW + 60)
+    reboot = items_on(store)["Reboot pending on vps"]
+    day = NOW + DAY
+    book.maybe_look(day)
+    for c in store.triage_rows(("queued",)):
+        att = [{"title": "kvm's root login keys hold one nobody added"}] if c["host"] == "kvm" else []
+        gone = [{"id": reboot["id"], "why": "rebooted at 03:00"}] if c["host"] == "vps" else []
+        book.verdict(c["id"], Verdict(["ok"], digest=["%s: line %d of its look, %s" % (c["host"], i, "x" * 60)
+                                                      for i in range(3)], attention=att, resolved=gone), None, day + 60)
+    levels = ["fail"] + ["warn"] * 7 + ["note"] * 16
+    status = {"verdict": {"text": "9 things need you · 16 notes"}, "findings": [
+        {"tool": "host", "host": "hub", "key": "k%d" % i, "level": level, "text": "open finding %d, %s" % (i, "f" * 120)}
+        for i, level in enumerate(levels)]}
+    cleared = [{"tool": "t", "host": "vps", "ident": "c%d" % i, "level": "warn", "text": "cleared %d %s" % (i, "c" * 80),
+                "first_seen": day - 7200, "closed": day - 3600} for i in range(60)]
+    store.closed_findings = lambda since: cleared
+    extras = dict(book.digest_parts(day - 3600, day + 120), inbox_lines=["a note: %s" % ("i" * 90)] * 3,
+                  suggestion_lines=["an idea %s" % ("s" * 60)] * 2, host_lines=["web1: unit new.service"] * 3)
+    sent = []
+    notifier = Notifier(store, config(), clock=lambda: day + 120,
+                        send=lambda url, title, body, *a, **kw: sent.append(body))
+    assert notifier.maybe_digest(day + 120, status, extras) is True
+    [body] = sent
+    lines = body.splitlines()
+    assert len(body.encode()) <= BODY_MAX
+    assert lines[:2] == ["kvm: needs you: kvm's root login keys hold one nobody added",
+                         "Closed by the daily look: 1 (vps: Reboot pending on vps)"]
+    at = lines.index("Daily look:")    # the looks' own lines are cut, every one here
+    assert lines[at + 1] == "… %d more on the page" % (3 * len(HOSTS))
+    assert any(l.startswith("note hub: open finding") for l in lines)
 
 
 def test_detail_lists_the_taps_the_server_takes(store, book):    # the page and hk read these

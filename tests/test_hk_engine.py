@@ -5049,7 +5049,7 @@ def test_a_tap_on_a_warn_with_no_case_opens_one_that_doesnt_push_or_count_twice(
     wait(engine)
     assert calls(engine) == [] and engine.store.case(cid)["closed"] is None
     digest = engine.cases.digest_parts(0, engine.clock.t)
-    assert digest["needs_claude"] == 0 and digest["look_lines"] == [] and digest["inbox_lines"] == []
+    assert digest["needs_claude"] == 0 and digest["look_first"] + digest["look_lines"] + digest["inbox_lines"] == []
 
 
 def test_a_note_finding_takes_a_tap_too(engine):

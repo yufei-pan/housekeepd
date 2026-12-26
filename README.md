@@ -287,8 +287,8 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 - An **urgent note** (`hk tell --urgent`) pushes unless the model says no. A `--security` note always pushes.
 - With **triage off**: rule fails, security alerts and urgent notes push after the wait, without a why. An event
   pushes only with `always_notify`. A hog goes to the digest.
-- The **digest** goes out every day at `digest_at`. It lists what Claude asked in the night, the open warnings, what cleared since the last one, the
-  daily look, inbox answers, what the scout filed (`Suggestions:`, and how many more wait), what is new on the hosts
+- The **digest** goes out every day at `digest_at`. It lists first what the daily look found that needs you and what it closed, then what Claude asked
+  in the night, the open warnings, what cleared since the last one, the look's other lines, inbox answers, what the scout filed (`Suggestions:`, and how many more wait), what is new on the hosts
   (`New on hosts:`: a unit, a kept container or a service, at most 8; never a package, and nothing from a host's first
   run), what was fixed automatically (not also listed as cleared), every paused auto-fix (in each digest until it is
   resumed or removed), how many events and hogs the model kept quiet, one `Scout:` line on what it looked at (how many
@@ -578,8 +578,9 @@ lists only the entries that need you; a suggestion naming no item of the review 
 
 **The daily look.** At `look_at` (07:30) the model looks over each host: processes, services, its findings and
 recent cases, and the inbox notes that are due. It writes a few lines into the digest, which waits up to 15
-minutes for it. Nothing in it pushes: a security problem it finds leads the digest like anything else that needs you, and
-the tools' own security alerts push at once, by themselves. Anything that needs you opens a case. An item opens none when you already
+minutes for it. Nothing in it pushes: what it finds that needs you, a security problem included, is the first thing in
+the digest, never cut for size, and the tools' own security alerts push at once, by themselves. Anything that needs you
+opens a case. An item opens none when you already
 have it: open as a case, or on the page as a finding with its own fix button, at any level (a reboot pending, with its
 Reboot button). The look then names that case or finding and opens nothing, so the digest has no `needs you` line for
 it either, and the look's own digest lines may still mention it. The next morning's look checks the ones still open: one whose

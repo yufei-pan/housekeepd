@@ -2862,8 +2862,8 @@ cases, and the inbox notes that are due. Its lines go into the digest, which wai
 Its verdict's fields are `why`, `digest`, `attention` (what needs the user, a case each, but for an item that names an
 open case, a finding whose own case is open, or a finding the page lists with a fix button) and `resolved`
 (the open attention items its check found gone, by id: "The daily look closes what it found gone", under Cases).
-Nothing a look says pushes, a security problem included: its items lead the digest half an hour later, and the tools' own
-security findings push by themselves, at once. Until 2026-12-24 an item could be marked security and then opened a
+Nothing a look says pushes, a security problem included: its items are the first lines of the digest half an hour later,
+never cut for size, and the tools' own security findings push by themselves, at once. Until 2026-12-24 an item could be marked security and then opened a
 security case, which pushed (a deferred note's verdict could too, and none ever did): 9 of 357 looks pushed one, none both
 new and important (the user's pick, "Both quieter (Recommended)"). Five of the nine were a mark on a host the model
 called healthy, two were listeners still waiting for their first review, and one repeated a login that had just pushed.
@@ -2975,15 +2975,16 @@ it; the scout reviews it, through `listeners:<host>`.
   isn't over. A Stop or a second restart clears it with no result push: the first was asked for, and the second has a
   push of its own. There is no digest line per turn.
 - With `fix_buttons = "view"` every button, Allow, Deny and Ask Claude included, is a VIEW link to `#case/<id>`.
-- The digest goes once a day at `digest_at`: first `Claude waits for your answer:`, one line per prompt that had no push
-  (above), never dropped for size; then open warnings, what cleared since the last digest, the daily look,
-  inbox answers, the notes waiting for a person, and the counts of what the local model kept quiet. The daily look's lines
-  (at most 8, then `… N more on the page`) are, in this order: `<host>: needs you: <title>` for each attention item
-  opened since the last digest and still open (host order); then one line for the items the looks closed since then
-  (their close reason starts `resolved by the daily look: `), `Closed by the daily look: <n> (<host>: <title>; ...)`,
-  the items joined by `; ` when that fits `LINE_MAX` and `see the page` when not; then each look's own digest lines
-  (host order). Many closes are still one line, so they cost the looks' own lines at most that one; 8 needs-you lines
-  leave no room for it, and the page still lists the closes. From the safe list
+- The digest goes once a day at `digest_at`. Its first lines had no push, so no size cut drops them: what the daily looks
+  raised (`look_first`), `<host>: needs you: <title>` for each attention item opened since the last digest and still open
+  (host order), then one line for the items the looks closed since then (their close reason starts `resolved by the daily
+  look: `), `Closed by the daily look: <n> (<host>: <title>; ...)`, the items joined by `; ` when that fits `LINE_MAX` and
+  `see the page` when not; then `Claude waits for your answer:`, one line per prompt that had no push (above). Then open
+  warnings, the daily look's own digest lines (`Daily look:`, host order, at most 8, then `… N more on the page`), inbox
+  answers, the notes waiting for a person, the counts of what the local model kept quiet, and what cleared since the last
+  digest. Until 2026-12-24 a look's `needs you` lines stood in the `Daily look:` section, which the size cut takes before any
+  open finding: with two dozen findings open, none of its lines was left (the digests of 12-22 to 12-25 showed none). From
+  the safe list
   (`SafeList.digest_parts`): "Fixed automatically", one line per run judged worked since the last digest
   (`safe_runs.judged`, the verdict time: the finding closing while the tool is still running is judged when the
   tool ends; a restarted run, at its deadline), and a finding leaves the cleared lines only while its fixed line is
