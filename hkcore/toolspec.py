@@ -58,7 +58,7 @@ def parse_duration(text):
     total, pos, parts = 0.0, 0, 0
     while pos < len(t):
         m = _PART.match(t, pos)
-        if not m or m.end() == pos:
+        if not m:
             break
         number, unit = float(m.group(1)), m.group(2)
         if unit == "" and not (parts == 0 and m.end() == len(t)):
@@ -109,7 +109,7 @@ class Tool:
     path: Path
     error: object    # str | None
     run_on: str = ""    # "" (on each of its hosts) or "local": each host's instance runs on this daemon's host
-    layers: tuple = ()    # the tool's own folders, public first; empty means (path,). path is the first layer.
+    layers: tuple = ()    # the tool's own folders, public first; path is the first
     auto: bool = False    # the safe list may run it by itself (needs changes = true)
     person_only: bool = False    # no automatic path starts it, `hk run` does (changes, never auto): see Engine.run_now
     page_only: bool = False    # only the page starts it (needs changes or needs_confirm; never auto): run_now's door
@@ -140,8 +140,6 @@ class _SpecError(Exception):
 
 
 def _card(value):
-    if value is None:
-        return ""
     if isinstance(value, (bool, str)):
         v = re.sub(r"[\s_]+", "-", str(value).strip().lower())
         if v in ("per-host", "perhost"):
@@ -302,7 +300,7 @@ def _holds_container(value, tool):
     if value is None:
         return ""
     name = value.strip().lower() if isinstance(value, str) else None
-    if not name or name not in tool.params:
+    if name not in tool.params:
         raise _SpecError("holds_container must name one of the tool's params (%s), not %r"
                          % (", ".join(tool.params) or "it has none", value))
     if not tool.changes:
@@ -375,7 +373,7 @@ def expected_list(host: str) -> str:
 def tool_files(tool) -> dict[str, Path]:
     """The files a tool ships: its layers overlaid, without the top-level tool.toml (it is merged, not read at run
     time). A layer that was there at load time and is gone now raises."""
-    files = overlay_files(tool.layers or (tool.path,))
+    files = overlay_files(tool.layers)
     files.pop("tool.toml", None)
     return files
 
@@ -396,7 +394,6 @@ def _subfolders(tools_dir):
 def overlay_summary(tools_dirs: Sequence[Path]) -> tuple[list[str], list[str]]:
     """(`<tool>/<rel>` of the files a later folder overrides, `<tool>/<rel>` of the files only a later folder has),
     `_lib` included, each sorted. The first folder is the public one."""
-    tools_dirs = [Path(d) for d in tools_dirs]
     held = [{n for n in _subfolders(d) if n == "_lib" or not n.startswith("_")} for d in tools_dirs]
     overrides, added = [], []
     for name in sorted(set().union(*held)):

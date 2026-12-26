@@ -406,7 +406,7 @@ def site_no_fix(tool, unit):
     `.service` or not), or the template it is an instance of. No file lists nothing. One that is there and can't be
     read, or has a word that can't name a unit, raises ValueError saying so: a list that may name the unit is never
     read as one that doesn't. Read as utf-8-sig (an editor's BOM)."""
-    path = overlay_file(tool.layers or (tool.path,), NO_FIX_FILE)
+    path = overlay_file(tool.layers, NO_FIX_FILE)
     if path is None:
         return False
     try:

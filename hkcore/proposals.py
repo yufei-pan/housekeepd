@@ -506,7 +506,7 @@ class Proposals:
         if tool is None:
             return "", []
         try:
-            files = toolspec.overlay_files(tool.layers or (tool.path,))
+            files = toolspec.overlay_files(tool.layers)
             old = {path: Path(p).read_bytes().decode(errors="replace") for path, p in files.items()}
         except OSError as e:
             return "(%s can't be read: %s)" % (name, e), []
