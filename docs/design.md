@@ -1484,8 +1484,8 @@ error.
   not reach its host makes no `fail`, as the host may just have gone, before its own finding says so. The hour starts
   again when the host's unreachable finding closes, so a first failed run after a night off says nothing, and when a tool
   that was off is on again. A push already sent keeps its finding through an outage, for its "Resolved". An incomplete
-  run (exit 3) is fresh data: its card says what it could not read. A tool whose own `tool.toml` is broken never runs,
-  and its card says so with no push.
+  run (exit 3) is fresh data: its card says what it could not read. `setuid` has none, so its walk, cut short, prints a
+  `warn` line. A tool whose own `tool.toml` is broken never runs, and its card says so with no push.
 - **Status.** `Engine.status()` builds the JSON that the page, `hk` and the digest share: the verdict, what needs
   you, every card with its sections, findings and buttons. Display text is built here once (the "kept quiet by
   <name>" suffix, for example), so the page and the CLI never disagree.

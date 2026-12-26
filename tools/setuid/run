@@ -217,8 +217,10 @@ def main(argv=None, run=run_cmd, out=None, starts=None, added=()):
     report = Report()
     head = "%d setuid or setgid files on %s" % (len(files), ", ".join(scanned(starts, added)) or "nothing")
     if timed_out:
-        head += ("; the scan timed out after %d s" % TIMEOUT_S if rc == 124 else "; find was killed (signal %d)" % -rc) \
-            + ", so this list is partial"
+        cut = "the scan timed out after %d s" % TIMEOUT_S if rc == 124 else "find was killed (signal %d)" % -rc
+        head += "; %s, so this list is partial" % cut
+        # this tool has no card, and exit 3 is fresh data to the engine: only a finding of its own tells the user
+        report.status("warn", "%s, so a new setuid file may be missed" % cut, "partial")
     report.md(head)
     if hktool.detail(argv):
         rows = ["| Mode | Owner | Size | Changed | Path |", "|---|---|--:|---|---|"]
