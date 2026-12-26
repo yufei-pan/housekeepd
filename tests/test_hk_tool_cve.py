@@ -573,7 +573,19 @@ def test_a_container_on_the_hosts_root_counts_as_running_what_it_holds(tool, hos
     assert go(tool, host, fake).findings[kev_key("container/db")].text.endswith(" in container db" + UNREAD)
 
 
-CAME_OR_WENT = {"cve:kev/container/db": "container db was not asked about: it started or stopped while the watch ran"}
+STOPPED = {"cve:kev/container/db": "container db was not judged: it stopped while the watch ran"}
+
+
+def once_listed(monkeypatch, change):
+    """`change` runs when the containers are listed: after the first read of the processes, before a container's packages
+    are read."""
+    real = hkinv.containers
+
+    def listed(*args, **kwargs):
+        found = real(*args, **kwargs)
+        change()
+        return found
+    monkeypatch.setattr(hkinv, "containers", listed)
 
 
 def once_asked(tool, monkeypatch, change):
@@ -586,25 +598,54 @@ def once_asked(tool, monkeypatch, change):
     monkeypatch.setattr(tool, "ask_osv", ask)
 
 
-@pytest.mark.parametrize("when", ["after the processes were read", "before it was judged"])
-def test_a_container_that_starts_or_stops_while_the_watch_runs_is_unknown_and_raises_nothing(tool, host, fake, monkeypatch,
-                                                                                               when):
-    """After a reboot the watch starts while the containers do. The list's flaw is in a library that nothing in `db`
-    loads; judged by a main process that wasn't there yet, or is gone by now, all it holds counted as live."""
+def test_a_container_that_starts_while_the_watch_runs_is_judged_at_once(tool, host, fake, monkeypatch):
+    """After a reboot the watch starts while the containers do: `db`'s main process wasn't there when the processes were
+    first read, and is there when the containers are listed."""
     docker(host, [ctr("db", pid=70)])
-    kept(host, "c", 70, maps=(LOCALE,))
     libc_on_kev(fake)
-    assert not go(tool, host, fake).findings
-    if when == "after the processes were read":
-        real = hkinv.read_procs
-        monkeypatch.setattr(hkinv, "read_procs", lambda *a: tuple(
-            [p for p in x if p.pid != 70] if isinstance(x, list) else x for x in real(*a)))
+    once_listed(monkeypatch, lambda: (host.root / "containers/c").exists() or kept(host, "c", 70))
+    r = go(tool, host, fake)
+    assert r.findings[kev_key("container/db")].text.endswith(" in container db (seen in server)")
+    assert r.parsed.unknown == {} and "not judged" not in r.text
+
+
+@pytest.mark.parametrize("when", ["before its packages were read", "before it was judged"])
+def test_a_container_that_stops_while_the_watch_runs_is_unknown_and_raises_nothing(tool, host, fake, monkeypatch, when):
+    """The list's flaw is in a library that `db` loads, so judged it would push; gone by now, what it ran isn't known."""
+    docker(host, [ctr("db", pid=70)])
+    kept(host, "c", 70)
+    libc_on_kev(fake)
+
+    def stop():
+        shutil.rmtree(str(host.root / "proc/70"), ignore_errors=True)
+    if when == "before its packages were read":
+        once_listed(monkeypatch, stop)
     else:
-        once_asked(tool, monkeypatch, lambda: shutil.rmtree(str(host.root / "proc/70")))
+        once_asked(tool, monkeypatch, stop)
     r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 0 and not r.findings and r.parsed.unknown == CAME_OR_WENT
-    assert "started or stopped while the watch ran: db" in r.not_asked() and "; 2 more not asked; " in r.card[0]
-    assert "not read whole" not in r.text    # its file lists were not the trouble
+    assert r.rc == 0 and not r.findings and r.parsed.unknown == STOPPED
+    assert "stopped while the watch ran: db" in r.not_asked() and "; 2 more not asked; " in r.card[0]
+    assert "not read whole" not in r.text and "no package list" not in r.text    # its file lists were not the trouble
+    assert "no service runs" not in r.text    # nor is it said that nothing runs what nobody judged
+    if when == "before it was judged":    # its packages were asked about, so the flaw is known
+        assert "; 1 known exploited, 1 not judged; " in r.card[0]
+
+
+def test_a_flaw_only_a_stopped_container_might_run_is_counted_not_judged(tool, host, fake, monkeypatch):
+    """Of three listed flaws one is live in `web`, one that nothing was seen to run is `db`'s too, which stopped, and one
+    only the host holds: the second is not judged, and only the third is said to run nowhere."""
+    docker(host, [ctr("db", pid=70), ctr("web", pid=71)])
+    kept(host, "c70", 70, maps=(LOCALE,))
+    kept(host, "c71", 71)    # loads libc, and nothing of app
+    libc_on_kev(fake)
+    app_on_kev(fake, B)
+    openssl_on_kev(host, fake, cve=C)    # nothing runs it
+    once_asked(tool, monkeypatch, lambda: shutil.rmtree(str(host.root / "proc/70")))
+    r = go(tool, host, fake, ["--detail"])
+    assert "; 3 known exploited, 1 of them live, 1 not judged; " in r.card[0]
+    unrun = r.text.split("**Known exploited, no service runs it**")[1].split("**")[0]
+    assert C in unrun and A not in unrun and B not in unrun
+    assert set(r.findings) == {kev_key("container/web")} and r.parsed.unknown == STOPPED
 
 
 def test_a_restarted_container_keeps_its_open_finding(tool, host, fake, watch, monkeypatch):
@@ -629,7 +670,7 @@ def test_a_restarted_container_keeps_its_open_finding(tool, host, fake, watch, m
             shutil.rmtree(str(host.root / "proc/70"), ignore_errors=True)
         once_asked(tool, m, restart)
         for _ in range(3):
-            assert run().parsed.unknown == CAME_OR_WENT
+            assert run().parsed.unknown == STOPPED
             host.proc(70, "/usr/bin/server", root=host.root / "containers/c")
             write_maps(host, 70, [LIBC])
     assert open_idents(watch) == {"cve:kev/container/db"} and kinds(watch) == ["security"]

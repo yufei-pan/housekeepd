@@ -3372,7 +3372,7 @@ entries go last, in the same commit as the change:
 - Changed: a CVE watch's finding says how the watch knows that its thing is live, in brackets after the package and in its
   group's words: `openssl 3.0-1 (seen in rsync); fixed in 3.0-2`, `(setuid or setgid: <files>)`, `(scripts: their use can't
   be seen)`, `(what runs it couldn't be read)`. The summary counts `N known exploited, M of them live` (it told three kinds
-  apart), `--detail` has one section of them (it had three), and the summary's `M read, N with a fix` is gone, which counted
+  apart), with `K not judged` for what only a container that stopped under the watch might run; `--detail` has one section of them (it had three), and the summary's `M read, N with a fix` is gone, which counted
   what the run read. What didn't answer reads `Not answered: OSV (HTTP 500)`, on the card and in the note alike (they were
   `Not answered: OSV did not answer (HTTP 500)` and `OSV did not answer (HTTP 500)`).
 - Why we had to change: the user accepted that a backup reading a package's files can cause a false push, on a question that

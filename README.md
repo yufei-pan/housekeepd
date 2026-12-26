@@ -1619,7 +1619,8 @@ Each is explained in `docs/limitations.md`.
 - A kept container is one that isn't started with `--rm` and has a restart policy other than `no` (or none), or that a
   unit runs (a `PODMAN_SYSTEMD_UNIT` label); the CVE watch skips every other container as throwaway, as it does a
   stopped kept container; the card's detail counts both under Not asked, and its summary in `N more not asked`. A kept
-  container that starts or stops while the watch runs waits for the next run, and an open finding on it stays.
+  container that stops while the watch runs (a restart too) is not judged that time: an open finding on it stays, and the
+  card counts a known-exploited CVE that only it might run as `not judged`.
 - A CVE pushes only when it is known to be exploited, however exposed its program is: a new remote flaw nobody is known to
   exploit comes with the nightly update, and only the scout's nightly reading looks for one that can't wait for it.
 - A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,

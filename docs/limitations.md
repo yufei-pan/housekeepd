@@ -568,9 +568,9 @@ change takes it. Reviewers read this first and don't raise these again.
   container counts as having everything it holds live, as before, when that can't be told (the push says "what runs it
   couldn't be read"): its main process on the host's root, a name both docker and podman use, none of its counted
   processes' maps read, or its hit packages' file lists not read whole (the card's summary counts such a container in `N
-  file lists not read whole`, and its detail names it). One that starts or stops while the watch runs is not judged that
-  time: an open finding on it stays, and nothing new is pushed. Two more ways it can push for a package nothing uses
-  have entries of their own: "A file held open when the watch runs counts its package as in use" and "A replaced library
+  file lists not read whole`, and its detail names it). One that stops while the watch runs (a restart too) is not judged
+  that time: an open finding on it stays, nothing new is pushed, and a CVE that only it might run counts as `not judged`
+  on the card. Two more ways it can push for a package nothing uses have entries of their own: "A file held open when the watch runs counts its package as in use" and "A replaced library
   in a container makes its known-exploited hits push".
 - Why: every package on an image's disk counted as running, so any listed CVE in a library nothing loads pushed: on
   2026-11-11, two pushes for a database image's XSLT library, which only an optional extension uses and no process had
