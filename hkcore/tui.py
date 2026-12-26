@@ -415,11 +415,14 @@ def tap_rows(taps, mark, width):
 
 
 def button_request(a, f):
-    """What a finding's fix button posts to /api/run (app.js runAction): `confirm` (never stood in for by `for`), and
-    `for`, the finding it fixes."""
-    req = {"tool": a["tool"], "args": a.get("args") or {}, "confirm": True}
+    """What a finding's button posts to /api/run (app.js runAction): `confirm` (never stood in for by `for`), and
+    `for`, the finding it fixes; neither for one that only reads (`reads`), which fixes nothing."""
+    req = {"tool": a["tool"], "args": a.get("args") or {}}
     if a.get("host"):
         req["host"] = a["host"]
+    if a.get("reads") is True:
+        return req
+    req["confirm"] = True
     req["for"] = {"tool": str(f.get("tool") or ""), "host": str(f.get("host") or ""), "key": str(f.get("key") or "")}
     return req
 
@@ -861,7 +864,11 @@ class FindingView(ItemView):
             words = confirm_words(a, app.tools(self))
             req = button_request(a, f)
             title = words.split("\n")[0].rstrip("?")
-            app.push(confirm(words, lambda app: app.push(RunView(app, title, req))))
+            run = lambda app: app.push(RunView(app, title, req))
+            if a.get("reads") is True:    # a look (a unit's Log), as on the page: no confirm
+                run(app)
+            else:
+                app.push(confirm(words, run))
         elif tap.kind == "look":
             app.post(self, "/api/ask", {"finding": tap.data}, self._looking)
         elif tap.kind == "dismiss-note":

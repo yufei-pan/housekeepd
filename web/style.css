@@ -227,6 +227,7 @@ button {
 button:hover { border-color: var(--muted); }
 button:disabled { opacity: 0.6; cursor: progress; }
 button.action { border-color: var(--amber); font-weight: 500; }
+button.action.reads { border-color: var(--line); font-weight: inherit; }    /* amber says it changes something */
 
 /* -- cards ------------------------------------------------------------------------------------------- */
 

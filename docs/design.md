@@ -2723,7 +2723,10 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   once there for the page, `hk` and hwstat. Each of a finding's buttons has `fix_label`: its fix tool's `label`
   filled in by `toolspec.fix_label(..., cut=False)` (each value one-lined but not cut to 80 characters, so the
   confirm shows the whole argument; pushes and offers use the cut label), or null when the tool has none; the page's
-  confirm reads it. A case's fix likewise ships `confirm_label` (uncut), which the case page's fix confirm reads, beside its
+  confirm reads it. And each has `reads` (`toolspec.only_reads`: a known tool with neither `changes` nor `needs_confirm`),
+  true for a look such as a failed unit's Log (`journal`, from the host card): the page and `hk tui` run it at one tap,
+  with no confirm and no `for`, and it is never a case's fix (`CaseBook.fix_of`) nor a button of the problem to the safe
+  list (`SafeList.consider`), where it would stand for a different fix. A case's fix likewise ships `confirm_label` (uncut), which the case page's fix confirm reads, beside its
   `label`: the button's own when the fix is its card's button, so "Upgrade now" on the finding's row is "Upgrade now" on
   its case, else the tool's label, cut. A push's button, with no row beside it, always has the tool's.
 

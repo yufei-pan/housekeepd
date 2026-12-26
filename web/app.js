@@ -233,8 +233,10 @@ function renderClaude(s) {
 function actionButton(a, of) {
   const action = { label: a.label, tool: a.tool, host: a.host || null, args: a.args || {} };
   if (typeof a.fix_label === "string" && a.fix_label) action.fix_label = a.fix_label;    // the server's words
+  if (a.reads === true) action.reads = true;
   if (of) action.for = { tool: String(of.tool ?? ""), host: String(of.host ?? ""), key: String(of.key ?? "") };
-  return el("button", { class: "action", type: "button", "data-action": JSON.stringify(action) }, a.label);
+  return el("button", { class: action.reads ? "action reads" : "action", type: "button", "data-action": JSON.stringify(action) },
+    a.label);
 }
 
 function sinceText(since, now) {
@@ -950,7 +952,14 @@ function confirmFor(a, label) {
   return words ? confirmText(a, words, t && t.description) : confirmText(a);
 }
 
-// A button's run, after its one confirm. In a card's detail it runs in place: its line and output in a box right
+// A button that only reads (a unit's Log) is a look: no confirm, and no fix of the finding it stands on. A finding's row
+// has it from the server; a detail's button, drawn from the run's own text, from the tool list.
+function onlyReads(a) {
+  const t = toolInfo.get(a.tool);
+  return a.reads === true || Boolean(t && !t.changes && !t.needs_confirm);
+}
+
+// A button's run, after its one confirm (onlyReads: none). In a card's detail it runs in place: its line and output in a box right
 // under the button's row (the action fence's own element, md.js actionBlock), which a new tap in that row replaces;
 // the panel, its title and the rest of the detail stay, so the next button is a tap away, and the box says what
 // happened. Once the detail's own run has ended nothing draws it again; a tap before then (milliseconds for the
@@ -963,7 +972,8 @@ function confirmFor(a, label) {
 // page) opens the panel for its run.
 async function runAction(a, button) {
   const question = confirmFor(a);
-  if (!ask(question)) return;
+  const look = onlyReads(a);
+  if (!look && !ask(question)) return;
   const row = button.parentNode;
   let body;
   let signal;
@@ -978,14 +988,15 @@ async function runAction(a, button) {
   }
   const box = el("div", { class: "run" });
   body.append(el("p", { class: "dim" }, question.split("\n")[0].replace(/\?$/, "")), box);
-  const req = { tool: a.tool, args: a.args || {}, confirm: true };    // `for` never stands in for the confirm
+  const req = { tool: a.tool, args: a.args || {} };
+  if (!look) req.confirm = true;    // `for` never stands in for the confirm
   if (a.host) req.host = a.host;
-  if (a.for && typeof a.for === "object") req.for = a.for;
+  if (!look && a.for && typeof a.for === "object") req.for = a.for;
   const done = await streamRun(box, req, signal);
   if (done && done.offer && typeof done.offer === "object" && !signal.aborted) {
     body.append(offerEl(done.offer, "home", () => poll()));    // under the output
   }
-  if (done) poll();    // the engine re-runs that host's cards after a fix
+  if (done && !look) poll();    // the engine re-runs that host's cards after a fix
 }
 
 // -- POSTs that change something -------------------------------------------------------------------------------

@@ -5028,6 +5028,40 @@ test("a line that names another case links to it by its number, in words our cod
   leave();
 });
 
+test("a button that only reads runs at one tap: no confirm, and no fix of the finding it stands on", async () => {
+  const log = { label: "Log", tool: "journal", host: "hub", args: { unit: "smbd", since: "7d" }, fix_label: null, reads: true };
+  statuses.length = 0;
+  statuses.push({ ...status(T, [{ ...SMBD, key: "unit:read", actions: [...SMBD.actions, log] }]), run_code: "code-9" });
+  await poll();
+  await settle();
+  calm();
+  const [restart, look] = buttons(document.getElementById("need").children[0]);
+  assert.deepEqual([restart.className, look.className], ["action", "action reads"]);    // amber says it changes something
+  confirms.length = 0;
+  posts.length = 0;
+  runs.push({ lines: [{ out: "a line of the log\n" }, DONE] });
+  tapAction(look);
+  await settle();
+  await settle();
+  assert.deepEqual(confirms, []);
+  assert.deepEqual(posts, [{ tool: "journal", args: { unit: "smbd", since: "7d" }, host: "hub", code: "code-9" }]);
+  assert.match(panelBody().textContent, /Run journal on hub with unit=smbd, since=7d/);    // what ran, over its output
+  // one drawn from a run's own text (a detail) has no word of the server's on it: the tool list says so
+  await showTools({ ...TOOL, name: "journal" });
+  const drawn = document.createElement("button");
+  drawn.setAttribute("data-action", JSON.stringify({ label: "Log", tool: "journal", host: "hub", args: {} }));
+  document.getElementById("need").append(drawn);
+  runs.push({ lines: [{ out: "x\n" }, DONE] });
+  tapAction(drawn);
+  await settle();
+  assert.deepEqual(confirms, []);
+  drawn.remove();
+  gets["/api/tools"] = [];
+  listeners.visibilitychange();
+  await settle();
+  leave();
+});
+
 // The last test of the file: the module it loads takes over the page's listeners from the first.
 test("a page opened at a card's address opens it once its first status is in", async () => {
   statuses.length = 0;

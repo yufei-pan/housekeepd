@@ -632,6 +632,12 @@ def _label_value(value, cut=True, known=()):
     return scrub.head(v, LABEL_VALUE_MAX - 1, known) + "\u2026"
 
 
+def only_reads(tool: Tool | None) -> bool:
+    """A known tool that changes nothing and takes no confirm (`journal`): its button on a finding is a look, which runs at
+    one tap, and never the finding's fix (CaseBook.fix_of, SafeList.consider)."""
+    return tool is not None and not (tool.changes or tool.needs_confirm)
+
+
 def fix_label(tool: Tool | None, tool_name: str, args: dict, cut: bool = True, known=()) -> str:
     """The words for running `tool_name` with `args`: the tool's `label` filled in (each value one-lined and, unless
     `cut` is False, cut to 80 characters; a confirm passes False so it shows the whole argument; a missing or blank

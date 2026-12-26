@@ -1565,6 +1565,21 @@ def test_came_back_with_no_buttons_in_the_run_still_pushes_and_pauses(engine):
     assert len(restarts(engine)) == 1
 
 
+def test_a_button_that_only_reads_counts_as_none_for_the_safe_list(engine, tmp_path):
+    """A unit's Log beside no Restart (the site's no-restart list took it): the comeback is still one, as with no button."""
+    make_tool(tmp_path / "tools", "journal", 'title = "Journal"\nhost = "any"\n[params]\nunit = { type = "text" }\n', RUN)
+    engine.tools.update(load_tools(tmp_path / "tools", [h.name for h in HOSTS]))
+    log = '```action\n{"label": "Log", "tool": "journal", "args": {"unit": "app.service"}, "for": "unit:app.service"}\n```\n'
+    eid = first_run(engine)
+    ticks(engine, 600)
+    sight(engine, APP, extra=log, times=2)
+    ticks(engine, WAIT_S + 1)
+    assert len(fail_pushes(engine)) == 1
+    assert engine.store.entry(eid)["state"] == "paused" and runs(engine)[-1]["result"] == "came back"
+    open_now = engine.store.cases(open_only=True, limit=10)
+    assert open_now and all(engine.cases.detail(c["id"], engine.clock.t)["fix"] is None for c in open_now)    # the Log is none
+
+
 def digest_body(e, since, now):
     """The digest text as the daemon builds it for [since, now]: the cleared findings and the safe list's parts."""
     from hkcore.notify import digest_text

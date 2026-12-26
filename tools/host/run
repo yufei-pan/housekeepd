@@ -125,6 +125,10 @@ class Judged:
             return
         self.actions.append(Action("Restart %s" % unit, "unit-restart", {"unit": unit}, key))
 
+    def log_button(self, unit, key):
+        # why it failed, one tap away. 7d: a finding can stand for days, and the last 400 lines are all it shows anyway
+        self.actions.append(Action("Log", "journal", {"unit": unit, "since": "7d"}, key))
+
     def extend(self, other):
         self.findings += other.findings
         self.actions += other.actions
@@ -1452,6 +1456,7 @@ def judge_units(failed, states, core, containers=None):
         j.add("fail" if unit in core_ids else "warn", key, "%s failed" % cell(unit, 80))
         if re.fullmatch(r"[A-Za-z0-9@._:\-]+", unit) and not unit.startswith("-"):
             j.restart_button(unit, key)
+            j.log_button(unit, key)
     for unit in sorted(core):
         st = states.get(unit)
         if not st:
@@ -1469,6 +1474,7 @@ def judge_units(failed, states, core, containers=None):
     if ts_bad:
         j.add("fail", "tailscaled", "tailscaled is %s" % cell(ts.active, 20))
         j.restart_button("tailscaled.service", "tailscaled")
+        j.log_button("tailscaled.service", "tailscaled")
     updating = update_running(states)
     for name, running in sorted((containers or {}).items()):
         if running is False and not updating:

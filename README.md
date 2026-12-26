@@ -107,7 +107,8 @@ A tap on a card opens its detail, each host's tool run live with `--detail`. A t
 its card is grey, why no run since replaced it), with Run now for a fresh one; `hk read <tool> <host> --detail` prints
 it the same way. A button in a detail runs right there, after its one confirm: what ran and what it said show under the
 button's row, and the detail stays open, so the next button is one tap away; a new tap in the same row replaces that
-row's result. An item you answered keeps its buttons until the panel closes, and a second tap runs it again, behind its
+row's result. A button of a tool that only reads (a failed unit's **Log**, which is `hk run journal unit=...`) runs with no
+confirm, on the home page too. An item you answered keeps its buttons until the panel closes, and a second tap runs it again, behind its
 confirm. A tap before the detail has finished printing (a moment, for the shipped cards) can lose what it shows, though
 the run happens. Closing the panel stops showing a run that is still going, not the run.
 
@@ -319,7 +320,8 @@ and names it, and nothing in it is redacted until it is back.
 **Talking to Claude from the page.** The **Ask Claude** box at the top of the home page opens a new case with your words
 and takes you to it. A case page has a reply box from the start (words that say what to do start the conversation), with
 **Look into it** (no words needed) beside it until there is one (not on a suggestion: Accept starts it there). Each
-finding with no case of its own (a failed unit, a pending reboot) has **Look into it** too, on its row: one tap opens a
+finding with no case of its own (a failed unit, a pending reboot) leads to its card's detail (a question waiting for you
+has its buttons there), and has **Look into it** too, on its row: one tap opens a
 case about it and takes you there, with a turn that finds out why and changes nothing without asking. That case doesn't
 push, closes when the finding clears, and steps aside if the finding later opens its own rule, security or hog case,
 which pushes as ever. On a warn or a fail it is your own look, so you can also close it

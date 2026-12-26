@@ -24,7 +24,7 @@ from hkcore.blocks import _BIDI_CHARS, one_line, strip_spans
 from hkcore.config import find_host
 from hkcore.notify import ACTIONS_MAX, BODY_MAX, LINE_MAX, PRIORITY, clean_text, cut_marked, cut_words
 from hkcore.store import IDEA_PREFIX, MODEL
-from hkcore.toolspec import canonical_args, expected_list, fix_label, overlay_file
+from hkcore.toolspec import canonical_args, expected_list, fix_label, only_reads, overlay_file
 from hkcore.triage import cap_output, decides_push, find_tool, refused_restart
 
 WAIT_S = 180    # from the case opening to its push, at the latest
@@ -1316,13 +1316,14 @@ class CaseBook:
 
     # -- one-tap fixes --------------------------------------------------------------------------------
 
-    @staticmethod
-    def fix_of(case, verdict):
+    def fix_of(self, case, verdict):
         """(tool, host, args, source) the case's fix button runs, or None: the card's own action for the finding comes
-        first (source `card`; planted text cannot steer it), then the triage model's checked fix (source `model`).
+        first (source `card`; planted text cannot steer it; one that only reads, a Log button, is no fix), then the triage
+        model's checked fix (source `model`).
         What the case's stored state says, whatever the site's list says today: `offered` asks that."""
         for a in _json_of(case.get("actions"), []):
-            if isinstance(a, dict) and isinstance(a.get("tool"), str) and a["tool"].strip():
+            if isinstance(a, dict) and isinstance(a.get("tool"), str) and a["tool"].strip() and not only_reads(
+                    find_tool(self.tools, a["tool"])):
                 return a["tool"].strip(), a.get("host") or case["host"], dict(a.get("args") or {}), "card"
         v = _as_dict(verdict)
         fx = v.get("fix") if v else None

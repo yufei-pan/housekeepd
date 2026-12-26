@@ -1741,9 +1741,9 @@ def test_actions_attach_to_their_finding(engine):
     feed(engine, "host", "hub", ["warn [unit:smbd.service] smbd.service failed"], extra=actions)
     f = findings(engine)[0]
     assert f["actions"] == [{"label": "Restart smbd", "tool": "unit-restart", "host": "hub", "args": {"unit": "smbd"},
-                             "fix_label": None},    # this unit-restart has no label
+                             "fix_label": None, "reads": False},    # this unit-restart has no label
                             {"label": "Restart nmbd", "tool": "unit-restart", "host": "hub",    # where the run was
-                             "args": {"unit": "nmbd"}, "fix_label": None}]
+                             "args": {"unit": "nmbd"}, "fix_label": None, "reads": False}]
     feed(engine, "host", "hub", [], exit=1, reason="exit 1")    # the last ok output still holds the actions
     assert len(findings(engine)[0]["actions"]) == 2
 
@@ -3904,6 +3904,19 @@ def test_status_ships_the_tools_filled_label_with_each_finding_button(labelled):
     [f] = [f for f in labelled.status(labelled.clock.t)["findings"] if f["key"] == "unit:app.service"]
     assert [(a["label"], a["fix_label"]) for a in f["actions"]] == [("Restart it", "Restart app.service"),
                                                                     ("Card text", None)]
+
+
+def test_status_says_which_button_only_reads(labelled, tmp_path):
+    make_tool(tmp_path / "tools", "journal", 'title = "Journal"\nhost = "any"\n[params]\nunit = { type = "text" }\n', RUN)
+    make_tool(tmp_path / "tools", "answer", 'title = "Answer"\nneeds_confirm = true\nhost = "any"\n', RUN)
+    labelled.tools.update(load_tools(tmp_path / "tools", [h.name for h in HOSTS]))
+    extra = button("app.service") + "".join(
+        '```action\n{"label": "%s", "tool": "%s", "args": {}, "for": "unit:app.service"}\n```\n' % pair
+        for pair in (("Log", "journal"), ("Yes", "answer"), ("Odd", "no-such-tool")))
+    feed(labelled, "host", "vps", [APP], extra=extra)
+    [f] = [f for f in labelled.status(labelled.clock.t)["findings"] if f["key"] == "unit:app.service"]
+    assert [(a["label"], a["reads"]) for a in f["actions"]] == [("Restart it", False), ("Log", True), ("Yes", False),
+                                                                ("Odd", False)]
 
 
 def test_status_fix_label_is_not_cut(labelled):    # R28

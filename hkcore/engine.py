@@ -2071,6 +2071,7 @@ class Engine:
                 tool = self.tools.get(a["tool"])
                 a["fix_label"] = (toolspec.fix_label(tool, a["tool"], a["args"], cut=False) if tool and tool.label
                                   else None)
+                a["reads"] = toolspec.only_reads(tool)    # a look (a unit's Log): it runs at one tap, with no confirm
             f["autofix"] = self.safe.coverage(f["host"], f["tool"], f["key"], f["actions"]) if f["actions"] else ""
             if f["quiet"]:
                 f["text"] += " (kept quiet by %s)" % self.cases.triage_name

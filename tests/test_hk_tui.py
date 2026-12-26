@@ -331,6 +331,20 @@ def test_a_button_of_a_tool_only_the_page_runs_is_drawn_so_and_is_no_tap(monkeyp
     assert not any(t.startswith("  [2]") for t in lines)
 
 
+def test_a_button_that_only_reads_runs_at_one_tap_as_on_the_page():
+    st = status()
+    log = {"label": "Log", "tool": "journal", "host": "hub", "args": {"unit": "smbd"}, "fix_label": None, "reads": True}
+    st["findings"][0]["actions"].append(log)
+    assert tui.button_request(log, st["findings"][0]) == {"tool": "journal", "host": "hub", "args": {"unit": "smbd"}}
+    client = _Client(st)
+    app = _drive(client, [tui.FindingView(st["findings"][0])], [["2"], ["enter"]])    # [1] Restart smbd, [2] Log
+    assert client.posts == [("/api/run", {"tool": "journal", "host": "hub", "args": {"unit": "smbd"}})]
+    assert isinstance(app.stack[-1], tui.RunView)    # no confirm in between
+    client = _Client(st)
+    app = _drive(client, [tui.FindingView(st["findings"][0])], [["1"], ["enter"]])
+    assert client.posts == [] and isinstance(app.stack[-1], tui.AskView)    # the fix still asks
+
+
 def test_a_fix_button_posts_what_the_page_posts():
     fail = status()["findings"][0]
     a = fail["actions"][0]

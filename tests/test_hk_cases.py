@@ -563,6 +563,22 @@ def test_fix_of_says_where_the_fix_came_from(book):
     assert book.fix_of({"host": "vps", "actions": None}, None) is None
 
 
+def test_a_button_that_only_reads_is_never_a_cases_fix(store, notifier, tmp_path):
+    from hk_testlib import make_tool
+    from hkcore.toolspec import load_tools
+    log = {"label": "Log", "tool": "journal", "host": "vps", "args": {"unit": "app.service"}}
+    make_tool(tmp_path / "tools", "journal", 'title = "Journal"\nhost = "any"\n', "#!/bin/sh\n")
+    make_tool(tmp_path / "tools", "answer", 'title = "Answer"\nneeds_confirm = true\nhost = "any"\n', "#!/bin/sh\n")
+    book = book_for(store, notifier)
+    book.tools = load_tools(tmp_path / "tools", [h.name for h in HOSTS])
+    alone = {"host": "vps", "actions": json.dumps([log])}
+    assert book.fix_of(alone, None) is None    # a slice has no Restart: its Log is no fix to push
+    assert book.fix_of(alone, {"fix": MODEL_FIX})[3] == "model"    # and the model's fix still counts
+    assert book.fix_of({"host": "vps", "actions": json.dumps([log] + APP_RESTART)}, None)[0] == "unit-restart"
+    asks = json.dumps([dict(log, tool="answer")])    # one that takes a confirm does something
+    assert book.fix_of({"host": "vps", "actions": asks}, None)[0] == "answer"
+
+
 def labelled_tools(tmp_path):
     from hk_testlib import make_tool
     from hkcore.toolspec import load_tools
