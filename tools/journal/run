@@ -28,7 +28,7 @@ GREP_SPLIT = re.compile(r"\\?\|")
 PATTERN_CHARS = frozenset(".*+?()[]{}^$\\")
 #   a pattern's other characters: a search holding one says it was matched as plain text, for the same reason
 LINE_MAX = 1000        # characters per line shown
-#   MAX_LINES of them are 400,000 characters, under half of the 1 MiB at which a run's output is no longer kept
+#   MAX_LINES of them, as ASCII, are 400,000 bytes: under half of the 1 MiB at which a run's output is no longer kept
 #   (runner.OUTPUT_CAP): the newest lines come last, and are the ones that cap would drop
 TIMEOUT_S = 55         # inside the tool's 60 s, with run_cmd's 4 s to end it: some measured runs reached the old 25 s
 STAMP = re.compile(r"\d{4}-\d\d-\d\dT[0-9:.]+(?:[+-][0-9:]+|Z)?(?=\s)")    # a short-iso line's time
