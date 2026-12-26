@@ -3356,3 +3356,14 @@ entries go last, in the same commit as the change:
   `read`, and the second route kept its bare `ok`.
 - Lesson: when a store may change what it was given, every route that writes there answers with what it kept, from one
   place, so no client can say "saved" of a text that was not.
+
+## 2026-12-25 A command drawn for a person is one that can be pasted
+- Changed: `hk` draws a button of a tool that has one host, the run's own, with no `--host` (`hk run backup-retry step=x`),
+  in a run's output, `hk status`, the dashboard and a kept detail; and a run typed with no host draws the others with the
+  host it ran on. Both come from the `hosts` of `/api/tools`, the list the page draws its forms from.
+- Why we had to change: a run typed with no host drew its Retry as `hk run backup-retry --host '<host>'`, which no shell line
+  runs as it stands, though the tool has one host and `hk run` needs none there.
+- Original design was wrong because: the terminal knew only what was typed, and a placeholder stood in for what it did not
+  know, while the server's tool list, read for another reason just before, said it.
+- Lesson: a command shown to a person is one they can paste. Where a part of it is unknown, look for the answer that is
+  already at hand before a placeholder goes in.

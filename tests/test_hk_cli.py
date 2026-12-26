@@ -602,6 +602,21 @@ def test_a_tty_run_draws_a_buttons_command_with_the_host_typed(srv, argv, drawn)
     assert "[Restart x] hk run unit-restart %s unit=x" % drawn in out
 
 
+def test_a_tty_run_typed_with_no_host_draws_its_buttons_for_the_one_host_it_ran_on(srv):
+    """The tool list says where a run typed with no host goes, and which tools have that host alone: those need no
+    `--host`, and `hk run` takes the line as it is drawn."""
+    srv.engine.inventory_result = [{"name": "Pack", "hosts": ["hub"]}, {"name": "retry", "hosts": ["hub"]},
+                                   {"name": "unit-restart", "hosts": ["hub", "vps"]}, {"name": "far", "hosts": ["vps"]}]
+    md = RESTART_BUTTON + "".join('```action\n{"label": "%s", "tool": "%s", "args": {}}\n```\n' % t
+                                  for t in (("Retry", "retry"), ("Far", "far")))
+    srv.engine.runs["pack"] = FakeRun(lines=md.splitlines(keepends=True), exit=0)
+    base = ["--socket", srv.sock, "--token-file", srv.token_file]
+    for argv in (["pack"], ["pack", "--host", "hub"]):
+        out = ESCAPES.sub("", tty_run(base + ["run", *argv], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n"))
+        assert "[Restart x] hk run unit-restart --host hub unit=x\n" in out and "[Retry] hk run retry\n" in out
+        assert "[Far] hk run far --host hub\n" in out    # a button is for the run's host, as on the page: never another's
+
+
 def test_a_tty_kept_detail_draws_a_buttons_command_with_the_host_of_its_run(srv):
     kept = {"tool": "pack", "host": "vps", "kept": True, "said": "ran at 04:00", "at": time.time() - 60,
             "output": RESTART_BUTTON, "exit": 0, "why": None}
@@ -2785,7 +2800,7 @@ def test_hk_status_and_the_dashboard_draw_no_command_for_a_tool_only_the_page_ru
     page)": typed as `hk run`, it would be refused with exit 2."""
     base = {"title": "T", "description": "", "card": False, "order": 100, "every": None, "timeout": 30, "hosts": ["hub"],
             "user": "root", "params": {}, "error": None, "off": "", "layer": "repo"}
-    srv.engine.inventory_result = [{**base, "name": "unit-restart", "changes": True},
+    srv.engine.inventory_result = [{**base, "name": "unit-restart", "changes": True, "hosts": ["hub", "gpu1"]},
                                    {**base, "name": "Answer", "needs_confirm": True, "page_only": True}]
     st = host_status()
     st["findings"][0]["actions"] += [{"label": "Answer B", "tool": "answer", "host": "hub", "args": {"id": "U52"}}]
@@ -2798,16 +2813,19 @@ def test_hk_status_and_the_dashboard_draw_no_command_for_a_tool_only_the_page_ru
     assert "  → hk run answer --host hub id=U52" in run_hk(["status"], srv)[1].splitlines()
 
 
-def test_know_page_only_reads_the_names_and_an_unanswered_daemon_leaves_none(monkeypatch):
+def test_know_tools_reads_the_list_and_an_unanswered_daemon_leaves_nothing(monkeypatch):
     monkeypatch.setattr(cli.term, "PAGE_ONLY", frozenset())
-    ask = SimpleNamespace(get_json=lambda path: [{"name": "Answer", "page_only": True}, {"name": "wipe"}])
-    cli.know_page_only(ask)
+    monkeypatch.setattr(cli.term, "ONE_HOST", {})
+    ask = SimpleNamespace(get_json=lambda path: [{"name": "Answer", "page_only": True, "hosts": ["hub"]}, {"name": "wipe"},
+                                                 {"name": "host", "hosts": ["hub", "vps"]}, {"name": "none", "hosts": []}])
+    cli.know_tools(ask)
     assert cli.term.PAGE_ONLY == {"answer"}    # lower case: the door takes any spelling of a tool's name
+    assert cli.term.ONE_HOST == {"answer": "hub"}
 
     def silent(path):
         raise cli.Fail(3, "housekeepd is not answering")
-    cli.know_page_only(SimpleNamespace(get_json=silent))
-    assert cli.term.PAGE_ONLY == frozenset()
+    cli.know_tools(SimpleNamespace(get_json=silent))
+    assert cli.term.PAGE_ONLY == frozenset() and cli.term.ONE_HOST == {}
 
 
 def _folder(base, name="mine"):

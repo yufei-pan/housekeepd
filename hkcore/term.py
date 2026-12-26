@@ -278,14 +278,18 @@ def sparkline(values, width):
 # -- the markdown stream ----------------------------------------------------------------------------
 
 PAGE_ONLY = frozenset()    # lower-case names of the tools only the page runs: hk run refuses them (the CLI fills it)
-ANY_HOST = "<host>"    # a button's host in the output of a run typed with none, which doesn't say where it went
+ONE_HOST = {}    # {lower-case name: its host} of the tools with one host, which hk run needs no --host for (the CLI fills it)
+ANY_HOST = "<host>"    # a button's host in the output of a run typed with none, when nothing says where it went
 
 
 def run_command(tool, host, args, label=None):
-    """The `hk run` command line that does what an action button does. A tool only the page runs has none, as hk run
-    exits 2 on it: "(only on the page)", behind the button's `label` when the line is not drawn beside it."""
+    """The `hk run` command line that does what an action button does, with no `--host` for a tool whose one host that is. A
+    tool only the page runs has none, as hk run exits 2 on it: "(only on the page)", behind the button's `label` when the
+    line is not drawn beside it."""
     if tool.lower() in PAGE_ONLY:
         return ("[%s] " % label if label else "") + "(only on the page)"
+    if host and ONE_HOST.get(tool.lower()) == host:
+        host = None
     parts = ["hk", "run", tool] + (["--host", host] if host else []) + ["%s=%s" % kv for kv in args.items()]
     return " ".join(shlex.quote(p) for p in parts)
 

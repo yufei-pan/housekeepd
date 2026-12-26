@@ -1190,7 +1190,10 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   for: `fix_of`, `SafeList.consider`, `Engine.fixable`). It runs on the host whose run printed it: it has no host of its own, and a `host` among its arguments is
   dropped, in every spelling `hk run` reads as the host (`blocks._make_action`, `md.js` `makeAction`), so a finding's words
   and its button are always about one host. Each client is told that host and names it (the page's confirm, the terminal's
-  `hk run ... --host` line; `--host '<host>'` for a run typed with none, whose stream names no host). A `unit-restart` button for a unit whose restart is no fix never leaves the run's text: `buttons.py`
+  `hk run ... --host` line). The terminal reads each tool's hosts from `/api/tools`, as the page does (`cli.know_tools`,
+  `term.ONE_HOST`): a run typed with no host is on its tool's one host, and a button of a tool that has one host, the
+  run's, is drawn with no `--host`, which `hk run` doesn't need there. (`--host '<host>'` stands only where the server
+  gives no list.) A `unit-restart` button for a unit whose restart is no fix never leaves the run's text: `buttons.py`
   takes it out on the way through and leaves one dim line, `button dropped: unit-restart <unit> <why>`, where it stood
   (see Units whose restart is no fix, under Cases). A card draws none: its findings' rows have them.
 - `image`: a PNG or JPEG in base64. `images.py` decodes it into the run's output folder and puts a markdown image
@@ -4247,7 +4250,7 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
 - **Every action is a route the page uses, with its payload.** A finding's fix button posts `/api/run` `{tool, host,
   args, confirm: true, for: {tool, host, key}}` after its one confirm in the page's words (the server's `fix_label` on
   the host and the tool's description from `/api/tools`, else the tool, host and arguments; `confirm_words`); a button
-  of a tool only the page runs (`page_only`, which `cli.know_page_only` reads at the start) is drawn as `hk` draws it,
+  of a tool only the page runs (`page_only`, which `cli.know_tools` reads at the start) is drawn as `hk` draws it,
   "[label] (only on the page)", and is no tap. Look into it posts `/api/ask` `{finding}` and opens the case; a note's
   Dismiss posts `/api/cases/<ids>/dismiss` `{}`, or `/api/findings/<id>/dismiss` `{}` for a note with no case (said with
   `cli.finding_dismiss_text`); a case's taps are its `taps`, in the server's order and the page's

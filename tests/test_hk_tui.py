@@ -332,7 +332,7 @@ def test_a_tools_notes_dismiss_posts_its_finding_and_says_so():
 
 
 def test_a_button_of_a_tool_only_the_page_runs_is_drawn_so_and_is_no_tap(monkeypatch):
-    """cli.know_page_only fills term.PAGE_ONLY from /api/tools: the CLI token's run of such a tool is refused, so its
+    """cli.know_tools fills term.PAGE_ONLY from /api/tools: the CLI token's run of such a tool is refused, so its
     button is drawn as hk draws it, with no number."""
     monkeypatch.setattr(term, "PAGE_ONLY", frozenset({"unit-restart"}))
     st = status()

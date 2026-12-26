@@ -357,7 +357,7 @@ def finding_taps(f):
 
 
 def page_only_lines(f):
-    """A finding's fix buttons of a tool only the page runs (cli.know_page_only), drawn as hk draws them: "[label] (only
+    """A finding's fix buttons of a tool only the page runs (cli.know_tools), drawn as hk draws them: "[label] (only
     on the page)", with no number, since the CLI token's run of one is refused."""
     return [("  " + term.safe(term.run_command(str(a["tool"]), a.get("host"), a.get("args") or {}, a["label"])), "dim")
             for a in f.get("actions") or []
@@ -1383,5 +1383,5 @@ def main(client, argv):
     if not (os.isatty(0) and os.isatty(1)):
         raise cli.Fail(2, "hk tui needs a terminal: hk dashboard and hk status print without one")
     status = client.get_json("/api/status")    # the first read: housekeepd not answering stops here, as --watch does
-    cli.know_page_only(client)    # a button of a tool only the page runs is drawn so (term.run_command), never a tap
+    cli.know_tools(client)    # a button of a tool only the page runs is drawn so (term.run_command), never a tap
     return App(client, Screen(0, 1), status).run()

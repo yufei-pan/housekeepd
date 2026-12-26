@@ -152,6 +152,19 @@ def test_a_button_of_a_tool_only_the_page_runs_is_drawn_without_a_command(monkey
     assert "  → hk run answer --host hub id=U52" in render_status(st, 100, False)
 
 
+def test_a_button_of_a_tool_with_one_host_is_drawn_with_no_host(monkeypatch):
+    """`hk run` needs none there, so `hk status`, the dashboard and a run draw the shorter line; a tool on several hosts
+    keeps its `--host`, and so does a button for another host than the tool's own."""
+    monkeypatch.setattr(term, "ONE_HOST", {"retry": "hub"})
+    assert term.run_command("Retry", "hub", {"step": "a"}) == "hk run Retry step=a"
+    assert term.run_command("retry", "vps", {}) == "hk run retry --host vps"
+    st = host_status()
+    st["findings"][0]["actions"] = [{"label": "Retry", "tool": "retry", "host": "hub", "args": {}},
+                                    {"label": "Restart smbd", "tool": "unit-restart", "host": "hub", "args": {"unit": "smbd"}}]
+    for text in (render_status(st, 100, False), render_dashboard(st, 120, False, host=None, hide=set())):
+        assert {"  → hk run retry", "  → hk run unit-restart --host hub unit=smbd"} <= set(text.splitlines())
+
+
 def test_text_inside_a_log_fence_is_never_a_block():
     planted = "````log\nfail [x] pwned\n```action\n{\"label\":\"rm\",\"tool\":\"rm\"}\n```\n````\n"
     out = render_stream(planted, 80, False)

@@ -548,13 +548,17 @@ def history_values(client):
     return fetch
 
 
-def know_page_only(client):
-    """Tells term which tools only the page runs (`page_only` in GET /api/tools), so a button of one is drawn as "(only
-    on the page)" and not as an `hk run` command that is refused. A daemon that does not say leaves every button a command."""
+def know_tools(client):
+    """Tells term what the server's tool list (GET /api/tools, the page's too) says of the tools whose buttons it draws: the
+    ones only the page runs (`page_only`), drawn "(only on the page)" and not as an `hk run` command that is refused, and
+    the host of each that has one (`hosts`), whose command needs no `--host`. A daemon that does not say leaves every button
+    a command with its host."""
     try:
-        term.PAGE_ONLY = frozenset(str(t["name"]).lower() for t in client.get_json("/api/tools") if t.get("page_only"))
+        tools = client.get_json("/api/tools")
     except Fail:
-        term.PAGE_ONLY = frozenset()
+        tools = []
+    term.PAGE_ONLY = frozenset(str(t["name"]).lower() for t in tools if t.get("page_only"))
+    term.ONE_HOST = {str(t["name"]).lower(): t["hosts"][0] for t in tools if len(t.get("hosts") or ()) == 1}
 
 
 def say(text, file=None):
@@ -570,7 +574,7 @@ def frame(client, opts, rows=None):
     if opts.host is not None and term.resolve_host(status, opts.host) is None:
         known = ", ".join(h["name"] for h in status.get("hosts") or [])
         raise Fail(2, "unknown host: %s (known: %s)" % (opts.host, known))
-    know_page_only(client)
+    know_tools(client)
     return term.render_dashboard(status, term_width(), want_color(opts.color), host=opts.host, hide=opts.hide,
                                  history=history_values(client), rows=rows)
 
@@ -648,7 +652,7 @@ def cmd_status(client, argv):
     if "--json" in found:
         say(json.dumps(status) + "\n")
     else:
-        know_page_only(client)
+        know_tools(client)
         say(term.render_status(status, term_width(), want_color(mode)))
     verdict = status.get("verdict") if isinstance(status.get("verdict"), dict) else {}
     return 1 if verdict.get("need_you") else 0
@@ -862,7 +866,7 @@ def _show_kept(client, kept, raw):
     output = kept["output"]
     tty = sys.stdout.isatty()
     if tty and not raw:
-        know_page_only(client)
+        know_tools(client)
         say(term.render_stream(output, term_width(), want_color("auto"), history_values(client), kept["host"]))
     else:
         say(term.defuse(output) if tty else output)
@@ -881,8 +885,9 @@ def _stream_tool(client, payload, host, raw):
     tty = sys.stdout.isatty()
     live = None
     if tty and not raw:
-        know_page_only(client)
-        live = term.LiveStream(term_width(), want_color("auto"), history_values(client), host=host)
+        know_tools(client)
+        live = term.LiveStream(term_width(), want_color("auto"), history_values(client),
+                               host=host or term.ONE_HOST.get(payload["tool"].lower()))    # typed with none: its one host
     done = None
     try:
         for event in client.stream_run(payload):
