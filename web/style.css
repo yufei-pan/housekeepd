@@ -314,6 +314,9 @@ ul.findings li.lvl-warn::before { background: var(--amber); }
 ul.findings li.lvl-fail::before { background: var(--red); }
 ul.findings li.lvl-warn, ul.findings li.lvl-fail { font-weight: 500; }
 ul.findings li.raw { color: var(--muted); }
+/* In a card a finding is one line, cut (as in the terminal's box): it stands whole in the list above, or in the card's
+   detail, a tap away. */
+.card ul.findings li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 ul.findings li.raw::before { background: none; }
 
 .log-title { color: var(--muted); font-size: 13px; margin-top: 6px; }

@@ -4991,6 +4991,11 @@ test("the cases closed in a day are one folded line with their count, which the 
   fold.open = false;
 });
 
+test("a finding in a card is one cut line, and whole in the list above and in the detail", () => {
+  assert.match(CSS, /\n\.card ul\.findings li \{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/);
+  assert.doesNotMatch(CSS, /\nul\.findings li \{[^}]*nowrap/);    // the panel's own list wraps
+});
+
 // The last test of the file: the module it loads takes over the page's listeners from the first.
 test("a page opened at a card's address opens it once its first status is in", async () => {
   statuses.length = 0;
