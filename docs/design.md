@@ -2189,8 +2189,8 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   counts, and it stays until the turn's end or a Stop (`OVER`): nothing is written where a turn is cut, so a restart, the
   limit and a daemon killed outright leave it as it was for what carries the turn on. Four rules read it. A person's turn pushes its end
   when that comes `TYPED_PUSH_S` or more after they asked (`_wants_result`: a quicker one they see where they asked, and
-  one a push's button asked for always pushes). Its prompt pushes at night too, but not again when a restart has it asked
-  once more (*A prompt's push*, in *Pushes and the digest*). Its failure is no outage (`_note_failure`). It says that it
+  one a push's button asked for always pushes). Its prompt pushes at night too (*A prompt's push*, in *Pushes and the
+  digest*). Its failure is no outage (`_note_failure`). It says that it
   waits for the limit even when another case's push has named that reset (`_claim_push`). A row from before the column has
   NULL, so a turn that an upgrade cuts is nobody's, as it was then.
 - *Slots.* `max_running` is not set by default, and then nothing waits for a slot (2026-11-07, the user: "No cap").
@@ -2325,7 +2325,7 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   (their marks: *The typed mark*), which take no slot. If it is 1, the case goes `idle`/`failed` with a line and a push, and any
   held words stay for the next message; but a `waiting` case, cut while it waited for an answer and not at its work, is
   carried on whatever the count, which starts again at 0, so its question comes back after every restart (each costs
-  one more `--resume` and, outside the night, one more push while nobody answers). A `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a Stop that
+  one more `--resume`, and one more push while nobody answers). A `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a Stop that
   the exit never got to write (`stop_turn` writes that word early for this), or a good `result`, which the
   process's end writes at a daemon's stop. It is never continued and never told it was cut off, and it goes `idle`, or
   `queued` when words came after it; this comes before the no-command check, so a Stop is never reported as a failure.
@@ -3071,10 +3071,10 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   A server that sends no `finish_reason` is read as before. Lines are never cut: a push carries the whole why, bounded
   only by `notify.BODY_MAX` (4000 bytes; ntfy takes 4096), and when the body is over it the why is cut and ends in `…`
   (`notify.cut_marked`); the page shows the lines whole (a 200-character cut once ended advice mid-word). The digest's
-  look and inbox lines are not cut by a count of their own either: over `BODY_MAX` whole lines go, saying "… N more
-  on the page". A review
-  asks only for the entries that need the user, with each `item` copied from the evidence, and keeps them all (a cap
-  of 40 once pushed real listeners out behind "setuid: fine" lines). Its items are checked against the store's items
+  look lines are not cut by a count of their own either, and an inbox line only when it is over 700 characters
+  (`INBOX_LINE_MAX`, under Pushes and the digest): over `BODY_MAX` whole lines go, saying "… N more on the page". A
+  review asks only for the entries that need the user, with each `item` copied from the evidence, and keeps them all (a
+  cap of 40 once pushed real listeners out behind "setuid: fine" lines). Its items are checked against the store's items
   of the reviewed tools (`review_keys`): `<tool> <key>`, the evidence's own form, becomes the key, a `# …` comment the
   model copied after an item is dropped, and anything else is dropped, a `suggestions` line counting it. The review
   does not read the seeded expected list: the scout does, through `listeners:<host>`, so one question has one answer.
@@ -3209,15 +3209,12 @@ it; the scout reviews it, through `listeners:<host>`.
   `PROMPT_PUSH_S`, so someone at the page isn't pinged. One asked between 01:00 (`NIGHT_FROM`) and `digest_at`, by a turn
   that is nobody's (*Whose turn it is*, in *Running Claude Code*; an Approve a restart finishes is no tap) and whose result nobody waits for (`agent_push_result`, below: an urgent or security note's
   prompt pushes at any hour), has no push: the digest carries it (`AgentRunner.digest_parts`), and the page has it at
-  once. Nor has one that any turn asks in those hours after an earlier prompt has rung and ended with no answer
-  (`Store.rang_unanswered`): a restart voids a question, and the turn it carries on asks again, which is no reason to wake
-  them a second time. It has rung when ntfy took its push (the push's row says `sent`, or has been pruned since): one that
-  never left, and that the restart withdrew, rings when it is asked again. Of the prompts asked since the case's last
-  answer, a person's turn counts those that ended at their first word or tap or later (by `answered`, on a voided one the
-  time it was voided, not by when it was asked: one still open when they came to the case counts, one an earlier turn left
-  doesn't), and a turn that is nobody's counts them all. The prompts' and pushes' rows say all of it, so it holds over
-  every restart of the night, and their answer ends it. The hour it was asked at decides, so it isn't pushed as well after
-  the digest. Its `push_id` goes on the prompt's row. It is `security` for the
+  once. The hour it was asked at decides, so it isn't pushed as well after the digest. Every other prompt pushes whenever
+  it is asked, also when an earlier one of the turn has pushed and ended with no answer (a restart voids it and Claude asks
+  again, or Claude Code withdraws it and asks something else): the earlier push can't be answered any more. So a restart in
+  those hours can push a person's question a second time. That stays, since they were up: in the 53 days to 2026-12-26 it
+  came to at most 7 such questions, each answered or replied to within 8 minutes. The push's id goes on the prompt's row (`push_id`).
+  The push is `security` for the
   notifier's purposes: never held by the cap. It never waits for the window, so it is never in a summary. Allow and Deny (`POST api/prompt/<code>/allow|deny`) need all of: kind `tool`, tool `Bash`, no
   `requires_user_interaction`, a page URL, a command of at most 240 characters with no run of three spaces (a
   collapsed notification could hide a tail), a tool input holding only `command`, `description`, `timeout` and
@@ -3461,6 +3458,9 @@ a transcript), as claude-scrub does.
   cost follows the limit, not the text.
   `test_a_cut_at_any_offset_of_any_rule_keeps_what_it_keeps_hidden` pins it for every rule, at every offset, both ways,
   plain, JSON-escaped, colour-coded and CRLF.
+  One cut comes before all of these, on the host that is read, where no value is known: the `journal` and
+  `unit-status` tools cut a line over 1,000 characters at its last space or tab when that lies in the second half
+  (`hktool.cut_line`), so a key across the cut goes whole. A line with neither there is cut where it is.
 - **Changes.** Each `secrets()` call walks the paths and stats each file (about 0.15 ms for 30 files). A file is read again
   only when its path, inode, mtime, ctime or size changed, so a key added later counts at once, without a restart; and one
   that could not be read is asked again at each call, so a moment out of file descriptors costs its key no longer.
@@ -3590,16 +3590,18 @@ what is stored, and a text that was read and edited is saved as it is; a secret 
 /api/notes/<host>`, the page's Save and `hk notes HOST --set`) carries `read`, the notes the client was shown, next to
 `text`: one text, or a list of texts. The save is taken when the notes read as one of them, each as the door shows it;
 otherwise the answer is a 409 `stale`, "the notes or a secret changed since you read them: reload the notes", so a line
-appended between the read and the save is never lost. The page sends every text it has read or sent since its last
-answer, so after a save whose answer was lost the next one is taken, whatever was typed since. The 200 answer carries
-`notes`, the notes as stored: the page starts that list anew with it, and replaces its text by it when the person didn't
-type on meanwhile. A save with no `read` is taken as it is. `hk notes HOST --set TEXT --read
-FILE` sends the notes as `read` when FILE (`-` stdin) is what `hk notes HOST` prints for them now, and FILE itself
-otherwise (so a change since is a 409); without `--read` it sends the notes as they are now. `hk notes HOST --append`
-posts only the new line to `POST /api/notes/<host>/append`, added at the server, whose answer carries `notes` as a save's
-does. Both say so when what was stored is not what they sent (part of it hidden). (Until 2026-12-25 the store kept a
-secret typed into notes, the GET showed it as a numbered marker, and a save put it back: docs/lessons-full.md, "Notes
-are stored as they are shown".) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
+appended between the read and the save is never lost. The page sends the text it read and, each once, every text it has
+sent since that may be stored with no `notes` back (no answer, a server's error of 500 or up, a 200 without them), so
+after a save whose answer was lost the next one is taken, whatever was typed since. A refusal (400, 409, 413) is an
+answer that stored nothing and adds nothing: a list of refused texts soon passes what the route reads. The 200 answer
+carries `notes`, the notes as stored: the page starts that list anew with it, and replaces its text by it when the
+person didn't type on meanwhile. A save with no `read` is taken as it is. `hk notes HOST --set TEXT --read FILE` sends
+the notes as `read` when FILE (`-` stdin) is what `hk notes HOST` prints for them now, and FILE itself otherwise (so a
+change since is a 409); without `--read` it sends the notes as they are now. `hk notes HOST --append` posts only the new
+line to `POST /api/notes/<host>/append`, added at the server, whose answer carries `notes` as a save's does. Both say so
+when what was stored is not what they sent (part of it hidden). (Until 2026-12-25 the store kept a secret typed into
+notes, the GET showed it as a numbered marker, and a save put it back: docs/lessons-full.md, "Notes are stored as they
+are shown".) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
 
 **What a person approves is what runs.** No client gets a prompt's raw command any more: the door would redact it into
 `shown`. A prompt the door changes carries `differs` and `allow_why`, the server's sentence (`agent.ALLOW_WHY`, the
@@ -4111,9 +4113,10 @@ A send cut short (a body past what the route reads) is still read for the answer
 no answer is "not answering".
 Its exit codes are part of its interface: 0 ok, 1 something needs you or an error answer, 2 a wrong command line,
 3 housekeepd not answering, and for `hk run` the tool's own exit. A line with no command word is the dashboard, its one
-word a host; with anything behind that word that the dashboard doesn't take (a second word, another option) it is told
-`no command named X`, and a command typed behind an option is told that options go after it. Started as `hwstat`, it is
-`hk dashboard` with that name's options. `term.py` draws the dashboard; it replaces every control character in tool
+word a host (`-h` behind it is the dashboard's help). With a second word it is told `no command named X`; with only an
+option behind the word that the dashboard doesn't take, `no command named X, and a host's dashboard takes no --json`,
+which is true for a host and for a slip. A command typed behind an option is told that it comes first. Started as
+`hwstat`, it is `hk dashboard` with that name's options. `term.py` draws the dashboard; it replaces every control character in tool
 output before drawing, so planted escape sequences never reach the terminal. A table costs the cells its rows have: no
 more of them are read than the terminal has columns (the last one read holds the rest of its row), and a column that
 would start past the terminal's width isn't lined up, so one wide cell widens no other row. A finding's line starts

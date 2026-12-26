@@ -2377,9 +2377,10 @@ function refreshCase(cid, message) {
 // -- notes and expected items under a host --------------------------------------------------------------------
 
 // `draft`: the textarea's text to keep across a redraw (after Expected or Undo), saved or not, and what was read of the
-// notes ({ text, read }). A save sends `read`, every text this page has read or sent since its last answer, so
-// housekeepd can refuse one made after the notes changed. A save's answer `notes` is the notes as they are stored (a
-// secret in them as [redacted]): it starts `read` anew, and replaces the text unless the person typed on meanwhile.
+// notes ({ text, read }). A save sends `read`, so that housekeepd can refuse one made after the notes changed: the text
+// this page read, and each text it has sent since that may be stored with no `notes` back. A save's answer `notes` is
+// the notes as they are stored (a secret in them as [redacted]): it starts `read` anew, and replaces the text unless the
+// person typed on meanwhile.
 async function drawHostNotes(box, host, signal, draft) {
   let data;
   try {
@@ -2400,14 +2401,16 @@ async function drawHostNotes(box, host, signal, draft) {
   const save = tapButton("Save", "tap", say, async () => {
     const text = area.value;
     const r = await postJSON(`/api/notes/${encodeURIComponent(host)}`, { text, read });
+    if (r.ok && typeof r.body.notes === "string") {
+      read.splice(0, read.length, r.body.notes);    // in place: a redraw meanwhile holds this list
+      if (area.value === text) area.value = r.body.notes;
+    } else if ((r.ok || !r.status || r.status >= 500) && !read.includes(text)) {
+      read.push(text);    // it may be stored, with only its answer lost; a refusal stored nothing
+    }
     if (r.ok) {
-      if (r.body && typeof r.body.notes === "string") {
-        read.splice(0, read.length, r.body.notes);    // in place: a redraw meanwhile holds this list
-        if (area.value === text) area.value = r.body.notes;
-      }
       save.disabled = false;
       setText(say, "Saved.");
-    } else read.push(text);    // it may be stored, with only its answer lost
+    }
     return r;
   });
   const redraw = () => drawHostNotes(box, host, signal, { text: area.value, read });

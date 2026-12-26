@@ -388,7 +388,9 @@ def parse_dashboard(argv, prog="hk", usage_name=None):
         i += 1
         name, eq, value = a.partition("=") if a.startswith("--") else (a, "", "")
         low = name.lower() if a.startswith("--") else a
-        if a in ("-h", "--help") and not (opts.bare and positional):
+        # Behind a bare line's one word that is no command, -h is the dashboard's: that word is its host.
+        if a in ("-h", "--help") and not (opts.bare and positional
+                                          and (len(positional) > 1 or positional[0].lower() in COMMANDS)):
             opts.help = True
             return opts
         if low == "--watch":
@@ -421,12 +423,16 @@ def parse_dashboard(argv, prog="hk", usage_name=None):
             positional.append(a)
     hint = "Usage: hk [command] [options]   (hk -h)"
     if opts.bare and positional and positional[0].lower() in COMMANDS:    # an option was typed ahead of it
-        raise UsageError("%s is a command: options go after it" % positional[0].lower(), hint)
+        word = positional[0].lower()
+        raise UsageError("%s is a command: it comes first (hk %s -h lists its options)" % (word, word), hint)
     if unknown:
         raise UsageError("unknown option: %s" % unknown, usage)
     if len(positional) > 1:
         if opts.bare:
-            raise UsageError("no command named %s" % positional[0], hint)
+            why = ""    # options only behind the word: it may well be a host, so say what its dashboard won't take
+            if all(a.startswith("-") for a in positional[1:]):
+                why = ", and a host's dashboard takes no %s" % positional[1]
+            raise UsageError("no command named %s%s" % (positional[0], why), hint)
         raise UsageError(None, usage)
     opts.host = positional[0] if positional else None
     if interval is not None:

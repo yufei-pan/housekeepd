@@ -31,7 +31,7 @@ def main(argv=None, run=run_cmd, out=None):
         sys.stderr.write("unit-status: systemctl status %s\n" % why)
         return 1
     lines = (text.rstrip("\n") + ("\n" + err.rstrip("\n") if err.strip() else "")).strip("\n").splitlines()
-    shown = [l if len(l) <= LINE_MAX else l[:LINE_MAX - 1] + "…" for l in lines[:MAX_LINES]]
+    shown = [hktool.cut_line(l, LINE_MAX) for l in lines[:MAX_LINES]]
     if len(lines) > MAX_LINES:
         shown.append("(… %d more lines)" % (len(lines) - MAX_LINES))
     report = Report()

@@ -708,7 +708,93 @@ test("a save refused as stale shows the server's words and keeps the draft", asy
   answers.push({ status: 200, body: { ok: true, notes: v1 } });
   named(box, "Save").click();
   await settle();
-  assert.deepEqual(sent.map((x) => x[1].read), [[v1], [v1, draft]]);    // the next save names what it sent too
+  assert.deepEqual(sent.map((x) => x[1].read), [[v1], [v1]]);    // a refusal stored nothing: it isn't one of the read
+});
+
+// The hub card's panel with `v1` as its notes: the notes' box and its textarea.
+async function openNotes(v1, code) {
+  gets["/api/notes"] = { notes: { hub: v1 }, expected: { hub: [] }, known: { hub: [] } };
+  const card = { id: "host@hub", tool: "host", title: "hub", order: 100, color: "green",
+    sections: [{ host: "hub", run_id: 1, markdown: "ok", updated: T, grey: null, color: "green" }] };
+  statuses.push({ ...status(T, []), run_code: code, cards: [card] });
+  poll();
+  await settle();
+  const art = document.getElementById("cards").children[0];
+  runs.push({ lines: [{ out: "host detail\n" }, DONE] });
+  listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art : null) }, preventDefault() {} });
+  await settle();
+  await settle();
+  const box = byClass(panelBody(), "hostnotes")[0];
+  calm();
+  sent.length = 0;
+  return [box, box.descendants().find((e) => e.tagName === "TEXTAREA")];
+}
+
+test("a paste refused as too long is not sent along with the next save", async () => {
+  const v1 = "a: one";
+  const [box, area] = await openNotes(v1, "code-11");
+  area.value = "x".repeat(70_000);    // more than the route takes, were it sent twice
+  answers.push({ status: 413, body: { error: "request body over 64 KiB" } });
+  named(box, "Save").click();
+  await settle();
+  assert.match(byClass(box, "tap-say")[0].textContent, /^413 request body over 64 KiB/);
+  area.value = v1 + "\ntwo";
+  answers.push({ status: 200, body: { ok: true, notes: v1 + "\ntwo" } });
+  named(box, "Save").click();
+  await settle();
+  assert.deepEqual(sent.at(-1)[1].read, [v1]);
+  assert.equal(byClass(box, "tap-say")[0].textContent, "Saved.");
+});
+
+test("saves with no answer, or a server's error, name each text they sent once", async () => {
+  const v1 = "a: one";
+  const [box, area] = await openNotes(v1, "code-12");
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts = {}) => {    // no connection
+    await realFetch(url, opts);
+    throw new TypeError("network");
+  };
+  try {
+    area.value = v1 + "\ntwo";
+    for (let i = 0; i < 40; i++) {
+      named(box, "Save").click();
+      await settle();
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  area.value = v1 + "\nthree";
+  answers.push({ status: 500, body: { error: "boom" } });    // it may have been stored before it failed
+  named(box, "Save").click();
+  await settle();
+  answers.push({ status: 200, body: { ok: true, notes: v1 + "\nfour" } });
+  area.value = v1 + "\nfour";
+  named(box, "Save").click();
+  await settle();
+  assert.deepEqual(sent.at(-1)[1].read, [v1, v1 + "\ntwo", v1 + "\nthree"]);
+});
+
+test("a save whose answer came without the notes is in the next one's read", async () => {
+  const v1 = "a: one";
+  const [box, area] = await openNotes(v1, "code-13");
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts = {}) => {    // a 200 whose body never arrives
+    const res = await realFetch(url, opts);
+    return { ...res, json: async () => { throw new SyntaxError("Unexpected end of JSON input"); } };
+  };
+  try {
+    area.value = v1 + "\ntwo";
+    named(box, "Save").click();
+    await settle();
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(byClass(box, "tap-say")[0].textContent, "Saved.");
+  area.value += "\nthree";
+  answers.push({ status: 200, body: { ok: true, notes: area.value } });
+  named(box, "Save").click();
+  await settle();
+  assert.deepEqual(sent.at(-1)[1].read, [v1, v1 + "\ntwo"]);
 });
 
 test("a save whose answer was lost is in the next one's read, across a redraw, until an answer comes", async () => {

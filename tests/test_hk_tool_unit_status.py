@@ -67,3 +67,9 @@ def test_unit_status_output_is_capped_and_one_block():
     m = re.search(r"^(`{3,})log[^\n]*\n(.*?)\n\1$", out, re.S | re.M)
     lines = m.group(2).split("\n")
     assert rc == 0 and len(m.group(1)) == 5 and len(lines) == 201 and lines[-1] == "(… 301 more lines)"
+
+
+def test_a_word_across_the_cut_of_a_long_line_goes_whole():
+    """The last lines are the unit's journal's: a part of a key there would be known by no rule of the redaction."""
+    rc, out = go(["unit=docker"], Fake(0, "w " * 480 + "K" * 100 + " after\n"))
+    assert rc == 0 and "w w…\n" in out and "K" not in out
