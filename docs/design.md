@@ -926,7 +926,12 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   <name>; host packages <names>" (the
   fallback pushes, so nothing closes on it), and the image dates are never asked for. An `osv_detail` answer over its
   size is that package's alone: its IDs are read one by one, so nothing is lost; a spent budget stays not
-  answered. A source that failed isn't asked again in that run. A `dnf` cache whose newest `repodata` file is over 3 days
+  answered. A source that failed isn't asked again in that run. Without the known-exploited list, or the host's own
+  packages (its package manager gave none), the run could not ask what the watch is for: it also prints `unknown
+  [cve:*/*] CISA's known-exploited list not read`, or `<host>'s packages not read`, and a day of such or failed runs is
+  one push ("A silent watch", under The engine). Any other source costs one part of the answer, and its silence stays the
+  note's and the card's however long it lasts: OSV, dnf, Red Hat, docker, the package origins, the running kernel. A `dnf`
+  cache whose newest `repodata` file is over 3 days
   old is one of these, not "not asked", or the first run would take an empty baseline. The metrics aren't printed, and
   the card's counts read `So far:`.
 - The card says `N known CVEs`, and not in how many a fix was seen: OSV gives a fix only in a whole record, and the run
@@ -1496,8 +1501,9 @@ its `every` after its last run ended, with four exceptions (`next_due`). A run t
 in a minute (`RETRY_S`): a reboot cuts the daily and six-hourly runs that start beside it, and those cards would show what
 they read before it for a whole pace more. Not while the host has its unreachable finding, since its cards are all due
 once it answers. Nor once that instance's runs alone have missed a host that answers its other runs for 3 minutes
-(`_alone`): that is no cut, and it keeps its pace. One of the watches whose run failed is due again in an hour
-at the latest (`SILENT_S`, "A silent watch" below), a daily one too. A run of a `changes` tool makes every card of its host due. And an Expected tap or its Undo makes the
+(`_alone`): that is no cut, and it keeps its pace. One of the watches whose run failed is due again within the
+time after which it counts as silent (`WATCHES`, "A silent watch" below): the daily one in an hour, the CVE watch at its
+own pace. A run of a `changes` tool makes every card of its host due. And an Expected tap or its Undo makes the
 item's card due `EXPECT_SETTLE_S` (10 s) later, counted from the last of several, so many taps in a row are one run; the
 card's text leaves an expected line out at the tap itself. A tool an hour
 apart or slower goes on a pool of its own (`slow_pool_size`, the core count by default: its runs wait on ssh), since its run may take minutes on every host at
@@ -1549,8 +1555,9 @@ error.
   tool's words, or "it could not look at <key>" when the line has none), and the rest of the run counts as whole. The
   line's key names one finding, itself; the one other form, `<prefix>:*/*`, stands for every finding of that prefix
   with a `/` after it, for a tool that can't name the keys it could not look at: the Security card prints
-  `unknown [tunnel:*/*]` while a tunnel's targets aren't known. A `*` or a `?` in any other key (a mount's path) is
-  only itself. The
+  `unknown [tunnel:*/*]` while a tunnel's targets aren't known. With a watch's own name for its prefix (`cve:*/*`) it says
+  that the run could not ask what the watch is for ("A silent watch" below). A `*` or a `?` in any other key (a mount's
+  path) is only itself. The
   key is a finding's own: a group's key holds the group's row and its members, those the run did not print among them,
   also when it prints some (the CVE watch prints a CVE of a container it could not ask about when another question told
   of it); the group then shows what was printed. The key of one member of a group holds nothing, as no shipped tool
@@ -1570,10 +1577,11 @@ error.
   keeps the last good output; after 10 minutes it warns. Any exit is an answer of the host's, the wrapper's own timeout
   (124) too; a run that the core had to kill, since nothing came back in the tool's time and 25 s more, is none: it neither
   closes the host finding nor puts it off.
-- **A silent watch.** `security`, `logins` and `setuid` (`WATCHES`) look for what somebody may want to hide. So their
-  warning becomes a `fail` after an hour of failed runs (`SILENT_S`) on a host that answers: a rule case, one push, and
-  "Resolved" with the next good run (the user's pick of 2026-12-24, "Yes, one push and its "Resolved" (Recommended)",
-  asked for these three). An hour is twelve failed runs of a 5-minute watch. The daily one runs again an hour after a
+- **A silent watch.** `security`, `logins` and `setuid` look for what somebody may want to hide, and `cve` for what
+  somebody may use. So their warning becomes a `fail` after an hour of failed runs on a host that answers, the CVE watch's
+  after a day (`WATCHES`): a rule case, one push, and "Resolved" with the next good run (the user's pick of 2026-12-24,
+  "Yes, one push and its "Resolved" (Recommended)", asked for the first three; for `cve` that of 2026-12-26, "Yes, after a
+  day (Recommended)"). An hour is twelve failed runs of a 5-minute watch. The daily one runs again an hour after a
   failed run, or after a failed Resolve check, in place of a day, so two failures an hour apart tell of it; a run a reboot
   cut never reached its host, and comes back in a minute as any card's does. A failed run says it, never the clock: in the
   week to 2026-12-25 a clock alone would have pushed four times, each for one daily run that a reboot had cut, and this
@@ -1583,7 +1591,16 @@ error.
   watch's own pace, a daily one's in an hour. The hour starts again when the host's unreachable finding closes, so a first failed run after a night off says nothing, and when a tool
   that was off is on again. A push already sent keeps its finding through an outage, for its "Resolved". An incomplete
   run (exit 3) is fresh data: its card says what it could not read. `setuid` has none, so its walk, cut short, prints a
-  `warn` line. A tool whose own `tool.toml` is broken never runs, and its card says so with no push.
+  `warn` line. One kind of incomplete run is no fresh look (`_unread`): the CVE watch's without the known-exploited list or its
+  host's packages, which says so itself (`unknown [cve:*/*] <what>`). It is applied like any other, so what it found
+  counts and its card is not grey, but it counts with the failed ones: `latest.grey_since` keeps the first of them all, and
+  only a run that read both ends it, whatever other source that one lacked. The day (`CVE_SILENT_S`) is five of its runs: the
+  list is somebody else's server, so an outage of hours there is no news. In the 30 days to 2026-12-26 it would not have
+  pushed once: the longest that its runs lacked anything was 12 hours. Every host reads that list, so when nobody can, the
+  first host to be a day without it tells of it for all (`_told`: an open fail of the watch on another host names the same
+  thing in the same words), and the other hosts have their cards and notes. A host that still can't once the first one can
+  is told then, on its own; its packages, or its failed runs, are its own from the start. A tool whose own `tool.toml` is
+  broken never runs, and its card says so with no push.
 - **Status.** `Engine.status()` builds the JSON that the page, `hk` and the digest share: the verdict, what needs
   you, every card with its sections, findings and buttons. Display text is built here once (the "kept quiet by
   <name>" suffix, for example), so the page and the CLI never disagree.

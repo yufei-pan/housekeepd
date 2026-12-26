@@ -49,8 +49,10 @@ judged, after the feeds have answered, not at the run's start: one that started 
 is listed is judged like any other.
 
 Exit 3, with the note `cve:not-asked`, when anything else didn't answer: an absence counts only when it was asked and
-answered, so nothing closes and no baseline is taken. Only names and versions leave the host for OSV (a Go program's
-module path goes too: docs/limitations.md), the IDs of the list's kernel entries (a public
+answered, so nothing closes and no baseline is taken. Without the list or the host's own packages the run could not ask what
+the watch is for, and it says so too, `unknown [cve:*/*]`: a day of such runs, or of failed ones, is a push (the engine's
+WATCHES). A source that covers one part (OSV, dnf, Red Hat, docker) is the note's alone. Only names and versions leave the
+host for OSV (a Go program's module path goes too: docs/limitations.md), the IDs of the list's kernel entries (a public
 list) on a pacman host for OSV and on a RHEL-family host for access.redhat.com."""
 from collections import Counter, namedtuple
 import dataclasses
@@ -104,6 +106,8 @@ UNCAPPED = 1 << 16    # a cell's limit when nothing is to be cut
 KERNEL = "linux"    # the carrier of the running kernel's known-exploited hits on a pacman host, whatever package it came
 #   from: the key holds when an upgrade replaces the package while the old kernel still runs
 KEV_LIST = "CISA's known-exploited list"    # the source, as `Not answered:` names it
+PACKAGES = "packages"    # the host's own, by its package manager: a source too
+EVERY_HIT = "cve:*/*"    # stands for every key the watch finds something under, in Report.unknown
 KERNEL_RECORDS = "the kernel's known-exploited records"    # the source the kernel's canary vouches for, OSV's records of
 #   the list's kernel entries: a name of their own, so that one not read costs no other question
 OSV_NO_RANGES, OSV_NO_RECORD = "no version data the rule reads", "OSV has no record"    # why a pacman host's kernel
@@ -234,6 +238,14 @@ class Facts:
     def not_answered_line(self):
         """`Not answered: OSV (HTTP 500); docker`: the card's line, and the note's words."""
         return "Not answered: " + "; ".join("%s (%s)" % item if item[1] else item[0] for item in self.not_answered.items())
+
+    def could_not_look(self):
+        """The list or the host's packages, when this run lacked it and so could not ask what the watch is for; else "". Every
+        host that lacks the list says it in the same words, without the why (the note has it): that is one trouble and one
+        push (the engine's `_told`). The packages are this host's own, so its name is among their words."""
+        if KEV_LIST in self.not_answered:
+            return KEV_LIST + " not read"
+        return "%s's packages not read" % hktool.host() if PACKAGES in self.not_answered else ""
 
 
 class Run:
@@ -1009,7 +1021,7 @@ def gather(os_info, feeds, run, root="/"):
     facts.packages = len(pkgs)
     facts.no_repository = sum(p.origin == "" for p in pkgs)
     if not pkgs:
-        silent.append("packages")
+        silent.append(PACKAGES)
     elif not pkgs_ok:
         silent.append("package origins")
 
@@ -1446,6 +1458,8 @@ def main(argv=None, run=run_cmd, feeds=None, out=None, root="/"):
             report.status(f.level, f.text, key=f.key)
     for part, words in sorted(facts.unasked.items()):
         report.unknown(group_key(part), words)
+    if facts.could_not_look():
+        report.unknown(EVERY_HIT, facts.could_not_look())
     for name, value in judged.metrics.items():
         report.metric(name, value)
     report.emit(out)

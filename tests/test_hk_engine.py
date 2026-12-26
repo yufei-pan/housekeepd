@@ -17,7 +17,7 @@ from hkcore.blocks import segments, strip_spans
 from hkcore.cases import HOG_AGAIN_S, WAIT_S, _ended_by_word, turn_name
 from hkcore.config import AgentConfig, Config, find_host, load_hosts
 from hkcore.notify import LINE_MAX
-from hkcore.engine import (CUT_NOTE, DEBOUNCE_RUNS, EVENT_KEEP_S, EXPECT_SETTLE_S, GREY_WARN_S, HEALTH_STALE_S,
+from hkcore.engine import (CUT_NOTE, CVE_SILENT_S, DEBOUNCE_RUNS, EVENT_KEEP_S, EXPECT_SETTLE_S, GREY_WARN_S, HEALTH_STALE_S,
                            METRICS_MAX, RETRY_S, SILENT_S, UNREACHABLE, UNREACHABLE_AFTER_S, WATCHES, Engine, fold_notes)
 from hkcore.notify import Notifier, PushError, digest_text
 from hkcore.runner import RunResult
@@ -815,7 +815,7 @@ def test_a_watch_with_no_fresh_data_for_an_hour_pushes_once_and_its_resolved(wat
     assert level_of(watches, "router", "hk:grey") == "fail"
     wait(watches)
     [push] = calls(watches)
-    assert push[:2] == ("fail", "router: %s: no fresh data for 60 min (%s)" % (title, BOOM["reason"]))
+    assert push[:2] == ("fail", "router: %s: no fresh data for 1 h (%s)" % (title, BOOM["reason"]))
     for _ in range(12):    # it goes on: no second push
         watch_run(watches, tool, **BOOM)
     wait(watches)
@@ -826,13 +826,12 @@ def test_a_watch_with_no_fresh_data_for_an_hour_pushes_once_and_its_resolved(wat
     assert [c["kind"] for c in watches.store.cases(limit=10)] == ["rule"] and SILENT_S == 3600
 
 
-@pytest.mark.parametrize("tool", ["updates", "cve"])
-def test_a_card_that_is_no_watch_only_warns_however_long_it_is_silent(watches, tool):
+def test_a_card_that_is_no_watch_only_warns_however_long_it_is_silent(watches):
     for _ in range(40):
-        watch_run(watches, tool, **BOOM)
+        watch_run(watches, "updates", step=3600, **BOOM)
     wait(watches)
     assert level_of(watches, "router", "hk:grey") == "warn" and calls(watches) == []
-    assert WATCHES == ("security", "logins", "setuid")    # the three the user was asked about
+    assert WATCHES == {"security": 3600, "logins": 3600, "setuid": 3600, "cve": 86400}    # the four the user was asked about
 
 
 BLIP = {"exit": 255, "unreachable": True, "reason": "unreachable: ssh exit 255"}
@@ -904,7 +903,7 @@ def test_a_slow_watchs_failed_run_is_repeated_in_an_hour_and_its_second_failure_
     watches.clock.t += SILENT_S
     assert ran(failed) == SILENT_S and level_of(watches, "router", "hk:grey") == "fail"    # and again in an hour: "Resolved" comes soon
     wait(watches)
-    assert kinds(watches) == ["fail"] and calls(watches)[0][1].endswith("no fresh data for 60 min (exit 1: find failed)")
+    assert kinds(watches) == ["fail"] and calls(watches)[0][1].endswith("no fresh data for 1 h (exit 1: find failed)")
     watches.clock.t += SILENT_S
     assert ran() == every and kinds(watches) == ["fail", "resolved"]
 
@@ -997,6 +996,207 @@ def test_an_outage_of_the_host_keeps_the_watchs_push_for_its_resolved(watches):
     watch_run(watches, "security")
     assert kinds(watches) == ["fail", "fail", "resolved", "resolved"]
     assert calls(watches)[-1][1].startswith("Resolved: router: Security: no fresh data for ")
+
+
+# -- the CVE watch: a day in which no run could ask what it is for -----------------------------------------------------
+
+SIX_H = 6 * 3600
+LIST = "CISA's known-exploited list not read"
+PACKAGES = "router's packages not read"
+
+
+def unread(what=LIST, *lines):
+    """A run of the CVE watch that could not ask what it is for, as tools/cve/run prints one."""
+    said = "note [cve:not-asked] Not answered: %s (HTTP 500)" % what.replace(" not read", "")
+    return {"exit": 3, "extra": status_block([*lines, said, "unknown [cve:*/*] " + what])}
+
+
+OSV_DOWN = {"exit": 3, "extra": status_block(["note [cve:not-asked] Not answered: OSV (HTTP 500)"])}
+CVE_BROKE = {"exit": 1, "reason": "exit 1: MemoryError"}
+CVE_LATE = {"exit": 124, "timed_out": True, "reason": "timed out after 600 s"}
+CVE_REFUSED = {"exit": 255, "unreachable": True, "reason": "unreachable: Permission denied (publickey)."}
+
+
+@pytest.mark.parametrize("runs, says", [
+    ([unread()] * 5, LIST), ([unread(PACKAGES)] * 5, PACKAGES), ([CVE_BROKE] * 5, "exit 1: MemoryError"),
+    ([CVE_LATE] * 5, "timed out after 600 s"), ([CVE_REFUSED] * 5, CVE_REFUSED["reason"]),
+    ([CVE_BROKE, unread(), CVE_LATE, unread(PACKAGES), unread()], LIST),
+    ([unread(), CVE_BROKE, unread(), unread(), CVE_BROKE], "exit 1: MemoryError"),
+], ids=["the list", "the packages", "failed", "timed out", "refused", "mixed", "mixed, a failed run last"])
+def test_a_cve_watch_that_could_not_ask_for_a_day_pushes_once_and_its_resolved(watches, runs, says):
+    watch_run(watches, "cve")
+    for run in runs[:-1]:    # the first such run, and 18 hours more of them
+        watch_run(watches, "cve", step=SIX_H, **run)
+    wait(watches, 0)
+    assert level_of(watches, "router", "hk:grey") != "fail" and calls(watches) == []
+    watch_run(watches, "cve", step=SIX_H, **runs[-1])    # a day after the first
+    assert level_of(watches, "router", "hk:grey") == "fail"
+    wait(watches)
+    assert [c[:2] for c in calls(watches)] == [("fail", "router: CVE watch: no fresh data for 24 h (%s)" % says)]
+    for run in runs:    # it goes on: no second push
+        watch_run(watches, "cve", step=SIX_H, **run)
+    wait(watches)
+    assert kinds(watches) == ["fail"] and CVE_SILENT_S == 86400
+    watch_run(watches, "cve")
+    assert kinds(watches) == ["fail", "resolved"] and level_of(watches, "router", "hk:grey") is None
+    assert calls(watches)[1][1].startswith("Resolved: router: CVE watch: no fresh data for ")
+
+
+def test_a_feed_that_covers_one_part_is_a_note_however_long_it_is_down(watches):
+    """The list was read, and the host: what the feed would have judged is named on the card and in the note."""
+    for _ in range(12):
+        watch_run(watches, "cve", step=SIX_H, **OSV_DOWN)
+    wait(watches)
+    assert calls(watches) == [] and level_of(watches, "router", "hk:grey") is None
+    assert level_of(watches, "router", "cve:not-asked") == "note"
+
+
+@pytest.mark.parametrize("looked", [{}, OSV_DOWN], ids=["a whole run", "a run with one feed down"])
+def test_a_run_that_read_the_list_and_the_host_ends_the_day_and_the_push(watches, looked):
+    for run in [unread()] * 4 + [looked] + [unread()] * 4:    # 48 hours, and in the middle of them a run that could
+        watch_run(watches, "cve", step=SIX_H, **run)
+    wait(watches, 0)
+    assert calls(watches) == [] and level_of(watches, "router", "hk:grey") is None
+    watch_run(watches, "cve", step=SIX_H, **unread())
+    wait(watches)
+    assert kinds(watches) == ["fail"]
+    watch_run(watches, "cve", **looked)
+    assert kinds(watches) == ["fail", "resolved"]
+
+
+def test_a_list_that_no_host_can_read_is_one_push_and_one_resolved(watches):
+    """It is somebody else's server, and every host reads it: the first host to be a day without it tells of it for all."""
+    fleet = ("vps", "router", "hub")
+    for _ in range(9):
+        for host in fleet:
+            watch_run(watches, "cve", host, step=SIX_H // len(fleet), **unread())
+        wait(watches, 0)
+    wait(watches)
+    assert [c[:2] for c in calls(watches)] == [("fail", "vps: CVE watch: no fresh data for 24 h (%s)" % LIST)]
+    assert [level_of(watches, host, "hk:grey") for host in fleet] == ["fail", None, None]
+    assert [level_of(watches, host, "cve:not-asked") for host in fleet] == ["note"] * 3    # each host's card and note say it
+    for host in fleet:
+        watch_run(watches, "cve", host, step=SIX_H // len(fleet))
+    wait(watches)
+    assert kinds(watches) == ["fail", "resolved"]
+
+
+def test_a_host_with_its_own_trouble_is_told_beside_another_hosts(watches):
+    """Its packages are its own, and so is a failed run: neither is the list that another host's push named. And the list is
+    not what that host's push named."""
+    for _ in range(6):
+        for host, run in (("vps", unread()), ("router", unread(PACKAGES)), ("hub", CVE_BROKE)):
+            watch_run(watches, "cve", host, step=SIX_H // 3, **run)
+    wait(watches)
+    assert sorted(c[1].partition(":")[0] for c in calls(watches)) == ["hub", "router", "vps"]
+
+
+def test_a_host_that_still_cannot_read_the_list_when_the_first_can_is_told_then(watches):
+    for _ in range(6):
+        for host in ("vps", "router"):
+            watch_run(watches, "cve", host, step=SIX_H // 2, **unread())
+    wait(watches)
+    assert kinds(watches) == ["fail"]
+    watch_run(watches, "cve", "vps")
+    watch_run(watches, "cve", "router", **unread())    # so it is a trouble of this host's
+    wait(watches)
+    assert [c[:2] for c in calls(watches)][1:] == [
+        ("resolved", "Resolved: vps: CVE watch: no fresh data for 30 h (%s)" % LIST),
+        ("fail", "router: CVE watch: no fresh data for 30 h 13 min (%s)" % LIST)]
+
+
+def test_failed_runs_and_then_no_list_are_one_trouble_with_the_first_hosts_too(watches):
+    for run in [CVE_BROKE] * 4 + [unread()]:    # a day of both, amber until the last
+        watch_run(watches, "cve", "vps", step=SIX_H // 2, **unread())
+        watch_run(watches, "cve", "router", step=SIX_H // 2, **run)
+    wait(watches)
+    assert [c[1].partition(":")[0] for c in calls(watches)] == ["vps"] and level_of(watches, "router", "hk:grey") is None
+
+
+def test_the_day_starts_again_when_the_host_answers_again(watches):
+    for _ in range(3):
+        watch_run(watches, "cve", step=SIX_H, **unread())
+    unreachable_minutes(watches, "router", 12 * 60)
+    for _ in range(4):
+        watch_run(watches, "cve", step=SIX_H, **unread())
+    wait(watches, 0)
+    assert kinds(watches) == ["fail", "resolved"] and level_of(watches, "router", "hk:grey") is None    # the host's own
+    watch_run(watches, "cve", step=SIX_H, **unread())
+    wait(watches)
+    assert kinds(watches) == ["fail", "resolved", "fail"]
+
+
+def test_the_day_goes_on_through_a_restart_and_starts_again_after_a_time_off(watches, tmp_path):
+    for _ in range(3):
+        watch_run(watches, "cve", step=SIX_H, **unread())
+    watches.set_tool_off("cve", "for a while", "page", watches.clock.t)
+    watches.set_tool_on("cve", watches.clock.t)
+    for _ in range(4):
+        watch_run(watches, "cve", step=SIX_H, **unread())
+    again = make_engine(tmp_path, store=watches.store, notifier=watches.notifier, tools=watches.tools)
+    again.clock.t = watches.clock.t
+    wait(again, 0)
+    assert calls(again) == [] and level_of(again, "router", "hk:grey") is None
+    watch_run(again, "cve", step=SIX_H, **unread())
+    wait(again)
+    assert kinds(again) == ["fail"]
+    again.close()
+
+
+def test_a_run_that_could_not_ask_keeps_its_card_and_what_it_found(watches):
+    """It isn't grey: what it read is fresh, and a hole it found in a container is told though the host's packages were not
+    read. The amber of failed runs before it goes, since the note says what this one lacked."""
+    hole = "warn [cve:kev/container/db] CVE-2026-1001 known exploited (VendorA Widget): container db"
+    watch_run(watches, "cve")
+    for _ in range(2):
+        watch_run(watches, "cve", step=SIX_H, **CVE_BROKE)
+    assert level_of(watches, "router", "hk:grey") == "warn"
+    run = unread(PACKAGES)
+    watch_run(watches, "cve", step=SIX_H, exit=3, extra=run["extra"] + block("status security known=hide", [hole]))
+    assert level_of(watches, "router", "hk:grey") is None and level_of(watches, "router", "cve:not-asked") == "note"
+    shown = section(watches, "cve", "router")
+    assert shown["grey"] is None and shown["updated"] == watches.clock.t
+    assert "Not answered: router's packages" in shown["markdown"]
+    wait(watches)
+    assert kinds(watches) == ["security"]
+
+
+@pytest.mark.parametrize("ran", [dict(exit=1, reason="exit 1: MemoryError"), dict(exit=3, output=unread()["extra"])],
+                         ids=["failed", "without the list"])
+def test_a_cve_run_that_could_not_ask_is_not_asked_again_before_its_time(watches, ran):
+    """The list is somebody else's server: it is read every 6 hours, also while it does not answer."""
+    watches.runner.script[("cve", "router")] = result("cve", "router", 0, **ran)
+    for f in watches.tick(watches.clock.t):
+        f.result(10)
+    assert watches.next_due[("cve", "router")] - watches.clock.t == SIX_H
+
+
+def test_the_real_cve_watch_is_told_after_a_day_without_the_list(watches, tmp_path, monkeypatch):
+    """The real tool on a made-up host: what it prints when it can't read the list is what the engine waits a day for."""
+    import hkinv
+    from hk_testlib import FakeFeeds, load_run
+    from test_hk_tool_cve import Host, go
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: [])
+    tool, made_up = load_run("cve"), Host(tmp_path / "world")
+
+    def run(fake):
+        out = go(tool, made_up, fake)
+        watch_run(watches, "cve", step=SIX_H, exit=out.rc, extra=out.text)
+
+    with FakeFeeds() as fake:
+        run(fake)
+        for _ in range(8):    # two days without OSV
+            fake.replies["/v1/querybatch"] = [("status", 500)] * 3
+            run(fake)
+        fake.replies.pop("/v1/querybatch", None)
+        for _ in range(5):
+            assert calls(watches) == []
+            fake.replies["/kev"] = [("status", 500)] * 3
+            run(fake)
+        wait(watches)
+        assert [c[:2] for c in calls(watches)] == [("fail", "router: CVE watch: no fresh data for 24 h (%s)" % LIST)]
+        run(fake)
+    assert kinds(watches) == ["fail", "resolved"]
 
 
 def test_restart_does_not_repush_or_resolve(tmp_path):
@@ -3085,7 +3285,6 @@ def test_a_cut_off_first_run_takes_the_baseline(engine):
 # -- the CVE watch: a stand-in tool printing cve's real output shapes, through the real Engine -----------------------
 
 CVE_INFO = "status security known=hide"
-SIX_H = 6 * 3600
 KEV_A = "warn [cve:kev/webd:CVE-2026-1001] CVE-2026-1001 known exploited (VendorA Widget): webd"
 KEV_B, KEV_C = KEV_A.replace("CVE-2026-1001", "CVE-2026-1002"), KEV_A.replace("CVE-2026-1001", "CVE-2026-1003")
 FEED_DOWN = "note [cve:not-asked] Not answered: OSV (HTTP 500)"
