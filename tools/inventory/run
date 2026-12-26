@@ -271,10 +271,10 @@ def main(argv=None, root="/", run=run_cmd, out=None):
 
     unit_rows(rows, root, run, silent)
     place_rows(rows, root)
-    tools, tools_silent = hkinv.lang_tools(run, hkinv.homes(root), root)
-    silent += tools_silent
+    tools, tools_silent, unread = hkinv.lang_tools(run, hkinv.homes(root), root)
+    silent += tools_silent + ["cargo (%s)" % home for home in unread]
     for tool_source, name, version in tools:
-        rows.add("tool", tool_source, name, version)
+        rows.add("tool", "cargo" if tool_source == hkinv.LOCAL_CRATE else tool_source, name, version)
 
     ctrs = []
     engines_ok = True

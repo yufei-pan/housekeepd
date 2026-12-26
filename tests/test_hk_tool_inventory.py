@@ -832,11 +832,14 @@ def test_cargo_is_read_from_each_homes_file_and_never_run(tool, world):
 @pytest.mark.parametrize("text", ["", "not json", "[]", '{"installs": 3}', '{"other": {}}', '{"installs": [1]}',
                                   '{"installs": ["a 1.0.0 (registry+x)"]}', '{"installs": null}', '{"installs": "abc"}',
                                   '{"installs": [["a"]]}', '{"installs": true}', '[{"installs": {}}]'])
-def test_a_crates_file_that_does_not_parse_is_a_silent_source_and_a_missing_one_is_none(tool, world, text):
+def test_a_crates_file_that_does_not_parse_names_its_home_and_a_missing_one_is_none(tool, world, text):
+    """The rows it would have given would read as gone, so the run isn't whole; the other homes' are there."""
+    crates(world, "home/kim", {"fd-find 10.2.0 (registry+x)": {}})
     assert world.go(tool).rc == 0
     world.put("root/.cargo/.crates2.json", text)
     r = world.go(tool)
-    assert r.rc == 3 and "Not answered: cargo" in r.text
+    assert r.rc == 3 and "Not answered: cargo (/root)" in r.text.splitlines()
+    assert r.row("tool", "cargo", "fd-find")[3] == "10.2.0"
 
 
 def test_a_crates_file_keeps_to_the_off_limits_list(tool, world, monkeypatch):

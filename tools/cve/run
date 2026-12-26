@@ -43,11 +43,12 @@ The host's own packages, programs and tools are asked in one question, and then 
 its own, so what a container holds can cost no one else an answer. A kept container whose packages can't be asked about
 (its package list isn't there or can't be read, no feed covers its OS, or its question failed), or that started or
 stopped while the watch ran, is Not asked, and prints `unknown` for its key: its CVEs are not known, not gone, so an open
-finding on it holds with every CVE of it, though another's question may put some of them on the card.
+finding on it holds with every CVE of it, though another's question may put some of them on the card. So does a program in
+a home's `.cargo/bin` while that home's list of crates can't be read.
 
 Exit 3, with the note `cve:not-asked`, when anything else didn't answer: an absence counts only when it was asked and
 answered, so nothing closes and no baseline is taken. Only names and versions leave the host for OSV (a Go program's
-module path and a local Rust crate's name go too: docs/limitations.md), the IDs of the list's kernel entries (a public
+module path goes too: docs/limitations.md), the IDs of the list's kernel entries (a public
 list) on a pacman host for OSV and on a RHEL-family host for access.redhat.com."""
 from collections import Counter, namedtuple
 import dataclasses
@@ -68,7 +69,8 @@ from hktool import Report, cell, run_cmd
 COVERED_ORIGINS = ("Debian", "Ubuntu")    # apt's `o=` values OSV has records for
 LANGUAGES = {"uv": "PyPI", "npm": "npm", "cargo": "crates.io"}
 LANGUAGE_ECOSYSTEMS = ("Go",) + tuple(LANGUAGES.values())
-NO_FEED = {"snap": ("snap", "snaps"), "flatpak": ("flatpak", "flatpaks")}
+NO_FEED = {"snap": ("snap", "snaps"), "flatpak": ("flatpak", "flatpaks"),
+           hkinv.LOCAL_CRATE: ("crate not from a registry", "crates not from a registry")}
 DNF_COMMAND = ["dnf", "-C", "-q", "updateinfo"]
 DNF_STALE_S = 3 * 86400
 #   dnf's cache refreshes daily; three days old is a cache that stopped
@@ -654,13 +656,21 @@ def go_subjects(r, info):
     return found
 
 
-def tool_subjects(r, tools, host_procs, serving):
-    """uv, npm and cargo tools through OSV. A tool's program is a process named for it, by its exe or its script."""
+def tool_subjects(r, tools, unread, host_procs, serving):
+    """uv, npm and cargo tools through OSV. A tool's program is a process named for it, by its exe or its script. Of a home
+    whose list of crates can't be read (`unread`) each program that runs from its `.cargo/bin` is one the list could have
+    named, so it wasn't asked about."""
+    if unread:
+        r.named["no list of crates: " + ", ".join(unread)] = len(unread)
     pids = {}
     for p in host_procs:
         program = os.path.basename(p.exe)
         for name in (program, hkinv.script_of(program, p.argv)):
             pids.setdefault(name, []).append(p.pid)
+        for home in unread if p.pid in serving else ():
+            if p.exe == "%s/.cargo/bin/%s" % (home, program):
+                r.facts.unasked[carrier(program, PROGRAM)] = "%s was not asked about: the list of crates in %s can't be read" % (
+                    cell(program, NAME_MAX), home)
     for source, name, version in tools:
         if source in NO_FEED:
             r.count(*NO_FEED[source], package=False)
@@ -1019,13 +1029,13 @@ def gather(os_info, feeds, run, root="/"):
         r.named["the running kernel"] = 1    #   Fedora): Red Hat's records don't judge it, so it must not read as checked
     if owners_ok:
         program_subjects(r, host_procs, owned, serving)
-    tools, tools_silent = hkinv.lang_tools(run, hkinv.homes(root), root)
+    tools, tools_silent, unread = hkinv.lang_tools(run, hkinv.homes(root), root)
     for source in tools_silent:
         if source in NO_FEED:    # only ever counted: its silence hides nothing
             r.named[NO_FEED[source][1] + " not counted"] = 1
         else:
             silent.append(source)
-    tool_subjects(r, tools, host_procs, serving)
+    tool_subjects(r, tools, unread, host_procs, serving)
     for s in r.subjects.values():    # the running kernel always runs
         s.runs = s.runs or kernel in {base_name(p) for p in s.packages}
 

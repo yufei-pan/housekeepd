@@ -1119,15 +1119,18 @@ def _npm_tools(run):
     return [(name, _str(_dict(item).get("version"))) for name, item in _dict(value.get("dependencies")).items()], True
 
 
-_CRATE = re.compile(r"(\S+) (\S+) \(.*\)")    # .crates2.json's keys: `name version (source)`
+_CRATE = re.compile(r"(\S+) (\S+) \((.*)\)")    # .crates2.json's keys: `name version (source)`
+LOCAL_CRATE = "local crate"    # lang_tools' source of one that cargo built from a folder or a git repository: another
+#   crate may have its name in the registry, so no feed answers for it
 
 
 def _cargo_tools(user_homes, root):
-    """([(name, version)], ok) from each home's `.cargo/.crates2.json`, read through the walker like uv's receipts: running
-    cargo as root would run a binary out of a home. A home with no such file has no crates; one that doesn't parse
-    hasn't answered."""
+    """([(source, name, version)], [homes]) from each home's `.cargo/.crates2.json`, read through the walker like uv's
+    receipts: running cargo as root would run a binary out of a home. `cargo` is the source of one from a registry
+    (`registry+https://...`, crates.io's), LOCAL_CRATE of any other. A home with no such file has no crates; the homes
+    are those whose file doesn't parse."""
     globs = hktool.off_limits()
-    found, ok = [], True
+    found, unread = [], []
     for home in user_homes:
         data = _read(root, home + "/.cargo/.crates2.json", VERSION_FILE_LIMIT, globs)
         if data is None:
@@ -1137,10 +1140,11 @@ def _cargo_tools(user_homes, root):
         except (ValueError, RecursionError, KeyError, TypeError):
             installs = None
         if not isinstance(installs, dict):    # a JSON object's keys are all strings
-            ok = False
+            unread.append(home)
             continue
-        found.extend(m.group(1, 2) for m in map(_CRATE.fullmatch, installs) if m)
-    return found, ok
+        found.extend(("cargo" if m[3].startswith("registry+") else LOCAL_CRATE, m[1], m[2])
+                     for m in map(_CRATE.fullmatch, installs) if m)
+    return found, unread
 
 
 def _snap_tools(run):
@@ -1192,20 +1196,19 @@ def _uv_tools(user_homes, root):
 
 
 def lang_tools(run, user_homes, root="/"):
-    """([(source, name, version)], [sources that didn't answer]) from npm, snap and flatpak, and uv's and cargo's own files
-    in `user_homes`. A program that isn't there answers with none; one that can't start, or says something else, hasn't
-    answered."""
+    """([(source, name, version)], [sources that didn't answer], [homes whose list of crates can't be read]) from npm, snap
+    and flatpak, and uv's and cargo's own files in `user_homes`. A program that isn't there answers with none; one that
+    can't start, or says something else, hasn't answered. A home's broken list says nothing of the other homes, and it can
+    stay so for months, so it is no silent source."""
     found, silent = [("uv",) + t for t in _uv_tools(user_homes, root)], []
-    crates, ok = _cargo_tools(user_homes, root)
-    found.extend(("cargo",) + tuple(t) for t in crates)
-    if not ok:
-        silent.append("cargo")
+    crates, unread = _cargo_tools(user_homes, root)
+    found += crates
     for source, read in (("npm", _npm_tools), ("snap", _snap_tools), ("flatpak", _flatpak_tools)):
         tools, ok = read(run)
         found.extend((source,) + tuple(t) for t in tools)
         if not ok:
             silent.append(source)
-    return found, silent
+    return found, silent, unread
 
 
 # -- sockets and processes (the Security card's, shared with the inventory) ------------------------------------------

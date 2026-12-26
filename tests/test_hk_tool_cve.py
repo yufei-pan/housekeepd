@@ -24,7 +24,7 @@ from hkcore.toolspec import load_tools
 from test_hk_engine import (HOSTS as ENGINE_HOSTS, RUN as ENGINE_RUN, SIX_H, feed, kinds, make_engine, open_idents,
                             sec_cases, wait)
 from test_hk_hkinv import go_binary
-from test_hk_tool_inventory import World, ctr, docker, listener, uv_tool
+from test_hk_tool_inventory import World, crates, ctr, docker, listener, uv_tool
 
 sys.path.insert(0, str(HK / "tools" / "cve"))
 import cvefeeds    # noqa: E402
@@ -2351,6 +2351,63 @@ def test_a_tool_of_a_language_is_asked_and_its_program_found(tool, host, fake):
     r = go(tool, host, fake)
     assert ("PyPI", "sample-tool", "2.3.4") in asked(fake)
     assert kev_key("program/sample-tool") in r.findings
+
+
+def crate_on_kev(host, fake, home="root"):
+    """broot 1.44.0 of crates.io, installed by `home`'s cargo and running from its .cargo/bin, on the list."""
+    crates(host, home, {"broot 1.44.0 (registry+https://github.com/rust-lang/crates.io-index)": {}})
+    host.running(83, "/%s/.cargo/bin/broot" % home)
+    hit(fake, record("RUSTSEC-2026-0001", eco="crates.io", name="broot", aliases=[A]), name="broot", version="1.44.0",
+        eco="crates.io")
+    fake.add_kev(A, "VendorR", "Broot")
+
+
+def test_a_home_whose_list_of_crates_is_broken_costs_that_home_alone(tool, host, fake):
+    """One person's broken file ended every run as not whole, for months if nobody looked, and no finding of the host could
+    close. What the list could have named is what runs from that home's .cargo/bin."""
+    crates(host, "home/kim", {"fd-find 10.2.0 (registry+x)": {}})
+    crate_on_kev(host, fake, "home/lee")
+    assert kev_key("program/broot") in go(tool, host, fake).findings
+    host.put("home/lee/.cargo/.crates2.json", "{ cut short")
+    host.running(84, "/home/lee/.cargo/bin/fd", tty=34825)    # a terminal's, serving no one: it would be no finding
+    host.running(85, "/home/kim/.cargo/bin/fd-find")
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and "Not answered" not in r and not r.findings
+    assert "no list of crates: /home/lee" in r.not_asked() and "; 5 more not asked; " in r.card[0]    # three programs, the
+    #   running kernel and the list
+    assert ("crates.io", "fd-find", "10.2.0") in asked(fake)
+    assert r.parsed.unknown == {
+        "cve:kev/program/broot": "broot was not asked about: the list of crates in /home/lee can't be read"}
+
+
+def test_a_broken_list_of_crates_holds_its_programs_finding_and_no_other(tool, host, fake, watch):
+    """Through the real Engine: both findings are open when the list breaks and openssl is fixed."""
+    def run():
+        r = go(tool, host, fake)
+        assert r.rc == 0
+        feed(watch, "cve", "hub", [], extra=r.text, step=SIX_H)
+
+    run()    # the baseline
+    crate_on_kev(host, fake)
+    openssl_on_kev(host, fake, cve=B)
+    host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
+    run()
+    assert open_idents(watch) == {"cve:kev/openssl", "cve:kev/program/broot"}
+    host.put("root/.cargo/.crates2.json", "")
+    fake.hits[(DEBIAN, "openssl", "3.0-1")] = []
+    run()
+    run()
+    assert open_idents(watch) == {"cve:kev/program/broot"}
+
+
+def test_a_crate_built_from_a_folder_or_a_repository_is_counted_and_never_asked(tool, host, fake):
+    """The registry can hold another crate of its name, whose flaws are not this one's."""
+    crates(host, "root", {"broot 1.44.0 (registry+https://github.com/rust-lang/crates.io-index)": {},
+                          "webd 0.1.0 (path+file:///src/webd)": {},
+                          "helper 0.2.0 (git+https://git.example/helper#0123abc)": {}})
+    r = go(tool, host, fake, ["--detail"])
+    assert {q for q in asked(fake) if q[0] == "crates.io" and q[1] != "time"} == {("crates.io", "broot", "1.44.0")}
+    assert "2 crates not from a registry" in r.not_asked() and r.rc == 0
 
 
 def test_snaps_and_unowned_programs_are_labelled(tool, host, fake):

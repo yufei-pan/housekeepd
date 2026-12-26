@@ -1656,8 +1656,8 @@ Each is explained in `docs/limitations.md`.
   the old code until they are; the card's detail lists the programs on replaced files. The kernel's stays until the reboot.
 - Two things of one name on a host (a Docker and a Podman container, or two copies of a program no package owns) are
   one thing to the CVE watch: one case, and the second one's copy of a CVE doesn't push.
-- The CVE watch sends package names and versions to OSV, and a Go program's module path and a local Rust crate's name
-  too; a module path can name a private code host.
+- The CVE watch sends package names and versions to OSV, and a Go program's module path too, which can name a private code
+  host.
 - The scout can't watch a video: it reads a video's title and description and what people wrote about it, never
   what's said in it.
 - The scout can raise a dismissed idea again under a new key and other words; dismiss it with "duplicate", and it

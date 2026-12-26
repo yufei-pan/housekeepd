@@ -3396,6 +3396,18 @@ entries go last, in the same commit as the change:
   line that was already there for what couldn't be read.
 - Lesson: "not known" is said only of what was looked for and not found out. What is known and has no place gets a place.
 
+## 2026-12-26 A broken file costs what it could have said
+- Changed: `hkinv.lang_tools` returns a third part, the homes whose list of crates can't be read, where one broken list
+  made all of cargo a source that didn't answer. The CVE watch names the home under Not asked, prints `unknown` for each
+  program that serves from its `.cargo/bin`, and stays whole. A crate that cargo built from a folder or a repository has a
+  source of its own there (`LOCAL_CRATE`), and is counted, not asked.
+- Why we had to change: one person's broken file ended every run of a host as incomplete, for as long as it stayed broken,
+  and no finding of that host could close.
+- Original design was wrong because: "a source that failed" was one word for a feed that is down for an hour and for a file
+  that nobody repairs.
+- Lesson: that of 2026-12-24, "A read that decides one finding holds that finding, not the card", for a list with many
+  owners: ask what the unread part could have said, and hold that alone.
+
 ## 2026-12-26 What another program may change is asked for each time
 - Changed: with no `triage_model`, the first name the model's server lists is asked for with each chat. It was asked for
   once and kept until housekeepd was restarted.

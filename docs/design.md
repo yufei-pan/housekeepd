@@ -344,7 +344,10 @@ it doesn't know:
   alone, and an entry is judged from the folder the walker opened, by the path the walk really took.
 - Tools: npm, snap and flatpak are asked; uv's receipts and each home's `.cargo/.crates2.json` are read through the walker
   (cargo is never run: it is not on a service's PATH, and it would be a program out of a home run as root). A cargo file
-  that doesn't parse is a source that didn't answer.
+  that doesn't parse costs its own home alone, and `lang_tools` names that home. The inventory's run is then not whole
+  (`Not answered: cargo (<home>)`), since the rows it lacks would read as gone; the CVE watch goes on (below). A crate
+  whose key there names no registry (`path+`, `git+`) was built from a folder or a repository (`hkinv.LOCAL_CRATE`): its
+  row is like any other, and the CVE watch doesn't ask about it.
 - `exposed:<proto>/<port>` is the Security card's `beyond`. `exposed:vpn/*` is that of a running container, not on the
   host's network, whose network has a VPN interface, and of those on its network (below, "A container's `exposed:*`").
   `exposed:tunnel/<port>` is a listener
@@ -700,8 +703,11 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   containers do. In each case the run goes on and stays whole, with an `unknown` line for the container's group key
   (**Groups**, below) on every run, so an open finding on it holds: a CVE that was not asked about is not one that went.
   When the batch of the host's own question wasn't answered no container is asked: the run is incomplete already. A
-  record of the host's that didn't read costs the containers nothing. An
-  os-release's version goes into every question, so `hkinv.ecosystem` takes a short one alone.
+  record of the host's that didn't read costs the containers nothing. A home whose list of crates doesn't parse is Not
+  asked in the same way (`no list of crates: <home>`; one person's broken file ended every run of that host as
+  incomplete before, so nothing on it could close): the `unknown` line is for each program that serves from its
+  `.cargo/bin`, which is all that the list could have made a finding of. An os-release's version goes into every
+  question, so `hkinv.ecosystem` takes a short one alone.
 - Not asked is `--detail`'s section, labels first, with every
   label and name, none cut; the card's capped line went with the card's info lines (2026-12-08). The summary counts
   it: `Asked N of M` the packages it leaves out, and `N more not asked` beside it every other thing it names (a label
