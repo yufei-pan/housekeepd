@@ -90,8 +90,7 @@ ADDED_COLUMNS = {
               ("agent_push_result", "INTEGER DEFAULT 0"), ("idea", "TEXT DEFAULT ''"), ("agent_reply", "INTEGER DEFAULT 0"),
               ("listed", "TEXT"), ("agent_asked_at", "REAL")),
     "proposals": (("notes", "TEXT"),),
-    # NULL in a row from before it (the start voids its open prompt; one it could not void shows no line); '' is a
-    # request that gave no reason
+    # NULL in a row from before it, whose open prompt the start voids; '' is a request that gave no reason
     "agent_prompts": (("why", "TEXT"),),
     "timeline": (("run_id", "INTEGER"),),
     "items": (("changed", "REAL"), ("grp", "TEXT DEFAULT ''")),

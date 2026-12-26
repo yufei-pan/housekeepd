@@ -734,10 +734,9 @@ takes, and a 404 for one unknown or closed.
 each of these carries the run code. A push's buttons use one-time codes and need none: `POST /api/ask/<code>` and
 `POST /api/prompt/<code>/allow|deny`, which ignore their body. With the agent off an ask is a 503 with the reason.
 `GET /api/cases/<id>` shows the open prompts whole, in the redacted form every caller gets, each with `why`, the
-server's one line on why Claude Code asked (empty on a question or a plan that has no reason, and on a row from before
-the column that the start could not void). A command the redaction changed carries `differs` and the server's reason,
-`allow_why`, and can only be denied: its Allow is refused (400) from every client, since nobody can read what it would
-run. Anything outside printable ASCII in a command (a tab, a bidi mark, a look-alike letter) and a space that ends a
+server's one line on why Claude Code asked (empty on a question or a plan that has no reason). A command the redaction
+changed carries `differs` and the server's reason, `allow_why`, and can only be denied: its Allow is refused (400) from
+every client, since nobody can read what it would run. Anything outside printable ASCII in a command (a tab, a bidi mark, a look-alike letter) and a space that ends a
 line (after a backslash it changes what runs) is shown as an escape such as `\u202e` or `\x20`, with a mark saying so,
 on the page and in `hk` alike. `/api/status`, which every client polls, shows each prompt's text cut to 400 characters
 (`cut`).
