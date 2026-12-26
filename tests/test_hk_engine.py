@@ -834,6 +834,15 @@ def test_a_card_that_is_no_watch_only_warns_however_long_it_is_silent(watches):
     assert WATCHES == {"security": 3600, "logins": 3600, "setuid": 3600, "cve": 86400}    # the four the user was asked about
 
 
+def test_a_card_that_is_no_watch_starts_no_silence_by_the_words_a_watch_uses(watches):
+    """`unknown [<its own name>:*/*]` in another tool's run holds its findings and no more."""
+    for _ in range(3):
+        watch_run(watches, "updates", "hub", step=86400, exit=3,
+                  extra=status_block(["unknown [updates:*/*] apt did not answer"]))
+    wait(watches)
+    assert calls(watches) == [] and level_of(watches, "hub", "hk:grey") is None
+
+
 BLIP = {"exit": 255, "unreachable": True, "reason": "unreachable: ssh exit 255"}
 
 
@@ -862,18 +871,22 @@ def test_a_watch_turned_off_starts_its_hour_afresh_when_it_is_on_again(watches):
     assert level_of(watches, "router", "hk:grey") is None and calls(watches) == []
 
 
-def test_a_resolve_check_that_fails_on_a_slow_watch_is_repeated_in_an_hour_too(watches):
-    """A check holds no run slot, so the schedule a healthy daily watch had would have stood for a day."""
-    new = "warn [setuid:/usr/bin/odd] new setuid file /usr/bin/odd"
-    feed_kind(watches, "setuid", "router", SEC, [])    # the baseline
-    feed_kind(watches, "setuid", "router", SEC, [new])
-    feed_kind(watches, "setuid", "router", SEC, [new])
+@pytest.mark.parametrize("tool, new, again", [
+    ("setuid", "warn [setuid:/usr/bin/odd] new setuid file /usr/bin/odd", SILENT_S),
+    ("cve", "warn [cve:kev/webd:CVE-2026-1001] CVE-2026-1001 known exploited (VendorA Widget): webd", 6 * 3600),
+], ids=["setuid", "cve"])
+def test_a_resolve_check_that_fails_on_a_slow_watch_is_repeated_at_the_watchs_time(watches, tool, new, again):
+    """A check holds no run slot, so the schedule a healthy daily watch had would have stood for a day. The CVE watch's time
+    is longer than its pace, which stands."""
+    feed_kind(watches, tool, "router", SEC, [])    # the baseline
+    feed_kind(watches, tool, "router", SEC, [new])
+    feed_kind(watches, tool, "router", SEC, [new])
     wait(watches)
     [case] = sec_cases(watches)
-    watches.next_due[("setuid", "router")] = watches.clock.t + 86400    # its last scheduled run went well
-    watches.runner.script[("setuid", "router")] = result("setuid", "router", 0, exit=1, reason="exit 1: find failed")
+    watches.next_due[(tool, "router")] = watches.clock.t + watches.tools[tool].every    # its last scheduled run went well
+    watches.runner.script[(tool, "router")] = result(tool, "router", 0, exit=1, reason="exit 1: find failed")
     assert watches.resolve_case(case["id"], watches.clock.t)["check"] == "unknown"
-    assert watches.next_due[("setuid", "router")] - watches.clock.t == SILENT_S
+    assert watches.next_due[(tool, "router")] - watches.clock.t == again
 
 
 @pytest.mark.parametrize("tool, every", [("setuid", 86400)])
