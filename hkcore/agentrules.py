@@ -9,8 +9,8 @@ from hkcore.blocks import one_line
 from hkcore.cases import ACCEPT_WORDS, KEPT_WORDS, TURN, USER
 
 ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
-         "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk settle:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)",
-         "Read(//var/log/**)", "Read(//etc/**)", "Read(//proc/**)", "Read(//sys/**)", "Read(//usr/**)")
+         "Bash(hk tools:*)", "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk settle:*)", "Bash(hk inventory:*)",
+         "Bash(hk inv:*)", "Read(//var/log/**)", "Read(//etc/**)", "Read(//proc/**)", "Read(//sys/**)", "Read(//usr/**)")
 # The scout runs in `[agent] turn_mode`, as every turn does, so the same classifier guards it in `auto`.
 # No system paths: `hk read` reaches every host. `[scout] reads` come after these, and nothing of the site's allow.
 # Its two writes: `hk suggest`, and `hk hold`, whose every check is the server's (Engine.hold; the run door refuses a
@@ -19,8 +19,8 @@ ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk lis
 # ask rule that matches one would still win, since Claude Code takes a matching ask over any allow, a narrower one too
 # ("Rules are evaluated in order: deny, then ask, then allow", its permissions page, read 2026-11-30).
 SCOUT_ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
-               "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)", "Bash(hk suggest:*)",
-               "Bash(hk hold:*)")
+               "Bash(hk tools:*)", "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)",
+               "Bash(hk suggest:*)", "Bash(hk hold:*)")
 # What a turn has. Rules aren't a turn's reach: some tools never ask, so no mode or rule stops them. `--tools` is,
 # for the built-in ones. It names no MCP tool: DECLARED drops those. A list of what's wanted, not of what isn't: new
 # tools are left out until someone wants them. The scout reads the web with Claude Code's own WebSearch and WebFetch,

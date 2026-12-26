@@ -3389,3 +3389,11 @@ entries go last, in the same commit as the change:
   what matched, and "nothing matched" was taken for "it was undone before".
 - Lesson: an act and its undo check the name they are given by the same rule. "Nothing to do" is an answer about a thing
   that was found.
+
+## 2026-12-26 A renamed field's old name goes with its last reader
+- Changed: the answer of `POST /api/tell` with triage off says so in `triage: "off"` alone; the same word under the field's
+  name of before 2026-11-03 is gone, and `hk tell` reads only the new one.
+- Why we had to change: it was kept "for older clients", and there is none: `hk` is installed with the daemon, in one step.
+- Original design was wrong because: the alias was kept without asking who still reads it, so nothing would ever end it.
+- Lesson: an accepted form stays accepted where someone may still send or read it (a config key, a stored text). Between
+  two programs that are installed as one there is no such someone: rename both ends in one change.

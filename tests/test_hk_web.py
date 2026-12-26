@@ -1931,7 +1931,7 @@ def test_api_tell_answers_when_and_ignores_after_for_urgent(srv):
             assert status == 400 and why in body["error"], bad
         srv.engine.cases = CaseBook(store, srv.config, load_hosts(HOSTS_TOML))    # no triage key: triage off
         answer = post(srv, "/api/tell", {"text": "off", "urgent": True}, headers=cli, code=False)[1]
-        assert answer["triage"] == answer["gufo"] == "off"    # test_tell_json_with_triage_off_has_triage_and_its_gufo_alias
+        assert set(answer) == {"case", "when", "triage"} and answer["triage"] == "off"    # one name for it
         srv.engine.cases = CaseBook(store, dataclasses.replace(srv.config, triage_url="http://m:1/v1", triage_key="gk-test-key-1"),
                                     load_hosts(HOSTS_TOML))
         # a page caller sends the run code; without it nothing is told

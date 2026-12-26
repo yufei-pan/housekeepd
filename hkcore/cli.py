@@ -97,7 +97,8 @@ Commands:
   dashboard   the verdict, what needs you, then a box per thing housekeepd watches (the default; this is
               also what the `hwstat` command shows).  hk dashboard -h  lists its options.
   status      the verdict and the findings; exit 1 when something needs you.  --json for the raw answer.
-  list        every tool: reads, changes or confirm, hosts, parameters, title (also: ls).  --json for the raw answer.
+  list        every tool: reads, changes, confirm or page only (or why it is off or broken), hosts, parameters, title
+              (also: ls, tools).  --json for the raw answer.
   run         run a tool and stream its output:
                 hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]
               exit = the tool's exit (3: incomplete, a source did not answer), 124 timed out,
@@ -336,6 +337,7 @@ class DashOptions:
     color: str = "auto"
     host: object = None
     help: bool = False
+    bare: bool = False    # a line with no command word: what was typed there may be a mistyped command
 
 
 def dash_usage(name):
@@ -376,7 +378,7 @@ Exit: 0 shown, 2 wrong options, 3 housekeepd not answering."""
 def parse_dashboard(argv, prog="hk", usage_name=None):
     """The options of `hk dashboard` / `hwstat`, the way hwstat read them. UsageError for a wrong command line."""
     usage = dash_usage(usage_name or prog)
-    opts = DashOptions()
+    opts = DashOptions(bare=usage_name == "hk")
     interval = None
     positional = []
     args = list(argv)
@@ -418,6 +420,8 @@ def parse_dashboard(argv, prog="hk", usage_name=None):
         else:
             positional.append(a)
     if len(positional) > 1:
+        if opts.bare:
+            raise UsageError("no command named %s" % positional[0], "Usage: hk [command] [options]   (hk -h)")
         raise UsageError(None, usage)
     opts.host = positional[0] if positional else None
     if interval is not None:
@@ -576,7 +580,8 @@ def frame(client, opts, rows=None):
     status = client.get_json("/api/status")
     if opts.host is not None and term.resolve_host(status, opts.host) is None:
         known = ", ".join(h["name"] for h in status.get("hosts") or [])
-        raise Fail(2, "unknown host: %s (known: %s)" % (opts.host, known))
+        raise Fail(2, ("no command or host named %s (hk -h lists the commands; hosts: %s)" if opts.bare
+                       else "unknown host: %s (known: %s)") % (opts.host, known))
     know_tools(client)
     return term.render_dashboard(status, term_width(), want_color(opts.color), host=opts.host, hide=opts.hide,
                                  history=history_values(client), rows=rows)
@@ -1142,8 +1147,9 @@ TELL_HELP = """%s
 
 Leaves a note for housekeepd's agent (the triage model). The note opens a case (source inbox). It checks
 the note with its read-only tools and answers in the 08:00 digest ("Inbox:") or as a case. A note it cannot
-settle that way stays open under Needs you, marked for Claude Code. Use it for a follow-up check the
-user agreed to, something to look at later, or something urgent found outside your own task.
+settle that way goes to Claude Code, which starts on it by itself, once; one still open after that stays
+under Needs you. Use it for a follow-up check the user agreed to, something to look at later, or something
+urgent found outside your own task.
 With triage off, an urgent note pushes untriaged after 3 minutes, and a deferred one waits for
 Claude Code under Needs you.
 
@@ -1184,7 +1190,8 @@ Examples:
 
 CASES_HELP = """%s
 
-hk cases lists the cases, newest first (housekeepd keeps the last 200), one line each:
+hk cases lists the newest 200 cases, newest first; a closed one is kept for a year and opens by its number, however
+old (hk case N). One line each:
   <id> <state> <host> <kind> <age> <title> — <the first line of the why, or "kept quiet by …">
 state is open, needs-claude (a note triage could not settle), claude-looked (such a note Claude has looked at) or
 closed. --open lists the open ones only. hk show --suggestions lists the suggestions waiting, then the tasks.
@@ -1702,7 +1709,7 @@ def _proposal_lines(p):
         out += ["\nAgainst the approved version:\n", _indented(p["diff"])]
     shown = set(p.get("undiffed") or [])    # too large to diff: shown whole
     for f in [f for f in p.get("files") or [] if p.get("new") or f.get("path") in shown]:
-        size = ", %s lines" % f["lines"] if isinstance(f.get("lines"), int) else ""
+        size = ", %d line%s" % (f["lines"], "" if f["lines"] == 1 else "s") if isinstance(f.get("lines"), int) else ""
         out += ["\n" + term.safe("%s (%s%s):" % (f.get("path"), f.get("mode"), size)) + "\n",
                 _indented(f.get("text") or "")]
     if p.get("state") == "open":
@@ -1832,7 +1839,7 @@ def cmd_tell(client, argv):
         say(json.dumps(answer) + "\n")
         return 0
     when = str(answer.get("when") or "")
-    if (answer.get("triage") or answer.get("gufo")) == "off":    # no triage ("gufo": an older daemon's name for it)
+    if answer.get("triage") == "off":
         what = "pushes in 3 min without a why (triage off)" if when == "now" else "waits for Claude Code (triage off)"
     else:
         what = "triaged now" if when == "now" else "waits for " + when
@@ -1901,7 +1908,7 @@ def cmd_notes(client, argv):
     if change is None:
         say(_shown(current))
         return 0
-    text = _stdin_text() if found[change] == "-" else found[change]
+    text = _stdin_text() if found[change] == "-" else _utf8(found[change])
     if change == "--append" and not text.strip():
         raise UsageError("--append needs text", NOTES_USAGE)
     if len(text.encode()) > HOST_NOTES_MAX:    # the server's limit and wording, checked before sending
@@ -2597,7 +2604,7 @@ def take_globals(argv):
     return rest, sock, token
 
 
-COMMANDS = {"dashboard": "dashboard", "status": "status", "list": "list", "ls": "list", "run": "run",
+COMMANDS = {"dashboard": "dashboard", "status": "status", "list": "list", "ls": "list", "tools": "list", "run": "run",
             "history": "history", "hist": "history", "cases": "cases", "case": "cases", "tell": "tell",
             "notes": "notes", "note": "notes", "expected": "expected", "expect": "expected",
             "safe": "safe", "safe-list": "safe", "safe_list": "safe", "safelist": "safe",

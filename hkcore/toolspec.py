@@ -619,7 +619,8 @@ def card_title(tool, host):
     return tool.title.replace("{host}", host) if "{host}" in tool.title else "%s · %s" % (tool.title, host)
 
 
-LABEL_VALUE_MAX = 80
+LABEL_VALUE_MAX = 80    # characters of an argument in a push's or an offer's label; a confirm shows it whole
+#   none of today's is cut: the longest argument of any button is 62, the longest unit or container name 44 (2026-12-26)
 _LABEL_PART = re.compile(r"\{\{|\}\}|\{(\w+)\}")
 
 

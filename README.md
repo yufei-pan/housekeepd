@@ -665,7 +665,7 @@ agent's instructions tell the turn not to. What is yours alone,
 `hk` itself refuses a turn (its `HK_AGENT` is set), however the command writes it: `hk ask`,
 `prompt`, `prompts`, `tui`, `tool approve` and `tool reject`, and a `hk run` or a tap on a case with no case number in
 `HK_CASE`; a command that clears the whole environment is the approved "runs as root" limit. Everything else goes to the
-mode, the other `hk` commands among it; only the read verbs (`hk status`, `show`, `read`, `list` or `ls`, `history` or
+mode, the other `hk` commands among it; only the read verbs (`hk status`, `show`, `read`, `list`, `ls` or `tools`, `history` or
 `hist`, `inventory` or `inv`), `hk settle` and
 Read on `/var/log`, `/etc`, `/proc`, `/sys` and `/usr` run by an allow rule. The classifier is given (`autoMode`) the
 instruction to block a change to housekeepd's standing decisions that your message didn't ask for (approving, pausing,
@@ -900,8 +900,8 @@ marked seeded and not reviewed.
 
     hk                       the dashboard (also --watch, --no-gpu, --no-ai, --no-bak, [user@]host)
     hk status                the open findings (exit 1 when something needs you)
-    hk list                  the tools and their arguments; says "(agent)", "page only" and "off: why" (--json has
-                             layer, page_only and off)
+    hk list                  the tools and their arguments (also: hk tools); says "(agent)", "page only" and "off: why"
+                             (--json has layer, page_only and off)
     hk tool disable <name> [reason...]   turn a tool off (also: off; again with a new reason replaces it); the verdict's
                              next line and each digest say so
     hk tool enable <name>    turn it back on, due at once (also: on)

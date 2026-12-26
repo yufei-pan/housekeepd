@@ -28,12 +28,14 @@ from hkcore.cases import EXCERPT_MAX
 from hkcore.triage import refused_restart
 
 OFFER_TTL_S = 86400    # an offer lasts this long, whatever becomes of its case
-#   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works). Not
-#   measured: no offer made and no entry yet (2026-11-14); look again at the first offer
+#   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works). Of the three
+#   made by 2026-12-26 two were approved, 7 s and 10 s after they came, and one never
 OFFER_GONE = "this offer was already used or has expired"
 OFFER_BUTTON = "Do this automatically next time"
 RESUME_BUTTON = "Resume auto-fix"
 FINDING_TEXT_MAX = 120    # characters of the finding's text in the rule's words
+#   twice the longest of the three offers made by 2026-12-26 (59): a problem with a fix of its own is said in few words,
+#   and a longer text (half of all findings, up to 412) would hide the fix, which the line names after it
 SAFE_VERBS = {"pause": "pause", "resume": "resume", "unpause": "resume", "remove": "remove", "rm": "remove",
               "delete": "remove"}    # the words for an entry's action, in the page's routes and in `hk safe`
 VIAS = ("push", "case", "home", "list", "hk")    # approval channels: a label only, it never decides anything
@@ -44,8 +46,9 @@ NEXT_NIGHT_S = 18 * 3600    # came back this long after or later: "again the nex
 #   a nightly job's next run lands about a day later: 18 h is past any rerun the same night
 CHECK_RUNS, CHECK_MIN_S, CHECK_MAX_S = 3, 300, 1800    # the check deadline: CHECK_RUNS card runs, clamped
 #   3 runs: a card finding closes 2 runs after its last sighting (60 s card p90 124 s, 5 min 602 s, 10 min 1,202 s,
-#   2026-11-02 to 11-14), so 3 is 1.5 times that; the 5 min floor is 2.4 times a 60 s card's closing time; the 30 min
-#   cap is 3 runs of a 10 min card; no safe-list run yet
+#   2026-11-02 to 11-14), so 3 is 1.5 times that; the 5 min floor is 2.4 times a 60 s card's closing time, and 4.6 times
+#   what the one safe-list run by 2026-12-26 took (its finding closed 65 s after its tool); the 30 min cap is 3 runs of a
+#   10 min card
 # results of a run whose tool started: they count for came back ("unchecked" ran too, and "at most once a day" counts it)
 RAN = ("running", "checking", "worked", "failed", "unchecked")
 AFTER_RESTART = "judged by the finding after a restart"

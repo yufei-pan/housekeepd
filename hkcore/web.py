@@ -1040,7 +1040,7 @@ class _Handler(BaseHTTPRequestHandler):
         case = cases.store.case(cid)
         answer = {"case": cid, "when": "now" if case["urgent"] else "the daily look on or after %s" % case["after"]}
         if not cases.triage_on:    # nothing triages it: the CLI says what happens instead
-            answer["triage"] = answer["gufo"] = "off"    # "gufo" is the old name, kept for older clients
+            answer["triage"] = "off"
         if case["urgent"] and after is not None:
             answer["note"] = "--after ignored for an urgent note"
         return answer

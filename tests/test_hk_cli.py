@@ -178,8 +178,24 @@ def test_dashboard_host_filter_and_hide_flags(srv):
     out = run_hk(["--no-gpu", "--no-ai", "--no-bak"], srv, prog="hwstat", env=env)[1]
     assert "GPUs and models" not in out and "AI accounts" not in out and "Backups" not in out and "Power" in out
     assert "AI accounts" in run_hk([], srv, env=env)[1]
-    code, out, err = run_hk(["nosuchhost"], srv, env=env)
-    assert code == 2 and err.startswith("hk: unknown host: nosuchhost (known: hub, gpu1, vm1)")
+    for prog, argv in (("hk", ["dashboard", "nosuchhost"]), ("hwstat", ["nosuchhost"])):
+        code, out, err = run_hk(argv, srv, prog=prog, env=env)
+        assert code == 2 and err == "hk: unknown host: nosuchhost (known: hub, gpu1, vm1)\n"
+
+
+def test_a_word_that_is_no_command_is_told_as_one(srv):
+    """`hk tools` read "unknown host: tools", and with more words it printed the dashboard's options."""
+    code, out, err = run_hk(["statsu"], srv)    # one word may be either
+    assert (code, out) == (2, "")
+    assert err == "hk: no command or host named statsu (hk -h lists the commands; hosts: hub, gpu1, vm1)\n"
+    code, out, err = run_hk(["statsu", "--json", "x"], srv)
+    assert code == 2 and "unknown option: --json" in err
+    code, out, err = run_hk(["crons", "disable", "x"], srv)
+    assert (code, out, err) == (2, "", "hk: no command named crons\nUsage: hk [command] [options]   (hk -h)\n")
+    code, _, err = run_hk(["a", "b"], srv, prog="hwstat")    # hwstat has no commands: its own usage
+    assert code == 2 and err.startswith("Usage: hwstat [--watch]")
+    srv.engine.inventory_result = [{"name": "power", "title": "Power", "changes": False, "hosts": ["hub"], "params": {}}]
+    assert run_hk(["tools"], srv) == run_hk(["list"], srv) == (0, "power  reads  hub    Power\n", "")
 
 
 def test_dashboard_narrow_is_one_column_and_fits(srv):
@@ -811,17 +827,9 @@ def test_hk_tell_says_what_happens_with_triage_off(srv):    # final review
         assert code == 0 and re.fullmatch(r"case \d+: waits for Claude Code \(triage off\)\n", out), out
         code, out, _ = run_hk(["tell", "--urgent", "x", "--json"], srv)
         answer = json.loads(out)
-        assert answer["triage"] == answer["gufo"] == "off"
+        assert set(answer) == {"case", "when", "triage"} and answer["triage"] == "off"
     finally:
         store.close()
-
-
-@pytest.mark.parametrize("answer", [{"case": 7, "when": "now", "triage": "off"},
-                                    {"case": 7, "when": "now", "gufo": "off"}])
-def test_hk_tell_reads_triage_or_gufo(answer, capsys):    # "gufo": what an older daemon answers
-    client = SimpleNamespace(post_json=lambda path, body: answer)
-    assert cli.cmd_tell(client, ["--urgent", "x"]) == 0
-    assert capsys.readouterr().out == "case 7: pushes in 3 min without a why (triage off)\n"
 
 
 def test_hk_tell_reads_stdin_dash(srv, book):
@@ -1019,6 +1027,13 @@ def test_hk_notes_append_says_when_part_of_its_line_is_hidden(srv):
     assert run_hk(["notes", "hub", "--append", "plain text"], srv) == (0, said + "\n", "")
     code, out, err = run_hk(["notes", "hub", "--append", "db token=Zq7" + "mR4tW9xPk4" + " on db-02"], srv)
     assert (code, out, err) == (0, said + ": part of it looks like a secret and is stored as [redacted]\n", "")
+
+
+@pytest.mark.parametrize("change", ["--set", "--append"])
+def test_hk_notes_takes_an_argument_with_bytes_that_are_not_utf_8(srv, change):
+    srv.engine.notes_result = {"notes": {"hub": ""}, "expected": {}}
+    code, out, err = run_hk(["notes", "hub", change, os.fsdecode(b"caf\xe9 log")], srv)
+    assert (code, err) == (0, "") and srv.engine.notes_result["notes"]["hub"] == "caf\ufffd log"    # as from stdin
 
 
 def test_hk_notes_append_from_stdin(srv):
@@ -2928,6 +2943,7 @@ def test_tool_propose_sends_the_executable_files_and_prints_the_notes(cli_agent,
     assert code == 0 and "Note: helper.sh was sent executable, but only `run` is installed executable" in out
     assert "plain.txt" not in out and "Note: run" not in out    # `run` is meant to be
     case_out = run_hk(["case", "1"], cli_agent)[1]
+    assert "plain.txt (0644, 1 line):\n" in case_out
     assert "Note: helper.sh was sent executable" in case_out
 
 

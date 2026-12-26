@@ -920,6 +920,16 @@ def test_a_swap_of_a_card_pauses_the_safe_list_entry_that_watches_it(engine):
     assert len(lines) == 1 and lines[0].endswith("(the card host is off: replaced by host2)")
 
 
+def test_a_new_version_with_the_same_files_says_so(engine):
+    """No diff and no word of why read as a diff that was left out."""
+    approved(engine)
+    review = review_of(engine, propose(engine))
+    assert review["words"] == ["A new version of this tool, with the same files as the approved one"]
+    assert review["diff"] == "" and review["undiffed"] == []
+    changed = review_of(engine, propose(engine, files={**FILES, "extra": "more\n"}))
+    assert changed["words"] == ["A new version of this tool"] and "+more" in changed["diff"]
+
+
 FIX = {"run": RUN, "tool.toml": 'title = "Fix it"\nchanges = true\nauto = true\nhost = "any"\n'}
 
 

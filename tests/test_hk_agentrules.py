@@ -163,15 +163,15 @@ def test_the_tool_verbs_are_one_table_and_the_cli_refuses_only_the_users():
 
 def test_no_ask_or_deny_names_a_read_or_a_scout_write():
     rules = _rules()
-    for verb in ("status", "list", "ls", "history", "hist", "show", "read", "settle", "suggest", "hold", "dashboard",
+    for verb in ("status", "list", "ls", "tools", "history", "hist", "show", "read", "settle", "suggest", "hold", "dashboard",
                  "inventory", "inv"):
         assert not _matching(rules["ask"] + rules["deny"], "hk %s x" % verb), verb
 
 
 def test_allow_is_the_specs_list():
     assert ALLOW == ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
-                     "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk settle:*)", "Bash(hk inventory:*)",
-                     "Bash(hk inv:*)", "Read(//var/log/**)", "Read(//etc/**)", "Read(//proc/**)", "Read(//sys/**)",
+                     "Bash(hk tools:*)", "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk settle:*)",
+                     "Bash(hk inventory:*)", "Bash(hk inv:*)", "Read(//var/log/**)", "Read(//etc/**)", "Read(//proc/**)", "Read(//sys/**)",
                      "Read(//usr/**)")
     assert "Read(//root/**)" not in ALLOW
     assert "Read(//etc/**)" in ALLOW
@@ -616,7 +616,7 @@ def _scout_config(tmp_path, notes=None, reads=(), settings=None):
 def test_scout_tools_and_lists_are_the_rulings():
     assert SCOUT_TOOLS == ("Bash", "Read", "WebSearch", "WebFetch")    # the web as every other turn has it (2026-11-07)
     assert SCOUT_ALLOW == ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
-                           "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)",
+                           "Bash(hk tools:*)", "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)",
                            "Bash(hk suggest:*)", "Bash(hk hold:*)")
 
 
