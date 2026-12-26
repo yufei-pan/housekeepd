@@ -5374,6 +5374,45 @@ test("a line that names another case links to it by its number, in words our cod
   leave();
 });
 
+test("a line that says which look, or whose turn, in our own words links to that case, and never by a number in anyone else's", async () => {
+  const ours = [["opened", "from case 12: Daily look: hub", "12"], ["resolved", "by the daily look, case 12: rebooted, as case 7 said", "12"],
+    ["attention", "still open as case 31 (Disk 9 is old): case 7 again", "31"], ["attention", "resolved case 32: Reboot pending", "32"],
+    ["attention", "not resolved: case 33: a turn is at work on it", "33"],
+    ["accepted", "accepted by Claude Code, working on case 12", "12"], ["task", "kept as a task by Claude Code, working on case 12", "12"],
+    ["dismissed", "dismissed by Claude Code, working on case 12: the same as case 7", "12"],
+    ["dismissed", "its note dismissed by Claude Code, working on case 12", "12"],
+    ["resolved", "by Claude Code, working on case 12: done", "12"]];
+  const theirs = [["opened", "warn the job from case 9 failed"], ["resolved", "by the user: by the daily look, case 9"],
+    ["dismissed", "dismissed by the user: see case 9"], ["attention", "still open: Reboot, as case 9 says"],
+    ["attention", "still shown as finding 9 (a reboot)"], ["accepted", "accepted by the user"]];
+  await showCase({ ...CASE, id: 541, fix: null, lines: [...ours, ...theirs].map(([kind, text], i) => ln(i + 1, kind, text)) });
+  const tl = [...byClass(panelBody(), "timeline")[0].children];
+  assert.deepEqual(tl.map((li) => linksIn(li).map((a) => [a.textContent, a.attrs.href])),
+    [...ours.map(([, , n]) => [[`case ${n}`, `#case/${n}`]]), ...theirs.map(() => [])]);
+  assert.match(tl[2].textContent, /attention: still open as case 31 \(Disk 9 is old\): case 7 again/);    // every word as sent
+  leave();
+});
+
+test("a row someone looked into still leads to its card, where its own buttons are, and its case is a tap beside", async () => {
+  statuses.length = 0;
+  const f = (tool, host, id) => ({ ...NOTE, tool, host, key: `${tool}-${host}`, text: `${tool} on ${host}`, case: id, cases: [id] });
+  const look = (id, kind) => ({ ...CASE, id, kind, needs_you: false, why: "" });
+  const rows = [f("updates", "vps", 521), f("updates", "hub", 522), f("hk", "nas", 523)];
+  statuses.push({ ...status(T, rows), run_code: "code-9", cards: [TWO_HOSTS],
+    open_cases: [look(521, "finding"), look(522, "detector"), look(523, "finding")] });
+  await poll();
+  await settle();
+  const drawn = document.getElementById("notes").children;
+  assert.deepEqual(drawn.map((li) => linksIn(li).map((a) => a.attrs.href)), [["#card/updates/vps"], ["#case/522"], ["#case/523"]]);
+  assert.deepEqual(drawn.map((li) => buttons(li).map((b) => b.textContent)), [["Open case 521"], [], []]);    // no card: the row is its case
+  calm();
+  gets["/api/cases/521"] = { ...CASE, id: 521, kind: "finding", fix: null, lines: [] };
+  buttons(drawn[0])[0].click();
+  assert.equal(window.location.hash, "#case/521");
+  window.location.hash = "";
+  winListeners.hashchange();
+});
+
 test("a button that only reads runs at one tap: no confirm, and no fix of the finding it stands on", async () => {
   const log = { label: "Log", tool: "journal", host: "hub", args: { unit: "smbd", since: "7d" }, fix_label: null, reads: true };
   statuses.length = 0;

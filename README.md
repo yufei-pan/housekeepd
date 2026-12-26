@@ -343,8 +343,8 @@ and takes you to it. A case page has a reply box from the start (words that say 
 finding with no case of its own (a failed unit, a pending reboot) leads to its card's detail where a card shows it (a
 question waiting for you has its buttons there; a detector's finding has no card, and no link), and has **Look into it**
 too, on its row: one tap opens a
-case about it and takes you there, with a turn that finds out why and changes nothing without asking. That case doesn't
-push, closes when the finding clears, and steps aside if the finding later opens its own rule, security or hog case,
+case about it and takes you there, with a turn that finds out why and changes nothing without asking. The row then still
+leads to the card, and **Open case 12** beside it to the case. That case doesn't push, closes when the finding clears, and steps aside if the finding later opens its own rule, security or hog case,
 which pushes as ever. On a warn or a fail it is your own look, so you can also close it
 yourself, with **Dismiss** or **Resolve** (see Resolve): the finding stays on its card and in the count until its tool
 stops reporting it, and a later Look into it opens a new case. A detector's warn (disk-trend, say) differs: the case

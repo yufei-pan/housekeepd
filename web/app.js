@@ -310,6 +310,12 @@ function lookTap(f) {
   }), say];
 }
 
+function openCaseTap(cid) {
+  const tap = el("button", { type: "button", class: "tap small" }, `Open case ${cid}`);
+  tap.addEventListener("click", () => { window.location.hash = `#case/${cid}`; });    // route() opens it
+  return tap;
+}
+
 // Dismiss on a note the server says takes it (`dismiss`): one tap, no confirm: the event, its case and its evidence
 // stay under Closed. It is a Dismiss of the note's case, or of every case of a fold (`cases`, the server's) in one request
 // (the server closes each note with its case), so the case page, hk and this row share one path; a tool's note with no
@@ -351,13 +357,18 @@ function rowMeta(words, since, now) {
 // the text itself is too long), then its buttons. The text is shown as the status sends it: a quiet one already says so.
 // `f.why` (set by renderSummary from the finding's open case) is the first why line, under it. The text leads to where the
 // thing itself is: its case, else the detail of the card that shows it, on its host (a question waiting for the person
-// has its own buttons there); with neither (a detector's tool has no card) it is text.
+// has its own buttons there); with neither (a detector's tool has no card) it is text. The case of a person's own look
+// (`f.looked`, renderSummary's too) is a conversation about the thing: the text still leads to the card, and Open case
+// stands where Look into it did.
 function findingEl(f, now) {
   const actions = (f.actions || []).filter((a) => a && a.label && a.tool);
   const cid = caseId(f.case);
-  const to = cid ? `#case/${cid}` : cardHref(f);
+  const card = cardHref(f);
+  const beside = cid && f.looked === true && card !== null;
+  const to = cid && !beside ? `#case/${cid}` : card;
   const taps = actions.map((a) => actionButton(a, f));
   if (f.look === true) taps.push(...lookTap(f));
+  if (beside) taps.push(openCaseTap(cid));
   if (f.dismiss === true && (cid || caseId(f.id))) taps.push(...dismissTap(f));
   return el("li", { class: `finding lvl-${f.level}${f.quiet ? " quiet" : ""}` },
     dotEl(f.level, f.quiet),
@@ -414,8 +425,11 @@ function renderSummary(s, now) {
   const notes = findings.filter((f) => f.level === "note");
   const open = (s.open_cases || []).filter((c) => c && caseId(c.id));
   const own = open.filter((c) => c.needs_you === true);    // the server counts these in the verdict
-  const whyOf = new Map(open.map((c) => [c.id, c.why || ""]));
-  const withWhy = (list) => list.map((f) => (whyOf.get(f.case) ? { ...f, why: whyOf.get(f.case) } : f));
+  const caseOf = new Map(open.map((c) => [c.id, c]));
+  const withCase = (list) => list.map((f) => {    // its open case's why, and whether a person's own look opened it
+    const c = caseOf.get(f.case);
+    return c && (c.why || c.kind === "finding") ? { ...f, why: c.why || "", looked: c.kind === "finding" } : f;
+  });
   const prompts = s.agent.prompts;    // a closed case's too
   const tone = need.some((f) => f.level === "fail") || own.some((c) => caseLevel(c) === "fail") ? "red"
     : need.length || own.length || prompts.length ? "amber" : notes.length ? "blue" : "green";
@@ -427,9 +441,9 @@ function renderSummary(s, now) {
   const seen = new Set();
   const caseSeen = new Set();
   const asking = new Set(prompts.map((p) => p.case));    // its prompt row names the case and links to it: one row, not two
-  syncChildren($("need"), [...promptRows(prompts), ...findingEls(withWhy(need), now, seen),
+  syncChildren($("need"), [...promptRows(prompts), ...findingEls(withCase(need), now, seen),
     ...own.filter((c) => !asking.has(c.id)).map((c) => cachedCase("need", c, now, caseSeen))]);
-  syncChildren($("notes"), findingEls(withWhy(notes), now, seen));
+  syncChildren($("notes"), findingEls(withCase(notes), now, seen));
   for (const id of [...findingCache.keys()]) if (!seen.has(id)) findingCache.delete(id);
   const ofIdea = (idea) => open.filter((c) => c.kind === "suggestion" && c.idea === idea);    // an accepted one is a case
   const ideas = ofIdea("new");
@@ -1277,14 +1291,20 @@ function lineText(ln, name) {
   return LINE_PREFIX.has(ln.kind) ? `${ln.kind}: ${text}` : text;
 }
 
-// Lines our own code writes about another case, whose number is the first in them (cases.py): a repeat counted here or
-// there, a suggestion withdrawn, a case opened from this one. That number is a link to it.
+// Lines our own code writes about another case (cases.py). In these kinds its number is the first in the line: a repeat
+// counted here or there, a suggestion withdrawn, a case opened from this one. The other kinds hold anyone's words too, so
+// there the line must start with our own up to the number: the look that raised or resolved this case, what a look says of
+// another, and whose tap it was when a Claude turn's. That number is a link to it.
 const NAMES_CASE = new Set(["again", "repeats", "withdrew", "opened case"]);
+const OUR_WORDS = new RegExp("^(?:opened: from |resolved: by the daily look, |attention: (?:still open as |resolved |not resolved: )|"
+  + "(?:resolved: |accepted |(?:its note )?dismissed |kept as a task )by Claude Code, working on )(?=case \\d)");
 function lineWords(ln, text) {
-  const m = NAMES_CASE.has(ln.kind) ? /\bcase (\d{1,12})/.exec(text) : null;
+  const ours = NAMES_CASE.has(ln.kind) ? "" : OUR_WORDS.exec(text)?.[0];
+  const m = ours === undefined ? null : /\bcase (\d{1,12})/.exec(text.slice(ours.length));
   if (!m) return withDates(text);
-  return [el("span", {}, withDates(text.slice(0, m.index))), el("a", { href: `#case/${m[1]}`, class: "caselink" }, m[0]),
-    el("span", {}, withDates(text.slice(m.index + m[0].length)))];
+  const at = ours.length + m.index;
+  return [el("span", {}, withDates(text.slice(0, at))), el("a", { href: `#case/${m[1]}`, class: "caselink" }, m[0]),
+    el("span", {}, withDates(text.slice(at + m[0].length)))];
 }
 
 // A folded output: its summary is the line, its body the output through the renderer (images from the run's

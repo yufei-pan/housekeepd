@@ -3774,7 +3774,9 @@ desktop page with classic scrollbars doesn't shift sideways when the panel hides
 `#case/<id>` opens a case and `#cases` lists them. `#card/<id>` opens a card's detail on all its hosts and
 `#card/<id>/<host>` on that one (`<id>` as the status sends it: a tool's name, `host@web1` for a card a host; a page opened
 there waits for its first status). A finding's text leads to its case, and with no case to its card's detail on its host
-(`cardHref`), where the thing itself is: a question for the person has its buttons there, and nowhere in the row. One
+(`cardHref`), where the thing itself is: a question for the person has its buttons there, and nowhere in the row. After a
+Look into it the case is the person's own look, a conversation about the thing (kind `finding`): the text goes on leading
+to the card, and Open case N stands on the row where Look into it did (`openCaseTap`); a row no card shows leads to that case. One
 with neither (its tool has no card, as a detector's, or no card shows its host) is text alone, with no `›`. A finding the status marks `look` has Look into it on its row, which
 posts `/api/ask {finding}` and sets `#case/<id>`. `#safe` opens the safe list (`GET /api/safe`): each entry with
 Pause or Resume and Remove (Remove asks once), then the open offers with Approve (`via: "list"`). A finding's fix
@@ -3964,9 +3966,11 @@ set, so a redraw (a poll, coming back to the page) draws the button at work (`Ch
 starts nothing; the answer redraws the case with its words. The fix button, Allow and Approve keep their amber edge:
 they run something on a host.
 
-A log line that names another case in our own code's words (`again`, `repeats`, `withdrew`, `opened case`) links to it by
-its first number (`NAMES_CASE`), so a case that counts a problem leads to each repeat; a number in anyone else's words is
-text.
+A log line that names another case in our own code's words links to it, so a case that counts a problem leads to each
+repeat, and one a daily look raised or closed to that look. In the kinds `again`, `repeats`, `withdrew` and `opened case`
+that is the first number (`NAMES_CASE`); in the others (`opened: from case 12`, `resolved: by the daily look, case 12`,
+`attention: still open as case 12`, `resolved case 12` and `not resolved: case 12`, and a tap `by Claude Code, working on case 12`)
+only where the line starts with those very words (`OUR_WORDS`). A number in anyone else's words is text.
 
 `lineEl` keeps a conversation's lines away from the data blocks: `you`, `asked` and `agent` are text, `claude` is
 `{textOnly: true}`, and a `claude-tool` (and a capture's excerpt) is a fold with a `<pre>` set as text, never
