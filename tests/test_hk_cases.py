@@ -2357,6 +2357,23 @@ def live_note(store, book, text="is it fine?", state="running", **kw):
     return cid
 
 
+def test_a_long_inbox_answer_is_cut_in_the_digest_with_its_cases_number(store, book):
+    """One long answer had pushed every plain note and the look's every line out of a digest."""
+    limit = cases_module.INBOX_LINE_MAX
+    cid = live_note(store, book)
+    book.settle_note(cid, "checked: " + "all of it was fine, " * 90, NOW + 10)
+    [line] = book.digest_parts(NOW, NOW + 20)["inbox_lines"]
+    assert line.startswith("is it fine?: checked: all of it was fine, ") and line.endswith("… (case %d)" % cid)
+    assert limit - 40 < len(line) <= limit + len(" (case %d)" % cid)
+    # the triage model's why is stored as it was written: redacted before the cut, so no part of a secret is left
+    other = book.open_note("t", now=NOW + 30)
+    why = "y" * (limit - 11) + "gk-test-key-1" + " and more"
+    store.update_case(other, verdict=json.dumps({"why": [why]}))
+    store.add_line(other, NOW + 40, "verdict", why)
+    [line] = book.digest_parts(NOW + 30, NOW + 50)["inbox_lines"]
+    assert line.endswith("… (case %d)" % other) and "gk-" not in line
+
+
 def test_settled_note_shows_one_inbox_line_and_no_push(store, book, notifier):
     cid = live_note(store, book)
     book.settle_note(cid, "  checked: all fine\n\nsecond\nthird\nfourth\n", NOW + 10)

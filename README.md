@@ -305,9 +305,10 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   run), what was fixed automatically (not also listed as cleared), every paused auto-fix (in each digest until it is
   resumed or removed), how many events and hogs the model kept quiet, one `Scout:` line on what it looked at (how many
   of its suggestions it withdrew, or that it is still running, waiting for the usage limit, failed, or has stopped filing because the list is full) and, on a
-  Monday, `Tasks: n waiting`. Too long for one push, it leaves out what has cleared first, then plain
-  notes, and open warnings last, and says how many more the page has. Nothing kept quiet is lost: its case stands under
-  Closed. An event's note stays on the page for its day; a hog judged harmless goes from it.
+  Monday, `Tasks: n waiting`. An inbox answer too long for a few lines is cut, with its case's number. A digest too long
+  for one push leaves out what has cleared first, then plain notes, and open warnings last, and says how many more the page
+  has. Nothing kept quiet is lost: its case stands under Closed. An event's note stays on the page for its day; a hog
+  judged harmless goes from it.
 - At most 4 pushes in 10 minutes; the rest merge into one summary. At most 100 a day; the rest are held back and
   counted in the digest, and the first one held back in a day sends one line that says so. A security alert and the
   digest are never held back.

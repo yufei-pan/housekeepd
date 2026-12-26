@@ -92,6 +92,8 @@ OUTPUT_GONE = "output no longer kept (%d days)" % (KEEP_30D // 86400)    # Store
 NOTE_MAX = 4096    # bytes (UTF-8) of one inbox note
 #   3 times the longest measured note (1,287 bytes)
 NOTE_TITLE = 80    # characters of a note's first line kept as its title
+INBOX_LINE_MAX = 700    # characters of a note's answer line in the digest, a longer one cut and marked: 40 of 46 stored
+#   answers' lines were shorter, and one of 1,778 had pushed every plain note and every look's line out of a digest
 UNREACHABLE = "hk:unreachable"    # the engine's host-down finding: no daily look for that host
 # bytes of a daily look's evidence (open findings and its recent cases; the open items the looks raised, and what
 # the last look closed, stand outside it, so a cut never reaches one). 16384 was passed on a busy day at the
@@ -1128,7 +1130,8 @@ class CaseBook:
         - `look_first`: what the looks opened that still needs the user, `<host>: needs you: <title>`, then the hosts with no
           daily look, in one line, then one line for what the looks closed; the digest never cuts these (none had a push);
         - `look_lines`: the daily looks' own digest lines, `<host>: <line>`, in host order;
-        - `inbox_lines`: `<title>: <why's first line>` per note answered since then, open or closed;
+        - `inbox_lines`: `<title>: <why's first line>` per note answered since then, open or closed, one over
+          INBOX_LINE_MAX cut and followed by `(case <id>)`;
         - `needs_claude`: open cases waiting for Claude Code;
         - `quiet`: {"capture": n, "hog": m} the triage model kept quiet;
         - `look_pending`: a daily look, review or due note is still queued or triaging;
@@ -1171,7 +1174,11 @@ class CaseBook:
                                                   for ln in self.store.lines(c["id"])):
                     continue
                 why = (_verdict_of(c) or {}).get("why") or [""]
-                inbox.append("%s: %s" % (c["title"], why[0]))
+                line = "%s: %s" % (c["title"], why[0])
+                if len(line) > INBOX_LINE_MAX:    # redacted before the cut, so no part of a secret survives it
+                    plain = scrub.redact(one_line(strip_spans(clean_text(line))), self.config.secrets())
+                    line = "%s (case %d)" % (cut_words(plain, INBOX_LINE_MAX), c["id"])
+                inbox.append(line)
             counts = self.suggestion_counts(now)
             filed = [c for c in reversed(self.store.suggestions(since=since))
                      if c["opened"] >= since and c["closed"] is None]

@@ -3233,7 +3233,10 @@ it; the scout reviews it, through `listeners:<host>`.
   cleared lines go first, then the open notes, then the look's, the fixed ones, the host lines, the suggestions, the
   inbox's, and last the open warn and fail lines: what a person can act on stays longer than what they can only know (a
   digest once kept 13 notes and cut the look to three lines); a paused line, the `Off:` lines and the `Scout:` and
-  `Tasks:` lines are never dropped. No line is cut by a count of its own: each is whole or gone, with the count of what went. A host line's cut says no
+  `Tasks:` lines are never dropped. No line is cut by a count of its own: each is whole or gone, with the count of what went.
+  One kind of line has a length of its own: an inbox line over 700 characters (`INBOX_LINE_MAX`) is cut at a word and
+  followed by `(case <id>)`, so that one long answer does not fill the digest; the case holds the whole of it. A host line's
+  cut says no
   number (`… more in hk inventory --changes 1d`), since the list may end in a count of its own. `send_ntfy` makes the
   last cut of every push with `cut_marked` at `BODY_MAX`, so a digest whose never-dropped lines pass it alone ends in `…`.
 
