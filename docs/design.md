@@ -291,8 +291,10 @@ SHA-256 of the model and the serial (sysfs `serial`). One series is so one drive
 which model's rating applies. A controller whose serial reads empty has no name and no metric; the core reads nothing
 from these. Two of one host's names share a hash with odds about n² / 2³³ (about 1 in 134 million at 8 drives).
 
-**The inventory** (`tools/inventory`, its readers in `hkinv.py`). Rows of `inventory.KINDS`, read without running anything
-it doesn't know:
+**The inventory** (`tools/inventory`, its readers in `hkinv.py`). It has no card (the user's pick, 2026-12-26: counts of
+packages are nothing to act on, and seven hosts of them took 530 px of a phone's page): it runs every six hours all the
+same, `hk inventory` and the digest read its rows, its metrics go to the history, and its text is a run's, from the Tools
+list or `hk read inventory <host>`. Rows of `inventory.KINDS`, read without running anything it doesn't know:
 - A host process is one whose `/proc/<pid>/root` is pid 1's by `(st_dev, st_ino)`. A mount namespace of its own doesn't
   make a container (a hardened unit has one), and pid 1's makes the host's: so is one off pid 1's root whose `ns/mnt`
   link reads as pid 1's (`hkinv.chrooted`, which answers both rules here). In pid 1's mount namespace a root of its own

@@ -2903,7 +2903,7 @@ def test_tool_toml_is_the_brief():
     from hkcore.toolspec import load_tools
     t = load_tools(HK / "tools", ["hub", "vm1"], local="hub")["inventory"]
     assert t.error is None or not t.error
-    assert (t.title, t.card, t.order, t.every, t.timeout, t.user, t.triage) == ("Inventory", "one", 90, 21600, 120, "root", False)
+    assert (t.title, t.card, t.order, t.every, t.timeout, t.user, t.triage) == ("Inventory", "", 90, 21600, 120, "root", False)
     assert t.hosts == ["hub", "vm1"]
 
 

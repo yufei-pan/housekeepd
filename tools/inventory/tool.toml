@@ -1,7 +1,7 @@
 title = "Inventory"
 description = "What is on the host: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes."
-card = true
-order = 90
+card = false    # its counts say nothing a person acts on (2026-12-26): the rows are `hk inventory`'s, the text the Tools list's
+order = 90    # of its findings among the others (a run that keeps failing)
 every = "6h"    # what is installed changes by the day: four reads a day
 timeout = "120s"    # the longest measured run took 26.8 s (2026-11-07)
 host = "all"

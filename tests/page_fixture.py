@@ -90,7 +90,6 @@ CVE_DETAIL = "\n".join(
 CVE_TOML = 'title = "CVE watch"\ncard = true\nevery = "1h"\nhost = "hub"\nkeep_detail = true\n'
 CVE = ("#!/bin/sh\ncat <<'EOF'\n%s\nEOF\ncase \" $* \" in *\" --detail \"*) printf '%%s\\n' '````detail' && cat <<'EOF'\n%s\nEOF\n"
        "printf '%%s\\n' '````';; esac\n") % ("\n\n".join(CVE_LINES), CVE_DETAIL)
-INVENTORY_LINES = ("412 packages, 3 containers, 2 running from no package",)
 # A card of questions: its detail puts each one's row of buttons under it (an action fence per item), and the buttons run
 # `answer`, which takes the page's one confirm and prints what it was given, so a tap shows its run under its row.
 QUESTIONS = (("1", "Which unit should restart first?", ("app.service", "db.service")),
@@ -166,11 +165,6 @@ class _Server(socketserver.ThreadingTCPServer):
         self.run_code = secrets.token_urlsafe(18)
         self.doors = {path: scrub.Door() for path in web.POLLED}    # as the real socket server
         super().__init__(address, _Page)
-
-
-def lines_tool(lines):
-    """A card's `run` that prints these lines as the real tool's report does."""
-    return "#!/bin/sh\ncat <<'EOF'\n%s\nEOF\n" % "\n\n".join(lines)
 
 
 def scripts():
@@ -336,8 +330,7 @@ def main():
         FIXED = base / "fixed"
         for name, title, run in (("power", "Power", OK), ("app-check", "App", FAILS), ("disk", "Disk", DISK % FIXED),
                                  ("old-check", "Old check", OK), ("logins", None, LOGINS % (base / "logins-runs", base / "logins-runs")),
-                                 ("retired", "Retired", OK), ("cve", "CVE watch", CVE),
-                                 ("inventory", "Inventory", lines_tool(INVENTORY_LINES))):
+                                 ("retired", "Retired", OK), ("cve", "CVE watch", CVE)):
             make_tool(base / "tools", name, LOGINS_TOML if name == "logins" else CVE_TOML if name == "cve" else CARD % title,
                       run)
         make_tool(base / "tools", "questions", CARD % "Questions", QUESTIONS_RUN)

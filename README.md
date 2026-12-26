@@ -92,7 +92,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `security` | listening sockets reachable beyond loopback and the tailnet, or published by a tunnel, checked against each host's expected list |
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
 | `guests` | Proxmox VMs and containers on a host |
-| `inventory` | what is on each host, every 6 hours: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes; housekeepd keeps the rows as the host's history |
+| `inventory` | what is on each host, every 6 hours: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes; housekeepd keeps the rows as the host's history (`hk inventory`), and it has no card |
 | `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (no feed covers a pacman host's packages, so its card says they are not asked; the running kernel of a pacman host is judged by the known-exploited list's kernel entries, and that of a RHEL-family host by Red Hat's record of each for its main product, which Rocky and Alma follow, an entry Red Hat doesn't judge for its release counted as not judged; a RHEL host on extended support may see a kernel flaw it already fixed shown as open, naming the main release's newer build or, where the main product says the flaw stands, no build ("no fix yet" with Red Hat's word, or "no fix" for Will not fix and Out of support scope), until it runs the main release's fix, once Red Hat lists one there); pushes only what is known to be exploited and runs (a flaw nobody is known to exploit comes with the nightly update, and the scout reads for the rare one that can't wait); its card is one summary line (counting what it could not tell), the findings, each saying how the watch knows that its thing is live (`seen in rsync`), and two lines where they apply (a source that didn't answer; a known-exploited push Debian rates unimportant), and its detail names the rest |
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
 | `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files (a container store in a folder of its own is one finding, with its count; a walk that was cut short warns), new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
@@ -189,11 +189,11 @@ it, so `conf.d/` is the file named `conf.d`; a pattern with `[` or `\` is an inc
 and Python differ on what it picks; a relative one is against the program's working folder); those files are read by the
 same steps, one level deep, and an included file with only comments publishes nothing.
 `inventory` puts `exposed:*` on the row of what listens, the kernel's own included (an NFS server's port); an exposed
-listener whose program has no row (one in a sandbox) is named on the card, `Exposed, by no program listed here:
-<program>:<port>`. It says `Exposure not known: <program>` for a tunnel program whose targets aren't known, flags every
+listener whose program has no row (one in a sandbox) is named in the run's text (the Tools list's Run, or `hk read
+inventory <host>`; the tool has no card), `Exposed, by no program listed here: <program>:<port>`. It says `Exposure not known: <program>` for a tunnel program whose targets aren't known, flags every
 listener on that host as exposed through the tunnel meanwhile, and its run stays whole (the Security card says it on its
 card, below). With the file missing or unreadable,
-which tunnels run isn't known: both cards say "The tunnel-programs list
+which tunnels run isn't known: both say "The tunnel-programs list
 (_lib/tunnel-programs.txt) is missing or unreadable, so no tunnel here is looked at and a tunnel may publish any listener
 (an empty list says none runs)", `security` raises one finding, `tunnel:no-list`, and `inventory` flags every listener as exposed through a tunnel, as for targets
 that aren't known; the runs stay whole. No target is read then, so a `tunnel:<address>/<port>` finding still open stays
