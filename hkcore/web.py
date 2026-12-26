@@ -1347,10 +1347,15 @@ class _Handler(BaseHTTPRequestHandler):
         since = self._ago(since, self.server.clock()) if since else None
         engine = self.server.engine
         named = find_host(engine.hosts, host)
-        host = named.name if named else host
+        if named:
+            host = named.name
+        elif host:    # one that left the fleet keeps its history: its name in any case, among all that is stored
+            stored = sorted({h for hosts in engine.metric_names(None, "").values() for h in hosts})
+            name = next((h for h in stored if h.lower() == host.lower()), None)
+            if name is None:
+                raise self._no_host(host)
+            host = name
         found = engine.metric_names(host or None, prefix, since)
-        if host and named is None and not found:    # one that left the fleet keeps its history
-            raise self._no_host(host)
         return {"host": host, "metrics": list(found), "hosts": found}
 
     def _inventory(self, query):

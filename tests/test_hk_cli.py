@@ -513,6 +513,19 @@ def test_history_with_no_metric_lists_the_names_there_are(srv):
     assert "the names" in run_hk(["history", "-h"], srv)[1]
 
 
+def test_history_of_a_host_that_left_the_fleet_is_read_by_its_name(srv):
+    """Its last sample is older than the list's 24 hours: the list is empty, not "no host", and the metric reads."""
+    from hkcore.config import Host
+    srv.engine.hosts = [Host("hub", True, "hub", [], False, [])]
+    srv.engine.metric_names_result = {"OldBox": {"host.cpu_pct": time.time() - 3 * 86400}}
+    srv.engine.history_result[("host.cpu_pct", "OldBox")] = []
+    assert run_hk(["history", "--host", "oldbox"], srv)[:2] == (0, "OldBox · last 24h · no metrics\n")
+    code, out, _ = run_hk(["history", "--host", "oldbox", "--since", "7d"], srv)
+    assert (code, out.splitlines()) == (0, ["OldBox · last 7d · 1 metric", "host.cpu_pct"])
+    code, out, _ = run_hk(["history", "host.cpu_pct", "--host", "oldbox", "--since", "7d"], srv)
+    assert code == 0 and "no data" in out
+
+
 def test_not_answering_is_exit_3(tmp_path):
     tok = tmp_path / "tok"
     tok.write_text("x")

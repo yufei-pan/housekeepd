@@ -602,6 +602,7 @@ def test_api_metrics_lists_the_names_of_a_host_or_of_every_host(srv):
     assert json.loads(get("prefix=power.")[2])["hosts"] == {"power.batt_v": ["hub"]}
     assert json.loads(get("host=root@vps&prefix=x")[2]) == {"host": "vps", "metrics": [], "hosts": {}}
     assert json.loads(get("host=gone")[2])["metrics"] == ["host.cpu_pct"]    # it left the fleet: its history is there
+    assert json.loads(get("host=GONE&prefix=zzz")[2]) == {"host": "gone", "metrics": [], "hosts": {}}    # in any case
     code, _, body = get("host=nohost&prefix=host.")
     assert code == 404 and json.loads(body)["error"] == "no host named nohost (hub, vps)"
     assert unix_request(srv.sock, "POST", "/api/metrics?host=vps&prefix=h", headers={**user(srv), **JSON}, body=b"{}")[0] == 405
@@ -636,6 +637,25 @@ def test_api_metrics_since_lists_only_names_with_a_recent_sample(srv):
         assert (code, json.loads(body)) == (code2, json.loads(body2)) and code == 400, bad
         assert json.loads(body)["error"].startswith("since: not a duration")
     assert names("host=vps&since=1h") == ["host.cpu_pct", "host.disk_pct.root"]
+
+
+def test_api_metrics_knows_a_departed_host_by_any_of_its_history(srv):
+    """A host that left the fleet, its last sample older than the window asked: nothing to list, and still a host, as
+    /api/history reads it."""
+    from hkcore.config import Host
+    e = srv.engine
+    e.hosts = [Host("vps", False, "vps", [], False, [])]
+    e.metric_hosts_result = {"host.cpu_pct": ["OldBox"]}
+    e.metric_names_result = {"OldBox": {"host.cpu_pct": time.time() - 3 * 86400}}
+    get = lambda path: unix_request(srv.sock, "GET", path, headers=user(srv))
+    for typed in ("OldBox", "oldbox"):
+        code, _, body = get("/api/metrics?since=24h&host=" + typed)
+        assert (code, json.loads(body)) == (200, {"host": "OldBox", "metrics": [], "hosts": {}})
+        code, _, body = get("/api/metrics?since=7d&host=" + typed)
+        assert (code, json.loads(body)["metrics"]) == (200, ["host.cpu_pct"])
+        code, _, body = get("/api/history?metric=host.cpu_pct&since=7d&host=" + typed)
+        assert (code, json.loads(body)["host"]) == (200, "OldBox")
+    assert get("/api/metrics?since=24h&host=newbox")[0] == 404
 
 
 def test_static_files_and_traversal(srv):

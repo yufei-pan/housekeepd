@@ -3459,12 +3459,13 @@ callers. `hk` needs no code. The push button's `/api/fix/<code>` runs exactly on
 holds its problem, and the code is kept), and an offer's `/api/safe/<code>` approves exactly one offer, once.
 
 **A metric's history.** `GET /api/history?metric=&host=&since=<duration>` (or `from=&to=`; 24 h when neither is given)
-answers `{metric, host, points}`. A metric no host has is a 404, whether or not a host is asked, and so is a host nobody
-knows: `points: []`, "no data" in `hk`, is said only of a metric that is there and has no sample in that time. `GET
-/api/metrics?host=&prefix=&since=` lists the names, each of the three optional: `{host, metrics, hosts}`, `hosts` saying
-who has each. `hk history` with no metric prints that list for the last 24 hours, the time a read of one shows when it
-names none: the throwaway mounts of a year would bury the names in use (1,981 names against 189, measured
-2026-12-26). Both prompts name it, since a turn that guessed a name took "no data" for an answer.
+answers `{metric, host, points}`. A metric no host has is a 404, whether or not a host is asked, and so is a host
+nobody knows (neither configured nor with any history stored; a name is read in any case): `points: []`, "no data" in
+`hk`, is said only of a metric that is there and has no sample in that time. `GET /api/metrics?host=&prefix=&since=`
+lists the names, each of the three optional: `{host, metrics, hosts}`, `hosts` saying who has each. `hk history` with
+no metric prints that list for the last 24 hours, the time a read of one shows when it names none: the throwaway
+mounts of a year would bury the names in use (1,981 names against 189, measured 2026-12-26). Both prompts name it,
+since a turn that guessed a name took "no data" for an answer.
 
 **The inventory.** `GET /api/inventory?host=&kind=&q=&literal=&changes=<duration>&limit=` takes no tap and no code. It
 answers `{"rows", "total", "capped", "counts", "overview", "left_out", ...}`: the open rows (named columns: `host`,
