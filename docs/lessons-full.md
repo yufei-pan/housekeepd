@@ -3296,3 +3296,16 @@ entries go last, in the same commit as the change:
   answered the same question from the same fields by a rule of its own.
 - Lesson: where a load can fail, its defaults must not read as the harmless answer to anything asked later: answer each
   question once, where the load's outcome is known, and send the answer.
+
+## 2026-12-25 A thing has moved when a person could see that it has
+- Changed: the page holds a tap that moved by 1 px or more, up or sideways, where it held one whose top differed at all. A
+  case's first draw leaves Close live, a laptop's cards are packed inside the draw, and a run's offer and a redraw of a
+  host's notes are under the same rule.
+- Why we had to change: a panel followed to its new end put Send and Stop 0.25 to 0.75 px off at every poll of a working
+  turn, so both were dead two fifths of the time (22 of 40 taps on Send went out, 40 after). A laptop held 24 taps of 117
+  for one changed card, none of which had moved. A chip that slid sideways into an ended one's place stayed live.
+- Original design was wrong because: it compared measured places as if they were exact, in one direction, and measured
+  while the layout was still on its way (a card had no span until the observer ran).
+- Lesson: compare measured places with a tolerance taken from the largest shift measured, in both directions, and measure
+  once the layout the code itself owes is done. Count the held taps in a real browser while the page is at work: a stand-in
+  layout puts everything on whole pixels.

@@ -140,20 +140,33 @@ function syncChildren(parent, els) {
 
 // The one rule for every redraw: a tap (a button, a link, a card) that is new, or has moved on the screen, takes no tap
 // for INERT_MS, since the thumb was aimed at what stood there (a note's Dismiss can't be taken back, an offer's button
-// approves a standing auto-fix). A tap is told by its place, its words and those of the row or prompt it stands in, so
-// one that a draw builds anew where it stood stays a tap. Places are read just before the draw and just after it: a
-// reader's scroll is no move. The tap is held, not its row: a field in the row keeps the focus, and a phone its
-// keyboard. `opened`: the draw of a panel just opened holds all it brings, as none of it stood there before (the second
-// half of the double tap that opened it lands nowhere).
+// approves a standing auto-fix). A tap is told by its words and those of the row or prompt it stands in, and has stayed
+// while its top and left differ by less than SAME_PLACE_PX, so one that a draw builds anew where it stood stays a tap.
+// Places are read just before the draw and just after it: a reader's scroll is no move. The tap is held, not its row: a
+// field in the row keeps the focus, and a phone its keyboard. `opened`: the draw of a panel just opened holds all it
+// brings into the panel's body, as none of it stood there before (the second half of the double tap that opened it
+// lands nowhere); Close was there, and stays a tap.
 const INERT_MS = 600;    // a double tap's second half comes well inside it, and a look and a tap take longer
+const SAME_PLACE_PX = 1;    // a panel scrolled to its new end leaves what stands still up to 0.75 px off, the most measured
 const tappable = () => [...document.querySelectorAll("button, a, article")];
-const standing = (e) => JSON.stringify([e.getBoundingClientRect().top, e.textContent,
-  (e.closest("li, .prompt") || e).textContent]);
+const wordsAt = (e) => JSON.stringify([e.textContent, (e.closest("li, .prompt") || e).textContent]);
 
 function drawHeld(draw, opened = false) {
-  const stood = new Set(opened ? [] : tappable().filter((e) => !e.inert).map(standing));    // one still held is held again
+  const stood = new Map();    // a tap's words -> where each tap that says them stood
+  for (const e of opened ? [] : tappable()) {
+    if (e.inert) continue;    // one still held is held again
+    const words = wordsAt(e);
+    if (!stood.has(words)) stood.set(words, []);
+    stood.get(words).push(e.getBoundingClientRect());
+  }
   draw();
-  for (const e of tappable().filter((t) => !stood.has(standing(t)))) {    // all read, then all written: one layout
+  const stayed = (e) => {
+    const at = e.getBoundingClientRect();
+    return (stood.get(wordsAt(e)) || []).some((was) =>
+      Math.abs(was.top - at.top) < SAME_PLACE_PX && Math.abs(was.left - at.left) < SAME_PLACE_PX);
+  };
+  const drawn = opened ? tappable().filter((e) => $("panel-body").contains(e)) : tappable();
+  for (const e of drawn.filter((t) => !stayed(t))) {    // all read, then all written: one layout
     clearTimeout(e.holding);    // two moves within the time: the last one counts
     e.inert = true;
     e.holding = setTimeout(() => { e.inert = false; }, INERT_MS);
@@ -659,6 +672,9 @@ function renderCards(s) {
   }
   syncChildren($("cards"), els);
   for (const e of els) packObserver?.observe(e);    // a no-op for a card already observed
+  // at once, not at the observer's turn: the tap rule measures right after this draw, and a card just built has one
+  // row until it is packed, which moves every card below it for that moment
+  if (packObserver) packCards();
 }
 
 // Packs the cards (style.css, .cards.packed): each card spans rows to its height, so a short card leaves no
@@ -1035,7 +1051,7 @@ async function runAction(a, button) {
   if (!look && a.for && typeof a.for === "object") req.for = a.for;
   const done = await streamRun(box, req, signal);
   if (done && done.offer && typeof done.offer === "object" && !signal.aborted) {
-    body.append(offerEl(done.offer, "home", () => poll()));    // under the output
+    drawHeld(() => body.append(offerEl(done.offer, "home", () => poll())));    // under the output
   }
   if (done && !look) poll();    // the engine re-runs that host's cards after a fix
 }
@@ -2388,7 +2404,7 @@ async function drawHostNotes(box, host, signal, draft) {
     }, question));
   const known = (data.known && Array.isArray(data.known[host])) ? data.known[host] : [];
   const expected = (data.expected && Array.isArray(data.expected[host])) ? data.expected[host] : [];
-  box.replaceChildren(
+  drawHeld(() => box.replaceChildren(...[    // an Undo's redraw slides the next item's tap into its place
     el("h3", { class: "case-h" }, `Notes for ${modelName()}`),
     el("p", { class: "dim hint" }, `${modelName()} reads these in every triage and in the daily look.`),
     area, el("div", { class: "actions" }, save),
@@ -2398,7 +2414,7 @@ async function drawHostNotes(box, host, signal, draft) {
     el("h3", { class: "case-h" }, "Marked expected here"),
     expected.length ? el("ul", { class: "items" }, expected.map((i) => item(i, "Undo", false)))
       : el("p", { class: "dim" }, "Nothing marked expected."),
-    say);
+    say].filter(Boolean)));    // replaceChildren writes a null out as the word
 }
 
 // -- routes ---------------------------------------------------------------------------------------------------

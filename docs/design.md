@@ -3672,20 +3672,23 @@ between the cards and the Tools); `#cases`, the digest's link for what was kept 
 selects text in a card ends in a click as well, which opens nothing and closes no panel (`selecting`).
 
 **A tap lands only where it was meant.** One rule for every draw the page makes by itself or after an answer (`drawHeld`):
-a tap (a button, a link, a card) that is new, or has moved on the screen, takes no tap for 600 ms (`INERT_MS`: the second
-half of a double tap comes well inside it, a look and a tap take longer), since the thumb was aimed at what stood there
-before. A note's Dismiss can't be taken back, and an offer's button approves a standing auto-fix. It is judged on the
-screen, not by a row's number: each tap's place, its words and those of the row or prompt it stands in are read just before
-the draw and just after it, so whatever slides it counts (a row above its list, a session chip, the banner, a row that
-grew by its why, an answered prompt's taps going), one that a draw builds anew where it stood stays a tap, and a scroll of
-the reader's own is no move. Two moves within the time count from the last. The tap is made `inert`, not its row or block,
-so a field beside it keeps the focus and a phone its keyboard: the reply box's words stay, only Send waits. It covers the
-home page's draws but the page's own first, a case page's and the safe list's (the first draw of one just opened holds all
-it brings, for the double tap that opened it), an answered prompt's, and the page's own scroll after Accept. What a tap of the reader's own opens in place (the
-reason box, a fold, a run's box) is no such draw and is a tap at once. Two things it does not see as they are: a row that
-the browser's scroll anchoring keeps still under the eye, when another arrives above what is on screen, is held all the
-same, as places are read before the browser adjusts the scroll; and a card moved later, by a chart that fills in or by the
-desktop's packing, is not held, a tap on a card only opening it.
+a tap (a button, a link, a card) that is new, or has moved on the screen by a pixel or more, takes no tap for 600 ms
+(`INERT_MS`: the second half of a double tap comes well inside it, a look and a tap take longer), since the thumb was
+aimed at what stood there before. A note's Dismiss can't be taken back, and an offer's button approves a standing
+auto-fix. It is judged on the screen, not by a row's number: each tap's words, those of the row or prompt it stands in,
+and its top and left are read just before the draw and just after it, so whatever slides it counts (a row above its list,
+a session chip beside it, the banner, a row that grew by its why, an answered prompt's taps going), one that a draw
+builds anew where it stood stays a tap, and a scroll of the reader's own is no move. Under 1 px it has stayed
+(`SAME_PLACE_PX`): a panel scrolled to its new end leaves what stands still up to 0.75 px off, and comparing places
+exactly held Send and Stop for two fifths of the time a turn worked (both measured in a browser, 2026-12-25). Two moves
+within the time count from the last. The tap is made `inert`, not its row or block, so a field beside it keeps the focus
+and a phone its keyboard: the reply box's words stay, only Send waits. It covers the home page's draws but the page's
+own first, a case page's, the safe list's and a host's notes, a run's offer as it lands, an answered prompt's, and the
+page's own scroll after Accept; the first draw of a case just opened holds all it brings into the panel's body, for the
+double tap that opened it, and leaves Close, which stood there before, a tap. The desktop's grid packs its cards within
+the draw (`renderCards`), so a card just built does not stand in one row of 2 px when the places are read. What a tap of
+the reader's own opens in place (the reason box, a fold, a run's box) is no such draw and is a tap at once. One thing it
+does not see: a card moved later, by a chart that fills in, is not held, a tap on a card only opening it.
 
 **The page** (`web/`) is static files under a strict CSP: no inline script or style. It polls `/api/status`, draws
 cards from the markdown with `md.js` and charts with `chart.js`, and streams a tool run's output from `/api/run`.

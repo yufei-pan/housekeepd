@@ -20,6 +20,7 @@ class FakeEl extends FakeNode {
     this.text = "";
     this.value = "";
     this.root = false;
+    this.style = {};
   }
 
   setAttribute(k, v) {
@@ -48,7 +49,11 @@ class FakeEl extends FakeNode {
     return this.parent ? this.parent.children[this.parent.children.indexOf(this) + 1] || null : null;
   }
 
-  get classList() { return { contains: (c) => this.className.split(" ").includes(c) }; }
+  get classList() {
+    const names = () => this.className.split(" ").filter(Boolean);
+    return { contains: (c) => names().includes(c),
+      toggle: (c, on) => { this.className = [...names().filter((n) => n !== c), ...(on ? [c] : [])].join(" "); } };
+  }
 
   append(...kids) {
     for (const k of kids) {
@@ -142,7 +147,8 @@ class FakeEl extends FakeNode {
   scrollIntoView(opts) { (globalThis.scrolledTo ||= []).push([this, opts]); }
 
   getBoundingClientRect() {    // a test says where
-    return { top: globalThis.topOf ? globalThis.topOf(this) : 0, bottom: globalThis.bottomOf ? globalThis.bottomOf(this) : 0 };
+    const at = (f) => (f ? f(this) : 0);
+    return { top: at(globalThis.topOf), left: at(globalThis.leftOf), height: at(globalThis.heightOf), bottom: at(globalThis.bottomOf) };
   }
 }
 
@@ -598,6 +604,7 @@ test("notes save posts the text", async () => {
   assert.match(box.textContent, /Notes for owl.*Known here, not reviewed.*security listen:tcp\/9090.*Marked expected here.*listen:tcp\/4444/);
   const area = box.descendants().find((e) => e.tagName === "TEXTAREA");
   assert.equal(area.value, "sshd restarts at 04:00 are the update");
+  calm();
   area.value = "restic runs at 03:00";
   sent.length = 0;
   answers.push({ status: 200, body: { ok: true, notes: "restic runs at 03:00 [redacted]" } });
@@ -648,6 +655,7 @@ test("a second save is edited from the answer's notes, a secret typed into them 
   const box = byClass(panelBody(), "hostnotes")[0];
   const area = box.descendants().find((e) => e.tagName === "TEXTAREA");
   assert.equal(area.value, v1);
+  calm();
   const typed = "b: two\na: one\nc: a token";
   const v2 = "b: two\na: one\nc: [redacted]";    // the notes as they are stored
   area.value = typed;
@@ -678,6 +686,7 @@ test("a save refused as stale shows the server's words and keeps the draft", asy
   await settle();
   const box = byClass(panelBody(), "hostnotes")[0];
   const area = box.descendants().find((e) => e.tagName === "TEXTAREA");
+  calm();
   const draft = "a: one\nb: two\ntyped while the notes changed";
   area.value = draft;
   sent.length = 0;
@@ -1006,6 +1015,7 @@ test("finding button run sends for and shows the offer from done", async () => {
   assert.ok(box.textContent.includes(WORDS));
   sent.length = 0;
   answers.push({ status: 201, body: { entry: ENTRY } });
+  calm();    // an offer that has just landed takes no tap for a moment
   named(box, "Do this automatically next time").click();
   await settle();
   assert.deepEqual(sent[0], ["/api/safe/offer-10", { via: "home", code: "code-5" }]);
@@ -4787,6 +4797,7 @@ test("outside text draws its bidi characters written out, in text and tooltips, 
   confirms.length = 0;
   sent.length = 0;
   answers.push({ status: 409, body: { error: `refused: ${ODD}` } });
+  calm();
   named(box, "Expected").click();
   await settle();
   assert.deepEqual(confirms, [`Mark listen:tcp/${SHOWN} as expected on hub? It turns green and stops counting.`]);
@@ -4943,6 +4954,7 @@ test("a new tap in the same row replaces that row's run, its offer too; another 
   sent.length = 0;
   answers.push({ status: 201, body: { entry: ENTRY } });
   statuses.push({ ...status(T + 6, []), run_code: "code-wait", cards: [WAITING] });    // the poll after the approval
+  calm();    // an offer that has just landed takes no tap for a moment
   named(first, "Do this automatically next time").click();
   await settle();
   assert.deepEqual(sent[0], ["/api/safe/offer-31", { via: "home", code: "code-wait" }]);    // as a finding's run's offer
@@ -5429,6 +5441,158 @@ test("a card whose tool ran again and says the same keeps its element, and its a
   assert.notEqual(await shows({ color: "red" }, { updated: T - 120, run_id: 3 }), first);
   const drawn = await shows({}, { markdown: "![load](load.png)", run_id: 4 });
   assert.notEqual(await shows({}, { markdown: "![load](load.png)", run_id: 5 }), drawn);    // an image's address names its run
+});
+
+// -- what has moved, and what has not ----------------------------------------------------------------------------------
+
+// Where each row stands, from the verdict the status shows: a draw that changes it moves every row by that much.
+const movedBy = (byVerdict) => {
+  const at = (i) => byVerdict[document.getElementById("verdict-text").textContent]?.[i] ?? 0;
+  laidOut(() => at(0));
+  globalThis.leftOf = () => at(1);
+};
+
+test("a tap stays through a draw that moves it by less than a pixel, and waits after one of a pixel or more", () => withQueues(async () => {
+  // a panel scrolled to its new end puts what stood still 0.25 to 0.75 px off, up or sideways
+  const places = { a: [0.4, 0], b: [0.6, 0], c: [1.35, 0], d: [0.6, 0], e: [0.6, -0.75], f: [1.6, -0.75], g: [1.6, 0.25] };
+  movedBy(places);
+  const at = (v) => shows([note(1)], { verdict: { text: v } });
+  await shows([], { verdict: { text: "a" } });
+  calm();
+  await at("a");
+  calm();
+  for (const [v, waits] of [["b", false], ["c", false], ["d", false], ["e", false], ["f", true], ["g", true]]) {
+    await at(v);    // b crosses the half pixel that rounding would flip at; f is a pixel up; g a pixel sideways
+    assert.deepEqual(heldNotes(), waits ? still(1) : free(1), `${v}: from ${JSON.stringify(places)}`);
+    calm();
+  }
+  globalThis.topOf = undefined;
+  globalThis.leftOf = undefined;
+  await shows([]);
+  calm();
+}));
+
+test("a chip that slides sideways into the place of one that ended takes no tap for a moment", () => withQueues(async () => {
+  // a phone's two chips a row: each stands at its own left, both at one top
+  globalThis.topOf = undefined;
+  globalThis.leftOf = (e) => document.getElementById("claude").children.indexOf(e.closest("li")) * 180;
+  const sess = (name) => ({ id: name, name, words: "working", state: "working", folder: `/srv/${name}`,
+    link: `https://example.com/${name}`, shell: `https://example.com/shell/${name}` });
+  const links = () => document.getElementById("claude").children.flatMap(linksIn);
+  await pollClaude({ sessions: [sess("alpha"), sess("beta")], error: "" });
+  calm();
+  await pollClaude({ sessions: [sess("alpha"), sess("beta")], error: "" });
+  assert.deepEqual(links().map((a) => a.held), [false, false, false, false]);
+  await pollClaude({ sessions: [sess("beta")], error: "" });    // beta stands where alpha stood, at the same height
+  assert.deepEqual(links().map((a) => [a.textContent, a.held]), [["beta", true], ["shell", true]]);
+  calm();
+  globalThis.leftOf = undefined;
+  await pollClaude(undefined);
+  calm();
+}));
+
+test("a case's first draw holds what is in the panel's body, and Close stays a tap", async () => {
+  const head = document.getElementById("panel-head-stand");
+  const close = document.getElementById("panel-close");    // the stand-in's own: here a button of a page, as in a browser
+  close.tagName = "BUTTON";
+  head.append(close);
+  await showCase({ ...CASE, id: 450 });
+  assert.ok(named(panelBody(), CASE.fix.label).held);
+  assert.ok(!close.held);
+  calm();
+  close.remove();
+  close.tagName = "DIV";
+  leave();
+});
+
+test("a run's offer in a card's detail waits, and so do the buttons it pushes down", () => withQueues(async () => {
+  const { rows } = await openWaiting();
+  calm();
+  laidOut();
+  const offer = { ...OFFER, host: "hub", words: WORDS, code: "offer-32", run: 32, case: null };
+  await tapRun(named(rows[0], "A"), [{ out: "Recorded: you picked A.\n" }, { done: { ...DONE.done, offer } }]);
+  const approve = named(byClass(panelBody(), "run-in-place")[0], "Do this automatically next time");
+  assert.ok(approve.held);    // one tap would approve a standing auto-fix
+  assert.ok(named(rows[1], "Done").held);    // the next item's button, pushed down
+  assert.ok(!named(rows[0], "A").held);    // over the run's box: it did not move
+  calm();
+  assert.ok(!approve.held && !named(rows[1], "Done").held);
+  globalThis.topOf = undefined;
+  document.getElementById("panel").close();
+  document.getElementById("panel").on.close();
+}));
+
+test("an Undo's redraw holds the item that slid into its place, and says no null", () => withQueues(async () => {
+  const item = (port, who) => ({ tool: "security", key: `listen:tcp/${port}:${who}`, text: `${who} on ${port}` });
+  const notes = (...items) => ({ notes: { hub: "" }, expected: { hub: items }, known: { hub: [] } });
+  gets["/api/notes"] = notes(item(9001, "a"), item(9000, "b"));
+  statuses.push({ ...status(T, []), run_code: "code-7", cards: [{ ...WAITING, id: "host@hub", tool: "host" }] });
+  poll();
+  await settle();
+  const art = document.getElementById("cards").children.find((c) => c.dataset.id === "host@hub");
+  runs.push({ lines: [{ out: "host detail\n" }, DONE] });
+  listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art : null) }, preventDefault() {} });
+  await settle();
+  await settle();
+  const box = byClass(panelBody(), "hostnotes")[0];
+  assert.ok(!box.textContent.includes("null"), box.textContent);    // no list of items known and not reviewed
+  calm();
+  laidOut();
+  const undos = () => buttons(box).filter((b) => b.textContent === "Undo");
+  sent.length = 0;
+  gets["/api/notes"] = notes(item(9000, "b"));    // what the redraw after the first Undo shows
+  statuses.push({ ...status(T + 1, []), run_code: "code-7", cards: [{ ...WAITING, id: "host@hub", tool: "host" }] });
+  undos()[0].click();
+  await settle();
+  await settle();
+  assert.equal(undos().length, 1);
+  assert.ok(undos()[0].held);    // b's Undo, where a's stood
+  undos()[0].click();    // the second half of a double tap
+  await settle();
+  assert.deepEqual(sent.map(([url, body]) => [url, body.key]), [["/api/expected", "listen:tcp/9001:a"]]);
+  calm();
+  globalThis.topOf = undefined;
+  document.getElementById("panel").close();
+  document.getElementById("panel").on.close();
+}));
+
+// The page loaded anew on a laptop's stand-in: more than one column, and a ResizeObserver, which calls after the draw.
+test("on a laptop a card that changes holds no other card, as none of them moved", async () => {
+  const grid = () => document.getElementById("cards");
+  globalThis.ResizeObserver = class {
+    constructor(call) { this.call = call; }
+    observe() { queueMicrotask(this.call); }    // after the draw that changed it, as a browser's is
+    unobserve() {}
+  };
+  globalThis.getComputedStyle = () => ({ gridTemplateColumns: "1fr 1fr" });
+  globalThis.heightOf = () => 100;
+  // a card stands under the rows of 2 px of those before it, and one that has no rows yet takes one
+  const rows = (c) => Number((c.style.gridRowEnd || "span 1").split(" ")[1]);
+  globalThis.topOf = (e) => {
+    const at = grid().children.indexOf(e.closest("article"));
+    return grid().children.slice(0, Math.max(0, at)).reduce((sum, c) => sum + 2 * rows(c), 0);
+  };
+  const card = (id, markdown) => ({ id, tool: id, title: id, order: id.charCodeAt(0), color: "green",
+    sections: [{ host: "hub", run_id: 1, markdown, updated: T, grey: null, color: "green" }] });
+  const polled = (first) => ({ ...status(T, []), run_code: "code-9", cards: [card("a", first), card("b", "fine"), card("c", "fine")] });
+  window.location.hash = "";
+  statuses.length = 0;
+  statuses.push(polled("fine"));
+  try {
+    await import("../../web/app.js?packed");
+    await settle();
+    calm();
+    statuses.push(polled("changed"));
+    intervals.filter((i) => i.ms === 15000).at(-1).fn();
+    await settle();
+    assert.deepEqual(grid().children.map((c) => [c.dataset.id, c.held]), [["a", true], ["b", false], ["c", false]]);
+  } finally {
+    calm();
+    delete globalThis.ResizeObserver;
+    delete globalThis.getComputedStyle;
+    globalThis.heightOf = undefined;
+    globalThis.topOf = undefined;
+  }
 });
 
 test("a first open while housekeepd is down says No status, not Loading", async () => {
