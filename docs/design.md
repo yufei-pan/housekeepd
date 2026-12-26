@@ -471,10 +471,10 @@ it doesn't know:
   (`hkinv.read_exposure` gives it `EVERY_LISTENER`; the user's pick of 2026-11-11, "Every listener exposed
   (Recommended)"), and the real flags come back when the config reads again; nothing is stored for it. The run stays
   whole: a state that can last is a finding, not exit 3 (the core's 2026-11-01 lesson). The card's count leaves out
-  throwaway containers, which come and go. One of a single run, started with `--rm` and by no unit (a
-  `PODMAN_SYSTEMD_UNIT` label), has no row at all: the next run has another name, and of a week's 1,563 changes on seven
-  hosts 794 were test containers of that kind on one, which the scout read each night (2026-12-25; 34 more were
-  transient units). What it exposes is the Security card's to say, whose listeners don't ask who holds them. When the
+  throwaway containers, which come and go. They have rows like any other, flagged `throwaway` (no unit runs it, a
+  `PODMAN_SYSTEMD_UNIT` label, and it is removed with `--rm` or not started again once it stops), and
+  `Store.inventory_changes` leaves out what is flagged so: its coming and going is no change (2026-12-25: half of a
+  week's changes were a test suite's containers, each with a new name, which the scout read every night). When the
   package list didn't answer, the processes it would have given rows to aren't named: the card already says `Not
   answered: packages`.
 - `_lib/tunnel-programs.txt`: the core ships it with one line, `frpc` (the one program the reader understands; the user's
@@ -3061,7 +3061,7 @@ it; the scout reviews it, through `listeners:<host>`.
   inbox: `Suggestions:`, each idea filed since the last digest by its title, security ones too, leaving out one
   that has closed since (done, dismissed or expired: it no longer waits), then `n more waiting`, the rest of what
   `suggestion_counts` calls waiting. `New on hosts:` is `Store.inventory_changes`' `new` of kinds `unit`, `container`
-  not flagged `throwaway` and `binary` flagged `service`, on hosts in the fleet, at most 8 and `… n more`. A binary
+  and `binary` flagged `service`, on hosts in the fleet, at most 8 and `… n more`. A binary
   with a unit of its name new beside it is that unit: a service names its row by its unit, so it would read twice.
   Never packages, and a host's first run has no `new`. `Scout:` reads the newest scout case opened since the last
   digest, one still on from before it (no other opens while one is), or a look that closed `looked` since it, so a look
@@ -4236,7 +4236,7 @@ leaves it alone.
 A host's first whole run takes its baseline (meta `inventory_base:<host>`). `Store.inventory_changes(host, since)` is
 the one answer to "what changed": `new` when a key's first row opened after both `since` and the baseline, so nothing
 from a first run or before it is new, `changed` for a row that replaced another, and `gone` when no row of the key is
-left open. `Store.inventory_rows` reads the open rows, with `counts` for every host whatever the other filters. Both take
+left open; what is flagged `throwaway` is left out of all three, and keeps its row. `Store.inventory_rows` reads the open rows, with `counts` for every host whatever the other filters. Both take
 the same `kinds`, `words` and `hosts` (the engine gives the fleet's; a host taken out keeps its rows, unread), and fold each
 word once. `Store.inventory_reads` gives each host's latest whole run and its first (meta `inventory_read:<host>` and
 `inventory_base:<host>`; only a whole run writes either).

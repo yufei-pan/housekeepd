@@ -14,8 +14,7 @@ this host's history, with no state here. --detail shows every row but packages a
 - Hand-written units: regular files in /etc/systemd/system.
 - Named places, by name only: /usr/local/{bin,sbin,lib}, /opt and root's bin, one level, and nothing under a listed
   entry but a folder's version files. A symlink, or an off-limits entry, is its name alone.
-- npm, cargo, snap, flatpak and uv tools, and docker's and podman's containers, but one of a single run: started with
-  `--rm`, and no unit runs it.
+- npm, cargo, snap, flatpak and uv tools, and docker's and podman's containers.
 
 Exposed: beyond loopback and the tailnet by the Security card's rule, or reached by a tunnel. Firewalls are ignored, as
 that card's are. Which programs are tunnels is the site's to say (hkinv.tunnel_programs). While a tunnel's targets
@@ -198,10 +197,9 @@ def place_rows(rows, root):
 
 
 def container_rows(rows, ctrs, procs, host_key, by_pid, targets, ips, root, taken):
-    """A row for each container but one of a single run (`--rm`, and no unit runs it: gone with its end, and the next has
-    another name), and the names of running host-network ones whose exposure can't be told. Only a running container has
-    a root to read and ports that reach anything. `ports` is empty on the host's network, so that exposure is the
-    listeners of the processes with the container's root; their pids go into `taken`, a single run's too."""
+    """Each container's row, and the names of running host-network ones whose exposure can't be told. Only a running
+    container has a root to read and ports that reach anything. `ports` is empty on the host's network, so that
+    exposure is the listeners of the processes with the container's root; their pids go into `taken`."""
     known = {p.pid: p for p in procs}
     unknown = []
     for c in ctrs:
@@ -225,8 +223,7 @@ def container_rows(rows, ctrs, procs, host_key, by_pid, targets, ips, root, take
                     if p.root_key == main.root_key:
                         flags += by_pid.get(p.pid, [])
                         taken.add(p.pid)
-        if not (c.auto_remove and c.throwaway):
-            rows.add("container", c.engine, c.name, c.digest, flags)
+        rows.add("container", c.engine, c.name, c.digest, flags)
     return sorted(unknown)
 
 

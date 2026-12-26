@@ -92,7 +92,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `security` | listening sockets reachable beyond loopback and the tailnet, or published by a tunnel, checked against each host's expected list |
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
 | `guests` | Proxmox VMs and containers on a host |
-| `inventory` | what is on each host, every 6 hours: packages, what runs from no package, hand-written units, named folders, containers (not one of a single run, started with `--rm`), and what each exposes; housekeepd keeps the rows as the host's history |
+| `inventory` | what is on each host, every 6 hours: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes; housekeepd keeps the rows as the host's history |
 | `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (no feed covers a pacman host's packages, so its card says they are not asked; the running kernel of a pacman host is judged by the known-exploited list's kernel entries, and that of a RHEL-family host by Red Hat's record of each for its main product, which Rocky and Alma follow, an entry Red Hat doesn't judge for its release counted as not judged; a RHEL host on extended support may see a kernel flaw it already fixed shown as open, naming the main release's newer build or, where the main product says the flaw stands, no build ("no fix yet" with Red Hat's word, or "no fix" for Will not fix and Out of support scope), until it runs the main release's fix, once Red Hat lists one there); pushes only what is known to be exploited and runs (a flaw nobody is known to exploit comes with the nightly update, and the scout reads for the rare one that can't wait); its card is one summary line (counting what it could not tell), the findings, and two lines where they apply (a source that didn't answer; a known-exploited push Debian rates unimportant), and its detail names the rest |
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
 | `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files (a container store in a folder of its own is one finding, with its count), new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
@@ -883,7 +883,8 @@ marked seeded and not reviewed.
                              stored (also: inv): bare or with a host alone, the counts per host and every row but
                              packages (it says so; --kind package lists them); words search names and sources, and
                              a -- anywhere on the line makes every word a word, so `hk inv -- web1` searches it on
-                             every host; --changes says what was new, changed or gone in that window, newest first;
+                             every host; --changes says what was new, changed or gone in that window, newest first (a
+                             container no unit runs, with --rm or restart policy no, comes and goes and is no change);
                              a host not read whole inside the window gets a line of its own on stderr, first, and
                              "nothing changed" names only the hosts that were, never one that wasn't; --limit cuts both, and says so on stderr, first
     hk cases [--open]        one line per case, with the model's why
@@ -1392,7 +1393,7 @@ refuses (`/api/run` answers 400 with the words and a `code`; `hk run` exits 2) a
 turn's `hk run` does, the scout's included (`no_scout_turn`: a turn holds with `hk hold`, which gives the weigh's start
 itself, so a `weigh_start` a turn typed is never taken), and a container:
 - `hold_not_in_inventory`: the inventory has no container of that name on the host, so whether it is exposed can't be
-  told (it lists none that was started with `--rm`, unless a unit runs it);
+  told;
 - `hold_exposed`: the inventory marks it exposed (`exposed:*`): beyond loopback and the tailnet, a tunnel included, or
   through a VPN interface in its network (`exposed:vpn/*`);
 - `hold_cve`: it has an open CVE finding (`cve:kev/container/<name>`, a flaw known to be exploited): a hold never delays

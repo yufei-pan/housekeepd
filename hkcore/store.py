@@ -1058,7 +1058,10 @@ class Store:
         "name", "change", "version", "was", "flags", "at"}, and `was` is None but for `changed`:
         - `new`: the key's first row opened after `since` and after its host's baseline. No baseline, nothing is new;
         - `changed`: a row opened after `since` with an earlier row of its key, `was` being the version it replaced;
-        - `gone`: its newest row went at or after `since` and no row of its key is open."""
+        - `gone`: its newest row went at or after `since` and no row of its key is open.
+
+        What is flagged `throwaway` (the inventory tool's word for a container that no unit runs and that doesn't come
+        back once it stops, as one started with `--rm`) comes and goes, and is no change: its row is still listed."""
         if host is not None:
             hosts = [host]
         one_host, args = ("AND host IN (%s)" % ",".join("?" * len(hosts)), tuple(hosts)) if hosts is not None else ("", ())
@@ -1081,7 +1084,8 @@ class Store:
                 if row["gone"] >= since:
                     out.append(_inventory_change(row, "gone", row["gone"]))
         words = _folded(words)
-        out = [c for c in out if (not kinds or c["kind"] in kinds) and _has_words(c, words)]
+        out = [c for c in out if (not kinds or c["kind"] in kinds) and _has_words(c, words)
+               and "throwaway" not in c["flags"].split()]
         return sorted(out, key=lambda c: (c["at"], c["host"], c["kind"], c["source"], c["name"]))
 
     # -- meta and size -----------------------------------------------------------------------------

@@ -925,7 +925,7 @@ def test_container_row_flags(tool, world):
     docker(world, [
         ctr("kept", pid=200, ports=both),
         ctr("bare", pid=201, image="vendor/static:2", digest="sha256:" + "cd" * 32),
-        ctr("test1", restart="no"),
+        ctr("test1", restart="no", auto_remove=True),
         ctr("unit-run", restart="no", labels={"PODMAN_SYSTEMD_UNIT": "x.service"}),
     ])
     r = world.go(tool)
@@ -940,23 +940,6 @@ def test_container_row_flags(tool, world):
     assert "throwaway" not in r.flags("container", "docker", "unit-run")
     assert "no-pkgdb" not in r.flags("container", "docker", "test1")    # nothing to read while it's stopped
     assert "3 containers" in r.text    # a throwaway one comes and goes, so it isn't counted
-
-
-def test_a_container_of_a_single_run_has_no_row_and_one_a_unit_runs_keeps_its_own(tool, world):
-    """`docker run --rm`: gone when it ends, and the next has another name, so its rows were half of what changed. One
-    that stays when it stops (restart `no`) keeps its row, and so does one a unit runs with `--rm`."""
-    world.proc(220, "/app/server", root=world.container_root("run"))
-    world.proc(221, "/app/server", root=world.container_root("hostnet"))
-    world.ss = listener("0.0.0.0", 41900, "server", 221)
-    port = {"80/tcp": [{"HostIp": "0.0.0.0", "HostPort": "41080"}]}
-    docker(world, [ctr("brave_run", pid=220, restart="no", auto_remove=True, ports=port),
-                   ctr("eager_run", pid=221, restart="no", auto_remove=True, network="host"),
-                   ctr("emulator", restart="no"),
-                   ctr("model-server", restart="no", auto_remove=True, labels={"PODMAN_SYSTEMD_UNIT": "model.service"})])
-    r = world.go(tool)
-    assert r.names("container") == ["emulator", "model-server"]
-    assert "1 containers" in r.text and "Exposure not known" not in r.text    # the listener is known, and is the run's
-    assert "_run" not in world.go(tool, ["--detail"]).text
 
 
 def test_any_address_spelling_is_one_flag(tool, world):
