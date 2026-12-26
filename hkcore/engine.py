@@ -2026,14 +2026,16 @@ class Engine:
 
     def fixable(self, host, now):
         """{finding id: its row} for `host`'s findings that the page lists (_shown) with at least one fix button
-        (_actions), at any level: what the page offers the user a tap on. The daily look's evidence numbers exactly
-        these and a plain attention item naming one opens no case (CaseBook._after_verdict), so the look and the page
-        answer one question the same way. Takes no lock: the CaseBook calls it while it holds this engine's."""
+        (_actions, but one that only reads: a unit's Log fixes nothing), at any level: what the page offers the user a
+        tap that fixes. The daily look's evidence numbers exactly these and a plain attention item naming one opens no
+        case (CaseBook._after_verdict), so the look and the page answer one question the same way. Takes no lock: the
+        CaseBook calls it while it holds this engine's."""
         rows = [r for r in self._shown(self.store.open_findings(), now) if r["host"] == host]
         # each (tool, host)'s latest output once, however many findings it has: it can be 1 MiB (OUTPUT_CAP)
         latest = {k: self.store.latest(*k) for k in {(r["tool"], host) for r in rows}}
         cache = {}
-        return {r["id"]: r for r in rows if self._actions(r, latest, cache)}
+        return {r["id"]: r for r in rows
+                if any(not toolspec.only_reads(self.tools.get(a["tool"])) for a in self._actions(r, latest, cache))}
 
     def status(self, now):
         opened = self.store.open_findings()
