@@ -669,6 +669,16 @@ test("a second save is edited from the answer's notes, a secret typed into them 
   named(box, "Save").click();
   await settle();
   assert.deepEqual(sent[1][1], { text: v2 + "\nd: a new line", read: v2, code: "code-5" });
+  // typed on before the answer landed: the words stay, and the next save is edited from what was stored, so it isn't stale
+  const first = area.value;
+  answers.push({ status: 200, body: { ok: true, notes: first } });
+  named(box, "Save").click();
+  area.value = first + "\ne: typed meanwhile";
+  await settle();
+  assert.equal(area.value, first + "\ne: typed meanwhile");
+  named(box, "Save").click();
+  await settle();
+  assert.deepEqual(sent.at(-1)[1], { text: first + "\ne: typed meanwhile", read: first, code: "code-5" });
 });
 
 test("a save refused as stale shows the server's words and keeps the draft", async () => {

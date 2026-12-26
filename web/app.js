@@ -2380,8 +2380,7 @@ function refreshCase(cid, message) {
 // `draft`: the textarea's text to keep across a redraw (after Expected or Undo), saved or not, and the notes it was
 // edited from ({ text, read }). A save sends `read`, the notes as this page was shown them, so housekeepd can refuse one made
 // after the notes changed. A save's answer `notes` is the notes as they are stored (a secret in them as [redacted]): it
-// replaces the text and becomes the next `read`, unless the person typed meanwhile; then the old `read` stays, and the
-// next save is refused as stale.
+// becomes the next `read`, and replaces the text unless the person typed on meanwhile.
 async function drawHostNotes(box, host, signal, draft) {
   let data;
   try {
@@ -2403,9 +2402,9 @@ async function drawHostNotes(box, host, signal, draft) {
     const text = area.value;
     const r = await postJSON(`/api/notes/${encodeURIComponent(host)}`, { text, read });
     if (r.ok) {
-      if (r.body && typeof r.body.notes === "string" && area.value === text) {
-        area.value = r.body.notes;
+      if (r.body && typeof r.body.notes === "string") {
         read = r.body.notes;
+        if (area.value === text) area.value = read;
       }
       save.disabled = false;
       setText(say, "Saved.");

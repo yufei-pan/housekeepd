@@ -3524,9 +3524,10 @@ what is stored, and a text that was read and edited is saved as it is; a secret 
 `[redacted]` (the user, 2026-12-24, "Yes, part by part (Recommended)", to a question that said so). A whole save (`POST
 /api/notes/<host>`, the page's Save and `hk notes HOST --set`) carries `read`, the notes the client was shown, next to
 `text`. When the notes read otherwise now, the answer is a 409 `stale`, "the notes or a secret changed since you read
-them: reload the notes", so a line appended between the read and the save is never lost. The 200 answer carries `notes`,
-the notes as stored: the page replaces its text by it when the person didn't type meanwhile and takes it as its next
-`read`, and keeps the old `read` otherwise. A save with no `read` is taken as it is. `hk notes HOST --set TEXT --read
+them: reload the notes", so a line appended between the read and the save is never lost; a save whose text is what they
+read now is taken whatever its `read`, so the same one can be sent again when its answer was lost. The 200 answer carries
+`notes`, the notes as stored: the page takes it as its next `read`, and replaces its text by it when the person didn't
+type on meanwhile. A save with no `read` is taken as it is. `hk notes HOST --set TEXT --read
 FILE` sends the notes as `read` when FILE (`-` stdin) is what `hk notes HOST` prints for them now, and FILE itself
 otherwise (so a change since is a 409); without `--read` it sends the notes as they are now. `hk notes HOST --append`
 posts only the new line to `POST /api/notes/<host>/append`, added at the server, whose answer carries `notes` as a save's

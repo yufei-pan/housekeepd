@@ -3570,6 +3570,16 @@ def test_a_notes_save_edited_from_an_older_text_is_a_409_and_changes_nothing(age
     assert page_post(agent_srv, "/api/notes/hub", {"text": "all new"})[0] == 200 and store.host_note("hub") == "all new"    # no read
 
 
+def test_a_notes_save_sent_again_after_its_answer_was_lost_is_taken(agent_srv):
+    """The first one landed, so its `read` is old; nobody else changed anything, and what it says is what is there."""
+    store = agent_srv.store
+    save = {"text": "the pool sleeps\npassword: %s" % ("Hunter2" "pass9x"), "read": ""}
+    want = (200, {"ok": True, "notes": "the pool sleeps\npassword: [redacted]"})
+    assert page_post(agent_srv, "/api/notes/hub", save) == want == page_post(agent_srv, "/api/notes/hub", save)
+    assert page_post(agent_srv, "/api/notes/hub", {**save, "text": "another text"})[0] == 409    # still an old read
+    assert store.host_note("hub") == want[1]["notes"]
+
+
 STREAM_KEY = "Pq4Ws8Ed2Rf6Tg0YhUj3"    # made up, key-shaped: a value the door knows
 
 

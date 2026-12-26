@@ -2165,9 +2165,12 @@ class CaseBook:
         """The user's own edit of a host's notes (the host is a configured name), replaced whole; gives the notes as they
         are stored, as the door shows them (_store_notes). `read` is the text the client was shown and edited: NotesStale
         when the notes read otherwise now (a line added meanwhile, a new secret), so no save drops what its writer never
-        saw. A save with no `read` is taken as it is. TooLong over the limit."""
+        saw. One whose text is what they read now is no loss to anyone, whatever its `read`: the same save sent again, its
+        answer lost on the way. A save with no `read` is taken as it is. TooLong over the limit."""
         with self._locked():
-            if read is not None and str(read) != scrub.redact(self.store.host_note(host), self.config.secrets()):
+            known = self.config.secrets()
+            if read is not None and scrub.redact(self.store.host_note(host), known) not in (str(read),
+                                                                                           scrub.redact(str(text), known)):
                 raise NotesStale(NOTES_STALE)
             return self._store_notes(host, str(text), now)
 
