@@ -2912,34 +2912,34 @@ it; the scout reviews it, through `listeners:<host>`.
 - Every title and body goes through `scrub.redact()`, with the config's own secrets as known values, and is cut
   to ntfy's limits (see Secrets below). `notify.shown_body()` is the one transform of a body, for the send and for the check below.
 - **A prompt's push** (`agent.prompt_push`, kind `prompt`) is queued by the runner's tick once a prompt has been open
-  `PROMPT_PUSH_S`, so someone at the page isn't pinged. One asked between 01:00 (`NIGHT_FROM`) and `digest_at`, by a turn
-  that is nobody's (*Whose turn it is*, in *Running Claude Code*; an Approve a restart finishes is no tap) and whose result nobody waits for (`agent_push_result`, below: an urgent or security note's
-  prompt pushes at any hour), has no push: the digest carries it (`AgentRunner.digest_parts`), and the page has it at
-  once. The hour it was asked at decides, so it isn't pushed as well after the digest. Every other prompt pushes whenever
-  it is asked, also when an earlier one of the turn has pushed and ended with no answer (a restart voids it and Claude asks
-  again, or Claude Code withdraws it and asks something else): the earlier push can't be answered any more. So a restart in
-  those hours can push a person's question a second time. That stays, since they were up: in the 53 days to 2026-12-26 it
-  came to at most 7 such questions, each answered or replied to within 8 minutes. The push's id goes on the prompt's row (`push_id`).
-  The push is `security` for the
-  notifier's purposes: never held by the cap. It never waits for the window, so it is never in a summary. Allow and Deny (`POST api/prompt/<code>/allow|deny`) need all of: kind `tool`, tool `Bash`, no
-  `requires_user_interaction`, a page URL, a command of at most 240 characters with no run of three spaces (a
+  `PROMPT_PUSH_S`, so someone at the page isn't pinged. One asked between 01:00 (`NIGHT_FROM`) and `digest_at`, by a
+  turn that is nobody's (*Whose turn it is*, in *Running Claude Code*; an Approve a restart finishes is no tap) and
+  whose result nobody waits for (`agent_push_result`, below: an urgent or security note's prompt pushes at any hour),
+  has no push: the digest carries it (`AgentRunner.digest_parts`), and the page has it at once. The hour it was asked at
+  decides, so it isn't pushed as well after the digest; but once the person types or taps on that case, the turn is
+  theirs, and a question still open pushes then. Every other prompt pushes whenever it is asked, also when an earlier
+  one of the turn has pushed and ended with no answer (a restart voids it and Claude asks again, or Claude Code
+  withdraws it and asks something else): the earlier push can't be answered any more. So a restart in those hours can
+  push a person's question a second time. That stays, since they were up: in the 53 days to 2026-12-26 it came to at
+  most 7 such questions, each answered or replied to within 8 minutes. The push's id goes on the prompt's row
+  (`push_id`). The push is `security` for the notifier's purposes: never held by the cap. It never waits for the window,
+  so it is never in a summary. Allow and Deny (`POST api/prompt/<code>/allow|deny`) need all of: kind `tool`, tool
+  `Bash`, no `requires_user_interaction`, a page URL, a command of at most 240 characters with no run of three spaces (a
   collapsed notification could hide a tail), a tool input holding only `command`, `description`, `timeout` and
   `run_in_background` (Allow answers with the whole input), a command that is ASCII and printable (a look-alike letter,
   a blank character or a bidi mark would have the eye read what doesn't run; a non-ASCII filename gets the link
   instead), and `shown_body(body) == body` for the whole body (so a private key with its head in the command and its
-  tail in the description counts). Then the title is `<host>:
-  Claude wants to run on <here>` (`<here>` is the host the daemon is on, where the command runs) and the body the
-  command, a blank line, the description (one line, 200 characters, behind its lead, which is outside the cut) and,
-  after a blank line, why Claude Code asked
-  (`why_line`: one line, redacted with today's secrets, cut at a word to `PUSH_WHY_MAX` characters with its lead-in; it
-  is inside the body that `shown_body(body) == body` reads, so a colour span in it costs the buttons; a secret in it is
-  `[redacted]` before that compare, and the marker doesn't).
-  Otherwise the title is `<host>: Claude is waiting` and the body the first question of an `AskUserQuestion` or the first
-  line of a plan (cut at a word, 200 characters), else the description (behind its lead) or the tool's name, with no
-  command, and that same why line after a blank line. A command is never in a title. The end of a prompt, by an
-  answer, a cancel, a stop, the next day's look replacing a scout's, or a restart, withdraws a push still queued; a tap on one already sent
-  is a 410. The tick queues under the lock that takes the prompt out of memory, so an answer either stops the push or
-  finds its `push_id`.
+  tail in the description counts). Then the title is `<host>: Claude wants to run on <here>` (`<here>` is the host the
+  daemon is on, where the command runs) and the body the command, a blank line, the description (one line, 200
+  characters, behind its lead, which is outside the cut) and, after a blank line, why Claude Code asked (`why_line`: one
+  line, redacted with today's secrets, cut at a word to `PUSH_WHY_MAX` characters with its lead-in; it is inside the
+  body that `shown_body(body) == body` reads, so a colour span in it costs the buttons; a secret in it is `[redacted]`
+  before that compare, and the marker doesn't). Otherwise the title is `<host>: Claude is waiting` and the body the
+  first question of an `AskUserQuestion` or the first line of a plan (cut at a word, 200 characters), else the
+  description (behind its lead) or the tool's name, with no command, and that same why line after a blank line. A
+  command is never in a title. The end of a prompt, by an answer, a cancel, a stop, the next day's look replacing a
+  scout's, or a restart, withdraws a push still queued; a tap on one already sent is a 410. The tick queues under the
+  lock that takes the prompt out of memory, so an answer either stops the push or finds its `push_id`.
 - **Ask Claude** (`CaseBook._ask_action`) goes on every case's push when there is room under `ACTIONS_MAX`, a tool case's
   included, and on a fix's result push that isn't `worked`, when the agent is on and the page has a URL. Its `kind="ask"`
   code is minted per push and is no fix code: `case_fix_code` and `expire_fix_codes` don't see it, so it never reaches
@@ -3724,25 +3724,25 @@ or `view.run` moved on.
 
 ## hk and hwstat
 
-`hk` (`bin/hk`, `hkcore/cli.py`) talks to the socket with root's CLI token. It opens a new connection per request.
-A send cut short (a body past what the route reads) is still read for the answer, in `Client.open`, for every route;
-no answer is "not answering".
-Its exit codes are part of its interface: 0 ok, 1 something needs you or an error answer, 2 a wrong command line,
-3 housekeepd not answering, and for `hk run` the tool's own exit. A line with no command word is the dashboard, its one
-word a host (`-h` behind it is the dashboard's help). With a second word it is told `no command named X`; with only an
-option behind the word that the dashboard doesn't take, `no command named X, and a host's dashboard takes no --json`,
-which is true for a host and for a slip. A command typed behind an option is told that it comes first. Started as
-`hwstat`, it is `hk dashboard` with that name's options. `term.py` draws the dashboard; it replaces every control character in tool
-output before drawing, so planted escape sequences never reach the terminal. A table costs the cells its rows have: no
-more of them are read than the terminal has columns (the last one read holds the rest of its row), and a column that
-would start past the terminal's width isn't lined up, so one wide cell widens no other row. A finding's line starts
-with a dot in its level's colour; without colour (a pipe, an agent's `hk`, `NO_COLOR`) the level's word follows the
-dot (`● warn: ...`), in the cards, the dashboard, `hk status` and a run's output. A wrapped finding, case or fold
-continues four spaces in, deeper than a button's `  → ` line, so words from outside never read as one. A chart whose
-numbers can't be scaled says `(no data)`. A card that can't be drawn says so in one line (`term.section_lines`, for
-the dashboard and `hk tui`), as on the page, and the others are drawn. A history chart asks for at most 8 metrics, in
-the terminal as on the page, and says how many it left out: each is a request to the daemon (`term.MAX_METRICS`,
-`web/chart.js`; the most a shipped chart asks for is 3).
+`hk` (`bin/hk`, `hkcore/cli.py`) talks to the socket with root's CLI token. It opens a new connection per request. A
+send cut short (a body past what the route reads) is still read for the answer, in `Client.open`, for every route; no
+answer is "not answering". Its exit codes are part of its interface: 0 ok, 1 something needs you or an error answer, 2 a
+wrong command line, 3 housekeepd not answering, and for `hk run` the tool's own exit. A line with no command word is the
+dashboard, its one word a host (`-h` behind it is the dashboard's help). With a second word it is told `no command named
+X`; with only an option behind the word that the dashboard doesn't take, `no command named X, and a host's dashboard
+takes no --json`, which is true for a host and for a slip. A command typed behind options is told that it comes first;
+behind one that the dashboard doesn't know and that takes a value (`hk --host web1 inventory`) the value reads as the
+host, and that option is refused as unknown. Started as `hwstat`, it is `hk dashboard` with that name's options.
+`term.py` draws the dashboard; it replaces every control character in tool output before drawing, so planted escape
+sequences never reach the terminal. A table costs the cells its rows have: no more of them are read than the terminal
+has columns (the last one read holds the rest of its row), and a column that would start past the terminal's width isn't
+lined up, so one wide cell widens no other row. A finding's line starts with a dot in its level's colour; without colour
+(a pipe, an agent's `hk`, `NO_COLOR`) the level's word follows the dot (`● warn: ...`), in the cards, the dashboard, `hk
+status` and a run's output. A wrapped finding, case or fold continues four spaces in, deeper than a button's ` → ` line,
+so words from outside never read as one. A chart whose numbers can't be scaled says `(no data)`. A card that can't be
+drawn says so in one line (`term.section_lines`, for the dashboard and `hk tui`), as on the page, and the others are
+drawn. A history chart asks for at most 8 metrics, in the terminal as on the page, and says how many it left out: each
+is a request to the daemon (`term.MAX_METRICS`, `web/chart.js`; the most a shipped chart asks for is 3).
 
 Three verbs exist so a permission rule can let them through with no tap: two only read, and the third only answers the
 agent's own note. `hk show` prints what `hk cases` and `hk case <id>` print (`cli.case_text`, which `hk tui` shows too: a
