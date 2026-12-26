@@ -5264,8 +5264,19 @@ test("a finding in a card is one cut line, and whole in the list above and in th
 
 test("on a phone a case's title keeps four lines of the screen at most, and a desktop shows it whole", () => {
   const at = CSS.indexOf("@media (max-width: 600px)");
-  assert.match(CSS.slice(at), /\.case-title \{ display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; \}/);
+  assert.match(CSS.slice(at), /\.case-title:not\(\.counts\) \{ display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; \}/);
   assert.doesNotMatch(CSS.slice(0, at), /line-clamp/);
+});
+
+test("a case that counts repeats keeps its whole title: the count stands at its end, where the cut would fall", async () => {
+  const classes = async (id, lines) => {
+    await showCase({ ...CASE, id, fix: null, lines });
+    const [title] = byClass(document.getElementById("panel-title"), "case-title");
+    leave();
+    return title.className;
+  };
+  assert.equal(await classes(570, [ln(1, "opened", "x")]), "case-title");
+  assert.equal(await classes(571, [ln(1, "opened", "x"), ln(2, "again", "case 12: the drive stalled again")]), "case-title counts");
 });
 
 test("on a phone every control is a 44 px tap: a row's link is its whole row, and a field is 16 px so iOS doesn't zoom", () => {

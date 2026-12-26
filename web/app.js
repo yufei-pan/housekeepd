@@ -1495,10 +1495,11 @@ async function drawCase(cid, signal, message = "") {
   const open = caseView === view ? foldsOpen() : new Set();
   const busy = turnOn(c.agent.state) || c.agent.prompts.length > 0;
   const opened = caseView !== view;
+  const counts = c.lines.some((ln) => ln.kind === "again");    // its title ends with the count, where a cut would fall
   drawHeld(() => {
     $("panel-title").replaceChildren(
       dotEl(caseLevel(c), c.quiet),
-      el("span", { class: "case-title" }, `${hostsText(c) || "?"} · ${c.title || "case " + cid}`));
+      el("span", { class: counts ? "case-title counts" : "case-title" }, `${hostsText(c) || "?"} · ${c.title || "case " + cid}`));
     syncChildren(body, caseEls(c, now, message, view));
     for (const d of body.querySelectorAll(".tl-fold[data-fold]")) if (open.has(d.dataset.fold)) d.open = true;
     const toBottom = follow || (caseView !== view && busy);

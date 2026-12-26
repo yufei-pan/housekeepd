@@ -3550,7 +3550,7 @@ the home page. Why: each tap used to replace the detail with its run, so a card 
 questions, each with its options) had to be opened again for every next tap.
 
 On a phone the panel's title, which stays while a case scrolls, takes four lines at most (`.case-title`,
-`-webkit-line-clamp`): 28% of one fleet's cases have titles over 150 characters, and one of 270 left 531 of 844 px to read
+`-webkit-line-clamp`; not one that counts repeats, whose count stands at its end): 28% of one fleet's cases have titles over 150 characters, and one of 270 left 531 of 844 px to read
 in. The whole text is the timeline's first line (`opened: warn <text>`); a suggestion's has none, and its 120 characters
 fit.
 

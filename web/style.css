@@ -773,9 +773,10 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   /* A log's lines wrap: with a time and a name in front, what a line says stood off the screen's edge. */
   .log pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   /* A case's title stays while the case scrolls: at most four lines of it, at the text's size. A finding's whole text is
-     the timeline's first line, and a suggestion's title (120 characters at most) fits: about 32 a line at 390 px. */
+     the timeline's first line, and a suggestion's title (120 characters at most) fits: about 32 a line at 390 px. One that
+     counts repeats (.counts) ends with the count, which no line below says, so it stands whole. */
   .panel-head h2 { font-size: 1em; line-height: 1.3; }
-  .case-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+  .case-title:not(.counts) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
   details.tool > summary, .fold > summary { min-height: 44px; }
   button.kept-run { min-height: 44px; }
   .fold > summary { padding: 12px 0; }
