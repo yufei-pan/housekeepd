@@ -1290,13 +1290,15 @@ class AgentRunner:
 
     def _for_the_digest(self, asked):
         """Under the lock: the prompt goes into the digest and is never pushed: asked between NIGHT_FROM and `digest_at`, by
-        a turn that nobody typed or tapped (`_reached`), and whose result nobody waits for either (`_wants_result`: an urgent
-        or a security note's question pushes at any hour, as its result does). It is the hour it was asked at that counts, so
-        it isn't pushed as well once the digest has gone."""
+        a turn that nobody typed or tapped (`_reached`) and whose result nobody waits for either (`_wants_result`: an urgent
+        or a security note's question pushes at any hour, as its result does), or by any turn whose question has rung with no
+        answer (`Store.rang_unanswered`): a restart has it ask again, which wakes nobody a second time. It is the hour it was
+        asked at that counts, so it isn't pushed as well once the digest has gone."""
         case, opened = self._case(asked["proc"].case_id), asked["opened"]
         at = datetime.datetime.fromtimestamp(opened, self.config.zone).time()
-        return (NIGHT_FROM <= at < self.config.digest_at.replace(tzinfo=None) and case["agent_asked_at"] is None
-                and not self._wants_result(case, opened))
+        return NIGHT_FROM <= at < self.config.digest_at.replace(tzinfo=None) and (
+            case["agent_asked_at"] is None and not self._wants_result(case, opened)
+            or self.store.rang_unanswered(case["id"], case["agent_asked_at"] or 0))
 
     def digest_parts(self):
         """What the digest adds (Notifier.maybe_digest's `extras`): `prompt_lines`, `<host>: <what its push would say>`

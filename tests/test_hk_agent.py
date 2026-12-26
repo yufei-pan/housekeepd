@@ -7039,6 +7039,63 @@ def test_a_restart_before_a_question_is_asked_again_loses_it_no_more(tmp_path, f
     assert len(fake.spawns()) == 5 and result_pushes(runner) == []
 
 
+def test_a_question_that_rang_waits_for_the_digest_when_a_restart_at_night_has_it_asked_again(
+        tmp_path, fake, clock, daemon):
+    """It woke them once, or didn't: a restart is no reason to try again. One of the restarts here cuts the turn before it
+    has asked again. Their answer says that they are up, so the turn's next question rings."""
+    asks = [{"question": QUESTIONS}]
+    play(fake, asks, asks, WORKING, asks, asks + [{"ask": BASH}])
+    runner = daemon.boot()
+    clock.t = on_day_12(runner, "00:10")
+    cid = runner.ask(None, "go", clock.t)
+    waiting_prompt(runner, clock, cid)
+    assert [p[0] for p in pushes(runner)] == ["prompt"]
+    for at in ("01:50", "02:40", "02:41", "03:30"):
+        clock.t = on_day_12(runner, at)
+        runner = daemon.boot()
+        if at == "02:40":
+            wait_until(lambda: "working" in texts(runner, cid, "claude"))
+            continue
+        prompt = waiting_prompt(runner, clock, cid)
+        assert pushes(runner) == [] and runner.digest_parts() == {"prompt_lines": ["hub: Claude is waiting: Which color?"]}
+    runner.answer(prompt_id=prompt["id"], allow=True, answers=ANSWERS, who="page", now=clock.t)
+    waiting_prompt(runner, clock, cid)
+    assert [p[0] for p in pushes(runner)] == ["prompt"] and runner.digest_parts() == {"prompt_lines": []}
+
+
+@pytest.mark.parametrize("at, rang", [("00:30", True), ("12:00", True), ("01:50", False)],
+                         ids=["before 01:00", "by day", "at night, cut before it rang"])
+def test_a_question_that_a_restart_has_asked_again_rings_outside_the_night_and_when_it_never_rang(
+        tmp_path, fake, clock, daemon, at, rang):
+    asks = [{"question": QUESTIONS}]
+    play(fake, asks, asks)
+    runner = daemon.boot()
+    clock.t = on_day_12(runner, at)
+    cid = runner.ask(None, "go", clock.t)
+    if rang:
+        waiting_prompt(runner, clock, cid)
+    else:
+        asked(runner, cid)
+    assert len(pushes(runner)) == rang
+    runner = daemon.boot()
+    waiting_prompt(runner, clock, cid)
+    assert [p[0] for p in pushes(runner)] == ["prompt"]
+
+
+def test_a_new_tap_at_night_rings_whatever_the_stopped_turn_before_it_left_unanswered(runner, fake, clock):
+    asks = [{"question": QUESTIONS}]
+    play(fake, asks, asks)
+    clock.t = on_day_12(runner, "01:10")
+    cid = runner.ask(None, "go", clock.t)
+    waiting_prompt(runner, clock, cid)
+    runner.stop_turn(cid, "", clock.t)
+    settle(runner, clock, cid)
+    clock.t = on_day_12(runner, "02:00")
+    runner.look(cid, clock.t)
+    waiting_prompt(runner, clock, cid)
+    assert [p[0] for p in pushes(runner)] == ["prompt", "prompt"]
+
+
 # -- a stop's words, its cut tool, and more edges ---------------------------------------------------------------------
 
 

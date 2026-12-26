@@ -967,6 +967,14 @@ class Store:
                                     "WHERE case_id=? AND state='open' RETURNING id", (now, case_id)).fetchall()
         return [r[0] for r in rows]
 
+    def rang_unanswered(self, case_id: int, since: float) -> bool:
+        """A prompt the case opened at `since` or later was pushed and ended with no answer, and the case has had none since it
+        was asked: a restart voided it, say, and Claude asks again."""
+        return bool(self._query(
+            "SELECT 1 FROM agent_prompts WHERE case_id=? AND state='void' AND push_id IS NOT NULL AND opened >= MAX(?, (SELECT "
+            "COALESCE(MAX(answered), 0) FROM agent_prompts WHERE case_id=? AND state IN ('allowed', 'denied'))) LIMIT 1",
+            (case_id, since, case_id)))
+
     # -- what is on each host: one open row per (host, kind, source, name), the gone rows its history -------
 
     def inventory_apply(self, host: str, rows: list, whole: bool, now: float) -> None:

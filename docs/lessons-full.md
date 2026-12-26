@@ -3376,7 +3376,8 @@ entries go last, in the same commit as the change:
   daemon killed outright changes nothing: the end still pushes, a failure is `Claude failed: <the case's title>`, never "A
   turn nobody asked for failed", and the turn says that it waits for the limit though another case has named that reset. A
   turn that waits for an answer is carried on after every restart, where a second one gave it up; its question rings at
-  night too. The version before opens the store, and leaves the column as it finds it.
+  night too, but one that has rung waits for the digest when a restart has it asked again. The version before opens the
+  store, and leaves the column as it finds it.
 - Why we had to change: the user tapped Accept, put the phone away and heard nothing, though some of those turns had ended
   by leaving them a step. A question asked again after a restart at night waited for the digest, though they had started
   that turn a minute before, and one that waited for them would have been given up at the second restart.
