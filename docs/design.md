@@ -3475,9 +3475,10 @@ it, a chart that loads holds its height, a reader who follows the panel's end st
 a housekeepd that doesn't answer takes no drawing away. A tool's own numbers are drawn once. What one chart throws is said
 in that chart alone.
 
-A table whose last column holds words (21 characters or more in some row, or a column with no name) gives each of those cells
-a line of its own under its row, muted, where the place is narrow (`md.js` `table`, `style.css` `.noted`): the Power
-card's three rows took eight lines on a phone, and take six.
+A table whose last column has no heading (a column of notes) gives each of those cells a line of its own under its row,
+muted, where the place is narrow (`md.js` `table`, `style.css` `.noted`): three rows of a card of five columns took eight
+lines on a phone, and take six. A column with a name stays a column, however long: under its row its values would stand
+with no name.
 
 **One clock.** Every time the page draws is on the hub's clock, since the server's own words are ("since 14:05", a
 verdict's "the 03:00 run"), and the phone may be in another zone: a time in the timeline and a chart's axis are read by

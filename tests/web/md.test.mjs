@@ -387,18 +387,18 @@ test("only a history chart of known keys is drawn in Claude's words: anything el
   assert.ok(!renderMarkdown(text, { textOnly: true }).includes("<figure"));    // a plan, a suggestion, words still being written
 });
 
-test("a table whose last column holds words marks it, for the line of its own it gets on a phone", () => {
+test("a table's last column without a heading is notes, each with a line of its own on a phone", () => {
   const table = (head, ...rows) => renderMarkdown([head, head.map(() => "---"), ...rows].map((r) => `| ${r.join(" | ")} |`).join("\n"), {});
-  const power = table(["", "Volts", "Detail"], ["BATT", "176 V", "+16.8 V over cutoff · charger off"], ["12V", "13 V", "19 °C"]);
+  const power = table(["", "Volts", ""], ["BATT", "176 V", "+16.8 V over cutoff · charger off"], ["12V", "13 V", "19 °C"]);
   assert.ok(power.startsWith('<div class="table noted n2">'), power);
-  assert.equal((power.match(/ class="note"/g) || []).length, 3);    // the heading's too, which goes
+  assert.equal((power.match(/ class="note"/g) || []).length, 3);    // the heading's empty cell too, which goes
   assert.ok(power.includes('<td class="note">19 °C</td>') && power.includes("<td>13 V</td>"));
-  assert.ok(table(["a", "b", "c"], ["1", "2", "x".repeat(20)]).startsWith('<div class="table">'));
-  assert.ok(table(["a", "b", "c"], ["1", "2", "{{warn:" + "x".repeat(20) + "}}"]).startsWith('<div class="table">'));    // marks are no characters
-  assert.ok(table(["Job", "State", ""], ["work", "ok", "2"]).startsWith('<div class="table noted n2">'));    // a column with no name is notes
-  assert.ok(table(["Item", "Value"], ["Pack charger", "x".repeat(60)]).startsWith('<div class="table">'));    // a label and its value
-  assert.ok(table(Array(10).fill("h"), [...Array(9).fill("1"), "x".repeat(60)]).startsWith('<div class="table">'));
-  const short = renderMarkdown("| a | b | c |\n|---|---|---|\n| 1 | " + "x".repeat(40) + " |\n| 1 | 2 | " + "y".repeat(30) + " |", {});
+  // a column with a name stays a column, however long: on a line of its own its values would stand with no name
+  assert.ok(table(["Mount", "Before", "After"], ["/srv", "91 %", "x".repeat(60)]).startsWith('<div class="table">'));
+  assert.ok(table(["Item", ""], ["Pack charger", "x".repeat(60)]).startsWith('<div class="table">'));    // a label and its value
+  assert.ok(table([...Array(9).fill("h"), ""], Array(10).fill("1")).startsWith('<div class="table">'));    // style.css has 2 to 8
+  assert.ok(!renderMarkdown("| 1 | 2 | 3 |", {}).includes("noted"));    // no heading row at all
+  const short = renderMarkdown("| a | b | |\n|---|---|---|\n| 1 | x |\n| 1 | 2 | y |", {});
   assert.equal((short.match(/<td class="note">/g) || []).length, 1);    // a row that ends early has no such cell
 });
 
