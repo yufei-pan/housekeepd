@@ -3087,3 +3087,15 @@ entries go last, in the same commit as the change:
   can change on a case then needed its own special case, and most had none.
 - Lesson: a view that a person reads and waits on polls for as long as it is shown, and asks its answer what changed;
   "is something busy" sets only how often. A list of the things that may change is always missing one.
+
+## 2026-12-25 A load that failed answers no question with its defaults
+- Changed: `/api/tools` (and `hk list --json`) give each tool `reads` (`toolspec.only_reads`: it loaded, changes nothing
+  and takes no confirm), false for a tool whose tool.toml did not load. The page draws a button in a card's detail by it,
+  as a finding's row does by its own `reads`, and judges nothing from `changes` and `needs_confirm` itself.
+- Why we had to change: a tool whose tool.toml does not parse keeps the loader's defaults, `changes` false among them, and
+  was read as a look: an auto-fix with it went dead with no push, its button asked nothing on the page, and its case's fix
+  was voided. A detail's button, which the page judged by the same two fields, was drawn as a change while it asked nothing.
+- Original design was wrong because: a default stood for "not read" and read as the harmless answer, and a second client
+  answered the same question from the same fields by a rule of its own.
+- Lesson: where a load can fail, its defaults must not read as the harmless answer to anything asked later: answer each
+  question once, where the load's outcome is known, and send the answer.

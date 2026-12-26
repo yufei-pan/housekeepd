@@ -492,7 +492,8 @@ export function makeAction(item) {
 }
 
 export function actionButton(a) {
-  return `<button class="action" type="button" data-action="${escMarkup(JSON.stringify(a))}">${esc(a.label)}</button>`;
+  return `<button class="action${a.reads ? " reads" : ""}" type="button" data-action="${escMarkup(JSON.stringify(a))}">` +
+    `${esc(a.label)}</button>`;
 }
 
 function actionBlock(body, ctx) {
@@ -518,10 +519,12 @@ function actionBlock(body, ctx) {
       bad.push(JSON.stringify(item));
       continue;
     }
-    // the host the output came from, and the finding its tool printed there: the same button as on the finding's own row
+    // the host the output came from, and the finding its tool printed there: the same button as on the finding's own row.
+    // Whether it only reads is the page's word for its tool (ctx.reads), never the run's: makeAction keeps no such key.
     const { for: key, ...rest } = a;
     const of = key && ctx.tool && ctx.host ? { for: { tool: ctx.tool, host: ctx.host, key } } : {};
-    buttons.push(actionButton({ ...rest, host: ctx.host || null, ...of }));
+    const reads = ctx.reads && ctx.reads(a.tool) ? { reads: true } : {};
+    buttons.push(actionButton({ ...rest, host: ctx.host || null, ...of, ...reads }));
   }
   return (buttons.length ? `<div class="actions">${buttons.join("")}</div>` : "") +
     (bad.length ? codeBlock(bad.join("\n")) : "");
@@ -529,7 +532,8 @@ function actionBlock(body, ctx) {
 
 // -- the whole stream -------------------------------------------------------------------------------------
 
-// ctx: {runId, card, host, tool, textOnly, noButtons}: `host` and `tool` are the run's that printed the text. ctx.worst is
+// ctx: {runId, card, host, tool, textOnly, noButtons, reads}: `host` and `tool` are the run's that printed the text,
+// `reads(tool)` whether a button of that tool only reads. ctx.worst is
 // set to the worst status level seen ("ok" when there is none). textOnly is for a conversation's words, which a person answers, allows or accepts: nothing in them goes unseen.
 // Every fence is plain code, under its first line's words when it has any; spans, a single * or _ and __ stay as written,
 // and so does an image, or a link with a title, no label or a target that isn't http(s). noButtons is for output kept

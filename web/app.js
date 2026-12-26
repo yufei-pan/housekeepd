@@ -800,7 +800,7 @@ async function streamRun(box, req, signal, { quietDone = false } = {}) {
   let finished = false;
   let timer = null;
   let lastDraw = 0;
-  const ctx = () => ({ runId, host: req.host || null, tool: req.tool });
+  const ctx = () => ({ runId, host: req.host || null, tool: req.tool, reads: readsTool });
   const drawLive = () => {
     timer = null;
     if (finished) return;
@@ -976,7 +976,7 @@ async function showKept(box, tool, host, signal) {
     if (done) poll();    // that run is the card's now too
   });
   const out = el("div", { class: "md" });
-  out.innerHTML = renderMarkdown(kept.output, { runId: kept.run_id, host, tool });
+  out.innerHTML = renderMarkdown(kept.output, { runId: kept.run_id, host, tool, reads: readsTool });
   box.replaceChildren(el("div", { class: "kept-head" }, when, again), out);
   fillCharts(out);
 }
@@ -990,11 +990,16 @@ function confirmFor(a, label) {
   return words ? confirmText(a, words, t && t.description) : confirmText(a);
 }
 
+// Whether a tool only reads, as the tool list says (the server's `reads`).
+function readsTool(name) {
+  return Boolean(toolInfo.get(name)?.reads);
+}
+
 // A button that only reads (a unit's Log) is a look: no confirm, and no fix of the finding it stands on. A finding's row
-// has it from the server; a detail's button, drawn from the run's own text, from the tool list.
+// has the server's word on it; a detail's button, drawn from the run's own text, takes the tool list's, when it is drawn
+// and, for one drawn before the list came, at the tap.
 function onlyReads(a) {
-  const t = toolInfo.get(a.tool);
-  return a.reads === true || Boolean(t && !t.changes && !t.needs_confirm);
+  return a.reads === true || readsTool(a.tool);
 }
 
 // A button's run, after its one confirm (onlyReads: none). In a card's detail it runs in place: its line and output in a

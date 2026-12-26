@@ -677,5 +677,5 @@ def inventory(tools):
         "user": t.user,
         "params": {n: {"type": p.type, "default": p.default, "choices": p.choices, "description": p.description}
                    for n, p in t.params.items()},
-        "error": t.error, "auto": t.auto, "label": t.label, "layer": t.layer, "off": t.off,
+        "error": t.error, "auto": t.auto, "label": t.label, "layer": t.layer, "off": t.off, "reads": only_reads(t),
     } for _, t in sorted(tools.items())]

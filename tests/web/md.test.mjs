@@ -639,6 +639,15 @@ test("the settler reads each piece once, however much it holds", () => {
   assert.equal(st.feed("```\n").length, "```log\n".length + 8 * pieces + "```\n".length);
 });
 
+test("a button that only reads is the page's word for its tool, never the run's own text", () => {
+  const text = "```action\n" + JSON.stringify([{ label: "Log", tool: "journal", args: {} },
+    { label: "Stop", tool: "unit-restart", args: {}, reads: true }]) + "\n```\n";
+  const drawn = (ctx) => [...renderMarkdown(text, ctx).matchAll(/<button class="([^"]*)" type="button" data-action="([^"]*)">/g)]
+    .map(([, cls, data]) => [cls, JSON.parse(unesc(data)).reads]);
+  assert.deepEqual(drawn({ reads: (tool) => tool === "journal" }), [["action reads", true], ["action", undefined]]);
+  assert.deepEqual(drawn({}), [["action", undefined], ["action", undefined]]);    // no word: every one asks
+});
+
 test("an action block of many items is drawn", () => {
   const html = renderMarkdown(`\`\`\`action\n[${"1,".repeat(200000)}1]\n\`\`\`\n`, {});    // none is a button: a code box
   assert(html.includes("<pre") && !html.includes("<button"));

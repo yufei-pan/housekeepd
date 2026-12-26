@@ -4784,9 +4784,9 @@ function actionRows(md) {
   for (const [, inner] of md.html.matchAll(/<div class="actions">(.*?)<\/div>/gs)) {
     const row = document.createElement("div");
     row.className = "actions";
-    for (const [, data, label] of inner.matchAll(/<button class="action" type="button" data-action="([^"]*)">([^<]*)<\/button>/g)) {
+    for (const [, cls, data, label] of inner.matchAll(/<button class="(action(?: reads)?)" type="button" data-action="([^"]*)">([^<]*)<\/button>/g)) {
       const b = document.createElement("button");
-      b.className = "action";
+      b.className = cls;
       b.setAttribute("data-action", unmarkup(data));
       b.append(unmarkup(label));
       row.append(b);
@@ -4985,6 +4985,33 @@ test("any other button opens the panel for its run, as before: a finding's, and 
   assert.equal(panelBody().children[0].textContent, "Run unit-restart on hub with unit=nmbd");
   panel.close();
   panel.on.close();
+}));
+
+test("a detail's buttons are drawn and asked for by the tool list's word, as a row's are, never the run's own", () => withQueues(async () => {
+  await showTools({ ...TOOL, name: "journal", reads: true }, { ...TOOL, name: "answer", needs_confirm: true, reads: false },
+    { ...TOOL, name: "unit-restart", changes: true, reads: false });
+  const detail = "```action\n" + JSON.stringify([{ label: "Log", tool: "journal", args: {} },
+    { label: "Yes", tool: "answer", args: {} }, { label: "Stop", tool: "unit-restart", args: {}, reads: true }]) + "\n```\n";
+  statuses.push({ ...status(T, []), run_code: "code-wait", cards: [WAITING] });
+  poll();
+  await settle();
+  const art = document.getElementById("cards").children.find((c) => c.dataset.id === "waiting");
+  runs.push({ lines: [{ out: detail }, DONE] });
+  listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art : null) }, preventDefault() {} });
+  await settle();
+  await settle();
+  const [row] = actionRows(byClass(panelBody(), "md")[0]);
+  assert.deepEqual(row.children.map((b) => b.className), ["action reads", "action", "action"]);    // grey: it changes nothing
+  confirms.length = 0;
+  posts.length = 0;
+  for (const label of ["Log", "Yes", "Stop"]) await tapRun(named(row, label), [{ out: "x\n" }, DONE]);
+  assert.deepEqual(confirms, ["Run answer on hub?", "Run unit-restart on hub?"]);    // a confirm with no `changes` asks too
+  assert.deepEqual(posts.map((p) => [p.tool, p.confirm]), [["journal", undefined], ["answer", true], ["unit-restart", true]]);
+  gets["/api/tools"] = [];
+  listeners.visibilitychange();
+  await settle();
+  document.getElementById("panel").close();
+  document.getElementById("panel").on.close();
 }));
 
 // -- the page read at a glance: rows, selections, addresses -------------------------------------------------------------
@@ -5285,8 +5312,8 @@ test("a button that only reads runs at one tap: no confirm, and no fix of the fi
   assert.deepEqual(confirms, []);
   assert.deepEqual(posts, [{ tool: "journal", args: { unit: "smbd", since: "7d" }, host: "hub", code: "code-9" }]);
   assert.match(panelBody().textContent, /Run journal on hub with unit=smbd, since=7d/);    // what ran, over its output
-  // one drawn from a run's own text (a detail) has no word of the server's on it: the tool list says so
-  await showTools({ ...TOOL, name: "journal" });
+  // one drawn before the tool list came has no word of the server's on it: the list says so at the tap
+  await showTools({ ...TOOL, name: "journal", reads: true });
   const drawn = document.createElement("button");
   drawn.setAttribute("data-action", JSON.stringify({ label: "Log", tool: "journal", host: "hub", args: {} }));
   document.getElementById("need").append(drawn);

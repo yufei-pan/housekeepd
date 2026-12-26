@@ -2725,7 +2725,8 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   filled in by `toolspec.fix_label(..., cut=False)` (each value one-lined but not cut to 80 characters, so the
   confirm shows the whole argument; pushes and offers use the cut label), or null when the tool has none; the page's
   confirm reads it. And each has `reads` (`toolspec.only_reads`: a known tool that loaded, with neither `changes` nor
-  `needs_confirm`),
+  `needs_confirm`; `/api/tools` gives each tool the same `reads`, and the page draws a button in a card's detail by it,
+  whatever the run's own text claims),
   true for a look such as the Log of a failed or stopped unit (`journal`, from the host card): the page and `hk tui` run it at one tap,
   with no confirm and no `for`, and it is never a case's fix (`CaseBook.fix_of`) nor a button of the problem to the safe
   list (`SafeList.consider`), where it would stand for a different fix. A case's fix likewise ships `confirm_label` (uncut), which the case page's fix confirm reads, beside its

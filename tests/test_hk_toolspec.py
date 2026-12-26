@@ -405,8 +405,16 @@ def test_inventory_shape(tmp_path, power_day):
     inv = inventory(tools)
     assert [i["name"] for i in inv] == ["a-first", "power-day"]
     assert set(inv[0]) == {"name", "title", "description", "card", "order", "every", "timeout", "changes", "needs_confirm",
-                           "page_only", "hosts", "user", "params", "error", "auto", "label", "layer", "off"}
+                           "page_only", "hosts", "user", "params", "error", "auto", "label", "layer", "off", "reads"}
     assert inv[1]["params"]["mode"] == {"type": "choice", "default": "fast", "choices": ["fast", "slow"], "description": "How"}
+
+
+def test_inventory_says_which_tool_only_reads(tmp_path):    # the page draws a detail's button by it, and asks or not
+    for name, more in (("journal", ""), ("answer", "needs_confirm = true\n"), ("restart", "changes = true\n")):
+        make_tool(tmp_path, name, 'title = "T"\n' + more, RUN)
+    make_tool(tmp_path, "broken", 'title = "x\n', RUN)
+    assert {t["name"]: t["reads"] for t in inventory(load_tools(tmp_path, HOSTS))} == {
+        "journal": True, "answer": False, "restart": False, "broken": False}
 
 
 def test_inventory_says_each_host_for_a_host_title(tmp_path):    # M5
