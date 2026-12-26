@@ -163,15 +163,17 @@ def test_arguments_with_shell_characters_are_passed_literally(tmp_path, host):
 
 def test_timeout_kills_process_group_and_is_124(tmp_path, host):
     n, pids = uniq(7), tmp_path / "pids"
-    # both sleeps in the background, the tool waiting for them: only `$!` tells the script a child's PID
-    t = tool_of(tmp_path, "#!/bin/sh\nsleep %d &\necho $! >> %s\nsleep %d &\necho $! >> %s\nwait\n" % (n, pids, n, pids),
-                'timeout = "1s"\n')
+    # both sleeps in the background, the tool waiting for them: only `$!` tells the script a child's PID. The tool is told
+    # first (SIGTERM), so its own clean-up runs
+    told = tmp_path / "told"
+    t = tool_of(tmp_path, "#!/bin/sh\ntrap 'echo yes > %s; exit 0' TERM\nsleep %d &\necho $! >> %s\nsleep %d &\necho $! >> %s\n"
+                "wait\n" % (told, n, pids, n, pids), 'timeout = "1s"\n')
     try:
         r = run_on(host, t, tmp_path)
         assert r.timed_out and r.exit == 124 and not r.ok
         assert r.reason == "timed out after 1 s"
         assert r.wall_s < FAR_UNDER_THE_SLEEPERS
-        assert sleepers(n) == []
+        assert sleepers(n) == [] and told.read_text() == "yes\n"
     finally:
         kill_recorded(pids)
 
@@ -212,6 +214,28 @@ def test_straggler_outside_the_group_cannot_hold_run_tool(tmp_path, host):
         assert r.wall_s < FAR_UNDER_THE_SLEEPERS    # the straggler loops for ever
     finally:
         kill_recorded(pids)
+
+
+def test_a_silent_process_that_holds_the_pipes_keeps_no_reader(tmp_path):
+    """Each such run would leave a thread and its pipe in the daemon for good."""
+    n, pids = uniq(5), tmp_path / "pids"
+    t = tool_of(tmp_path, "#!/bin/sh\necho one\nsetsid sh -c 'echo $$ >> %s; exec sleep %d' &\nsleep 0.3\n" % (pids, n))
+    before = set(threading.enumerate())
+    try:
+        assert run_on(HUB, t, tmp_path).output == "one\n" and sleepers(n)
+        left = set(threading.enumerate()) - before
+        for thread in left:
+            thread.join(5)
+        assert not [thread for thread in left if thread.is_alive()]
+    finally:
+        kill_recorded(pids)
+
+
+def test_a_run_ends_as_soon_as_nothing_of_it_is_left(tmp_path):
+    """The 2 s the wrapper gives what is left behind are for that alone, or every run of every tool takes them. One of 5
+    runs is under 2 s on a loaded host too; with the rule gone none can be."""
+    t = tool_of(tmp_path, "#!/bin/sh\necho one\n")
+    assert any(run_on(HUB, t, tmp_path).wall_s < 2 for _ in range(5))
 
 
 def test_core_side_timeout_kills_a_hung_wrapper(tmp_path, monkeypatch):
@@ -266,6 +290,15 @@ def test_remote_tool_exiting_255_is_not_unreachable(tmp_path):
     assert not r.unreachable and r.exit == 255 and r.reason == "exit 255: gone"
 
 
+def test_a_host_without_python_is_no_unreachable_host(tmp_path):
+    """ssh got there, and says so by its exit: an unreachable host has other words, other pushes, another card."""
+    ssh = tmp_path / "no-python"
+    ssh.write_text("#!/bin/sh\necho 'sh: 1: python3: not found' >&2\nexit 127\n")
+    ssh.chmod(0o755)
+    r = run_on(VPS, tool_of(tmp_path, "#!/bin/sh\n"), tmp_path, ssh=str(ssh))
+    assert (r.exit, r.unreachable, r.reason) == (127, False, "exit 127: sh: 1: python3: not found")
+
+
 def test_nonzero_exit_reason_uses_last_stderr_line(tmp_path, host):
     t = tool_of(tmp_path, "#!/bin/sh\necho out\necho first >&2\necho 'the last line' >&2\nexit 2\n")
     r = run_on(host, t, tmp_path)
@@ -301,6 +334,22 @@ def test_output_is_capped(tmp_path):
     assert "".join(seen) == r.output
 
 
+def test_nothing_after_the_cap_is_kept_not_even_what_would_fit():
+    """Else the text has a hole in it, and reads as whole."""
+    seen = []
+    out = runner._Output(seen.append)
+    for piece in (b"a" * (OUTPUT_CAP - 10), b"b" * 20, b"c" * 5):
+        out.piece(piece)
+    assert out.truncated and seen == out.parts == ["a" * (OUTPUT_CAP - 10)]
+
+
+def test_a_last_line_without_its_line_end_is_kept(tmp_path, host):
+    """`printf` ends one so, and what goes missing may be a block's end."""
+    seen = []
+    r = run_on(host, tool_of(tmp_path, "#!/bin/sh\nprintf 'one\\ntwo'\n"), tmp_path, on_output=seen.append)
+    assert r.output == "one\ntwo" and seen == ["one\n", "two"]
+
+
 def test_invalid_utf8_is_replaced(tmp_path):
     t = tool_of(tmp_path, "#!/bin/sh\nprintf 'caf\\303\\251 \\377 ok\\n'\n")
     r = run_on(HUB, t, tmp_path)
@@ -326,11 +375,28 @@ def test_a_failing_on_output_does_not_stop_the_run(tmp_path):
     assert r.ok and r.output == "one\ntwo\n"
 
 
-@pytest.mark.skipif(os.geteuid() != 0, reason="runuser needs root")
-def test_local_tool_runs_as_its_user(tmp_path):
-    t = tool_of(tmp_path, "#!/bin/sh\nid -un\n", 'user = "nobody"\n')
-    r = run_on(HUB, t, tmp_path, env={"TMPDIR": "/tmp"})
-    assert r.ok and r.output == "nobody\n", r
+def test_a_reader_that_is_behind_when_the_run_ends_still_gives_all_of_it(tmp_path):
+    def slow(line):
+        if line == "one\n":
+            time.sleep(0.8)    # the run ends long before, and DRAIN_S long after
+    r = run_on(HUB, tool_of(tmp_path, "#!/bin/sh\necho one\nsleep 0.2\necho two\n"), tmp_path, on_output=slow)
+    assert r.ok and r.output == "one\ntwo\n"
+
+
+def test_a_local_tool_with_a_user_is_started_as_that_user(tmp_path, monkeypatch):
+    """Else it runs as root. Only the argv is looked at: runuser itself needs root, and no test runs as root."""
+    asked = []
+
+    def popen(argv, **k):
+        asked.append(argv)
+        raise OSError(2, "No such file or directory", argv[0])
+    monkeypatch.setattr(runner.subprocess, "Popen", popen)
+    r = run_on(HUB, tool_of(tmp_path / "a", "#!/bin/sh\n", 'user = "alice"\n'), tmp_path)
+    run_on(HUB, tool_of(tmp_path / "b", "#!/bin/sh\n"), tmp_path)
+    assert asked[0][:7] == ["runuser", "-u", "alice", "--", "/usr/bin/python3", "-I", "-c"]
+    assert asked[1][:3] == ["/usr/bin/python3", "-I", "-c"]
+    # and a program that isn't there is no host that is down, no timeout and no cut output
+    assert r.reason == "cannot start: runuser: No such file or directory" and not (r.unreachable or r.timed_out or r.truncated)
 
 
 def test_missing_python_is_a_reason_not_a_crash(tmp_path):
@@ -525,11 +591,13 @@ def test_a_stray_module_where_the_run_starts_is_not_imported(tmp_path, host, mon
     assert r.ok and r.output == '"%s"\n' % host.name, r
 
 
-@pytest.mark.parametrize("asked", [False, True])
+@pytest.mark.parametrize("asked", [None, False, True])
 def test_a_tool_can_read_whether_a_person_asked_for_the_run(tmp_path, host, asked):
+    """None: the caller says nothing of it, and only one that says so runs a tool by hand (unit-restart then skips a check)."""
     t = tool_of(tmp_path, "#!/usr/bin/env python3\nimport hktool\nprint(hktool.by_hand())\n")
-    r = run_on(host, t, tmp_path, by_hand=asked, env={"HK_BY_HAND": "1"})    # what the caller's environment says is nothing
-    assert r.ok and r.output == "%s\n" % asked, r
+    said = {} if asked is None else {"by_hand": asked}
+    r = run_on(host, t, tmp_path, env={"HK_BY_HAND": "1"}, **said)    # what the caller's environment says is nothing
+    assert r.ok and r.output == "%s\n" % bool(asked), r
 
 
 HOLDS = """#!/usr/bin/env python3
