@@ -96,6 +96,7 @@ PROG_MAX = 20    # characters of a program's name there: the kernel keeps 15 of 
 ITSELF = "the CVE watch itself"    # what a finding calls the watch's own process and its wrapper's (the runner's
 #   `python3 -I -c`, which starts it): they map libraries as any program does, and `run` or `python3` names nothing a
 #   person could look for. Named last, so that it pushes no other name out
+OWN_PIDS = (os.getpid(), os.getppid())    # those two: this process and the one that started it
 ORIGINS_NOT_READ = "package origins not read"    # the split of packages by repository failed: every package went to the question
 UNHELD_IN_CONTAINERS = "what no package holds inside containers (an image's own programs), and language packages"
 #   a kind of thing never asked: no feed answers for it, and no row names it
@@ -868,7 +869,7 @@ def program_of(p):
     """What a finding calls a process: the watch's own two by ITSELF, an interpreter by the script it was started with,
     where that is a path (`serve.mjs`, not `node`; `php -S 127.0.0.1:80` names none), any other by the name `ps` shows, or
     by its file where that is the one Node gives its main thread."""
-    if p.pid in (os.getpid(), os.getppid()):
+    if p.pid in OWN_PIDS:
         return ITSELF
     script = os.path.basename(hkinv.script_path(p.exe, p.argv))
     return script or (p.comm if p.comm and "MainThread" not in p.comm else os.path.basename(p.exe))

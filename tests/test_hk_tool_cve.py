@@ -223,7 +223,10 @@ def host(tmp_path):
     return Host(tmp_path)
 
 
-def go(tool, host, fake, argv=(), **feeds):
+def go(tool, host, fake, argv=(), own=(), **feeds):
+    """One run of the tool. `own` stands for its two process ids (OWN_PIDS), none by default: the test run's own can be
+    those of a made-up process."""
+    tool.OWN_PIDS = own
     out = io.StringIO()
     made = cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, redhat=fake.redhat,
                           pause=lambda s: None, **feeds)
@@ -420,6 +423,7 @@ def test_three_programs_are_named_and_the_rest_counted(tool, host, fake):
 def test_a_finding_calls_a_process_by_the_name_a_person_knows(tool, host, exe, comm, argv, name):
     host.proc(80, exe, comm=comm, argv=argv)
     [p] = [p for p in hkinv.processes(str(host.root / "proc")) if p.pid == 80]
+    tool.OWN_PIDS = ()    # as `go` does
     assert tool.program_of(p) == name
 
 
@@ -442,16 +446,15 @@ def test_the_longest_line_a_push_is_likely_to_carry_keeps_its_fix(tool):
 def test_the_watchs_own_processes_are_called_the_watch_and_named_last(tool, host, fake):
     """The watch and the wrapper that starts it speak TLS with the very library the list may name, and `run` or `python3`
     is no program a person could look for. Named last, it pushes no other name out."""
+    assert tool.OWN_PIDS == (os.getpid(), os.getppid())    # as loaded, before `go` stands others in
     openssl_on_kev(host, fake, fixed="3.0-2")
-    for pid in (os.getpid(), os.getppid()):
-        if not (host.root / "proc" / str(pid)).exists():
-            host.proc(pid, "/usr/bin/python3.13", comm="python3")
-        write_maps(host, pid, ["/usr/lib/libssl.so.3"])
-    assert go(tool, host, fake).findings[kev_key("openssl")].text.endswith(
+    for pid in (60, 61):
+        host.running(pid, "/usr/bin/python3.13", "python3", maps=["/usr/lib/libssl.so.3"])
+    assert go(tool, host, fake, own=(60, 61)).findings[kev_key("openssl")].text.endswith(
         "openssl 3.0-1 (seen in the CVE watch itself); fixed in 3.0-2")
-    for pid, name in enumerate(("zed", "xinetd", "webd"), 100000):    # past any process id of the test's own
+    for pid, name in enumerate(("zed", "xinetd", "webd"), 50):
         host.running(pid, "/usr/sbin/" + name, name, maps=["/usr/lib/libssl.so.3"])
-    assert go(tool, host, fake).findings[kev_key("openssl")].text.endswith(
+    assert go(tool, host, fake, own=(60, 61)).findings[kev_key("openssl")].text.endswith(
         "openssl 3.0-1 (seen in webd, xinetd, zed and 1 more); fixed in 3.0-2")
 
 
@@ -3536,6 +3539,7 @@ def test_runs_on_python_39(tmp_path, fake):
         spec = importlib.util.spec_from_loader(loader.name, loader)
         tool = importlib.util.module_from_spec(spec)
         loader.exec_module(tool)
+        tool.OWN_PIDS = ()    # the test run's own ids can be those of a made-up process
         ANSWERS = %(answers)r
         POLICY = " 500 http://repo.example stable/main amd64 Packages\\n     release o=Debian,a=stable\\n"
         NAMES = "".join("%%s:\\n *** 1 500\\n        500 http://repo.example stable/main amd64 Packages\\n" %% n
