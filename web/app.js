@@ -13,7 +13,7 @@
 // with the tool, host and arguments it will run (or, for a tool with a `label`, the server's filled-in label, the host
 // and the tool's description).
 import { bidiEscaped, confirmText, renderMarkdown, safeHref, Settler } from "./md.js";
-import { chartMetrics, makeLimiter, renderChart } from "./chart.js";
+import { chartMetrics, hourLabel, makeLimiter, renderChart, setZone, wall } from "./chart.js";
 
 const POLL_MS = 15000;
 const CHART_CACHE_MS = 60000;
@@ -1277,10 +1277,9 @@ async function drawSafe(signal, message = "", fromPoll = false) {
 // -- the case view --------------------------------------------------------------------------------------------
 
 function hhmm(ts, now) {
-  const d = new Date(ts * 1000);
+  const d = wall(ts);
   const pad = (n) => String(n).padStart(2, "0");
-  const t = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  return now - ts > DAY_S * 0.9 ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${t}` : t;
+  return now - ts > DAY_S * 0.9 ? `${pad(d.month)}-${pad(d.day)} ${hourLabel(d)}` : hourLabel(d);
 }
 
 const LINE_PREFIX = new Set(["opened", "closed", "resolved", "attention", "opened case", "no verdict", "fix dropped", "settled", "suggestions", "joined", "again", "withdrew"]);
@@ -1517,6 +1516,7 @@ async function drawCase(cid, signal, message = "") {
     return false;
   }
   if ((signal && signal.aborted) || caseShown !== cid || seq !== drawSeq) return false;
+  setZone(c.zone);    // here too: a case opened from a push can be drawn before the first status
   const now = serverNow();
   const view = viewOf(cid);
   const body = $("panel-body");
@@ -2681,6 +2681,7 @@ async function poll() {
     const s = await res.json();
     lastStatus = s;
     lastAt = Date.now();
+    setZone(s.zone);
     if (s && typeof s.run_code === "string") runCode = s.run_code;
     const ids = new Set((s.open_cases || []).map((c) => c && c.id));
     await loadClosed([...openIds].some((id) => !ids.has(id)));    // a case closed since: list it at once

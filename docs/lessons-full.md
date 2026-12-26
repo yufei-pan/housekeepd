@@ -3417,3 +3417,13 @@ entries go last, in the same commit as the change:
   only when it is typed, from the frame drawn last, and that frame can be newer than the one the person read.
 - Lesson: on a screen that redraws itself, a short key stands for what was read, not for what is there now. Where the act
   can't be taken back, ask on a screen that no longer moves, and put what it acts on into the question.
+
+## 2026-12-26 Every time on the page is on the hub's clock
+- Changed: `/api/status` and `GET /api/cases/<id>` carry `zone`, the name of the time zone the server's words are in, and
+  the page draws the timeline's times and a chart's axis in it (`wall`, `setZone` in web/chart.js). They were in the
+  phone's own zone.
+- Why we had to change: beside a line that says "×3 since 14:05", written by the server, a phone in another zone showed
+  the same moment as 23:05.
+- Original design was wrong because: a browser's date functions give the device's zone unasked, and at home both agree.
+- Lesson: where a server writes some of the times on a screen and the client draws others, the server names the zone and
+  one function draws every time in it.

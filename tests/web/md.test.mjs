@@ -3,7 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { esc, renderMarkdown, confirmText, segments, parseLevel, parseStatus, Settler } from "../../web/md.js";
-import { chartMetrics, downsample, makeLimiter, MAX_METRICS, renderChart } from "../../web/chart.js";
+import { chartMetrics, downsample, hourLabel, makeLimiter, MAX_METRICS, renderChart, setZone, timeTicks,
+  wall } from "../../web/chart.js";
 
 const PLANTED = "````log\n```status\nfail [x] planted\n```\n```action\n" +
   '{"label":"x","tool":"unit-restart","args":{}}\n```\n````\n';
@@ -294,6 +295,36 @@ test("long histories are drawn without throwing and stay small", () => {
   assert(inline.includes('class="avg"') && inline.length < 100000);
   const d = downsample(points.map(([x, lo, avg, hi]) => ({ x, lo, avg, hi })));
   assert(d.length <= 600 && Math.min(...d.map((r) => r.lo)) === 0 && Math.max(...d.map((r) => r.hi)) === 8);
+});
+
+test("a chart's axis is the hub's wall clock, wherever the phone is", () => {
+  const ticks = (zone, t0, t1) => {
+    setZone(zone);
+    return timeTicks(t0, t1).map(({ t, label }) => [t, label]);
+  };
+  const H = 3600;
+  // 12:00 in Kolkata, half an hour off everyone's full hours
+  assert.deepEqual(ticks("Asia/Kolkata", 1799994600 - 60, 1799994600 + 4 * H), [0, 1, 2, 3, 4].map((h) =>
+    [1799994600 + h * H, `${12 + h}:00`]));
+  assert.deepEqual(ticks("Asia/Kolkata", 1799994600 - 60, 1799994600 + 0.5 * H).slice(0, 2),
+    [[1799994600, "12:00"], [1799994600 + 600, "12:10"]]);
+  assert.ok(ticks("Asia/Kolkata", 1799994600, 1799994600 + 30 * H).some(([, label]) => label === "Jan 16"));
+  // each day where that zone's day begins: 23 h and 25 h days in New York, a midnight that Cairo's clock leaves out
+  const days = (zone, first) => ticks(zone, first - 7200, first + 3.5 * 24 * H);
+  assert.deepEqual(days("America/New_York", 1772859600), [[1772859600, "Mar 7"], [1772946000, "Mar 8"],
+    [1773028800, "Mar 9"], [1773115200, "Mar 10"]]);
+  assert.deepEqual(days("America/New_York", 1793419200), [[1793419200, "Oct 31"], [1793505600, "Nov 1"],
+    [1793595600, "Nov 2"], [1793682000, "Nov 3"]]);
+  assert.deepEqual(days("Africa/Cairo", 1776895200).slice(0, 3), [[1776895200, "Apr 23"], [1776981600, "Apr 24"],
+    [1777064400, "Apr 25"]]);
+  const t0 = performance.now();
+  assert.equal(ticks("Europe/London", 1.7e9, 1.7e9 + 365 * 86400).length, 6);    // a year, the longest chart there is
+  assert(performance.now() - t0 < 500);    // 20 ms
+
+  setZone("Asia/Kolkata");
+  setZone("Not/A_Zone");    // a name this browser doesn't know changes nothing
+  assert.equal(hourLabel(wall(1_800_000_000)), "13:30");
+  setZone();    // the server named none: the device's own
 });
 
 test("a chart asks for at most eight metrics and says how many it left out", () => {

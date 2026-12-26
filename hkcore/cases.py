@@ -2279,6 +2279,7 @@ class CaseBook:
         return {**row, **self.brief(case), "close_reason": self.shown(case["close_reason"]), "verdict": verdict,
                 "actions": _json_of(case.get("actions"), []), "lines": lines, "fix": fix, "no_verdict": no_verdict,
                 "taps": self.taps(case), "expected_words": self.expected_words(case), "triage_name": self.triage_name,
+                "zone": str(self.zone),
                 "resolve_check": self.resolve_check(case), "resolve_why": self.resolve_why(case),
                 "offer": offer, "safe": safe,
                 "autofix_running": self.held(case, now, running=True),

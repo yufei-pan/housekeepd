@@ -1,6 +1,6 @@
 // Chart blocks as inline SVG (docs/design.md, The markdown stream). Two forms (hkcore/term.py _chart):
 //   {"title", "metric" | "metrics": [...], "host", "since" | "from", "to"}: history from /api/history,
-//     drawn per metric as a min..max band with the average as a line, on a local-time axis;
+//     drawn per metric as a min..max band with the average as a line, on an axis of the hub's time;
 //   {"title", "series": {"name": [numbers, ...]}}: numbers the tool computed itself, drawn as given.
 // Each series gets its own small chart (its own scale), stacked: pack volts, SOC and load share no axis.
 // Every name and label goes through esc().
@@ -52,10 +52,30 @@ export function fmt(v) {
   return String(Number(v.toPrecision(4)));
 }
 
-const pad = (n) => String(n).padStart(2, "0");
-const dateLabel = (d) => `${MONTHS[d.getMonth()]} ${d.getDate()}`;
+// The hub's wall clock. Every time the page draws is read here, in the zone the server's own words are in ("since 14:05"),
+// wherever the phone is; the server names it (`zone`, in the status and in a case's detail).
+const clockIn = (timeZone) => new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", month: "numeric",
+  day: "numeric", hour: "numeric", minute: "numeric" });
+let clock = clockIn();
 
-// Tick times (seconds) and labels on local wall-clock boundaries, at most about six.
+export function setZone(name) {
+  try {
+    clock = clockIn(name || undefined);
+  } catch {
+    // a name this browser doesn't know: the clock stays as it was
+  }
+}
+
+// {month, day, hour, minute} at `t` (seconds).
+export function wall(t) {
+  return Object.fromEntries(clock.formatToParts(t * 1000).map((p) => [p.type, Number(p.value)]));
+}
+
+const pad = (n) => String(n).padStart(2, "0");
+export const hourLabel = (d) => `${pad(d.hour)}:${pad(d.minute)}`;
+const dateLabel = (d) => `${MONTHS[d.month - 1]} ${d.day}`;
+
+// Tick times (seconds) and labels on the wall clock's own boundaries, at most about six.
 export function timeTicks(t0, t1) {
   const span = t1 - t0;
   if (!(span > 0)) return [];
@@ -65,24 +85,22 @@ export function timeTicks(t0, t1) {
   if (step !== undefined) {
     const inc = step < 60 ? 60 : 900;    // check every minute, or every quarter hour (half-hour zones too)
     for (let t = Math.ceil(t0 / inc) * inc; t <= t1; t += inc) {
-      const d = new Date(t * 1000);
-      if (step < 60 ? d.getMinutes() % step === 0
-        : d.getMinutes() === 0 && d.getHours() % (step / 60) === 0) {
-        const midnight = d.getHours() === 0 && d.getMinutes() === 0;
-        ticks.push({ t, label: midnight && span > 86400 ? dateLabel(d) : `${pad(d.getHours())}:${pad(d.getMinutes())}` });
+      const d = wall(t);
+      if (step < 60 ? d.minute % step === 0 : d.minute === 0 && d.hour % (step / 60) === 0) {
+        const midnight = d.hour === 0 && d.minute === 0;
+        ticks.push({ t, label: midnight && span > 86400 ? dateLabel(d) : hourLabel(d) });
       }
     }
     return ticks;
   }
   const days = [1, 2, 7, 14, 30, 61, 91, 183].find((n) => span / 86400 / n <= 6) || 365;
-  const s = new Date(t0 * 1000);
-  let d = new Date(s.getFullYear(), s.getMonth(), s.getDate());
-  if (d.getTime() / 1000 < t0) d = new Date(s.getFullYear(), s.getMonth(), s.getDate() + 1);
-  for (let k = 0; d.getTime() / 1000 <= t1; k += 1) {
-    if (k % days === 0) ticks.push({ t: d.getTime() / 1000, label: dateLabel(d) });
-    d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);    // the next local midnight, DST or not
+  let t = Math.ceil(t0 / 900) * 900;
+  for (let k = 0; ; k += 1) {
+    while (wall(t).day === wall(t - 900).day) t += 900;    // to the first quarter hour of a day
+    if (t > t1) return ticks;
+    if (k % days === 0) ticks.push({ t, label: dateLabel(wall(t)) });
+    t += 23 * 3600;    // the shortest day there is, where a clock goes forward
   }
-  return ticks;
 }
 
 // Runs of points without a big gap (a host that was off is not bridged by a straight line).

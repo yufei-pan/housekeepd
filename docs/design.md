@@ -3630,6 +3630,12 @@ posts the case route when the row has `cases`, else the finding route, and `hk s
 naming `hk dismiss --finding N` for a note with no case. A dismissed note can't be shown again before it changes or goes:
 Dismiss has no Undo, here as for a capture's note.
 
+**One clock.** Every time the page draws is on the hub's clock, since the server's own words are ("since 14:05", a
+verdict's "the 03:00 run"), and the phone may be in another zone: a time in the timeline and a chart's axis are read by
+one function (`wall`, web/chart.js, `Intl` in the zone the server names), and nothing asks the device's own zone. The
+status and a case's detail both carry `zone`, as a case opened from a push can be drawn before the first status. An age
+("2 h ago") needs no zone. `hk` runs on the hub.
+
 A fold: `engine.fold_notes` makes the event notes that take Dismiss and read the same (tool, host and the text as shown, which
 holds what became of each push) one row at the first one's place, its text ending ` ×N since 14:05` (the first note's
 local time, `yesterday` before it when that was the day before today and its date (`2026-03-07 23:30`) for any other day,

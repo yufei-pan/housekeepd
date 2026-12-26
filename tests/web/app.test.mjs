@@ -766,6 +766,23 @@ test("model labels come from status.triage_name", async () => {
   assert.ok(document.getElementById("need").textContent.includes("kept quiet by owl"));
 });
 
+test("a case's times are the hub's, which its texts are in, before the first status and after one", async () => {
+  // A phone that travels showed its own zone beside "×3 since 14:05".
+  const lines = [{ ts: T - 3 * 86400, kind: "opened", text: "opened", detail: null, run_id: null },
+    { ts: T - 60, kind: "pushed", text: "pushed", detail: null, run_id: null }];
+  const times = () => byClass(panelBody(), "tl-t").map((e) => e.textContent);
+  await showCase({ ...CASE, id: 743, zone: "Asia/Kolkata", lines });
+  assert.deepEqual(times(), ["01-12 13:30", "13:29"]);
+  statuses.push({ ...status(T, []), zone: "America/New_York" });
+  poll();
+  await settle();
+  await showCase({ ...CASE, id: 744, zone: "America/New_York", lines });
+  assert.deepEqual(times(), ["01-12 03:00", "02:59"]);
+  statuses.push(status(T, []));
+  poll();
+  await settle();
+});
+
 test("a settled note names Claude, not the triage model, and shows the whole answer", async () => {
   const answer = "line one\nline two\nline three\nline four\nline five";
   await showCase({ ...CASE, id: 74, kind: "note", verdict: { why: ["line one", "line two", "line three"], settled: true, by: "Claude" },

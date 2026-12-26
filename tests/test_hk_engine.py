@@ -2297,7 +2297,7 @@ def test_status_shape_verdict_and_order(engine):
     engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed", "push": False}, engine.clock.t)
     s = engine.status(NOW + 1000)
     assert set(s) == {"verdict", "generated", "findings", "cards", "hosts", "links", "open_cases",
-                     "triage_name", "agent", "scout", "tools_off", "tools_off_line", "claude"}
+                     "triage_name", "zone", "agent", "scout", "tools_off", "tools_off_line", "claude"}
     assert set(s["claude"]) == {"folder", "error", "sessions", "unreadable", "agents_note", "agents", "agents_words",
                                 "agent"}    # sessions.py
     assert s["generated"] == NOW + 1000
@@ -5087,6 +5087,12 @@ def test_status_carries_the_triage_name(engine):
     assert engine.status(NOW)["triage_name"] == "the model"
     engine.cases.triage_name = "owl"
     assert engine.status(NOW)["triage_name"] == "owl"
+
+
+def test_status_and_a_case_name_the_zone_their_words_are_in(engine):
+    engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed", "push": False}, engine.clock.t)
+    [case] = engine.store.cases(limit=1)
+    assert engine.status(NOW)["zone"] == engine.cases.detail(case["id"], NOW)["zone"] == engine.config.timezone
 
 
 def test_expected_on_a_closed_security_case_is_offered_and_taken_alike(engine):
