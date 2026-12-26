@@ -335,8 +335,8 @@ is working…`. **Stop** ends the turn, or what is queued or waiting out a limit
 words, and so does the ask box. The line `In a terminal: …` is the command that resumes the conversation; it goes while a
 turn runs, since two at once on one conversation would lose part of it. With the agent
 off, the home page's box and a case page's conversation part show only the reason why. The page asks for what is new
-every 1.5 s during a turn (every 15 s out of limit), and what you are typing, where the cursor is and how far you have
-scrolled all stay.
+every 1.5 s during a turn and every 15 s otherwise, so a verdict, a fix's result or a close shows on a case you only have
+open; what you are typing, where the cursor is and how far you have scrolled all stay.
 
 **Answering Claude on the page.** A prompt on a case page shows the whole command that would run, never cut, wrapped to
 the screen, with a mark when part of it looks like a secret and a push would hide it. It says where it runs: the

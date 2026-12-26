@@ -472,8 +472,9 @@ function argText(v) {
   return null;
 }
 
-// hkcore/blocks.py _make_action: label and tool required, args flat text. A `host` in args is dropped, in every spelling
-// that hk reads as one: a button runs on the host whose run printed it (actionBlock, ctx.host).
+// hkcore/blocks.py _make_action: label and tool required, args flat text, `for` the key of the finding it is for. A `host`
+// in args is dropped, in every spelling that hk reads as one: a button runs on the host whose run printed it (actionBlock,
+// ctx.host).
 export function makeAction(item) {
   if (!item || typeof item !== "object" || Array.isArray(item)) return null;
   const { label, tool } = item;
@@ -487,7 +488,7 @@ export function makeAction(item) {
     if (s === null) return null;
     if (pyStrip(k.split("=")[0]).replace(/^-+/, "").toLowerCase() !== "host") clean[k] = s;
   }
-  return { label: pyStrip(label), tool: pyStrip(tool), args: clean };
+  return { label: pyStrip(label), tool: pyStrip(tool), args: clean, ...(item.for ? { for: item.for } : {}) };
 }
 
 export function actionButton(a) {
@@ -513,8 +514,14 @@ function actionBlock(body, ctx) {
   const buttons = [];
   for (const item of items) {
     const a = makeAction(item);
-    if (a) buttons.push(actionButton({ ...a, host: ctx.host || null }));    // the host the output came from
-    else bad.push(JSON.stringify(item));
+    if (!a) {
+      bad.push(JSON.stringify(item));
+      continue;
+    }
+    // the host the output came from, and the finding its tool printed there: the same button as on the finding's own row
+    const { for: key, ...rest } = a;
+    const of = key && ctx.tool && ctx.host ? { for: { tool: ctx.tool, host: ctx.host, key } } : {};
+    buttons.push(actionButton({ ...rest, host: ctx.host || null, ...of }));
   }
   return (buttons.length ? `<div class="actions">${buttons.join("")}</div>` : "") +
     (bad.length ? codeBlock(bad.join("\n")) : "");
@@ -522,7 +529,7 @@ function actionBlock(body, ctx) {
 
 // -- the whole stream -------------------------------------------------------------------------------------
 
-// ctx: {runId, card, host, textOnly, noButtons}. ctx.worst is set to the worst status level seen ("ok" when there is
+// ctx: {runId, card, host, tool, textOnly, noButtons}: `host` and `tool` are the run's that printed the text. ctx.worst is set to the worst status level seen ("ok" when there is
 // none). textOnly is for a conversation's words, which a person answers, allows or accepts: nothing in them goes unseen.
 // Every fence is plain code, under its first line's words when it has any; spans, a single * or _ and __ stay as written,
 // and so does an image, or a link with a title, no label or a target that isn't http(s). noButtons is for output kept

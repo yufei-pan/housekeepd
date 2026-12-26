@@ -4700,6 +4700,30 @@ test("a button in a card's detail runs in place, right under its row: the panel,
   assert.equal(md.html, drawn);
 }));
 
+test("a detail's button for a finding is that finding's own button: the run names it, and its offer shows in the box", () => withQueues(async () => {
+  const detail = "```action\n" + JSON.stringify({ label: "Reboot", tool: "reboot", args: { if_pending: "true" }, for: "reboot" }) + "\n```\n";
+  for (const kept of [false, true]) {    // a detail run live, and one housekeepd kept
+    const card = { ...WAITING, id: "updates", tool: "updates", sections: [{ ...WAITING.sections[0], detail_kept: kept }] };
+    gets["/api/detail?tool=updates&host=hub"] = { ...KEPT, tool: "updates", host: "hub", output: detail };
+    statuses.push({ ...status(T, []), run_code: "code-wait", cards: [card] });
+    poll();
+    await settle();
+    const art = document.getElementById("cards").children.find((c) => c.dataset.id === "updates");
+    if (!kept) runs.push({ lines: [{ out: detail }, DONE] });
+    listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art : null) }, preventDefault() {} });
+    await settle();
+    await settle();
+    const [row] = actionRows(byClass(panelBody(), "md")[0]);
+    posts.length = 0;
+    await tapRun(named(row, "Reboot"), [{ out: "rebooting\n" }, { done: { ...DONE.done, offer: OFFER } }]);
+    // without `for` the server refuses a tool only a person starts, and no fix here could be offered for the safe list
+    assert.deepEqual(posts[0].for, { tool: "updates", host: "hub", key: "reboot" });
+    assert.ok(byClass(byClass(panelBody(), "run-in-place")[0], "safe-offer").length);
+  }
+  document.getElementById("panel").on.close();
+  document.getElementById("panel").close();
+}));
+
 test("a new tap in the same row replaces that row's run, its offer too; another row's run is its own", () => withQueues(async () => {
   const { md, rows } = await openWaiting();
   const offer = { ...OFFER, host: "hub", words: WORDS, code: "offer-31", run: 31, case: null };

@@ -2556,7 +2556,7 @@ Tools list) or by a tap on its button on an open finding. Each check below reads
   None, not ""), so the tap must send it back, and a tap with none is refused.
 
   What each caller gets:
-  - the finding's button on the home page: it runs, after its one confirm, with no offer;
+  - the finding's button, on the home page or in its card's detail view: it runs, after its one confirm, with no offer;
   - `hk run` and the Tools list, the page's or `hk tui`'s (`by_hand`): it runs;
   - a Claude turn's `hk run` (it names its case): it runs, as a typed one does ("A turn's run of a tool only a person
     starts", below);
@@ -2604,8 +2604,8 @@ refused is refused, token or not. `hk` sends no login header.
 - **At the door** (`Engine.run_now`, and `run_from_finding`, which passes it on): a keyword `page`, False unless given,
   which `/api/run` sets from `who == "page"`, never from the request's body or arguments. Without it the door raises
   `ValueError("not run: <tool> runs only from the page (a tap or the Tools list there)")` before it reads the arguments.
-  For a `page_only` tool this replaces the `person_only` check: a detail view's button is neither `by_hand` nor a
-  finding's, and must run.
+  For a `page_only` tool this replaces the `person_only` check: a detail view's button may be for no finding, and must
+  run.
 
   What each caller gets:
   - the page's Tools list, a finding's button on the home page and a button in a card's detail view: it runs, after the
@@ -3524,7 +3524,9 @@ desktop page with classic scrollbars doesn't shift sideways when the panel hides
 posts `/api/ask {finding}` and sets `#case/<id>`. `#safe` opens the safe list (`GET /api/safe`): each entry with
 Pause or Resume and Remove (Remove asks once), then the open offers with Approve (`via: "list"`). A finding's fix
 button sends `for` (the finding's tool, host and key) with `confirm`, and a `done.offer` is shown under the run's
-output with its button (`via: "home"`). The case page shows its `offer` under the fix's timeline line (`via:
+output with its button (`via: "home"`). The same button in the card's detail sends the same `for`: `md.js` makes it from
+the key the tool printed and the tool and host of that run (`ctx`), so a detail's Reboot runs and a fix there earns its
+offer; a button for no finding sends none. The case page shows its `offer` under the fix's timeline line (`via:
 "case"`), Resume and Remove for a paused `safe` entry, and no fix button while `autofix_running`. A fix's confirm
 reads `<label> on <host>?` and the tool's description when the server sent a label (a finding button's `fix_label`,
 a case fix's label for a tool with one), else the tool, host and arguments. The page never fills a label itself.

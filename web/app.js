@@ -737,7 +737,7 @@ async function streamRun(box, req, signal, { quietDone = false } = {}) {
   let finished = false;
   let timer = null;
   let lastDraw = 0;
-  const ctx = () => ({ runId, host: req.host || null });
+  const ctx = () => ({ runId, host: req.host || null, tool: req.tool });
   const drawLive = () => {
     timer = null;
     if (finished) return;
@@ -913,7 +913,7 @@ async function showKept(box, tool, host, signal) {
     if (done) poll();    // that run is the card's now too
   });
   const out = el("div", { class: "md" });
-  out.innerHTML = renderMarkdown(kept.output, { runId: kept.run_id, host });
+  out.innerHTML = renderMarkdown(kept.output, { runId: kept.run_id, host, tool });
   box.replaceChildren(el("div", { class: "kept-head" }, when, again), out);
   fillCharts(out);
 }

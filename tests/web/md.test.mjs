@@ -244,6 +244,16 @@ test("an action runs on the host its output came from", () => {
   assert.equal(JSON.parse(unesc(renderMarkdown(body, {}).match(/data-action="([^"]*)"/)[1])).host, null);
 });
 
+test("an action's `for` names the finding its tool printed on that host, as on the finding's own row", () => {
+  const drawn = (item, ctx) => JSON.parse(unesc(renderMarkdown("```action\n" + JSON.stringify(item) + "\n```", ctx)
+    .match(/data-action="([^"]*)"/)[1]));
+  const item = { label: "Reboot", tool: "reboot", args: { if_pending: "true" }, for: "reboot" };
+  assert.deepEqual(drawn(item, { host: "vps", tool: "updates" }),
+    { label: "Reboot", tool: "reboot", args: { if_pending: "true" }, host: "vps", for: { tool: "updates", host: "vps", key: "reboot" } });
+  assert.equal(drawn(item, { host: "vps" }).for, undefined);    // a key alone names no finding
+  assert.equal(drawn({ ...item, for: null }, { host: "vps", tool: "updates" }).for, undefined);
+});
+
 test("image names are exactly what the server serves", () => {
   for (const name of ["a.png", "a.jpg", "./a.png"]) {    // what the daemon writes: PNG and JPEG by magic bytes
     assert(renderMarkdown(`![x](${name})`, { runId: 3 }).includes("<img"), name);

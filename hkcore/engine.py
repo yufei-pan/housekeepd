@@ -884,7 +884,7 @@ class Engine:
         login on a `page_devices` device, never the CLI token): a tap on a finding's or a detail view's button, or the
         Tools list. Otherwise ValueError(NOT_RUN % PAGE_ONLY), before its arguments are read, so `hk run`, a Claude
         turn, a fix code, a rule and triage never run it. For such a tool this replaces the `person_only` check: a
-        detail view's button is neither `by_hand` nor a finding's. Leaving `page` out can only refuse.
+        detail view's button may be for no finding. Leaving `page` out can only refuse.
         A tool marked `holds_container` (a hold) runs, by hand too, only for a container the inventory has a row for,
         not exposed, with no open CVE finding (`_hold_door`): otherwise HoldRefused, a ValueError(NOT_RUN) with the
         refusal's `code`. A run that names a `case` is a model's, and a turn holds with `hk hold` (`Engine.hold`, which
