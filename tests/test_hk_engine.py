@@ -1119,7 +1119,9 @@ def unread(what=LIST, *lines):
     return {"exit": 3, "extra": status_block([*lines, said, "unknown [cve:*/*] " + what])}
 
 
-OSV_DOWN = {"exit": 3, "extra": status_block(["note [cve:not-asked] Not answered: OSV (HTTP 500)"])}
+OSV_DOWN = {"exit": 3, "extra": status_block([    # what it could not ask about is some keys of its own, never `cve:*/*`
+    "note [cve:not-asked] Not answered: OSV (HTTP 500)",
+    "unknown [cve:kev/container/db] container db was not asked about: OSV did not answer (HTTP 500)"])}
 CVE_BROKE = {"exit": 1, "reason": "exit 1: MemoryError"}
 CVE_LATE = {"exit": 124, "timed_out": True, "reason": "timed out after 600 s"}
 CVE_REFUSED = {"exit": 255, "unreachable": True, "reason": "unreachable: Permission denied (publickey)."}
@@ -1227,9 +1229,9 @@ def test_one_failed_run_of_another_host_is_no_second_push_however_long_the_list_
 
 def test_another_host_says_what_it_could_not_read_on_its_card_and_only_its_failed_runs_push(watches):
     for _ in range(6):
-        cve_round(watches, vps=unread(), router=unread(PACKAGES), web1=CVE_BROKE)
+        cve_round(watches, vps=unread(), router=unread(PACKAGES), web1=CVE_BROKE, hub=unread())
     wait(watches)
-    assert pushed_hosts(watches) == ["web1"]
+    assert pushed_hosts(watches) == ["web1", "hub"]    # and no host's push mutes the hub's word on the list
     assert [level_of(watches, host, "hk:grey") for host in ("vps", "router")] == [None] * 2
     assert [level_of(watches, host, "cve:not-asked") for host in ("vps", "router")] == ["note"] * 2
 
@@ -1244,6 +1246,9 @@ def test_another_hosts_failed_runs_are_over_with_a_run_that_only_lacked_the_list
         watch_run(watches, "cve", step=SIX_H, **unread())
     wait(watches)
     assert kinds(watches) == ["fail", "resolved"] and level_of(watches, "router", "hk:grey") is None
+    watch_run(watches, "cve", step=SIX_H, **CVE_BROKE)
+    wait(watches)
+    assert kinds(watches) == ["fail", "resolved"]    # one failed run after them is the first of a new day
 
 
 def test_the_day_starts_again_when_the_host_answers_again(watches):
