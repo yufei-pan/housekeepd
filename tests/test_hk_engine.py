@@ -945,6 +945,27 @@ def test_a_run_that_reaches_its_host_starts_the_count_of_misses_again(watches):
     assert ran(**cut) == RETRY_S
 
 
+def test_an_outage_and_a_time_off_leave_no_miss_behind(watches):
+    """A run that missed its host during an outage, or before its tool was turned off, says nothing of the next one: a miss
+    right after is a cut run, due again in a minute, not one of its own trouble that waits a slow card's whole pace."""
+    def missed():
+        watch_run(watches, "setuid", step=0, **BLIP)
+        watches._slot_free(watches.tools["setuid"], ("setuid", "router"), result("setuid", "router", 0, **BLIP))
+        return watches.next_due[("setuid", "router")] - watches.clock.t
+
+    feed(watches, "host", "router", [])
+    missed()
+    unreachable_minutes(watches, "router", 10)
+    assert level_of(watches, "router", "hk:unreachable") == "fail"
+    feed(watches, "host", "router", [])    # the host is back: another card answers first
+    assert level_of(watches, "router", "hk:unreachable") is None and missed() == RETRY_S
+    watches.set_tool_off("setuid", "for a while", "page", watches.clock.t)
+    watches.clock.t += 86400
+    watches.set_tool_on("setuid", watches.clock.t)
+    feed(watches, "host", "router", [])
+    assert missed() == RETRY_S
+
+
 def test_the_hour_starts_when_the_host_answers_again(watches):
     watch_run(watches, "security")
     unreachable_minutes(watches, "router", 180)    # three hours off
@@ -2643,7 +2664,7 @@ def test_a_told_outage_with_nothing_left_to_send_ends_with_one_quiet_push(engine
         if ntfy_takes_it:
             assert sent == [("housekeepd: pushes go out again", 2)] and backs() == [("sent", 2)]
             # a refused alert whose problem is still there is not sent again either: the words don't say it was over
-            assert said == ["Alerts that could not go out meanwhile are not sent again. The page shows what is open."]
+            assert said == ["An alert from that time may not have gone out. The page shows what is open."]
             assert health(at_ten + 63, again) == ""
             later = at_ten + 90000    # the next outage, the first one's push still on record
             pid = store.queue_push("fail", "u", "b", 4, later - GREY_WARN_S)

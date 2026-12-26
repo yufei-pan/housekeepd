@@ -678,7 +678,7 @@ function renderCards(s) {
 }
 
 // Packs the cards (style.css, .cards.packed): each card spans rows to its height, so a short card leaves no
-// hole under it. Runs only when a card's size changes; one column (a phone) stays a plain grid.
+// hole under it. Runs when a card's size changes and after each draw of the cards; one column (a phone) stays a plain grid.
 const PACK_ROW = 2;    // px, grid-auto-rows of .cards.packed
 const PACK_GAP = 12;    // px, the gap between cards
 function packCards() {

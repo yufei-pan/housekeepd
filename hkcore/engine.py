@@ -363,7 +363,7 @@ class Engine:
         self._running = set()
         self._rerun = set()    # running instances to start again as soon as they finish
         self._last_ok = {}    # host -> time of its latest run that reached it; startup counts
-        self._missed = {}    # (tool, host) -> when its runs in a row first missed the host (_alone)
+        self._missed = {}    # (tool, host) -> when its runs in a row first missed the host, since its last outage (_alone)
         self._lock = threading.RLock()
         # (tool, host) -> _could_not_tell's answer for the run latest.run_id names, kept by _apply_ok: a Resolve check
         # that a newer run overtook reads it (resolve_case). Process state: the check and that run live in one process
@@ -520,6 +520,7 @@ class Engine:
                 return True
             self.store.set_tool_off(tool.name, reason or OFF_NO_WHY, replaced_by, who, now)
             self.store.clear_grey(tool.name)    # nothing runs while it is off: a silence's hour starts when it is on again
+            self._missed = {key: at for key, at in self._missed.items() if key[0] != tool.name}
             self._apply_tool_states()
             self._close_departed()
             if replaced_by:    # the new tool's findings are its own, so the rule would sit dead as active
@@ -1159,6 +1160,8 @@ class Engine:
         self._missed.pop((tool.name, host.name), None)
         down = self._find(HOSTS_TOOL, host.name, UNREACHABLE)
         if down and self._close(down, now):
+            # what missed the host during the outage says nothing of its next run, which may be cut again
+            self._missed = {key: at for key, at in self._missed.items() if key[1] != host.name}
             self._mark_due(host.name, skip=(tool.name, host.name))    # its other cards refresh at once
 
     def _alone(self, key, now):
