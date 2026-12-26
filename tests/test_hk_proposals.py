@@ -663,8 +663,11 @@ def test_dismiss_on_a_tool_case_means_reject(engine, fake):
 
 def test_dismiss_rejects_its_own_cases_proposal_and_no_other(engine):
     first, second = propose(engine, "first"), propose(engine, "second")
-    engine.dismiss_case(second["case"], NOW + 3)
+    stopped = []
+    engine.agent.stop_turn = lambda cid, why, now: stopped.append(cid)
+    assert engine.dismiss_cases([second["case"]], NOW + 3) == [second["case"]]
     assert [engine.store.proposal(p["proposal"])["state"] for p in (first, second)] == ["open", "rejected"]
+    assert stopped == [second["case"]]    # and a turn on it stops, as on any case a person closes
 
 
 def test_dismiss_with_a_reason_on_a_tool_case_is_a_reject_with_that_reason(engine, fake):

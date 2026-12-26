@@ -151,6 +151,7 @@ def test_a_hold_is_the_scout_turns_own_run_never_by_hand(e):
     e.hold(case, "vps", "bot-core", REASON)
     row = e.store._db.execute("SELECT tool, host, case_id FROM runs ORDER BY id DESC LIMIT 1").fetchone()
     assert tuple(row) == ("update-hold", "vps", case)
+    assert [c[3] for c in e.runner.calls if c[0] == "update-hold"] == [False]    # without --detail, which asks a tool to show
 
 
 def test_the_reason_reaches_the_hold_file_as_one_line_redacted(e):
@@ -230,12 +231,19 @@ def test_the_tools_own_refusal_comes_back_with_its_code(e, code, words):
     (lambda t: result("update-hold", "vps", t, "", exit=255, unreachable=True, reason="unreachable: ssh"), "run_failed"),
     (lambda t: result("update-hold", "vps", t, "no status line at all\n"), "run_failed"),
     (lambda t: result("update-hold", "vps", t, "```status\nwarn [hold] maybe\nfail [other] x\n```\n"), "run_failed"),
+    (lambda t: result("update-hold", "vps", t, "```status\nok [disk:/] has room\nfail [hold:] no code\n```\n"), "run_failed"),
 ])
 def test_a_run_that_did_not_end_well_says_whether_anything_is_held_is_not_known(e, run, code):
     e.runner.script[("update-hold", "vps")] = run(e.clock.t)
     words = refused(e, code, scout(e))
     if code == "run_failed":
         assert "whether the container is held is not known" in words
+
+
+def test_another_line_of_the_run_neither_refuses_the_hold_nor_says_it_is_held(e):
+    e.runner.script[("update-hold", "vps")] = (
+        "```status\nnote [hold:soon] another hold ends tonight\nfail [disk:/] / is full\nok [hold] %s\n```\n" % HELD)
+    assert e.hold(scout(e), "vps", "bot-core", REASON) == HELD
 
 
 def test_an_argument_resolve_args_refuses_is_a_bad_argument(e):

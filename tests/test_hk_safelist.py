@@ -107,6 +107,13 @@ def test_view_buttons_open_the_case_for_the_offer(engine):
     assert actions == [{"label": "Do this automatically next time", "url": PAGE + "#case/%d" % cid, "method": "VIEW"}]
 
 
+def test_no_page_address_means_no_offer_button(engine):
+    cid, code = new_case(engine)
+    engine.config.page_url = ""
+    actions, _ = tap(engine, code)
+    assert offers(engine) and actions is None
+
+
 def test_offer_words_use_the_tool_label_and_the_findings_current_text(engine):
     # the case's card title is "vps" (the per-host card), the words say "host card"; the finding's text changed
     cid, code = new_case(engine)
@@ -400,8 +407,36 @@ def test_home_run_with_for_not_matching_the_button_gets_no_offer(engine):
     r, o = engine.run_from_finding("unit-restart", "vps", {"unit": "app.service"}, False, None,
                                    {**FOR, "key": "unit:other.service"}, confirm=True)
     assert o is None
-    assert len([c for c in engine.runner.calls if c[0] == "unit-restart"]) == 2
+    r, o = engine.run_from_finding("unit-restart", "vps", {"unit": "app.service"}, False, None,
+                                   {**FOR, "host": "no-such-host"}, confirm=True)
+    assert o is None
+    assert len([c for c in engine.runner.calls if c[0] == "unit-restart"]) == 3
     assert offers(engine) == []
+
+
+@pytest.mark.parametrize("tool, host", [("no-such-tool", "vps"), ("unit-restart", "no-such-host")])
+def test_a_home_run_of_what_does_not_exist_is_refused_as_any_run_is(engine, tool, host):
+    feed(engine, "host", "vps", [WARN], extra=button("app.service"))
+    with pytest.raises(LookupError, match="^unknown (tool|host) 'no-such-"):
+        engine.run_from_finding(tool, host, {"unit": "app.service"}, False, None, FOR, confirm=True)
+    assert restarts(engine) == []
+
+
+def test_a_button_is_known_by_its_tool_in_any_case_and_without_its_one_host(tmp_path):
+    """The finding's tool as a person may write it, and the run with no host, for a tool that has one."""
+    folder = tmp_path / "tools"
+    make_tools(folder)
+    make_tool(folder, "fan-reset", 'title = "Reset the fan"\nchanges = true\nauto = true\nhost = "vps"\n', RUN)
+    e = make_engine(tmp_path, tools=load_tools(folder, [h.name for h in HOSTS]))
+    try:
+        feed(e, "host", "vps", ["warn [fan] the fan stands still"],
+             extra='```action\n{"label": "Reset", "tool": "fan-reset", "args": {}, "for": "fan"}\n```\n')
+        r, offer = e.run_from_finding("fan-reset", None, {}, False, None, {"tool": "HOST", "host": "vps", "key": "fan"},
+                                      confirm=True)
+        assert r.ok and offer["host"] == "vps"
+    finally:
+        e.close()
+        e.store.close()
 
 
 def turn_run(e, cid, args=None, host="vps", tool="unit-restart"):
@@ -706,6 +741,37 @@ def test_warn_waits_for_a_second_sighting(engine):
     sight(engine, WARN, times=1)
     settled(engine)
     assert len(restarts(engine)) == 1
+
+
+def test_a_note_starts_no_auto_fix(engine):
+    """The entry is for the warn or fail: what has dropped to a note is no problem to fix."""
+    add_entry(engine)
+    sight(engine, APP.replace("fail", "note", 1), times=3)
+    assert restarts(engine) == [] and runs(engine) == []
+
+
+def test_a_safe_list_that_fails_on_one_finding_leaves_the_card_and_the_others(engine, capsys):
+    seen = []
+
+    def consider(tool, host, row, buttons, now):
+        seen.append(row["ident"])
+        raise RuntimeError("the list broke")
+    engine.safe.consider = consider
+    feed(engine, "host", "vps", [APP, "warn [unit:smbd] smbd.service failed"])
+    assert seen == [KEY, "unit:smbd"] and engine.store.latest("host", "vps")["grey_since"] is None
+    assert "the list broke" in capsys.readouterr().err
+
+
+def test_a_fix_runs_without_detail_by_a_tap_and_by_itself(engine):
+    """`--detail` asks a tool to show more, and some then change nothing."""
+    cid, code = new_case(engine)
+    tap(engine, code)
+    clear(engine)
+    engine.clock.t += 2 * DAY_S
+    add_entry(engine)
+    sight(engine)
+    settled(engine)
+    assert [c[3] for c in restarts(engine)] == [False, False]
 
 
 def test_same_unit_on_another_host_does_not_autorun(engine):
@@ -2217,6 +2283,12 @@ def test_a_run_ended_unchecked_still_counts_as_run_today_when_its_card_comes_bac
     assert [r["result"] for r in runs(engine)] == ["unchecked", "came back"]
     assert engine.store.entry(eid)["state"] == "paused"
     assert len(fail_pushes(engine)) == 1
+
+
+def test_a_swap_pauses_the_entries_of_its_own_card_alone(engine):
+    mine, other = add_entry(engine, tool="updates"), add_entry(engine, tool="host")
+    engine.set_tool_off("updates", "replaced by mine", "page", engine.clock.t, replaced_by="mine")
+    assert [engine.store.entry(i)["state"] for i in (mine, other)] == ["paused", "active"]
 
 
 def test_an_auto_fix_still_running_when_its_card_goes_off_does_not_end_worked(engine):

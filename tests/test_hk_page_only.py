@@ -98,6 +98,21 @@ def test_it_runs_for_the_page_and_never_for_hk_run_or_a_turn(e):
     assert [c[2] for c in runs(e, "answer")] == [{"id": "U52", "kind": "pick", "words": ""}] * 2
 
 
+def test_one_that_only_a_person_starts_too_runs_for_the_page(tmp_path):
+    """The page's own check stands in for the `person_only` one: a detail view's button may be for no finding."""
+    folder = tmp_path / "tools"
+    make_tools(folder)
+    make_tool(folder, "wipe", WIPE + "person_only = true\n", RUN)
+    engine = make_engine(tmp_path, tools=load_tools(folder, [h.name for h in HOSTS]))
+    try:
+        assert engine.run_now("wipe", "vps", {}, False, None, by_hand=False, confirm=True, page=True).ok
+        with pytest.raises(ValueError, match=said("wipe")):
+            engine.run_now("wipe", "vps", {}, False, None, by_hand=True, confirm=True)
+    finally:
+        engine.close()
+        engine.store.close()
+
+
 def test_the_page_still_takes_its_one_confirm(e):
     with pytest.raises(PermissionError):
         e.run_now("answer", None, ARGS, False, None, by_hand=False, page=True)

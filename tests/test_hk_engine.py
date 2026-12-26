@@ -351,6 +351,24 @@ def test_a_failed_queue_is_retried_and_does_not_grey(engine, capsys):
     assert "queue down" in capsys.readouterr().err
 
 
+def test_a_resolved_that_cannot_be_queued_is_sent_by_the_next_run(engine, capsys):
+    fail_twice(engine, "vps", FRPS)
+    queue, down = engine.notifier.queue, ["resolved"]
+    engine.notifier.queue = lambda kind, *a, **kw: queue(kind, *a, **kw) if kind not in down else 1 / 0
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])
+    [case] = engine.store.cases()
+    assert kinds(engine) == ["fail"] and case["closed"] is None and open_idents(engine) == {"unit:frps.service"}
+    engine.runner.script[("host", "vps")] = status_block([])
+    answer = engine.resolve_case(case["id"], engine.clock.t)    # a person's check finds it gone, and the push still fails
+    assert (answer["check"], answer["closed"]) == ("fixed", None) and "could not be queued" in answer["words"]
+    down.clear()
+    feed(engine, "host", "vps", [])
+    assert kinds(engine) == ["fail", "resolved"] and open_rows(engine) == []
+    assert engine.store.case(case["id"])["closed"] is not None
+    capsys.readouterr()
+
+
 def test_incomplete_runs_close_nothing_for_being_missing(engine):    # exit 3
     silent = "incomplete: systemctl did not answer"
     feed(engine, "host", "vps", [FRPS, "warn [unit:logrotate.service] logrotate.service failed"])
@@ -597,6 +615,13 @@ def test_keyless_finding_is_known_by_its_text(engine):
     assert open_idents(engine) == {"smartd says hi"} and open_rows(engine)[0]["seen_streak"] == 2
 
 
+@pytest.mark.parametrize("levels", [("warn", "fail"), ("fail", "warn")])
+def test_a_key_printed_twice_counts_at_its_worst(engine, levels):
+    feed(engine, "host", "vps", ["%s [disk:/] / is at %s" % (level, level) for level in levels])
+    [row] = open_rows(engine)
+    assert (row["level"], row["text"]) == ("fail", "/ is at fail")
+
+
 def test_fail_dropping_to_warn_sends_resolved(engine):
     fail_twice(engine, "hub", "fail [disk:/] / at 96%")
     feed(engine, "host", "hub", ["warn [disk:/] / at 93%"])
@@ -705,6 +730,15 @@ def test_unreachable_host_is_one_finding_and_no_grey_warns(engine):
     assert UNREACHABLE_AFTER_S == 180
 
 
+def test_the_card_that_found_its_host_up_again_is_not_run_twice(engine):
+    unreachable_minutes(engine, "vps", 5)
+    later = engine.clock.t + 600
+    engine.next_due.update({("host", "vps"): later, ("updates", "vps"): later, ("updates", "router"): later})
+    feed(engine, "host", "vps", [])
+    assert engine.next_due[("updates", "vps")] == 0    # the host's other cards are due at once
+    assert (engine.next_due[("host", "vps")], engine.next_due[("updates", "router")]) == (later, later)
+
+
 def test_failing_tools_on_an_answering_host_are_not_unreachable(engine):
     for _ in range(4):    # router answers, but its host tool exits 1 for 4 minutes
         feed(engine, "host", "router", [], exit=1, reason="exit 1: SyntaxError")
@@ -770,13 +804,16 @@ def test_a_tool_unreachable_on_a_host_others_reach_warns_after_ten_minutes(engin
 
 
 def test_grey_warn_closes_when_its_host_becomes_unreachable(engine):
+    def rows():
+        return {(r["host"], r["ident"]) for r in open_rows(engine)}
     feed(engine, "host", "router", [])
     for _ in range(12):
-        feed(engine, "updates", "router", [], exit=1, reason="exit 1: apt broke")
+        for host in ("router", "gpu1"):
+            feed(engine, "updates", host, [], exit=1, reason="exit 1: apt broke", step=30)
         feed(engine, "host", "router", [], step=0)    # router itself answers
-    assert "hk:grey" in open_idents(engine)
+    assert rows() == {("router", "hk:grey"), ("gpu1", "hk:grey")}
     unreachable_minutes(engine, "router", 4)
-    assert open_idents(engine) == {"hk:unreachable"}
+    assert rows() == {("router", "hk:unreachable"), ("gpu1", "hk:grey")}    # another host's stays
 
 
 # -- a watch with no fresh data ---------------------------------------------------------------------------------
@@ -874,6 +911,26 @@ def test_a_resolve_check_that_fails_on_a_slow_watch_is_repeated_in_an_hour_too(w
     watches.runner.script[("setuid", "router")] = result("setuid", "router", 0, exit=1, reason="exit 1: find failed")
     assert watches.resolve_case(case["id"], watches.clock.t)["check"] == "unknown"
     assert watches.next_due[("setuid", "router")] - watches.clock.t == SILENT_S
+
+
+@pytest.mark.parametrize("answered", [dict(exit=0), dict(exit=3)], ids=["whole", "incomplete"])
+def test_a_resolve_check_that_answers_leaves_a_slow_watch_its_time(watches, answered):
+    line = "warn [setuid:odd] an odd file"
+    feed(watches, "setuid", "router", [line])
+    cid = watches.finding_case(row_of(watches, "setuid", "router", "setuid:odd")["id"], watches.clock.t)
+    tomorrow = watches.next_due[("setuid", "router")] = watches.clock.t + 80000
+    watches.runner.script[("setuid", "router")] = result("setuid", "router", watches.clock.t, status_block([line]), **answered)
+    watches.resolve_case(cid, watches.clock.t)
+    assert watches.next_due[("setuid", "router")] == tomorrow
+
+
+def test_resolve_on_a_watch_that_never_had_a_good_run_could_not_tell(watches):
+    for _ in range(14):
+        watch_run(watches, "security", **BOOM)
+    [case] = watches.store.cases()
+    watches.runner.script[("security", "router")] = result("security", "router", watches.clock.t, **BOOM)
+    answer = watches.resolve_case(case["id"], watches.clock.t)
+    assert (answer["check"], answer["closed"]) == ("unknown", None) and BOOM["reason"] in answer["words"]
 
 
 @pytest.mark.parametrize("tool, every", [("setuid", 86400)])
@@ -996,6 +1053,30 @@ def test_an_outage_of_the_host_keeps_the_watchs_push_for_its_resolved(watches):
     watch_run(watches, "security")
     assert kinds(watches) == ["fail", "fail", "resolved", "resolved"]
     assert calls(watches)[-1][1].startswith("Resolved: router: Security: no fresh data for ")
+
+
+def test_only_its_own_hosts_outage_starts_a_watchs_hour_again(watches):
+    """What closes on another host, or another finding of this one, says nothing of the watch's silence."""
+    watch_run(watches, "security")
+    for i in range(13):
+        watch_run(watches, "security", **BOOM)
+        if i in (8, 9):    # 40 minutes in: another host is down for a while, and a warn comes here
+            feed(watches, "host", "vps", [], step=0, unreachable=True, exit=255, reason=NO_ROUTE)
+            feed(watches, "host", "router", ["warn [disk:/] / is at 91%"], step=0)
+        elif i == 10:
+            assert level_of(watches, "vps", "hk:unreachable") == "fail"
+            feed(watches, "host", "vps", [], step=0)
+    assert open_idents(watches) == {"hk:grey"} and level_of(watches, "router", "hk:grey") == "fail"
+
+
+def test_one_watchs_silence_is_not_anothers(watches):
+    """Both are `hk:grey` on one host: a fail that is said for one leaves the other its own hour."""
+    watch_run(watches, "security")
+    for _ in range(13):
+        watch_run(watches, "security", **BOOM)
+    for _ in range(4):    # 15 minutes
+        watch_run(watches, "logins", **BOOM)
+    assert {r["tool"]: r["level"] for r in open_rows(watches)} == {"security": "fail", "logins": "warn"}
 
 
 # -- the CVE watch: a day in which no run could ask what it is for -----------------------------------------------------
@@ -1436,6 +1517,28 @@ def test_run_now_result_carries_its_run_id(engine):
     assert r.run_id == row["id"] and (row["tool"], row["scheduled"]) == ("power", 0)
 
 
+def test_a_cards_own_run_is_stored_as_a_scheduled_one(engine):
+    """The housekeepd card counts its exit 2 as a failure; a typed run's is an argument refused (Store.run_stats)."""
+    engine._scheduled_run(engine.tools["host"], host_of("vps"))
+    engine.run_now("host", "vps", {}, False, None, by_hand=True)
+    assert [r["scheduled"] for r in engine.store._dicts("SELECT scheduled FROM runs ORDER BY id")] == [1, 0]
+
+
+def test_output_streams_while_the_run_goes_on_and_nothing_follows_its_end(engine):
+    """A viewer sees each piece as it comes; a piece that a straggling reader brings after the end goes nowhere."""
+    got, during, sinks = [], [], []
+
+    def runner(tool, host, args, detail, *, on_output=None, **kw):
+        on_output("first\n")
+        during.extend(got)
+        sinks.append(on_output)
+        return result(tool.name, host.name, engine.clock(), "first\nsecond\n")
+    engine.runner = runner
+    r = engine.run_now("power", None, {}, False, got.append, by_hand=False)
+    sinks[0]("straggler\n")
+    assert during == ["first\n"] and "".join(got) == r.output == "first\nsecond\n"
+
+
 def test_a_runner_that_raises_finishes_the_run_row(engine, capsys):
     engine.runner.script[("power", "hub")] = OSError("the runner broke")
     r = engine.run_now("power", None, {}, False, None, by_hand=False)
@@ -1518,6 +1621,8 @@ def test_changes_tools_are_never_scheduled(engine):
     for f in engine.tick(engine.clock.t):
         f.result(10)
     assert {c[0] for c in engine.runner.calls} == {"power", "updates", "security", "host"}
+    engine.tools["updates"] = dataclasses.replace(engine.tools["updates"], changes=True)    # the loader gives none a
+    assert "updates" not in {t.name for t, _ in engine.instances()}    # schedule, and the scheduler asks again
 
 
 # -- events ---------------------------------------------------------------------------------------
@@ -2458,6 +2563,28 @@ def test_which_host_a_client_stands_for(engine, client, sent, host):
     assert engine.store.lines(case["id"])[0]["text"] == "capture from %s: x" % client    # the sender's name is the host's own
 
 
+@pytest.mark.parametrize("client, sent, host, title, first", [
+    ("vps-firewatcher", {"title": " vps: coturn crashed "}, "vps", "coturn crashed", "capture from vps-firewatcher: "),
+    ("vm1-firewatcher", {"host": "192.0.2.74", "title": "192.0.2.74: coturn crashed"}, "vm1", "coturn crashed",
+     "capture from vm1-firewatcher: "),    # by the alias of its own host
+    ("laptop", {"host": " laptop ", "title": "coturn crashed"}, "laptop", "coturn crashed", "capture from laptop: "),
+    ("laptop", {"host": "desk", "title": "desk: coturn crashed"}, "laptop", "desk: coturn crashed",
+     'capture from laptop (host as sent: "desk"): ')])    # another machine's name stays in the title
+def test_an_events_host_and_title_as_senders_write_them(engine, client, sent, host, title, first):
+    engine.on_event(client, sent, engine.clock.t)
+    [case] = engine.store.cases()
+    assert (case["host"], case["title"]) == (host, title)
+    assert engine.store.lines(case["id"])[0]["text"].startswith(first + title)
+
+
+@pytest.mark.parametrize("source, kept", [(" homelab ", "homelab"), ("  ", "firewatcher")])
+def test_an_events_source_and_body_as_senders_write_them(engine, source, kept):
+    sent = {"title": "x", "source": source, "body": "  two\n  lines\n", "excerpt": None}
+    engine.on_event("vps-firewatcher", sent, engine.clock.t)
+    [ev] = engine.store.events(0)
+    assert (ev["source"], ev["body"]) == (kept, "  two\n  lines\n") and open_rows(engine)[0]["tool"] == kept
+
+
 def test_a_client_that_stands_for_no_watched_host_never_speaks_for_one(engine):
     engine.on_event("home server", {"host": "vps", "title": "vps: disk stall", "push": False}, NOW)
     [case] = engine.store.cases()
@@ -2476,6 +2603,26 @@ def test_event_with_push_false_is_only_a_note(engine):
     f = findings(engine)[0]
     assert (f["host"], f["tool"], f["key"], f["text"], f["level"]) == \
         ("hub", "earlyoom", f"event:{eid}", "earlyoom killed a test", "note")
+
+
+def test_a_tools_output_never_touches_what_the_core_owns(engine):
+    """An event may name a card as its source: that card's runs neither change its note nor close it, and no tool can say
+    that a host is down."""
+    eid = engine.on_event("vps-firewatcher", {"title": "coturn crashed", "source": "host"}, engine.clock.t)
+    for _ in range(DEBOUNCE_RUNS + 1):
+        feed(engine, "host", "vps", ["fail [event:%d] mine now" % eid, "fail [event:999] made up", "fail [hk:unreachable] down"])
+    wait(engine)
+    [row] = open_rows(engine)
+    assert (row["ident"], row["level"], row["text"]) == ("event:%d" % eid, "note", "coturn crashed (pushed)")
+
+
+def test_an_events_note_expires_beside_a_cards_finding(engine):
+    feed(engine, "host", "vps", [WARN_UNIT])
+    eid = engine.on_event("vps-firewatcher", {"title": "coturn crashed"}, engine.clock.t)
+    assert open_idents(engine) == {"unit:smbd", "event:%d" % eid}
+    engine.instances = lambda: []
+    engine.tick(engine.clock.t + EVENT_KEEP_S)
+    assert open_idents(engine) == {"unit:smbd"}
 
 
 @pytest.mark.parametrize("payload", [{"host": "vps"}, {"title": "x", "push": "yes"}, {"title": 5}, {"title": "  "},
@@ -3210,6 +3357,24 @@ def test_expected_tap_closes_finding_and_case_without_resolved_and_hides_it(engi
         engine.mark_expected(10 ** 6, engine.clock.t)
 
 
+def test_an_open_row_of_an_expected_item_closes_quietly_at_the_next_run(engine):
+    """A tap closes the row of the item's group; one that stands under the item's own key goes with the run after it, with
+    no Resolved for a fail that had pushed."""
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", "status security known=fail", [COCKPIT])
+    wait(engine)
+    assert open_idents(engine) == {"listen:tcp/9090"} and kinds(engine) == ["fail"]
+    engine.store.set_item("security", "hub", "listen:tcp/9090", "expected", "Cockpit", engine.clock.t)
+    feed_kind(engine, "security", "hub", "status security known=fail", [COCKPIT])
+    assert open_rows(engine) == [] and kinds(engine) == ["fail"] and engine.store.cases()[0]["closed"] is not None
+
+
+def test_a_known_item_shown_as_ok_is_no_finding(engine):
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", "status security known=ok", [COCKPIT])
+    assert engine.store.item("security", "hub", "listen:tcp/9090")["state"] == "known" and open_rows(engine) == []
+
+
 def test_expected_on_a_case_with_no_item_raises(engine):
     fail_twice(engine, "vps", FRPS)
     [case] = engine.store.cases(limit=10)
@@ -3647,6 +3812,14 @@ def test_not_asked_note_goes_after_two_whole_runs(watch):
     assert kinds(watch) == []
 
 
+def test_a_slow_tools_plain_fail_still_needs_a_second_run(watch):
+    """Only its security findings skip the debounce."""
+    cve_run(watch, note="fail [feeds] no feed answered")
+    assert watch.store.cases() == []
+    cve_run(watch, note="fail [feeds] no feed answered")
+    assert [c["kind"] for c in watch.store.cases()] == ["rule"]
+
+
 def test_cve_and_inventory_are_off_the_belt_and_queue_no_review(tmp_path):
     from hkcore.triage import belt
     tools = load_tools(Path(__file__).resolve().parents[1] / "tools", [h.name for h in HOSTS], local="hub")
@@ -3796,6 +3969,13 @@ def test_hog_hidden_until_hold_then_one_case_a_day(engine):
     engine.clock.t = engine.store.case(case["id"])["closed"] + 86400
     feed_kind(engine, "host", "vps", HOG, [BUSY])
     assert len(engine.store.cases(limit=10)) == 2
+
+
+def test_a_hog_is_a_note_whatever_its_tool_says(engine):
+    for _ in range(3):
+        feed_kind(engine, "host", "vps", HOG, [BUSY.replace("note", "fail", 1)])
+    wait(engine)
+    assert [r["level"] for r in open_rows(engine)] == ["note"] and engine.store.cases() == [] and calls(engine) == []
 
 
 def hog_shown(engine):
@@ -3971,6 +4151,26 @@ def test_run_on_local_runs_once_per_host_locally_and_never_marks_reachability(tm
         assert UNREACHABLE not in {r["ident"] for r in e.store.open_findings()}
         e.run_now("trend", "router", {}, False, None, by_hand=False)
         assert e.runner.calls[-1][1] == "router"
+    finally:
+        e.close()
+        e.store.close()
+
+
+@pytest.mark.parametrize("fleet, off_limits", [(HOSTS, host_of("hub").off_limits), ([h for h in HOSTS if not h.local], [])],
+                         ids=["with a local host", "with none"])
+def test_a_run_here_for_another_host_keeps_this_machines_off_limits(tmp_path, fleet, off_limits):
+    """It reads this machine under the other host's name. With no local host in the fleet it still runs here, not over ssh."""
+    e = make_engine(tmp_path, tools=run_on_tools(tmp_path), hosts=fleet)
+    ran = []
+
+    def runner(tool, host, args, detail, **kw):
+        ran.append(host)
+        return result(tool.name, host.name, e.clock(), "")
+    e.runner = runner
+    try:
+        e.run_now("trend", "vps", {}, False, None, by_hand=False)
+        assert [(h.name, h.local, h.off_limits) for h in ran] == [("vps", True, off_limits)]
+        assert host_of("hub").off_limits and not host_of("vps").off_limits
     finally:
         e.close()
         e.store.close()
@@ -4194,6 +4394,16 @@ def test_a_group_back_is_one_amber_row(watch):
     assert kinds(watch) == ["security"] and len(sec_cases(watch)) == 1
     [entry] = watch.known_items()["hub"]
     assert entry["key"] == GROUP_KEY and entry["text"].endswith(" and 1 more")
+
+
+def test_a_look_at_an_amber_group_outlives_the_groups_next_run(watch):
+    known = GROUP.replace("known=hide", "known=warn")
+    for _ in range(2):
+        cve_run(watch, [HEAD, *kev(1, 2)], info=known)    # the first run: known, amber, no case of its own
+    cid = watch.finding_case(group_row(watch)["id"], watch.clock.t)
+    cve_run(watch, [HEAD, *kev(1)], info=known)
+    assert section(watch, "cve", "hub")["grey"] is None and watch.store.case(cid)["closed"] is None
+    assert watch.store.case(cid)["title"] == group_row(watch)["text"]
 
 
 def test_a_group_back_with_a_new_member_pushes(watch):
@@ -5170,7 +5380,7 @@ def test_fix_result_push_counts_toward_the_rate_limit(tmp_path):
 def test_expect_by_item_reaches_a_known_listener_and_undo_forgets_it(engine):
     feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])    # the baseline: both known, amber
     assert level_of(engine, "hub", "listen:tcp/9090") == "warn"
-    engine.expect("Security", "HUB", "listen:tcp/9090", engine.clock.t)
+    assert engine.expect("Security", "HUB", " listen:tcp/9090 ", engine.clock.t) == "listen:tcp/9090"
     assert engine.store.item("security", "hub", "listen:tcp/9090")["state"] == "expected"
     assert level_of(engine, "hub", "listen:tcp/9090") is None
     assert engine.next_due[("security", "hub")] == engine.clock.t + EXPECT_SETTLE_S
@@ -5184,7 +5394,7 @@ def test_expect_by_item_reaches_a_known_listener_and_undo_forgets_it(engine):
     assert engine.store.item("security", "hub", "listen:tcp/48123")["state"] == "known"
     feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])
     assert calls(engine) == [] and engine.store.cases(limit=10) == []    # no false "new listener"
-    assert engine.unexpect("security", "hub", "listen:tcp/9090") is True
+    assert engine.unexpect("security", "hub", " listen:tcp/9090 ") is True
     assert engine.notes()["expected"] == {}
 
 
@@ -5540,6 +5750,18 @@ def test_reload_closes_a_removed_cards_findings(engine):
     assert "mine" not in engine.tools and engine.status(engine.clock.t)["findings"] == []
 
 
+def rewritten(engine, tool, toml):
+    """The tool's own file says something else, and the tools load again."""
+    (engine.config.tools_dirs[0] / tool / "tool.toml").write_text(toml)
+    assert engine.reload_tools()["ok"] is True
+
+
+def test_the_findings_of_a_tool_that_lost_its_schedule_close(engine):
+    feed(engine, "updates", "vps", ["warn [update] daily update failed"])
+    rewritten(engine, "updates", 'title = "Updates"\nhost = "all"\n')
+    assert engine.tools["updates"].every is None and open_rows(engine) == []
+
+
 def test_failed_reload_keeps_the_old_tools_and_says_so(engine):
     before = dict(engine.tools)
     shutil.move(engine.config.tools_dirs[0], engine.config.tools_dirs[0].with_name("moved"))
@@ -5889,6 +6111,19 @@ def test_a_security_item_new_before_the_tool_went_off_is_new_again_on_its_still_
         e.store.close()
 
 
+def test_an_item_is_forgotten_only_when_the_tool_goes_with_its_security_finding(engine):
+    """Off says nothing was reviewed since. A host taken from the tool's list, or a listener that is back in amber, has been
+    new once: it never pushes as new again."""
+    new_listener_pushed(engine)
+    rewritten(engine, "security", 'title = "Security"\ncard = true\nevery = "5m"\nhost = ["vps"]\n')
+    assert open_rows(engine) == [] and engine.store.item("security", "hub", "listen:tcp/4444")["state"] == "seen"
+    rewritten(engine, "security", 'title = "Security"\ncard = true\nevery = "5m"\nhost = "all"\n')
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    assert row_of(engine, "security", "hub", "listen:tcp/4444")["kind"] in ("", None)    # back: amber, with no case
+    engine.set_tool_off("security", "for a while", "page", engine.clock.t)
+    assert open_rows(engine) == [] and engine.store.item("security", "hub", "listen:tcp/4444")["state"] == "seen"
+
+
 # -- a tap on a finding (Look into it) ---------------------------------------------------------------------------------
 
 
@@ -5938,6 +6173,14 @@ def test_a_tap_on_a_finding_with_a_case_keeps_that_case(engine):
     f = row_of(engine, "host", "vps", "unit:smbd")
     assert engine.finding_case(f["id"], engine.clock.t) == f["case_id"]
     assert engine.store.case(f["case_id"])["kind"] == "rule" and len(engine.store.cases(limit=10)) == 1
+
+
+def test_a_look_at_a_finding_whose_case_the_user_closed_goes_to_that_case(engine):
+    """Its timeline and its conversation are there; a second case beside it would start from nothing."""
+    cid = _detector_case(engine)
+    assert engine.dismiss_case(cid, engine.clock.t) is True
+    assert engine.finding_case(row_of(engine, "host", "vps", "disk:/")["id"], engine.clock.t) == cid
+    assert len(engine.store.cases()) == 1
 
 
 def test_the_case_closes_when_its_finding_clears_with_no_push(engine):
@@ -6340,6 +6583,7 @@ def test_a_tool_with_no_block_leaves_the_table_alone(engine):
     inv_run(engine, inv_output(INV_SSL))
     r = inv_run(engine, "no block here\n")
     assert r.rows is None and inv_open(engine) == {"openssl": "3.5.1"}
+    assert engine.store.latest(INVENTORY_TOOL, "vps")["grey_since"] is None    # and it is a good run
 
 
 def test_a_failed_run_writes_no_rows(engine):
@@ -6523,6 +6767,36 @@ def test_resolve_when_the_check_still_shows_it_keeps_the_case_open_and_says_what
     assert engine.store.finding(case["finding_id"])["closed"] is None
     assert [ln["text"] for ln in engine.store.lines(case["id"]) if ln["kind"] == "check"] == [
         "the user's check: host on vps still shows it: fail frps.service failed again"]
+
+
+def test_resolve_on_a_groups_case_that_still_shows_a_member_keeps_it_open(watch):
+    case = pushed_group(watch, 1)
+    watch.runner.script[("cve", "hub")] = block(GROUP, [HEAD, *kev(1)])
+    answer = watch.resolve_case(case["id"], watch.clock.t)
+    assert (answer["check"], answer["closed"]) == ("still", None) and group_row(watch)["ident"] == GROUP_KEY
+    watch.runner.script[("cve", "hub")] = "Asked 3 of 3\n"
+    assert watch.resolve_case(case["id"], watch.clock.t)["check"] == "fixed" and open_rows(watch) == []
+
+
+def test_the_reason_of_a_resolve_stands_where_the_case_stays_open_or_had_closed_by_itself(engine):
+    """With the finding still there it goes on the check's line. A case that a run closed while the check ran keeps how it
+    closed."""
+    fail_twice(engine, "vps", FRPS)
+    [case] = engine.store.cases()
+    engine.runner.script[("host", "vps")] = status_block([FRPS])
+    answer = engine.resolve_case(case["id"], engine.clock.t, "restarted it")
+    assert (answer["check"], answer["closed"]) == ("still", None)
+    assert engine.store.lines(case["id"])[-1]["text"].endswith("; the user said: restarted it")
+    feed(engine, "host", "vps", [])    # one miss: the next clean run closes it
+    engine.clock.t += 30
+    older = engine.store.start_run("host", "vps", True, engine.clock.t)
+
+    def before():
+        engine.apply(engine.tools["host"], host_of("vps"), older, result("host", "vps", engine.clock.t), engine.clock.t)
+        engine.clock.t += 2
+    engine.runner = _During(engine, before, "")
+    answer = engine.resolve_case(case["id"], engine.clock.t, "restarted it again")
+    assert (answer["check"], answer["closed"]) == ("fixed", "resolved")
 
 
 @pytest.mark.parametrize("how, words", [
