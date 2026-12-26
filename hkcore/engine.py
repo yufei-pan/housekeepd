@@ -47,7 +47,7 @@ WATCHES = ("security", "logins", "setuid")    # the tools whose silence could hi
 SILENT_S = 3600    # twelve failed runs in a row of a 5-minute watch, or a failed run of the daily one and its repeat this long
 #   after it. In the week to 2026-12-25 no 5-minute watch was silent for more than 11 minutes. The daily one was four times,
 #   each for one run that a reboot had cut: so a failed run says it, never the clock. Such a cut run is run again in a
-#   minute (RETRY_S), any other failed run of a watch in an hour
+#   minute (RETRY_S), any other failed run of a watch in an hour at the latest
 HEALTH_STALE_S = 120    # the tick is "stale" past this: its longest ordinary gap in a week was 70.4 s
 DEBOUNCE_RUNS = 2
 #   one missed run of a 60 s tool is a blip: unreachable streaks of one run were seen in the week

@@ -1457,7 +1457,7 @@ in a minute (`RETRY_S`): a reboot cuts the daily and six-hourly runs that start 
 they read before it for a whole pace more. Not while the host has its unreachable finding, since its cards are all due
 once it answers. Nor once that instance's runs alone have missed a host that answers its other runs for 3 minutes
 (`_alone`): that is no cut, and it keeps its pace. One of the watches whose run failed is due again in an hour
-(`SILENT_S`, "A silent watch" below), a daily one too. A run of a `changes` tool makes every card of its host due. And an Expected tap or its Undo makes the
+at the latest (`SILENT_S`, "A silent watch" below), a daily one too. A run of a `changes` tool makes every card of its host due. And an Expected tap or its Undo makes the
 item's card due `EXPECT_SETTLE_S` (10 s) later, counted from the last of several, so many taps in a row are one run; the
 card's text leaves an expected line out at the tap itself. A tool an hour
 apart or slower goes on a pool of its own (`slow_pool_size`, the core count by default: its runs wait on ssh), since its run may take minutes on every host at
