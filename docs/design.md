@@ -3265,10 +3265,12 @@ holds its problem or another tapped fix runs for it, and the code is kept), and 
 the page and the terminal: `metric`, `host`, `unit`; `from` and `to`, the window; `last`, `low` and `high`, each `[time, value]`
 over every sample in it (of equal extremes the latest; a rolled-up row counts with its own min and max); `scale`, the round
 values a chart's lines stand at, whose first and last are the ends of its axis; and `points`, `[time, min, average, max]`
-each: every row, or with `points=N` at most N of them, each an equal slice of the window. In a silence longer than five times
-the usual time between two samples (nine of ten come within it), and than a slice and a half, stands one `[time, null, null,
-null]`: only the source knows how often a metric comes, so no client guesses at a hole, and a metric that comes every six
-hours has none. In 180 slices a day, a month and a year are about 6 KB each (all rows of a year are 4.4 MB) and take 3, 30 and
+each: every row, or with `points=N` at most N of them, each an equal slice of the window. In a silence that is a hole stands
+one `[time, null, null, null]`: a silence longer than five times how often the metric comes (the `every` of the tool its name
+begins with; where that tool is gone or has no schedule, the median time between its samples), than two of the 5-minute
+buckets old samples are kept as, and than a slice and a half. Only the source knows how often a metric comes, so no client
+guesses at a hole; a metric that comes every six hours has none, and a VM that was off reads as off however often it was.
+In 180 slices a day, a month and a year are about 6 KB each (all rows of a year are 4.4 MB) and take 3, 30 and
 150 ms (measured 2026-12-26). When a window that counts back begins before the metric's first sample, it begins there
 instead, and `first` says when that is: a year of a metric two months old is not a line at the edge of an empty chart.
 

@@ -59,22 +59,68 @@ def test_a_rolled_up_row_weighs_as_its_samples_do_and_counts_with_its_own_extrem
     assert a["low"] == [T0 + 1500, 8] and a["high"] == [T0 + 1500, 99]    # of equal ones the latest
 
 
+def holes(times, every=60, points=173, span=DAY):
+    """How many holes a day's chart marks in samples taken at `times` seconds into it, of a metric a tool stores every
+    `every` seconds (None: no tool says)."""
+    r = [(T0 + t, 1, 1, 1, 1) for t in times]
+    return sum(p[1] is None for p in charts.answer(r, T0, T0 + span, points, every)["points"])
+
+
+def minutes(*spans):
+    """A sample each 62 seconds, as a card a minute stores them, within each (from, to) of minutes."""
+    return [t for a, b in spans for t in range(a * 60, b * 60, 62)]
+
+
 def test_a_hole_is_said_where_samples_were_due_and_none_came():
-    holes = lambda a: [p for p in a["points"] if p[1] is None]
     day = [None if 600 <= i < 720 else 50 for i in range(1440)]    # two hours without a sample
-    a = charts.answer(rows(day), T0, T0 + DAY, 173)
-    assert holes(a) == [[(T0 + 599 * 60 + T0 + 720 * 60) // 2, None, None, None]]
+    a = charts.answer(rows(day), T0, T0 + DAY, 173, 60)
+    assert [p for p in a["points"] if p[1] is None] == [[(T0 + 599 * 60 + T0 + 720 * 60) // 2, None, None, None]]
     ts = [p[0] for p in a["points"]]
     assert ts == sorted(ts)
-    assert holes(charts.answer(rows(day), T0, T0 + DAY)) == []    # every row as it is: a reader of those sees the times
-    # one that falls within a slice and a half draws nothing of its own; five minutes missed is none in a day's chart
-    assert holes(charts.answer(rows(day), T0 - 29 * DAY, T0 + DAY, 173)) == []
-    assert holes(charts.answer(rows([None if 600 <= i < 606 else 5 for i in range(1440)]), T0, T0 + DAY, 173)) == []
-    # a metric that comes every six hours has none, nor when someone ran its tool four times in a row
-    assert holes(charts.answer(rows([1, 2, 3, 4], step=6 * 3600), T0, T0 + DAY, 173)) == []
-    ran = sorted([T0 + h * 3600 for h in (0, 6, 12, 18, 24)] + [T0 + 7 * 3600 + m * 60 for m in (0, 9, 14, 30)])
-    assert holes(charts.answer([(t, 1, 1, 1, 1) for t in ran], T0, T0 + DAY, 173)) == []
-    assert holes(charts.answer(rows([1, 2], step=20 * 3600), T0, T0 + DAY, 173)) == []    # two samples tell no usual time
+    assert not [p for p in charts.answer(rows(day), T0, T0 + DAY, every=60)["points"] if p[1] is None]    # every row as it is
+    assert holes([i * 60 for i in range(1440) if not 600 <= i < 720], span=30 * DAY) == 0    # it falls within one slice
+
+
+def test_a_machine_that_was_off_is_a_hole_however_often_it_was():
+    """A guest's CPU: off for hours, then on and off within the day; and one up for five minutes of each hour, whose silences
+    are a fifth of all the times between its samples."""
+    off = minutes((0, 100), (321, 400), (530, 560), (673, 700), (739, 900), (917, 1000), (1008, 1100), (1103, 1440))
+    assert holes(off) == 5    # 221, 130, 113, 39 and 17 minutes: eight and three are within two buckets
+    assert holes(minutes(*((h * 60, h * 60 + 5) for h in range(24)))) == 23
+    two = minutes((0, 5), (600, 605))    # two short runs ten hours apart, and nothing else
+    assert holes(two) == holes(two, every=None) == 1
+
+
+def test_where_the_five_minute_rows_meet_the_samples_as_they_were_taken_is_no_hole():
+    """A bucket is stamped at its start: the step from the last one to the first sample kept as it was is more than five
+    minutes, whatever the metric."""
+    old = [i * 300 for i in range(144)]
+    new = [old[-1] + 362 + i * 62 for i in range(690)]
+    assert holes(old + new, points=443) == holes(old + new, points=443, every=None) == 0
+
+
+def test_a_metric_that_comes_every_few_hours_has_no_false_hole():
+    """A tool that runs every six hours, run by hand now and then: the next run is six hours and the rest of the day's
+    restarts later."""
+    at = [round(h * 3600) for h in (0, 6, 7, 7.15, 7.23, 7.5, 12, 22.4, 24)]
+    assert holes(at, every=6 * 3600) == 0
+    assert holes([h * 3600 for h in (0, 6, 12, 18, 24)], every=None) == 0    # its tool is gone: the usual time is its own
+
+
+def test_a_hole_is_longer_than_five_times_how_often_it_comes_two_buckets_and_a_slice_and_a_half():
+    assert holes([0, 600, 1200, 4200], every=600) == 0 and holes([0, 600, 1200, 4201], every=600) == 1
+    assert holes([0, 60, 120, 720], points=443) == 0 and holes([0, 60, 120, 721], points=443) == 1
+    day = lambda gap: [i * 60 for i in range(1440) if not 600 < i < 600 + gap]
+    assert holes(day(80), points=24) == 0 and holes(day(100), points=24) == 1    # a slice is an hour
+    # no tool says how often: the median of the times between the samples, which one long silence does not move
+    assert holes([0, 1000, 2000, 7000], every=None) == 0 and holes([0, 1000, 2000, 7001], every=None) == 1
+    assert holes([0], every=None) == holes([], every=None) == 0
+
+
+def test_a_slices_lowest_and_highest_are_its_rows_and_its_average_has_six_digits():
+    a = charts.answer([(T0, 5, 5, 5, 1), (T0 + 60, 1, 5, 9, 5)], T0, T0 + 3600, 1)
+    assert a["points"][0][1:] == [1, 5, 9]
+    assert charts.answer(rows([187.6, 187.7]), T0, T0 + 3600, 1)["points"][0][2] == 187.65
 
 
 def test_as_many_slices_as_samples_or_more_keep_every_sample():

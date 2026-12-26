@@ -5,6 +5,9 @@ test: it needs them for what a finger reads."""
 import datetime
 from decimal import ROUND_HALF_UP, Decimal
 import math
+import statistics
+
+from hkcore.store import BUCKET_S
 
 # A metric's unit, by how its name ends. `<tool>.<name>`, and after another dot which one of several (`disk_pct.root`):
 # that part says nothing of the unit. A name with none of these endings has no unit.
@@ -13,8 +16,8 @@ UNITS = {"_pct": "%", "_pressure": "%", "_v": "V", "_a": "A", "_w": "W", "_c": "
 AROUND = ("V", "°C")    # units whose zero says nothing: the scale stands around the values, and not from 0
 FLAT = 0.05    # and is at least this part of the value high, so that a line that hardly moves looks as it is: a battery's volts
 #   move about 13 % on an ordinary day, and under 1 % on one it stands still
-HOLE = 5    # times the usual time between two samples (nine of ten come within it): a longer silence is a hole. A slow or a
-#   failed run is none, and neither is the wait after some runs by hand of a tool that runs every six hours
+HOLE = 5    # times how often the metric comes (its tool's `every`): a longer silence is a hole, and a slow or a failed run or
+#   two is none
 SIZES = {"B": (1024, ("B", "KiB", "MiB", "GiB", "TiB", "PiB")), "B/s": (1024, ("B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s", "PiB/s"))}
 TIMES = ((86400, "d"), (3600, "h"), (60, "min"), (1, "s"))
 
@@ -25,12 +28,13 @@ def unit_of(metric):
     return next((unit for ending, unit in UNITS.items() if name.endswith(ending)), "")
 
 
-def answer(rows, since, until, points=None):
+def answer(rows, since, until, points=None, every=None):
     """What `rows` ([(time, min, average, max, samples), ...] in time order) say of the window from `since` to `until`:
     `last` ([time, value]), `low` and `high` over every sample (of equal ones the latest; a rolled-up row counts with its
     own min and max), and `points`: every row as [time, min, average, max], or with `points` at most that many, each an
     equal slice of the window. A slice nothing was measured in has no row; where samples were due and none came stands one
-    [time, null, null, null], since only here is it known how often the metric comes."""
+    [time, null, null, null], since only here is it known how often the metric comes: `every` seconds, its tool's, or None
+    where no tool says."""
     low = high = None
     for t, lo, _, hi, _ in rows:
         if low is None or lo <= low[1]:
@@ -38,14 +42,23 @@ def answer(rows, since, until, points=None):
         if high is None or hi >= high[1]:
             high = [t, hi]
     return {"from": round(since), "to": round(until), "last": [rows[-1][0], rows[-1][2]] if rows else None, "low": low,
-            "high": high, "points": [list(r[:4]) for r in rows] if points is None else _slices(rows, since, until, points)}
+            "high": high,
+            "points": [list(r[:4]) for r in rows] if points is None else _slices(rows, since, until, points, _due(rows, every))}
 
 
-def _slices(rows, since, until, n):
+def _due(rows, every):
+    """The longest silence that is no hole. With no `every` of a tool's, the median time between the samples stands for it:
+    a long silence does not move that."""
+    if not every:
+        every = statistics.median([b[0] - a[0] for a, b in zip(rows, rows[1:])] or [0])
+    # and two of the buckets that old samples are kept as: the last of those is stamped at its start, more than a bucket
+    # before the first sample kept as it was taken
+    return max(HOLE * every, 2 * BUCKET_S)
+
+
+def _slices(rows, since, until, n, due):
     width = max(1.0, until - since) / n
-    gaps = sorted(b[0] - a[0] for a, b in zip(rows, rows[1:]))
-    # longer than a slice and a half too: a shorter one falls between two slices that both have samples
-    due = max(HOLE * gaps[len(gaps) * 9 // 10], 1.5 * width) if len(gaps) > 1 else math.inf
+    due = max(due, 1.5 * width)    # a shorter silence falls between two slices that both have samples
     out, at, before, cur = [], None, None, None
     for t, lo, avg, hi, count in rows:
         k = min(n - 1, int((t - since) / width))

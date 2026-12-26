@@ -13,6 +13,7 @@ import stat
 import tempfile
 import threading
 import time
+import types
 from types import SimpleNamespace
 from unittest.mock import ANY
 
@@ -609,6 +610,22 @@ def test_a_history_in_slices_counts_back_from_its_end_and_begins_no_earlier_than
     for bad in ("0", "-1", "1.5", "x", "9" * 5000, "%C2%B2"):
         code, _, body = get("points=" + bad)
         assert (code, json.loads(body)["error"]) == (400, "points: expected a whole number above 0"), bad[:9]
+
+
+def test_a_historys_holes_follow_how_often_the_metrics_tool_runs(srv):
+    e, end = srv.engine, 1793523600
+    e.metric_hosts_result = {"power.soc_pct": ["hub"]}
+    e.history_result = {("power.soc_pct", "hub"): [(end - 10000 + t, 1, 1, 1) for t in (0, 60, 120, 1120, 1180)]}
+
+    def holes():
+        body = unix_request(srv.sock, "GET", "/api/history?metric=power.soc_pct&to=%d&points=443" % end, headers=user(srv))[2]
+        return sum(p[1] is None for p in json.loads(body)["points"])
+
+    assert holes() == 1    # no tool of that name: the usual time between its samples, a minute
+    e.tools = {"power": types.SimpleNamespace(every=600)}
+    assert holes() == 0
+    e.tools = {"power": types.SimpleNamespace(every=None)}    # one with no schedule
+    assert holes() == 1
 
 
 def test_api_metrics_lists_the_names_of_a_host_or_of_every_host(srv):

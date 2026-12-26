@@ -1316,8 +1316,9 @@ class _Handler(BaseHTTPRequestHandler):
         if first is not None and not since + (until - since) / 100 < first <= until:
             first = None    # less than a hundredth of the window is no gap to see: the oldest rows of a year go daily
         unit = charts.unit_of(metric)
+        tool = self.server.engine.tools.get(metric.partition(".")[0])    # a metric's name starts with its tool's
         said = charts.answer(self.server.engine.history(metric, host, since, until), since if first is None else first, until,
-                             int(points) if points else None)
+                             int(points) if points else None, tool.every if tool else None)
         return {"metric": metric, "host": host, "unit": unit, "first": first,
                 "scale": charts.scale(said["low"][1], said["high"][1], unit) if said["low"] else None, **said}
 

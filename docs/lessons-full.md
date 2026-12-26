@@ -3569,7 +3569,9 @@ entries go last, in the same commit as the change:
   short one can no longer be told from a slow metric.
 - Lesson: what a series of numbers says (its unit, its extremes, where it has a hole, the scale it is read on) is worked out
   once, where every sample is and where it is known how often one comes, and is sent beside a thinned copy. A client left
-  with rows alone guesses, and two clients guess differently.
+  with rows alone guesses, and two clients guess differently. And what the source knows is used, not worked out again from
+  the data: how often a metric comes is its tool's schedule, where a statistic of the silences between its samples read a
+  machine that was off often as one that is slow.
 
 ## 2026-12-26 Words written about "now" keep the time they were written
 - Changed: in a case's timeline a chart that counts back from now ends when its line was written (`md.js` `at`), in Claude's
