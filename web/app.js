@@ -1,6 +1,6 @@
 // The page: the verdict, the open Claude Code sessions, the ask box, the findings with their fix buttons, the notes, the
 // scout's suggestions and tasks, one card per watched thing, the cases, the tools with a form each (docs/design.md, The page and the API). `#case/<id>` opens a case in the panel, short
-// verdict on top; `#cases` goes to the cases list; `#safe` opens the safe list (the fixes housekeepd runs by itself,
+// verdict on top; `#card/<id>` and `#card/<id>/<host>` a card's detail; `#cases` goes to the cases list; `#safe` opens the safe list (the fixes housekeepd runs by itself,
 // and the open offers) in the panel. Data comes from the same-origin JSON API
 // (hkcore/web.py); every POST that changes something carries the run code from /api/status.
 //
@@ -294,6 +294,13 @@ function dismissTap(f) {
   }), say];
 }
 
+// The address of the detail of the card that shows a finding, or null when no card does (a host that is down, say).
+function cardHref(f) {
+  const card = ((lastStatus && lastStatus.cards) || []).find((c) => c && c.tool === f.tool
+    && (c.sections || []).some((sec) => sec && sec.host === f.host));
+  return card ? `#card/${encodeURIComponent(card.id)}/${encodeURIComponent(f.host)}` : null;
+}
+
 // The muted words at the right end of a row's first line ("updates · 2 d"): first in the text's own element, floated
 // right, so a long text runs on under them at the row's whole width.
 function rowMeta(words, since, now) {
@@ -303,18 +310,20 @@ function rowMeta(words, since, now) {
 
 // One line: the dot, the tool and how long it has been open, muted at the right, the host and text (wrapping only when
 // the text itself is too long), then its buttons. The text is shown as the status sends it: a quiet one already says so.
-// `f.why` (set by renderSummary from the finding's open case) is the first why line, under it.
+// `f.why` (set by renderSummary from the finding's open case) is the first why line, under it. The text leads to where the
+// thing itself is: its case, else the detail of the card that shows it, on its host (a question waiting for the person
+// has its own buttons there).
 function findingEl(f, now) {
   const actions = (f.actions || []).filter((a) => a && a.label && a.tool);
   const cid = caseId(f.case);
-  const text = f.text;
+  const to = cid ? `#case/${cid}` : cardHref(f);
   const taps = actions.map((a) => actionButton(a, f));
   if (f.look === true) taps.push(...lookTap(f));
   if (f.dismiss === true && (cid || caseId(f.id))) taps.push(...dismissTap(f));
   return el("li", { class: `finding lvl-${f.level}${f.quiet ? " quiet" : ""}` },
     dotEl(f.level, f.quiet),
     el("span", { class: "ftext" }, rowMeta(f.tool, f.since, now), f.host ? el("span", { class: "fhost" }, f.host) : null,
-      cid ? el("a", { href: `#case/${cid}`, class: "caselink" }, text) : text),
+      to ? el("a", { href: to, class: "caselink" }, f.text) : f.text),
     f.why ? el("span", { class: "fwhy" }, withDates(shortWhy(f.why))) : null,
     taps.length ? el("span", { class: "actions" }, taps) : null);
 }
@@ -2354,13 +2363,34 @@ async function drawHostNotes(box, host, signal, draft) {
 
 // -- routes ---------------------------------------------------------------------------------------------------
 
+let routeWaits = false;    // a card's address waits for the first status (poll)
+
+// `#card/<id>` opens the card's detail on all its hosts, `#card/<id>/<host>` on that one.
+function openCard(address) {
+  let id = "";
+  let host = "";
+  try {
+    [id, host] = address.split("/").map(decodeURIComponent);
+  } catch {
+    // an address nobody wrote: no such card
+  }
+  const card = (lastStatus.cards || []).find((c) => c && c.id === id);
+  const hosts = card ? (card.sections || []).map((s) => s.host).filter((h) => h && (!host || h === host)) : [];
+  if (hosts.length) openDetail(card, hosts);
+  else openPanel("No such card").body.append(el("p", { class: "dim" }, "It was turned off or removed, or the address is wrong."));
+}
+
 export function route() {
   const hash = String(window.location.hash || "");
+  routeWaits = false;
   const m = /^#case\/(\d{1,12})$/.exec(hash);
   if (m) {
     openCase(m[1]);
   } else if (hash === "#safe") {
     openSafe();
+  } else if (hash.startsWith("#card/")) {
+    if (lastStatus) openCard(hash.slice("#card/".length));
+    else routeWaits = true;    // a page opened at this address knows its cards with its first status, which routes again
   } else {    // the address left the panel behind (a phone's Back, say): so does the screen
     closePanel();
     if (hash === "#cases") $("cases").scrollIntoView?.({ block: "start" });
@@ -2583,6 +2613,7 @@ async function poll() {
     renderAsk(s);
     renderSummary(s, now);
     renderCards(s);
+    if (routeWaits) route();
     if (safeShown && $("panel").open && panelAbort) drawSafe(panelAbort.signal, safeSay ? safeSay.textContent : "", true);
     const shell = $("shell");
     const href = s.links && safeHref(s.links.zellij);
@@ -2661,7 +2692,7 @@ $("panel").addEventListener("close", () => {
   caseView = null;
   detailShown = false;
   safeShown = false;
-  if (/^#(case\/|safe$)/.test(String(window.location.hash || "")) && window.history && window.history.replaceState) {
+  if (/^#(case\/|card\/|safe$)/.test(String(window.location.hash || "")) && window.history && window.history.replaceState) {
     window.history.replaceState(null, "", window.location.pathname + window.location.search);    // a link opens it again
   }
 });

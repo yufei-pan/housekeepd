@@ -3531,7 +3531,10 @@ resolved; a comment there points to Safari 26.4's release notes) is fixed in rec
 element) and 317941 (a leak under one touch sequence) are still open. So the user's iPhone decides; on an older iOS,
 with the page scrolled down, a drag on the head or on a short body may still move it. The page keeps its scrollbar's room (`html { scrollbar-gutter: stable }`), so a
 desktop page with classic scrollbars doesn't shift sideways when the panel hides its scrollbar.
-`#case/<id>` opens a case and `#cases` lists them. A finding the status marks `look` has Look into it on its row, which
+`#case/<id>` opens a case and `#cases` lists them. `#card/<id>` opens a card's detail on all its hosts and
+`#card/<id>/<host>` on that one (`<id>` as the status sends it: a tool's name, `host@web1` for a card a host; a page opened
+there waits for its first status). A finding's text leads to its case, and with no case to its card's detail on its host
+(`cardHref`), where the thing itself is: a question for the person has its buttons there, and nowhere in the row. A finding the status marks `look` has Look into it on its row, which
 posts `/api/ask {finding}` and sets `#case/<id>`. `#safe` opens the safe list (`GET /api/safe`): each entry with
 Pause or Resume and Remove (Remove asks once), then the open offers with Approve (`via: "list"`). A finding's fix
 button sends `for` (the finding's tool, host and key) with `confirm`, and a `done.offer` is shown under the run's

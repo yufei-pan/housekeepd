@@ -4918,3 +4918,75 @@ test("a row's text runs on under its muted tool and age, and a wide page puts it
   assert.match(CSS, /\.finding \{[^}]*grid-template-columns: auto minmax\(0, 1fr\);/);
   assert.match(CSS, /@media \(min-width: 900px\) \{\n  \.finding:has\(> \.actions\) \{ grid-template-columns: auto minmax\(0, 1fr\) auto; \}\n  \.finding > \.actions \{ grid-column: 3; grid-row: 1 \/ span 2;/);
 });
+
+// A card on two hosts and one with a card a host, whose details are kept, so nothing here runs a tool.
+const secOf = (host) => ({ host, run_id: 9, markdown: "x", updated: T, grey: null, color: "amber", detail_kept: true });
+const TWO_HOSTS = { id: "updates", tool: "updates", title: "Updates", order: 3, color: "amber", sections: [secOf("hub"), secOf("vps")] };
+const PER_HOST = { id: "host@vps", tool: "host", title: "vps", order: 9, color: "amber", sections: [secOf("vps")] };
+async function goTo(hash) {
+  window.location.hash = hash;
+  winListeners.hashchange();
+  await settle();
+}
+
+test("a finding with no case leads to its card's detail on its host, one with a case to its case", async () => {
+  statuses.length = 0;
+  const f = (tool, host, more = {}) => ({ ...NOTE, tool, host, key: `${tool}-${host}`, text: `${tool} on ${host}`, ...more });
+  statuses.push({ ...status(T, [f("updates", "vps"), f("host", "vps"), f("updates", "hub", { case: 511 }), f("hk", "nas")]),
+    run_code: "code-9", cards: [TWO_HOSTS, PER_HOST] });
+  await poll();
+  await settle();
+  const links = document.getElementById("notes").children.map((li) => linksIn(li).map((a) => a.attrs.href));
+  assert.deepEqual(links, [["#card/updates/vps"], ["#card/host%40vps/vps"], ["#case/511"], []]);    // no card shows the last
+});
+
+test("a card has an address, for the whole card or one host of it, and a page opened there waits for its first status", async () => {
+  const panel = document.getElementById("panel");
+  for (const h of ["hub", "vps"]) for (const t of ["updates", "host"]) gets[`/api/detail?tool=${t}&host=${h}`] = { ...KEPT, tool: t, host: h };
+  statuses.length = 0;
+  statuses.push({ ...status(T, []), run_code: "code-9", cards: [TWO_HOSTS, PER_HOST] });
+  await poll();
+  await settle();
+  const title = () => document.getElementById("panel-title").textContent;
+  await goTo("#card/updates");
+  assert.deepEqual([panel.open, title(), byClass(panelBody(), "prun").length], [true, "Updates", 2]);
+  await goTo("#card/updates/vps");
+  assert.deepEqual([title(), byClass(panelBody(), "kept-head").length], ["Updates · vps", 1]);
+  await goTo("#card/host%40vps/vps");
+  assert.equal(title(), "vps");
+  panel.close();
+  panel.on.close();    // the browser fires `close` after close()
+  assert.equal(window.location.hash, "");    // so the same link opens it again
+  for (const bad of ["#card/gone", "#card/updates/nas", "#card/%E0%A4%A"]) {
+    await goTo(bad);
+    assert.deepEqual([panel.open, title()], [true, "No such card"]);
+  }
+  await goTo("");
+  assert.equal(panel.open, false);
+});
+
+// The last test of the file: the module it loads takes over the page's listeners from the first.
+test("a page opened at a card's address opens it once its first status is in", async () => {
+  statuses.length = 0;
+  window.location.hash = "#card/updates";
+  const panel = document.getElementById("panel");
+  let release;
+  const realFetch = globalThis.fetch;
+  const held = new Promise((r) => { release = r; });
+  globalThis.fetch = async (url, opts) => (url === "/api/status" ? (await held, realFetch(url, opts)) : realFetch(url, opts));
+  statuses.push({ ...status(T, []), run_code: "code-9", cards: [TWO_HOSTS] });
+  try {
+    await import("../../web/app.js?again");    // the page loaded anew, on the same stand-in for the DOM
+    await settle();
+    assert.equal(Boolean(panel.open), false);
+    release();
+    await settle();
+    await settle();
+    assert.equal(panel.open, true);
+    assert.equal(document.getElementById("panel-title").textContent, "Updates");
+  } finally {
+    globalThis.fetch = realFetch;
+    window.location.hash = "";
+  }
+});
+
