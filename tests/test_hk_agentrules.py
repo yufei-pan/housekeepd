@@ -320,9 +320,10 @@ def test_the_scout_and_a_general_turn_get_the_same_auto_mode_asks_and_denies(tmp
 
 
 @pytest.mark.parametrize("text", ["{not json", "[1]", '"x"', '{"permissions": 3}', '{"permissions": {"deny": "x"}}',
-                                  '{"permissions": {"ask": [1]}}', '{"autoMode": []}', '{"autoMode": {"soft_deny": "x"}}',
-                                  '{"autoMode": {"allow": [1]}}', '{"autoMode": {"environment": {}}}',
-                                  '{"autoMode": {"hard_deny": [null]}}'])
+                                  '{"permissions": {"ask": [1]}}', '{"permissions": {"allow": "Bash(ls:*)"}}',
+                                  '{"permissions": {"allow": [1]}}', '{"permissions": {"allow": {}}}',
+                                  '{"autoMode": []}', '{"autoMode": {"soft_deny": "x"}}', '{"autoMode": {"allow": [1]}}',
+                                  '{"autoMode": {"environment": {}}}', '{"autoMode": {"hard_deny": [null]}}'])
 def test_a_settings_file_that_could_lose_the_cores_rules_raises(tmp_path, text):
     config = _config(tmp_path, settings=text)
     with pytest.raises(RulesError, match="settings.json"):

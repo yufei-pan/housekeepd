@@ -355,14 +355,14 @@ def test_a_double_escaped_private_key_is_hidden():
 
 def test_a_json_escape_before_a_token_counts_as_its_edge():
     """R33: a rule that refuses a letter or digit before its match also takes a JSON escape there (`\\n`, `\\r`,
-    `\\t`), as text a tool prints as JSON has: each token kind, a netrc password, a Nextcloud app password and a
-    `mysql -p` command right after `\\n`."""
-    b = "Ab1" * 14
-    for secret in ("hf" "_" + b, "xa" "i-" + b, "r8" "_" + b, "AQ." + b, "sk" "_live_" + b, "sk" "_test_" + b,
-                   "rk" "_live_" + b, "sk-" + "A1b2" * 9, "1//0" + b, "Ab1cd-Ef2gh-Ij3kl-Mn4op-Qr5st"):
-        for esc in ("\\n", "\\r", "\\t"):
-            text = '{"log": "first line' + esc + secret + ' rest"}'
-            assert secret[3:] not in redact(text), (secret[:5], esc)
+    `\\t`), as text a tool prints as JSON has: every token format and password hash, a netrc password and a `mysql -p`
+    command right after `\\n`."""
+    secrets = [secret for line, secret in _rule_lines() if line == "x %s y" % secret]
+    assert len(secrets) > 40    # each token format
+    secrets += [head + rest for head, rest in _hash_forms(_random.Random(7)).values()]
+    for esc in ("\\n", "\\r", "\\t"):
+        line = '{"log": "first line' + esc + '%s rest"}'
+        assert [secret for secret in secrets if redact(line % secret) != line % M] == [], esc
     netrc = '{"file": "machine example.com\\nlogin alice\\npassword ' + "Hunter2" "pass9x" + '\\n"}'
     assert "Hunter2" "pass9x" not in redact(netrc)
     assert "Pw1" "x9q" not in redact('{"cmd": "cd /tmp\\nmysql -u alice -p' + "Pw1" "x9q" + ' myapp"}')
@@ -477,7 +477,8 @@ def _filled(template, seed=43):
 
 # Made up, holding every character a writer changes; the second a TSV key file's line
 WRITTEN_VALUES = ("Tq7" + '"mz&' + "\\" + "k4/w'" + "p$9é<" + "\U0001F600" + "+ L=r2x!", "Hx4" + "\t" + "mq9Zt2",
-                  "Jd4" + "`;*(a)[b]{c}|^,?#:~" + "u8Wm2", _filled(TOLD))
+                  "Jd4" + "`;*(a)[b]{c}|^,?#:~" + "u8Wm2", "Qr5" + " *x~" + "9Zt2!",    # a space and a star
+                  _filled(TOLD))
 
 
 def _bash(script, value):
@@ -811,6 +812,17 @@ def test_a_key_with_no_begin_line_is_hidden_as_diff_lines_and_after_a_line_in_a_
         assert _shows(body, redact(text)) == [], text[:20]
 
 
+def test_a_key_encrypted_the_older_way_is_hidden_without_its_begin_line():
+    """PKCS#8 under a PKCS#12 scheme, of a key as long as an RSA one: its first line holds that scheme's OID. The keys
+    hk_keygen makes of this kind are all short, and start another way."""
+    rng = _random.Random(9)
+    der = bytes.fromhex("30820510" "301c" "060a2a864886f70d010c0103" "300e0408") + bytes(rng.randrange(256) for _ in range(1200))
+    text = _base64.b64encode(der).decode()
+    lines = [text[i:i + 64] for i in range(0, len(text), 64)]
+    shown = redact("\n".join(lines))
+    assert not [line for line in lines[:-1] if line in shown]
+
+
 def test_a_key_folded_at_48_columns_behind_a_journals_prefix_is_hidden_whole():
     """An RSA-8192 key (about 6,500 characters of base64) in journal lines at KEY_LINE's width: more than twice the reach
     from either armour line, so each line carries the walk on."""
@@ -1030,7 +1042,9 @@ def _hash_forms(rng):
             "django bcrypt": ("bcrypt$$2b$12$", s(53, c)),
             "django scrypt": ("scrypt$16384$", s(22) + "$8$5$" + b64(64)),
             "nextcloud argon2id": ("3|$argon2id$v=19$m=65536,t=4,p=1$", s(22, b) + "$" + s(43, b)),
-            "nextcloud bcrypt": ("1|$2y$10$", s(53, c))}
+            "nextcloud bcrypt": ("1|$2y$10$", s(53, c)),
+            "argon2i": ("$argon2i$v=19$m=65536,t=3,p=4$", s(22, b) + "$" + s(43, b)),    # the argon2 command's default
+            "argon2d": ("$argon2d$v=19$m=65536,t=3,p=4$", s(22, b) + "$" + s(43, b))}
 
 
 def _x_tail(rng, n=95):
@@ -1489,3 +1503,16 @@ def test_the_stderr_door_keeps_the_last_known_set_when_it_cant_be_read():
     door.write("and " + KEY)
     door.flush()
     assert out.getvalue() == "first [redacted]\nthen [redacted]\nand [redacted]"
+
+
+def test_the_stderr_door_asks_for_the_known_values_at_every_line_and_sends_nothing_twice():
+    """A thread that has logged once would show every key file added or changed after that, until a restart."""
+    import io
+    known, out = [KEY], io.StringIO()
+    door = scrub.StderrDoor(out, lambda: tuple(known))
+    door.write("first " + KEY + "\n")
+    known.append(OTHER)
+    door.write("then " + OTHER + "\npart")
+    door.flush()
+    door.write(" of a line\n")
+    assert out.getvalue() == "first [redacted]\nthen [redacted]\npart of a line\n"

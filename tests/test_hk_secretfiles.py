@@ -256,12 +256,49 @@ def test_a_name_that_marks_a_secret_gives_its_value_and_not_an_address_a_path_a_
     assert "/Summer2024!x" in values_of("password = /Summer2024!x\n")    # a password that merely starts with `/` counts
 
 
+WORDS = "correct" + "horse"    # of plain words: no key's shape, which another rule finds anywhere
+
+
+@pytest.mark.parametrize("line, value", [
+    ("db: {user: app, pass" "word: %s}", WORDS), ("db: {pass" "word: %s, user: app}", WORDS),    # flow YAML: up to a `,` or `}`
+    ("pass" "word: %s", "horse, battery}staple"),    # and the rest of the line, for a password that holds one
+    ("'dbpass" "word' => '%s',", WORDS), ("pass" "word => %s", WORDS), ("pass" "word := %s", WORDS),    # PHP; Go and make
+    ("1pass" "word_token = %s", WORDS), ("tool --pass" "word=%s", WORDS),    # a name after a digit or a dash
+    ('pass' 'word = "%s"', "correct" + '\\"' + "horse")])
+def test_the_value_after_a_name_is_known_alone_in_each_way_a_file_writes_it(line, value):
+    """Known only with its line, it shows in `login failed for %s`."""
+    assert value in values_of("[db]\n" + line % value + "\nother = x\n")
+
+
+@pytest.mark.parametrize("name", ["pass", "db_pwd", "db.pw", "dbPass", "card-pin", "PGPASSWORD", "passwd", "passphrase", "passcode"])
+def test_digits_alone_are_a_value_under_every_name_of_the_password_family(name):
+    """Under any other name a number is a time or a size."""
+    digits = "17935" + "20000"
+    assert digits in values_of("[a]\n%s = %s\n" % (name, digits)) and digits not in values_of("[a]\ntoken_ttl = %s\n" % digits)
+
+
+def test_a_password_of_the_shortest_length_is_known_and_the_word_password_is_none():
+    """A sample file's `password = password` would wipe that word from every log."""
+    shortest = "hunter" + "2!"
+    assert len(shortest) == MIN_CHARS and shortest in values_of("[a]\npass" "word = %s\n" % shortest)
+    assert values_of(shortest + "\n") == [shortest]
+    assert "password" not in values_of("[a]\npass" "word = password\n")
+
+
+@pytest.mark.parametrize("line", ["#" + WORDS, "[" + WORDS + "]", "//" + WORDS])
+def test_the_one_line_of_a_file_is_its_value_even_when_it_reads_as_a_header(line):
+    """A file that holds a passphrase and nothing else."""
+    assert values_of(line + "\n") == [line] and values_of(line + "\nother = x\n") == ["other = x"]
+
+
 def test_netrc_words_count_only_on_a_line_made_of_netrcs_own_words_and_pgpass_counts_its_last_field():
     found = values_of("the backup zip is password protected\nmachine example.org login alice password netrcsecret1\n"
                       "default login anon password anonsecret1\n")
     assert "protected" not in found and {"netrcsecret1", "anonsecret1"} <= set(found)
     found = values_of("host.example:5432:appdb:alice:pgpassword99\n*:*:*:alice:wildcardpw1\n")
     assert {"pgpassword99", "wildcardpw1"} <= set(found)
+    for more in ("login a account b", "port 21 login a"):    # netrc's other words are no end of its line
+        assert WORDS in values_of("machine h.example %s pass" "word %s\ndefault login c\n" % (more, WORDS))
 
 
 def test_a_pgpass_password_with_escapes_is_stored_as_the_client_sends_it():
@@ -416,6 +453,17 @@ def test_a_file_under_a_path_that_cannot_be_read_is_named_not_quoted(tmp_path):
     assert files.values() == (TOKEN,) and said == ["secret_paths: %s: No such file or directory" % (tmp_path / "gone")]
     (tmp_path / "gone").write_text(KV_SECRET)
     assert files.values() == (TOKEN, KV_SECRET) and len(said) == 1
+
+
+def test_a_named_path_that_is_no_file_is_said_and_no_file_stays_open(tmp_path):
+    """A pipe in the config's own list is a mistake the operator hears of."""
+    pipe, said = tmp_path / "pipe", []
+    os.mkfifo(pipe)
+    for name in "abc":
+        (tmp_path / name).write_text(WORDS + name + "\n")
+    files, before = SecretFiles([str(tmp_path / name) for name in "abc"] + [str(pipe)], said.append), len(os.listdir("/proc/self/fd"))
+    assert files.values() == tuple(WORDS + name for name in "abc") and len(os.listdir("/proc/self/fd")) == before
+    assert files.problems == [(str(pipe), "not a file or folder")] and said == ["secret_paths: %s: not a file or folder" % pipe]
 
 
 # -- every way out: a push, the digest, a stored line, and what the triage model is sent ---------------------------

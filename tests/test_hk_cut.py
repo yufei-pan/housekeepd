@@ -88,6 +88,14 @@ def test_a_cut_reads_a_known_value_and_a_private_key_whole():
     assert out.startswith("log line\n" + head + "[redacted]\n[redacted]\n") and out == scrub.redact(text)[:len(out)]
 
 
+def test_a_part_behind_a_secret_is_what_the_whole_shows_there():
+    """The end of a long output, as triage and the first message quote it: a secret before it takes no letter of it."""
+    text = "a " + TOKEN + " then the lines that say why it failed"
+    end = text.index(" then")
+    assert scrub.part(text, end + 1, len(text)) == text[end + 1:]
+    assert scrub.part(text, end - 5, len(text)) == scrub.REDACTED + text[end:]
+
+
 @pytest.mark.parametrize("secret, hidden", SECRETS)
 def test_cap_output_neither_ends_its_head_nor_starts_its_tail_in_a_span(secret, hidden):
     cap, k = 4096, into(secret, hidden)
