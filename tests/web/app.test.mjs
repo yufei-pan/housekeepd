@@ -3763,6 +3763,24 @@ test("Accept takes the panel to the bottom, after the redraw", async () => {
   closePage();
 });
 
+test("what Accept's scroll to the end slides under the thumb waits too", async () => {
+  await showCase(ideaPage(72));
+  calm();
+  scrolls(panelBody(), 0);
+  laidOut(() => -panelBody().scrollTop);
+  const send = named(panelBody(), "Send");
+  assert.ok(!send.held);
+  nextStatus();    // the answer draws the same page again: only the scroll moves anything
+  named(panelBody(), "Accept").click();
+  await settle();
+  await settle();
+  assert.equal(panelBody().scrollTop, 2000);
+  assert.ok(named(panelBody(), "Send").held);
+  calm();
+  globalThis.topOf = undefined;
+  leave();
+});
+
 test("a suggestion with a prompt waiting is listed once, as its prompt", async () => {
   await pollIdeas([row(40), row(41), row(42, { idea: "task" })], {}, { prompts: [{ ...BASH, id: 600, case: 40 }] });
   assert.deepEqual(idsIn("suggestion-list"), [41]);

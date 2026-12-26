@@ -3505,7 +3505,7 @@ grew by its why, an answered prompt's taps going), one that a draw builds anew w
 the reader's own is no move. Two moves within the time count from the last. The tap is made `inert`, not its row or block,
 so a field beside it keeps the focus and a phone its keyboard: the reply box's words stay, only Send waits. It covers the
 home page's draws but the page's own first, a case page's and the safe list's (the first draw of one just opened holds all
-it brings, for the double tap that opened it), and an answered prompt's. What a tap of the reader's own opens in place (the
+it brings, for the double tap that opened it), an answered prompt's, and the page's own scroll after Accept. What a tap of the reader's own opens in place (the
 reason box, a fold, a run's box) is no such draw and is a tap at once. Two things it does not see as they are: a row that
 the browser's scroll anchoring keeps still under the eye, when another arrives above what is on screen, is held all the
 same, as places are read before the browser adjusts the scroll; and a card moved later, by a chart that fills in or by the

@@ -2103,7 +2103,7 @@ function caseEls(c, now, message, view) {
       setText(say, tapWords(r.body, "Accepted: each change takes a tap."));
       await refreshCase(c.id, say.textContent);
       const panel = $("panel-body");
-      panel.scrollTop = panel.scrollHeight;
+      drawHeld(() => { panel.scrollTop = panel.scrollHeight; });    // the page's own scroll moves what is under the thumb
       poll();
     }
     return r;
