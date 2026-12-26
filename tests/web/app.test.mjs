@@ -5017,6 +5017,17 @@ test("on a phone every control is a 44 px tap: a row's link is its whole row, an
   assert.doesNotMatch(CSS.slice(0, at), /caselink::after/);    // a desktop's row keeps its text for the mouse to select
 });
 
+test("a line that names another case links to it by its number, in words our code wrote and nowhere else", async () => {
+  await showCase({ ...CASE, id: 540, fix: null, lines: [ln(1, "opened", "fail nc says case 9 is fine"), ln(2, "again", "case 1234: The drive stalled on 2026-12-20, as in case 7"),
+    ln(3, "repeats", "not counted on case 41: no such case"), ln(4, "opened case", "case 542: New tool"), ln(5, "withdrew", "case 543 (old idea): done"),
+    ln(6, "claude", "see case 8")] });
+  const tl = byClass(panelBody(), "timeline")[0].children;
+  assert.deepEqual([...tl].map((li) => linksIn(li).map((a) => [a.textContent, a.attrs.href])), [[], [["case 1234", "#case/1234"]],
+    [["case 41", "#case/41"]], [["case 542", "#case/542"]], [["case 543", "#case/543"]], []]);
+  assert.match(tl[1].textContent, /again: case 1234: .*The drive stalled on.*, as in case 7/);    // every word as sent
+  leave();
+});
+
 // The last test of the file: the module it loads takes over the page's listeners from the first.
 test("a page opened at a card's address opens it once its first status is in", async () => {
   statuses.length = 0;

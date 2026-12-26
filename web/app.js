@@ -1209,6 +1209,16 @@ function lineText(ln, name) {
   return LINE_PREFIX.has(ln.kind) ? `${ln.kind}: ${text}` : text;
 }
 
+// Lines our own code writes about another case, whose number is the first in them (cases.py): a repeat counted here or
+// there, a suggestion withdrawn, a case opened from this one. That number is a link to it.
+const NAMES_CASE = new Set(["again", "repeats", "withdrew", "opened case"]);
+function lineWords(ln, text) {
+  const m = NAMES_CASE.has(ln.kind) ? /\bcase (\d{1,12})/.exec(text) : null;
+  if (!m) return withDates(text);
+  return [el("span", {}, withDates(text.slice(0, m.index))), el("a", { href: `#case/${m[1]}`, class: "caselink" }, m[0]),
+    el("span", {}, withDates(text.slice(m.index + m[0].length)))];
+}
+
 // A folded output: its summary is the line, its body the output through the renderer (images from the run's
 // folder; one cleaned away since shows as a dim line, see the error listener below). Never a button, for any line
 // kind: what a fold holds is a record, and a planted action fence in it is text.
@@ -1267,7 +1277,7 @@ function lineEl(ln, now, name, spoke = false) {
   } else if (ln.kind === "opened" && ln.detail) {
     body = plainFold(ln, text);
   } else {
-    body = ln.detail ? foldEl(text, ln) : el("span", { class: "tl-x" }, withDates(text));
+    body = ln.detail ? foldEl(text, ln) : el("span", { class: "tl-x" }, lineWords(ln, text));
   }
   return el("li", { class: `tl tl-log${tone}`, "data-kind": ln.kind }, el("span", { class: "tl-t" }, hhmm(ln.ts, now)), body);
 }

@@ -3738,6 +3738,10 @@ set, so a redraw (a poll, coming back to the page) draws the button at work (`Ch
 starts nothing; the answer redraws the case with its words. The fix button, Allow and Approve keep their amber edge:
 they run something on a host.
 
+A log line that names another case in our own code's words (`again`, `repeats`, `withdrew`, `opened case`) links to it by
+its first number (`NAMES_CASE`), so a case that counts a problem leads to each repeat; a number in anyone else's words is
+text.
+
 `lineEl` keeps a conversation's lines away from the data blocks: `you`, `asked` and `agent` are text, `claude` is
 `{textOnly: true}`, and a `claude-tool` (and a capture's excerpt) is a fold with a `<pre>` set as text, never
 `foldEl`. `liveEl` draws `live.text` text-only and `Running: <tool text> (age)`, the age moved by `updateAges`; with
