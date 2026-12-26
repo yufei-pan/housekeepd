@@ -1025,7 +1025,8 @@ def test_an_accept_tells_how_it_ended_however_soon(phone, tmp_path, goes, by):
     failed = goes in ("fails at once", "cannot start")
     assert phone.until(cid, "idle")["agent_last"] == ("failed" if failed else "ok")
     said = "hub: Claude %s: Set up the mirror" % ("failed" if failed else "finished")
-    assert [end for end in phone.ends() if end != "hub: Claude Code is failing"] == [said] * (by == USER)
+    # a failed turn that nobody asked for says once that Claude Code is failing; the user's Accept says its own end, only
+    assert [end for end in phone.ends() if by == USER or end != "hub: Claude Code is failing"] == [said] * (by == USER)
     assert phone.engine.store.case(cid)["agent_push_result"] == 0    # a later turn of the case is a turn of its own
 
 
@@ -1037,6 +1038,24 @@ def test_any_other_tap_or_word_on_a_suggestion_keeps_the_2_minutes(phone):
                 lambda: phone.engine.agent.tell(cid, "a verdict", phone.t, tapped=True)):
         ask()
         assert phone.until(cid, "idle")["agent_last"] == "ok" and phone.ends() == []
+
+
+@pytest.mark.parametrize("whose", ["its own turn", "the user", "a turn of another case"])
+def test_only_a_turns_own_dismiss_leaves_it_at_work_to_say_how_it_ended(phone, tmp_path, whose):
+    """An accepted suggestion with nothing to do: its turn dismisses it, ends by itself and tells. Anybody else's Dismiss
+    stops the turn, which says nothing."""
+    gate = tmp_path / "gate"
+    phone.play([{"text": "it is done already"}, {"wait_file": str(gate)}] + GOOD)
+    cid = filed(phone.engine.cases, running_scout(phone.engine.cases))
+    phone.engine.store.update_case(int(phone.engine.store.case(cid)["sender"]), agent_state="idle")
+    phone.engine.accept_case(cid, phone.t)
+    phone.said(cid, "it is done already")
+    by = {"its own turn": turn_name(cid), "the user": USER, "a turn of another case": turn_name(cid + 100)}[whose]
+    assert phone.engine.dismiss_case(cid, phone.t, "nothing to do", by) is True
+    gate.write_text("")
+    own = whose == "its own turn"
+    assert phone.until(cid, "idle")["agent_last"] == ("ok" if own else "stopped")
+    assert phone.ends() == ["hub: Claude finished: A title"] * own
 
 
 def test_a_stop_on_an_accept_pushes_no_end(phone, tmp_path):

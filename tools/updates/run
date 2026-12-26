@@ -14,7 +14,8 @@ for that step, releasing that container. A pending reboot's note gets a Reboot b
 host, with if_pending=true: it reboots only if a reboot is still pending), which only a person's tap runs. A read
 that gets no answer raises hktool.NoAnswer, and the card is then one line naming it, with exit 3. Two are the exception,
 and card() prints the rest: the pending-reboot check (one key, so an `unknown [reboot]` line holds its open note, and the
-exit is 0) and the read made only for a run's notes (exit 3). Only a unit's own Result that systemctl doesn't give fails
+exit is 0) and the read made only for a run's notes (exit 3). The metric `ok` is what the look back at the nights reads: 1 when
+every update's last run was good, 0 when one failed or is stale, none when a time isn't known. Only a unit's own Result that systemctl doesn't give fails
 the run (exit 1)."""
 from collections import namedtuple
 import json
@@ -376,6 +377,8 @@ def card(argv, run, has, now, release, out, retry_file, paths, hold_file=HOLD_FI
         report.emit(out)
         return 0
     report.md("\n".join(card_lines(rows)))
+    if all(r.age is not None for r in rows):    # for a look back at the nights: 1 when every update's last run was good
+        report.metric("ok", int(all(r.result == "success" and r.age <= STALE for r in rows)))
     journals, logged, unread = {}, [], False
     for r in rows:
         failed = r.result != "success"

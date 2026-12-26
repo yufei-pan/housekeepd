@@ -928,8 +928,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   size is that package's alone: its IDs are read one by one, so nothing is lost; a spent budget stays not
   answered. A source that failed isn't asked again in that run. Without the known-exploited list, or the host's own
   packages (its package manager gave none), the run could not ask what the watch is for: it also prints `unknown
-  [cve:*/*] CISA's known-exploited list not read`, or `<host>'s packages not read`, and a day of such or failed runs is
-  one push ("A silent watch", under The engine). Any other source costs one part of the answer, and its silence stays the
+  [cve:*/*] CISA's known-exploited list not read`, or `packages not read`, and on the host housekeepd runs on a day of
+  such or failed runs is one push ("A silent watch", under The engine). Any other source costs one part of the answer, and its silence stays the
   note's and the card's however long it lasts: OSV, dnf, Red Hat, docker, the package origins, the running kernel. A `dnf`
   cache whose newest `repodata` file is over 3 days
   old is one of these, not "not asked", or the first run would take an empty baseline. The metrics aren't printed, and
@@ -1591,16 +1591,18 @@ error.
   watch's own pace, a daily one's in an hour. The hour starts again when the host's unreachable finding closes, so a first failed run after a night off says nothing, and when a tool
   that was off is on again. A push already sent keeps its finding through an outage, for its "Resolved". An incomplete
   run (exit 3) is fresh data: its card says what it could not read. `setuid` has none, so its walk, cut short, prints a
-  `warn` line. One kind of incomplete run is no fresh look (`_unread`): the CVE watch's without the known-exploited list or its
-  host's packages, which says so itself (`unknown [cve:*/*] <what>`). It is applied like any other, so what it found
-  counts and its card is not grey, but it counts with the failed ones: `latest.grey_since` keeps the first of them all, and
-  only a run that read both ends it, whatever other source that one lacked. The day (`CVE_SILENT_S`) is five of its runs: the
-  list is somebody else's server, so an outage of hours there is no news. In the 30 days to 2026-12-26 it would not have
-  pushed once: the longest that its runs lacked anything was 12 hours. Every host reads that list, so when nobody can, the
-  first host to be a day without it tells of it for all (`_told`: an open fail of the watch on another host names the same
-  thing in the same words), and the other hosts have their cards and notes. A host that still can't once the first one can
-  is told then, on its own; its packages, or its failed runs, are its own from the start. A tool whose own `tool.toml` is
-  broken never runs, and its card says so with no push.
+  `warn` line. On the host housekeepd runs on (`local = true`), and there alone, one kind of incomplete run is no fresh
+  look (`_unread`): the CVE watch's without the known-exploited list or its host's packages, which says so itself
+  (`unknown [cve:*/*] <what>`). It is applied like any other, so what it found counts and its card is not grey, but it
+  counts with the failed ones: `latest.grey_since` keeps the first of them all, and only a run that read both ends it,
+  whatever other source that one lacked. The day (`CVE_SILENT_S`) is five of its runs: the list is somebody else's server,
+  so an outage of hours there is no news. In the 30 days to 2026-12-26 it would not have pushed once: the longest that its
+  runs lacked anything was 12 hours. Every host reads that list, and what is worth a push is that nobody can: the hub
+  stands for that, since it is on whenever housekeepd is, so an outage there is one push. On any other host such a run is
+  an incomplete one like the rest: it ends a silence of failed runs, its card and its note say what it lacked, and however
+  long that lasts, for the list or for its own packages, it brings no push. Where the CVE watch doesn't run on the hub, or
+  no host is `local`, only the notes tell of an unread list. A host's failed runs count wherever it is. A tool whose own
+  `tool.toml` is broken never runs, and its card says so with no push.
 - **Status.** `Engine.status()` builds the JSON that the page, `hk` and the digest share: the verdict, what needs
   you, every card with its sections, findings and buttons. Display text is built here once (the "kept quiet by
   <name>" suffix, for example), so the page and the CLI never disagree.
@@ -1731,7 +1733,7 @@ By word (`CaseBook.resolve`): a `resolved` line `by the user[: <reason>]`, the c
 close reason `resolved by the user` or `resolved by the user: <reason>`, never `dismissed` (`RESOLVED_BY` and whose word it
 was: a Claude turn's names the turn, "A turn's own tap", under "hk and hwstat"). The
 reason is redacted and cut as Dismiss's (`_reason`, 500 characters, a cut ending in `…`). `Engine.resolve_case` then stops the case's turn,
-as `dismiss_case` does, so a closed case can't spawn later.
+as `dismiss_case` does and by its rule (`_stop_turn`: never the turn that gave the word), so a closed case can't spawn later.
 
 **A person's own look closes on their word** (the user, 2026-12-06, on a look they had opened by Look into it at a warn
 that stays up for a day after its last flag: "cannot resolve.."; their pick "Ask housekeepd to fix it (Recommended)").
@@ -2421,10 +2423,10 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   - Claude Code's flag for a call that auto mode's check did not run on (`auto_mode_unchecked`) goes only to a host that
     declares it; housekeepd doesn't, as that would turn those calls into prompts.
 - *How a prompt ends.* An answer; a `control_cancel_request`, which voids it with no answer sent; the process's end or a
-  Stop, which void it (a Dismiss stops the turn too, and a Resolve that closes the case by the person's word; one whose
-  check settles it, or leaves the case open, lets the turn go on); a restart, which voids it, and the turn it carries on
-  asks again (*Restart*, above); or, on a scout, the next day's look, which denies it with `TAKEN_OVER`. Nothing denies a prompt by
-  time: on a note, a Look into it or a typed ask it waits for the user, a day or a week. An answer after an hour costs a
+  Stop, which void it (a Dismiss stops the turn too, and a Resolve that closes the case by the word that gave it, but
+  neither when the turn itself gave it; a Resolve whose check settles it, or leaves the case open, lets the turn go on); a restart, which voids it,
+  and the turn it carries on asks again (*Restart*, above); or, on a scout, the next day's look, which denies it with
+  `TAKEN_OVER`. Nothing denies a prompt by time: on a note, a Look into it or a typed ask it waits for the user, a day or a week. An answer after an hour costs a
   cold re-read of the conversation, since Claude's prompt cache keeps it an hour: a cost, never a reason to deny. Each
   writes one `asked` line. A `result` while one is open
   keeps stdin open, and the grace starts when it ends (a subagent's prompt is the case: the main turn's tools are
@@ -3365,11 +3367,13 @@ only for a cut one). A blank `after` means none, and anything but a line id is a
 logged, whatever its path or query.
 
 `Engine.dismiss_cases` is what the Dismiss tap calls (`dismiss_case` for one id): `cases.dismiss`, then `agent.stop_turn`
-out of the case's locks, for each case this tap closed while it was open. So a Dismiss that closes a case during a turn
-interrupts it and voids its prompts, and one that closes a `queued` or `limited` case cancels it, so a case a Dismiss
-closes can't spawn later. A Dismiss on a case that had closed already (the note of a settled capture) leaves its turn,
-or an Ask held or queued there, alone: an Ask on a closed capture is a look the user asked for, and dismissing the note
-says "I've seen it", not "cancel my question". A finding's case refuses Dismiss (but a tool's note's, below, and a
+out of the case's locks, for each case this tap closed while it was open, but for the case of the turn that gave the
+Dismiss (`by` is its `turn_name`): that turn ends by itself and pushes as it would have, so an accepted suggestion whose
+turn finds nothing left to do and dismisses it still tells how the Accept ended. So any other Dismiss that closes a case
+during a turn interrupts it and voids its prompts, and one that closes a `queued` or `limited` case cancels it, so a case
+a Dismiss closes can't spawn later. A Dismiss on a case that had closed already (the note of a settled capture) leaves
+its turn, or an Ask held or queued there, alone: an Ask on a closed capture is a look the user asked for, and dismissing
+the note says "I've seen it", not "cancel my question". A finding's case refuses Dismiss (but a tool's note's, below, and a
 person's own look, whose Dismiss closes it and stops its turn) and its turn goes on, and a finding that clears closes the
 case and leaves its turn running.
 

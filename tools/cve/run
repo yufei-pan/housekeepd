@@ -50,10 +50,11 @@ is listed is judged like any other.
 
 Exit 3, with the note `cve:not-asked`, when anything else didn't answer: an absence counts only when it was asked and
 answered, so nothing closes and no baseline is taken. Without the list or the host's own packages the run could not ask what
-the watch is for, and it says so too, `unknown [cve:*/*]`: a day of such runs, or of failed ones, is a push (the engine's
-WATCHES). A source that covers one part (OSV, dnf, Red Hat, docker) is the note's alone. Only names and versions leave the
-host for OSV (a Go program's module path goes too: docs/limitations.md), the IDs of the list's kernel entries (a public
-list) on a pacman host for OSV and on a RHEL-family host for access.redhat.com."""
+the watch is for, and it says so too, `unknown [cve:*/*]`: on the host housekeepd runs on, a day of such runs is a push,
+as a day of failed ones is on any host (the engine's WATCHES). A source that covers one part (OSV, dnf, Red Hat, docker)
+is the note's alone. Only names and versions leave the host for OSV (a Go program's module path goes too:
+docs/limitations.md), the IDs of the list's kernel entries (a public list) on a pacman host for OSV and on a RHEL-family
+host for access.redhat.com."""
 from collections import Counter, namedtuple
 import dataclasses
 import datetime
@@ -238,14 +239,6 @@ class Facts:
     def not_answered_line(self):
         """`Not answered: OSV (HTTP 500); docker`: the card's line, and the note's words."""
         return "Not answered: " + "; ".join("%s (%s)" % item if item[1] else item[0] for item in self.not_answered.items())
-
-    def could_not_look(self):
-        """The list or the host's packages, when this run lacked it and so could not ask what the watch is for; else "". Every
-        host that lacks the list says it in the same words, without the why (the note has it): that is one trouble and one
-        push (the engine's `_told`). The packages are this host's own, so its name is among their words."""
-        if KEV_LIST in self.not_answered:
-            return KEV_LIST + " not read"
-        return "%s's packages not read" % hktool.host() if PACKAGES in self.not_answered else ""
 
 
 class Run:
@@ -1458,8 +1451,10 @@ def main(argv=None, run=run_cmd, feeds=None, out=None, root="/"):
             report.status(f.level, f.text, key=f.key)
     for part, words in sorted(facts.unasked.items()):
         report.unknown(group_key(part), words)
-    if facts.could_not_look():
-        report.unknown(EVERY_HIT, facts.could_not_look())
+    for source in (KEV_LIST, PACKAGES):    # without either, the run could not ask what the watch is for
+        if source in facts.not_answered:
+            report.unknown(EVERY_HIT, source + " not read")
+            break
     for name, value in judged.metrics.items():
         report.metric(name, value)
     report.emit(out)
