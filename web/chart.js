@@ -338,7 +338,8 @@ export function readChart(spec, data, i, px, { width, now }) {
   }
   const value = amount(best.avg, item.unit);
   const range = spread(best.lo, best.hi, item.unit);
-  const clocked = (item.to - item.from) / item.rows.length < DAY_S;    // a slice of days has no time of day
+  // a slice of days has no time of day; how long one is comes from the slices asked for, not from those that have data
+  const clocked = (item.to - item.from) / Math.round(width / 2) < DAY_S;
   return { x: X(best.x), y: Y(best.avg), value, range: range === spread(best.avg, best.avg, item.unit) ? "" : range,
     time: item.timed ? when(best.x, now, clocked) : "" };
 }

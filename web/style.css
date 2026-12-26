@@ -356,7 +356,8 @@ figure.chart { margin: 8px 0; }
 /* The drawing: its text is the page's, at its own size, since the drawing is made for the width it has. A finger that goes up
    or down on it scrolls what it is in; one that goes sideways reads the line. On a card it is part of the card's tap. */
 .ch-p { position: relative; touch-action: pan-y; -webkit-user-select: none; user-select: none; cursor: crosshair; }
-.card .ch-p { touch-action: auto; cursor: inherit; }
+/* on a card a click opens the card, which a selection elsewhere would stop: so a click here ends that, as on the card's words */
+.card .ch-p { touch-action: auto; cursor: inherit; -webkit-user-select: auto; user-select: auto; }
 .plot-svg { display: block; }
 .plot-svg text { font-size: 12px; fill: var(--muted); font-variant-numeric: tabular-nums; }
 .plot-svg .grid { stroke: var(--line); stroke-width: 1; }

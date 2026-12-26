@@ -328,6 +328,9 @@ test("what a slice ranges over is drawn where it shows, and a finger reads it", 
   const year = answer(every(180, () => 5, 2 * DAY));
   assert.equal(read(9999, [year]).time, "today");
   assert.match(read(0, [year]).time, /^[A-Z][a-z]{2}, Nov \d+$/);
+  // one sample in a day: it has its time, whatever the number of rows, as the slices asked for say how long one is
+  const once = answer([[NOON, 5, 5, 5]], { from: NOON - DAY, to: NOON + 600 });
+  assert.equal(read(9999, [once]).time, "12:00");
   // a tool's own numbers have no times
   assert.deepEqual(readChart({ series: { a: [5, 7, 9] } }, null, 0, 9999, { width: 340, now: NOON }).time, "");
 }));

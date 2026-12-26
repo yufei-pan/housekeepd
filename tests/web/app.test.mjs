@@ -2121,16 +2121,21 @@ test("a card's chart is asked for once a minute, drawn once for each answer, and
       assert.equal(said(next), "Battery 2 %");
       next.plot.on.pointermove({ target, pointerType: "mouse", clientX: 5 });    // and it reads what it shows
       assert.match(tip().textContent, /^1 % /);
-      next.plot.on.pointerleave({ pointerType: "mouse" });
+      // a move over the chart keeps the reading; off it, anywhere on the page, ends it: a card drawn anew under a still
+      // mouse moves the element, and some browsers then send it no pointerleave
+      listeners.pointermove({ target: next.plot, pointerType: "mouse" });
+      assert.equal(said(next), "Battery 2 %");
+      listeners.pointermove({ target: document.getElementById("cards"), pointerType: "mouse" });
       assert.equal(said(next), "Battery 3 %");
       // a daemon that is starting anew takes nothing off the page, and is asked again at the next poll
       says = () => "lost";
       ahead = 200000;
       await shows("71 %");
-      assert.deepEqual([asked.length, said(next)], [4, "Battery 3 %"]);
+      await shows("71 %");    // and again: the last answer is kept through any number of lost ones
+      assert.deepEqual([asked.length, said(next)], [5, "Battery 3 %"]);
       says = () => ({});
       await shows("71 %");
-      assert.deepEqual([asked.length, said(next)], [5, "Battery 5 %"]);
+      assert.deepEqual([asked.length, said(next)], [6, "Battery 6 %"]);
     }, (q) => says(q));
   } finally {
     Date.now = realNow;
@@ -2166,7 +2171,7 @@ test("a card's detail has the row of ranges, a tool's run and a block with its o
   const gone = [];
   const box = { parentNode: { dataset: { i: "1" } }, getBoundingClientRect: () => ({ left: 0 }), append(...els) { for (const e of els) e.remove = () => gone.push(e.className); } };
   fig.plot.on.pointerdown({ target: { closest: (sel) => (sel === ".ch-p" ? box : null) }, pointerType: "touch", clientX: 300 });
-  fig.plot.on.pointerleave({ pointerType: "touch" });
+  listeners.pointermove({ target: panelBody(), pointerType: "touch" });    // another finger's way elsewhere
   assert.deepEqual(gone, []);
   listeners.pointerdown({ target: panelBody() });
   assert.deepEqual(gone, ["ch-x", "ch-dot", "ch-tip"]);
@@ -2180,6 +2185,66 @@ test("a card's detail has the row of ranges, a tool's run and a block with its o
   const ran = at(panelBody());
   assert.ok(ran.length === 1 && !ran[0].plot.html.includes("ranges"), ran.length);
 }));
+
+test("a reader at the end of a case stays there when a chart is drawn, and one who reads further up does not move", () => {
+  const release = {};    // metric -> lets its history answer
+  return withCharts(async () => {
+    const panel = panelBody();
+    const was = panel.scrollHeight;
+    // as in a browser, the panel is taller by what a drawn chart is over the place held for it
+    Object.defineProperty(panel, "scrollHeight", { configurable: true, set() {},
+      get: () => 2000 + 100 * panel.descendants().filter((e) => e.tagName === "FIGURE" && e.plot.html).length });
+    panel.clientHeight = 500;
+    try {
+      const c = talk(408, { state: "running" }, { lines: [ln(1, "claude", CHART({ metric: "grows.one" }))] });
+      pollTimers.length = 0;
+      await showCase(c);
+      panel.scrollTop = 1500;    // at the end
+      release["grows.one"]();
+      await settle();
+      assert.equal(panel.scrollTop, 2100);
+      pollAnswers.push(answer(c, {}, [ln(2, "claude", CHART({ metric: "grows.two" }))]));
+      await fire();
+      panel.scrollTop = 300;    // reading further up
+      release["grows.two"]();
+      await settle();
+      assert.equal(panel.scrollTop, 300);
+    } finally {
+      Object.defineProperty(panel, "scrollHeight", { configurable: true, enumerable: true, writable: true, value: was });
+      pollTimers.length = 0;
+    }
+  }, (q) => new Promise((r) => { release[q.metric] = () => r({}); }));
+});
+
+test("a tool's own numbers on a card are drawn once", async () => {
+  const realNow = Date.now;
+  let ahead = 0;
+  Date.now = () => realNow() + ahead;
+  const own = CHART({ series: { load: [1, 5, 3] } });
+  const shows = async (text) => {
+    statuses.length = 0;
+    statuses.push({ ...status(T, []), cards: [{ id: "own", tool: "own", title: "Own", order: 1, color: "green",
+      sections: [{ host: "hub", run_id: 1, updated: T, grey: null, color: "green", markdown: `${text}\n\n${own}` }] }] });
+    await poll();
+    await settle();
+  };
+  try {
+    await withCharts(async ({ asked, at }) => {
+      await shows("one");
+      const [fig] = at(document.getElementById("cards"));
+      let draws = 0;
+      const real = Object.getOwnPropertyDescriptor(FakeEl.prototype, "innerHTML").set;
+      Object.defineProperty(fig.plot, "innerHTML", { configurable: true, set(v) { draws++; real.call(this, v); } });
+      ahead = 61000;
+      await shows("one");
+      ahead = 130000;
+      await shows("two");
+      assert.deepEqual([asked.length, draws, said(at(document.getElementById("cards"))[0])], [0, 0, "load 3"]);
+    });
+  } finally {
+    Date.now = realNow;
+  }
+});
 
 // a tap on a button that a renderer made: it opens the panel for its run
 function tapFixOf(action) {
@@ -2426,6 +2491,11 @@ test("a case opens at the bottom when a turn is going, and at the top when nothi
 // -- prompts, Needs you, the review, the tool rows' switches ---------------------------------------------------------
 
 const CSS = readFileSync(new URL("../../web/style.css", import.meta.url), "utf8");
+
+// a click is no tap on its card while words are selected, and one on what can't be selected leaves them selected
+test("a card's chart can be selected like the card's words, so a click on it opens the card", () => {
+  assert.match(CSS, /\.card \.ch-p \{[^}]*[^-]user-select: auto;[^}]*\}/);
+});
 const BASH = { id: 500, case: 300, host: "hub", kind: "tool", tool: "Bash", say: "Claude wants to run", shown: "df -h",
   cut: false, differs: false, allow_why: "", description: "", subagent: "", questions: [], opened: T - 5 };
 

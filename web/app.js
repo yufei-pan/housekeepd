@@ -776,8 +776,9 @@ function keepCharts(from, to) {
 
 // Shows a chart what its window has, asked for once a minute at most: where a figure is new and its history was asked for
 // before (a case drawn again, a card opened again), that is drawn at once and the new answer in its place. A daemon that
-// doesn't answer (it restarts) takes no drawing away, and is asked again at the next poll. A figure with no width yet (a
-// closed fold has none in some browsers) asks when it gets one (chartSizes).
+// doesn't answer (it restarts) takes no drawing away: the last answer stays, a card's chart is asked for again at the next
+// poll, and so is one in a case that has none yet. A figure with no width yet (a closed fold has none in some browsers)
+// asks when it gets one (chartSizes).
 async function loadChart(c) {
   if (chartSizes && !c.plot.clientWidth) return;
   const { since } = c;
@@ -790,7 +791,7 @@ async function loadChart(c) {
     chartCache.set(key, hit);
     hit.asked = askHistory(c, since).then((data) => {
       const lost = data.some((d) => d.lost);
-      if (lost) chartCache.delete(key);
+      if (lost) hit.at = 0;    // asked again at the next look, however many answers are lost
       hit.data = lost && before ? before : data;
       return hit.data;
     });
@@ -814,6 +815,9 @@ function drawChart(c) {
   if (reading && reading.c === c) reading = null;    // its marks go with the old drawing
   c.drawn = shows;
   const chosen = c.plot.contains(document.activeElement);    // a range's button, tapped with the keyboard
+  const panel = $("panel-body");
+  // a reader who follows the panel's end stays there: a drawn chart is taller than the place held for it
+  const stay = panel.contains(c.plot) && following(panel, ...(caseView && caseView.agent ? [caseView.agent] : []));
   try {
     c.plot.innerHTML = renderChart(c.spec, c.data, { width, now: serverNow(), range, said: c.said });
     c.plot.style.minHeight = "";
@@ -821,6 +825,7 @@ function drawChart(c) {
     chartBroke(c.plot, err);
   }
   if (chosen) c.plot.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+  if (stay) panel.scrollTop = panel.scrollHeight;
 }
 
 // Draws every chart placeholder under `root`, which is on the page by then (a card, a finished run, new lines of a case), so
@@ -846,7 +851,7 @@ function chartBroke(plot, err) {
 function fillChart(fig, plot, ranged) {
   let c = charts.get(plot);
   if (c) {    // a card's follows its metric (loadChart asks once a minute at most); any other stands as it was opened
-    if (c.card || (c.data && c.data.some((d) => d.lost))) loadChart(c);
+    if (!ownNumbers(c.spec) && (c.card || (c.data && c.data.some((d) => d.lost)))) loadChart(c);
     return;
   }
   const spec = JSON.parse(fig.dataset.spec);
@@ -857,8 +862,6 @@ function fillChart(fig, plot, ranged) {
   charts.set(plot, c);
   chartSizes?.observe(plot);
   for (const type of ["pointerdown", "pointermove"]) plot.addEventListener(type, (e) => readUnder(c, e));
-  // what a finger read stays when it lifts
-  plot.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") unread(); });
   plot.addEventListener("pointercancel", unread);    // the finger scrolls after all
   if (ownNumbers(spec)) {
     drawChart(c);
@@ -912,6 +915,11 @@ function unread() {
 }
 
 document.addEventListener("pointerdown", (e) => { if (reading && !reading.c.plot.contains(e.target)) unread(); });
+// The mouse's reading ends when it moves off the chart, a finger's stays when it lifts. Heard on the page: a chart that a
+// card's redraw moved sends no pointerleave in some browsers.
+document.addEventListener("pointermove", (e) => {
+  if (e.pointerType === "mouse" && reading && !reading.c.plot.contains(e.target)) unread();
+});
 
 // -- streamed runs --------------------------------------------------------------------------------------------
 

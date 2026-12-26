@@ -3469,9 +3469,11 @@ one of those: so the names in such a block say no time. The choice is that drawi
 run and a timeline have no row.
 
 The page asks for a slice every two pixels, for one window of a chart once a minute at most, and draws an answer once: not
-again for a poll that brings nothing new, and not under a finger or the mouse, where it waits. A card whose text changed is
-drawn anew with what was asked before in it, a chart that loads holds its height, and a housekeepd that doesn't answer
-takes no drawing away.
+again for a poll that brings nothing new, and not under a finger or the mouse, where it waits (the mouse's reading ends when
+it moves off the chart, wherever the chart then is). A card whose text changed is drawn anew with what was asked before in
+it, a chart that loads holds its height, a reader who follows the panel's end stays there when a chart in it is drawn, and
+a housekeepd that doesn't answer takes no drawing away. A tool's own numbers are drawn once. What one chart throws is said
+in that chart alone.
 
 A table whose last column holds words (21 characters or more in some row, or a column with no name) gives each of those cells
 a line of its own under its row, muted, where the place is narrow (`md.js` `table`, `style.css` `.noted`): the Power
