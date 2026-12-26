@@ -95,7 +95,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `inventory` | what is on each host, every 6 hours: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes; housekeepd keeps the rows as the host's history |
 | `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (no feed covers a pacman host's packages, so its card says they are not asked; the running kernel of a pacman host is judged by the known-exploited list's kernel entries, and that of a RHEL-family host by Red Hat's record of each for its main product, which Rocky and Alma follow, an entry Red Hat doesn't judge for its release counted as not judged; a RHEL host on extended support may see a kernel flaw it already fixed shown as open, naming the main release's newer build or, where the main product says the flaw stands, no build ("no fix yet" with Red Hat's word, or "no fix" for Will not fix and Out of support scope), until it runs the main release's fix, once Red Hat lists one there); pushes only what is known to be exploited and runs (a flaw nobody is known to exploit comes with the nightly update, and the scout reads for the rare one that can't wait); its card is one summary line (counting what it could not tell), the findings, and two lines where they apply (a source that didn't answer; a known-exploited push Debian rates unimportant), and its detail names the rest |
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
-| `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files (a container store in a folder of its own is one finding, with its count), new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
+| `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files (a container store in a folder of its own is one finding, with its count; a walk that was cut short warns), new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
 | `journal`, `unit-status` | read-only evidence the triage model may ask for |
 | `unit-restart` | restarts one unit that is meant to run (it runs, failed, is enabled or generated, or has run since boot), on your tap or by a rule you approved; any other unit only by hand, and a target never |
 | `update-retry` | reruns a failed daily update, only its failed steps, on your tap or by a rule you approved |
@@ -252,8 +252,9 @@ folders in `housekeepd.toml`:
 sleeping disk behind it. List them per host in `hosts.toml`, as `off_limits = ["/srv/pool*", "/srv/parity"]`.
 housekeepd sends the host's list with every tool run, and the `host`, `setuid` and `inventory` tools never stat a listed
 path or anything under it. The start log names each list: `off-limits: hub: /srv/pool*, /srv/parity`. A Claude turn
-is refused any command that names one as written (a glob that only expands to one, `ls -d /srv/p*`, is no refusal: see
-"The agent runs as root" in `docs/limitations.md`), or names its parent folder whole (`ls /srv`), since a walk there reaches it.
+is refused any command that names one as written. One that reaches it without naming it (`ls /srv`, `ls -d /srv/p*`,
+`find /`) is no refusal, only something its instructions tell it not to do: see "The agent runs as root" in
+`docs/limitations.md`.
 
 ## Cases and what pushes
 
@@ -267,8 +268,14 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   wait is not pushed. "Resolved" comes once when it clears, if its push reached the phone.
 - A **security alert** always pushes, once per new item: a new listener (its port and its program), setuid file (or
   container store that holds some, once for the whole store) or login address. What is there at the first run is the
-  baseline and never pushes.
-- An **event** and a **hog** push when the model says so. An event sent with `always_notify` always pushes. With no
+  baseline and never pushes. A listener on a container network only (bound to a private address of a bridge with
+  nothing but containers on it, as Docker's networks are) never does either: the Security card names it when it
+  is not on the list. That holds for a real container opened there too.
+- A **watch that goes silent** pushes once: `security`, `logins` or `setuid` with nothing but failed runs for an hour,
+  while its host answers. `setuid`, a daily one, runs again an hour after a failed run. "Resolved" comes with the next
+  good one. Any other card with no fresh data only warns, after 10 minutes.
+- An **event** and a **hog** push when the model says so. A hog it calls harmless goes from the page and its card, while the same
+  command runs under its name, until it is judged afresh a day later. An event sent with `always_notify` always pushes. With no
   verdict in time they go to the digest, and a late "push" verdict still pushes them once. A pushed event's title is the
   first sentence of the model's why, and its body holds the whole why.
 - A **problem that comes back** is counted on one case. When the model pushes an event and names an earlier case of that
@@ -281,13 +288,14 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 - An **urgent note** (`hk tell --urgent`) pushes unless the model says no. A `--security` note always pushes.
 - With **triage off**: rule fails, security alerts and urgent notes push after the wait, without a why. An event
   pushes only with `always_notify`. A hog goes to the digest.
-- The **digest** goes out every day at `digest_at`. It lists what Claude asked in the night, the open warnings, what cleared since the last one, the
-  daily look, inbox answers, what the scout filed (`Suggestions:`, and how many more wait), what is new on the hosts
+- The **digest** goes out every day at `digest_at`. It lists first what the daily look found that needs you and what it closed, then what Claude asked
+  in the night, the open warnings, what cleared since the last one, the look's other lines, inbox answers, what the scout filed (`Suggestions:`, and how many more wait), what is new on the hosts
   (`New on hosts:`: a unit, a kept container or a service, at most 8; never a package, and nothing from a host's first
   run), what was fixed automatically (not also listed as cleared), every paused auto-fix (in each digest until it is
   resumed or removed), how many events and hogs the model kept quiet, one `Scout:` line on what it looked at (how many
   of its suggestions it withdrew, or that it is still running, waiting for the usage limit, failed, or has stopped filing because the list is full) and, on a
-  Monday, `Tasks: n waiting`. Nothing kept quiet is hidden: it stays on its case and on the page.
+  Monday, `Tasks: n waiting`. Nothing kept quiet is lost: its case stands under Closed. An event's note stays on the page
+  for its day; a hog judged harmless goes from it.
 - At most 4 pushes in 10 minutes; the rest merge into one summary. At most 100 a day; the rest are held back and
   counted in the digest, and the first one held back in a day sends one line that says so. A security alert and the
   digest are never held back.
@@ -488,7 +496,7 @@ when the check finds it still there or can't tell, it closes all the same, as re
 finding stays on its card until its tool stops reporting it; when nothing can check it, it closes at once, as resolved
 by you. Any other case it takes (a note, a capture, a conversation, what a daily look raised) closes as `resolved by the
 user`, never as dismissed: Dismiss means "not a problem", and the daily look and the scout read the difference. That
-includes a security matter nothing checks (a security note, one from a look) once it has pushed. A login's security case
+includes a security matter nothing checks (a security note, a filing of the scout's) once it has pushed. A login's security case
 has no Resolve: a login happened, and no fix clears it (Expected says it was fine; the page says so where Resolve would
 be). A finding that still shows when you tap Resolve stays open and says so, even if its case moved on meanwhile. On the
 page the main action, Resolve (or a suggestion's Accept), is filled and comes last; Expected and Dismiss sit before it,
@@ -568,15 +576,15 @@ lists only the entries that need you; a suggestion naming no item of the review 
 
 **The daily look.** At `look_at` (07:30) the model looks over each host: processes, services, its findings and
 recent cases, and the inbox notes that are due. It writes a few lines into the digest, which waits up to 15
-minutes for it. Anything that needs you opens a case. A plain item (not a security one) opens none when you already
+minutes for it. Nothing in it pushes: what it raises for you, a security problem included, is the first thing in
+the digest, never cut for size, and the tools' own security alerts push at once, by themselves. Anything that needs you
+opens a case. An item opens none when you already
 have it: open as a case, or on the page as a finding with its own fix button, at any level (a reboot pending, with its
 Reboot button). The look then names that case or finding and opens nothing, so the digest has no `needs you` line for
-it either, and the look's own digest lines may still mention it. A security item still opens its case and pushes,
-unless an open case that pushes is the one it names, or the own case of the finding it names. The next morning's look
-checks the ones still open: one whose
+it either, and the look's own digest lines may still mention it. The next morning's look checks the ones still open: one whose
 cause its check found gone (a reboot done, a failed update that has since run) closes as `resolved by the daily look:
 <why>`, and the digest says so, in one line after what needs you (`Closed by the daily look: <n> (<host>: <title>;
-...)`; the items only when one line holds them, else `see the page`). It never closes a security item, one with a turn
+...)`; the items only when one line holds them, else `see the page`). It never closes one with a turn
 at work or a prompt open on it, or one holding your words for Claude Code: those stay for your own Resolve. A wrong close can come back: the next look sees
 how it closed and may raise it again, as a new case, if its check finds the cause still there.
 
@@ -614,17 +622,11 @@ conversation already open too (`--system-prompt-snapshot off`). This needs Claud
 
 **What a turn may do.** A turn's settings ask you for nothing of the core's (a site may add asks of its own), refuse what
 is never right, and leave the rest to the mode, the classifier in `auto`, but for a few plain allows (named below): a
-prompt nobody reads guards nothing. A turn's run of a tool only a person starts (`hk run reboot`) is the mode's too, like any command. Refused with no prompt: each
-host's off-limits paths, `find /`, a star right after a root slash (`/*`, `/**`, `/*/x`), and a command that names an
-off-limits path's parent folder whole, or with a star glued to it or right after its slash (`ls /srv`, `ls /srv*`,
-`ls /srv/*`); the star forms rely on `\*` meaning a literal star in Claude Code's rule syntax, as it did for ` /\**`
-on one real turn (Claude Code 2.1.347, 2026-12-14); the forms after a folder name are not probed themselves.
-A deny matches words, so a command whose text holds them only to search or to say them is refused too (a C comment's
-` /*` in a heredoc, say), and the turn rewords it. A `du /` or a `grep -r x /` is stopped by no rule of ours, so the
-turn's mode decides: in `auto` it can wait for the classifier's review (Claude Code's permissions page, "Read-only
-commands", says these commands "can also wait for the classifier's review" and doesn't say when they don't); in
-`default` (Manual mode) the page says most of them prompt on paths outside the working folders, and doesn't say which (`du` is
-in the set); neither is seen on a real walk. The agent's instructions tell the turn not to. What is yours alone,
+prompt nobody reads guards nothing. A turn's run of a tool only a person starts (`hk run reboot`) is the mode's too, like any command.
+Refused with no prompt: a command that names one of a host's off-limits paths. A deny matches words, so a command whose
+text holds the path only to search for it or to say it is refused too, and the turn rewords it. A walk that reaches such
+a path without naming it (`find /`, `du /`, `ls /srv/*`) is stopped by no rule of ours: the turn's mode decides, and the
+agent's instructions tell the turn not to. What is yours alone,
 `hk` itself refuses a turn (its `HK_AGENT` is set), however the command writes it: `hk ask`,
 `prompt`, `prompts`, `tui`, `tool approve` and `tool reject`, and a `hk run` with no case number in `HK_CASE`; a command
 that clears the whole environment is the approved "runs as root" limit. Everything else goes to the mode, the other `hk`
@@ -1009,8 +1011,8 @@ A tool is a folder in a tools folder: `tool.toml` and an executable `run`. Copy 
     # changes = true      # it changes something: never scheduled, only run on a tap or by hk run
     # needs_confirm = true   # it changes nothing, but a run takes a confirm as above: a page run asks once, hk read refuses; it can have no card or every
     # triage = false      # off triage's belt, and its known items get no Security review
-    # look = false        # the daily look leaves out its findings and the cases opened on them (a look's security
-    #                     # item pushes: for a card whose findings must never push; set triage = false too)
+    # look = false        # the daily look leaves out its findings and the cases opened on them (for a card whose
+    #                     # findings aren't the model's to raise again under Needs you; set triage = false too)
     # keep_detail = true  # scheduled runs pass --detail and keep it: a tap on the card shows it at once (print the
     #                     # --detail part with Report.detail, which the card leaves out); needs a schedule
     # run_on = "local"    # each host's instance runs on the hub (for tools that read housekeepd's history)
@@ -1520,12 +1522,9 @@ Each is explained in `docs/limitations.md`.
   page shows the why once it lands.
 - Every agent turn, the scout's included, runs as root. Its rules narrow what it does, but they don't wall it in. Your
   own Claude Code settings apply to its turns too, so a rule that blocks reads of your key folder holds there; other
-  secret files, and routes your rules don't name, stay open to it. A walk of the root by a bare ` /` (`du /`, `grep -r
-  x /`) is stopped by no rule of ours, so the turn's mode decides: in `auto` it can wait for the classifier's review
-  (Claude Code's permissions page, "Read-only commands", doesn't say when it doesn't), in `default` (Manual mode) the
-  page says most of these commands prompt on paths outside the working folders, and doesn't say which (`du` is in the
-  set); neither is seen on a real walk. The agent's instructions tell the turn not to, since the walk would wake the disks behind an
-  off-limits path. A turn that clears the whole environment (`env -i`, `sudo`), or posts to `/api/run` itself with the
+  secret files, and routes your rules don't name, stay open to it. A walk that reaches an off-limits path without naming it
+  (`find /`, `du /`, `ls /srv/*`) is stopped by no rule of ours: the turn's mode decides, and its instructions tell it not
+  to, since the walk would wake the disks behind the path. A turn that clears the whole environment (`env -i`, `sudo`), or posts to `/api/run` itself with the
   CLI token it can read, reaches housekeepd as if you had typed it.
 - Turns taken in a terminal with `claude --resume` are in Claude's session, but not in the case's timeline.
 - On a bad network, a Send whose answer the page didn't hear and then a second Send sends the same words twice (two
@@ -1534,9 +1533,6 @@ Each is explained in `docs/limitations.md`.
   status row (never a button).
 - A script run by hand on the distro's own interpreter, with no unit, has no inventory row; its port shows on the
   interpreter's package row.
-- A daily look can push the same matter as a security case that opened while it ran (a new login, a scout's filing).
-- A daily look's security item that names an open security case on its host adds a line there and pushes nothing, even
-  if the local model named the wrong case for a different problem.
 - A service frp skips (`enabled = false`, or left out of a `start` list) still counts as published: the card shows it, and
   the inventory flags what listens on its port as exposed.
 - The cards read a tunnel's config files, not what frpc runs: a service added and not loaded yet shows as published, and one
@@ -1619,7 +1615,6 @@ Each is explained in `docs/limitations.md`.
   reads that.
 - A note's Dismiss can't be taken back: a note dismissed by mistake stays hidden until its tool reports it in other
   words or at another level, or stops reporting it for two runs and then reports it again.
-- A hog's note has no Dismiss: it goes by itself once the process calms down.
 - A Claude turn's restart that is no fix (a unit that stops or isolates the host, a unit on your no-restart list, any
   unit while that list can't be read) is refused with the door's words, even if a prompt of Claude Code's own comes up
   for it and you allow it (none seen: the only prompts seen for such a restart came from an ask rule the core no longer

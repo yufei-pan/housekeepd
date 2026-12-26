@@ -3151,3 +3151,59 @@ entries go last, in the same commit as the change:
   stays the same: the unit, the program and its script. What has a new name each time it runs is no change to report, and
   that rule belongs where every reader gets it. Tell two look-alikes apart by what the kernel says of them (an exe, an
   interface list), not by a name anyone can take or a label somebody has to remember.
+
+## 2026-12-25 A rule on words catches whoever speaks of the thing
+- Changed: a turn's `deny` list (`agentrules.deny_rules`) holds each host's off-limits paths alone. The rules on a walk's
+  words are gone: `find /`, a star right after a slash of the root (`/*`), and a command that names the folder an
+  off-limits path sits in, whole or with a star. Naming the path itself is refused as before. Both prompts still tell a
+  turn not to walk there, and now say that no rule stops it.
+- Why we had to change: in eleven days the rules refused three commands, each an `echo` that only held the words. The
+  walk they were for (a `du` or a `find` over the folder) was never seen, and a respelling passed them.
+- Original design was wrong because: it guarded a path by the words of every command that might reach it. Those words are
+  common (a C comment, a message that names the folder), the ways to reach a path without them are many, and what they
+  cost was counted only after they stood.
+- Lesson: a deny on words fits a name that stands for the thing and little else (the path itself). For what a command does
+  on its way (a walk), tell the one who writes it and leave the judging to what reads intent; and count what a guard has
+  caught after some weeks: at none but false ones, take it out. This is 2026-12-13's lesson ("No ask rule of ours where a
+  judge that reads intent decides") for the denies it added.
+
+## 2026-12-25 What only a model's reading found waits for the digest
+- Changed: nothing a daily look says pushes. Its verdict's attention items have no `"security": true` any more, nor has a
+  deferred note's verdict, and the model is asked for neither (`triage._FIELDS`); an answer that gives one is read
+  without it. A look's item is a case of kind `look`, titled by the item alone, and leads the 08:00 digest. Gone with the
+  mark: `cases.LOOK_SECURITY`, the title it gave a case, the line a security item left on the case it named, the rule that
+  such an item closes by a person's Resolve alone, and two known limitations. An open `security` case that a look raised
+  before stays what it is, and the look may now close it as it closes its other items.
+- Why we had to change: 9 of 357 looks pushed one, none of them both new and important, at 07:35 for a digest that goes
+  out at 08:00. No deferred note's verdict had ever used its mark.
+- Original design was wrong because: "tell me about security" was read as "push whatever is called security", so a small
+  model's label decided what buzzed, and each wrong push got a rule of its own (which open cases count, which titles match,
+  what sorts first, whose words go where): six rules for one mark.
+- Lesson: let a push rest on what a tool can state (a listener not on the list, a login from a new address). What a
+  model's reading alone found goes to the next digest, first in it. When a flag keeps needing rules about what else must
+  hold before it counts, ask whether the flag earns them.
+
+## 2026-12-25 A silence is told by the second read that fails, not by the clock
+- Changed: the warning for a card with no fresh data (`hk:grey`) is a `fail` for `security`, `logins` and `setuid` after an
+  hour of failed runs on a host that answers, so it opens a rule case, pushes once and gets its "Resolved". A run of those
+  three that failed is due again in an hour, in place of a day. Every other card warns as before.
+- Why we had to change: the card's amber reached nobody, so a watch that could not look for days read as one that had
+  found nothing.
+- Original design was wrong because: a failed run was treated alike for a card that shows a temperature and for one whose
+  absence is itself a sign. And the plain way to put it right, "no fresh data for an hour", would have pushed four times in
+  the week before it was built, each for one daily run that a reboot had cut.
+- Lesson: before a silence becomes an alert, count from the store how often it would have fired and why. Let the read that
+  fails say it, not the time since the last good one, and ask a slow source again soon after a failure: the second answer
+  tells a cut run from a source that is gone.
+
+## 2026-12-25 What had no push goes where no size cut reaches
+- Changed: the digest's first lines are what the daily looks raised that still needs the user and the one line for what they
+  closed (`CaseBook.digest_parts`' `look_first`), and no size cut drops them. The looks' own digest lines stay in the
+  `Daily look:` section, at most 8, cut as before.
+- Why we had to change: with the daily look's push gone, the digest was where its finds went, and the digest cuts that
+  section before any open finding. With two dozen findings open, as on four mornings in a row, not one of its lines was
+  left, so an item a look raised reached the phone in no form.
+- Original design was wrong because: "its items lead the digest" was true inside the look's section, and of the list the
+  section is built from. No test read the body that is pushed, and the one that said it did read that list.
+- Lesson: when a push is replaced by a line in a summary, follow the line into the pushed body, on a summary as full as the
+  real ones, and put what had no push where nothing cuts it.

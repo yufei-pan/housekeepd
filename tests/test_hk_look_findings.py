@@ -1,14 +1,14 @@
 """The daily look and the findings the page lists with a fix button (CaseBook._after_verdict, Engine.fixable): by
 2026-11-26 the looks had 11 cases open about pending reboots beside 6 hosts' `reboot pending` findings, each with its
 Reboot button. A finding is a note at the tool's own design (tools/updates/run), so the look numbers what the page
-offers a tap on at any level, and a plain item naming one opens no case. Every run here is a card's output as the tools
+offers a tap on at any level, and an item naming one opens no case. Every run here is a card's output as the tools
 print it (hktool.Report) fed through the engine, and the verdict goes through the engine's own CaseBook."""
 import io
 
 import pytest
 
 from hk_testlib import make_tool
-from hkcore.cases import LOOK_SECURITY, WAIT_S
+from hkcore.cases import WAIT_S
 from hkcore.toolspec import load_tools
 from hkcore.triage import Verdict
 from hktool import Report
@@ -80,7 +80,7 @@ def answer(e, look, *items, digest=()):
     e.cases.verdict(look["id"], Verdict(["x"], digest=list(digest), attention=list(items)), None, e.clock.t + 60)
 
 
-def test_a_plain_item_naming_the_reboot_note_with_its_button_opens_no_case(e):
+def test_an_item_naming_the_reboot_note_with_its_button_opens_no_case(e):
     feed(e, "updates", "vps", [], extra=updates_card())
     feed(e, "updates", "hub", [], extra=updates_card())
     feed(e, "host", "vps", [], extra=card(("warn", "/ is 91% full", "disk:/"), ("note", "a note with no button", "hint")))
@@ -98,8 +98,9 @@ def test_a_plain_item_naming_the_reboot_note_with_its_button_opens_no_case(e):
     assert items_on(e) == {} and e.notifier.calls == []
     # the line names the finding by its own text, so a wrong number shows as one; the look's digest line is its own
     assert look_lines(e, look) == ["still shown as finding %d (%s): Reboot vps to load kernel 2" % (reboot, REBOOT)]
-    assert e.cases.digest_parts(look["opened"], e.clock.t + 120)["look_lines"] == [
-        "vps: kernel 2 is waiting for a reboot"]    # no "needs you" line: there is no case of its own
+    parts = e.cases.digest_parts(look["opened"], e.clock.t + 120)
+    assert parts["look_lines"] == ["vps: kernel 2 is waiting for a reboot"]
+    assert parts["look_first"] == []    # no "needs you" line: there is no case of its own
 
 
 def test_what_the_look_numbers_is_what_the_page_lists_with_a_fix_button(e):
@@ -159,67 +160,33 @@ def test_an_item_naming_a_finding_without_a_number_opens_its_case_as_ever(e):
     answer(e, look, *[{"title": "about %s" % name, "finding": number} for name, number in named.items()])
     assert sorted(items_on(e)) == sorted("about %s" % name for name in named)    # each opened, as on master
     assert look_lines(e, look) == []
-    assert e.cases.digest_parts(look["opened"], e.clock.t + 120)["look_lines"] == [
+    assert e.cases.digest_parts(look["opened"], e.clock.t + 120)["look_first"] == [
         "vps: needs you: about %s" % name for name in named]
 
 
-def test_a_security_item_naming_a_numbered_finding_opens_a_security_case_and_pushes(e):
-    feed(e, "updates", "vps", [], extra=updates_card())
-    reboot = fid(e, "updates", "vps", "reboot")
-    assert reboot in e.fixable("vps", e.clock.t)
-    look = look_of(e)
-    answer(e, look, {"title": "An unknown kernel is set to boot", "why": ["not from a package"], "security": True,
-                     "finding": reboot})
-    assert list(items_on(e)) == [LOOK_SECURITY + "An unknown kernel is set to boot"]    # a finding pushes nothing alone
-    assert [c[0] for c in e.notifier.calls] == ["security"] and look_lines(e, look) == []
-
-
-@pytest.mark.parametrize("button", [False, True], ids=["no button: no number", "a button: numbered"])
-def test_a_security_item_naming_only_a_finding_whose_security_case_pushed_pushes_nothing_more(e, button):
-    feed(e, "host", "vps", [], extra=card(("warn", "nc listens on 0.0.0.0 port 4444/tcp", "listen:tcp/4444"),
-                                          buttons=[restart_button("listen:tcp/4444", "nc.service")] if button else ()))
-    listener = fid(e, "host", "vps", "listen:tcp/4444")
-    case = e.cases.open_for_finding(e.store.finding(listener), "security", e.clock.t, card="vps")    # its own, as a rule
+def test_a_tools_own_security_finding_pushes_and_a_look_naming_it_adds_nothing(e):
+    line = ("warn", "nc listens on 0.0.0.0 port 4444/tcp", "listen:tcp/4444")
+    feed(e, "security", "vps", [])    # the baseline
+    for _ in range(2):
+        e.clock.t += 300
+        report = Report()
+        report.status(*line, kind="security", known="warn")
+        out = io.StringIO()
+        report.emit(out)
+        feed(e, "security", "vps", [], extra=out.getvalue())
     e.cases.tick(e.clock.t + WAIT_S)
-    assert [c[0] for c in e.notifier.calls] == ["security"] and e.store.finding(listener)["case_id"] == case
+    assert [c[:2] for c in e.notifier.calls] == [("security", "vps: nc listens on 0.0.0.0 port 4444/tcp")]
+    listener = fid(e, "security", "vps", "listen:tcp/4444")
+    case = e.store.finding(listener)["case_id"]
     look = look_of(e)
-    assert ("finding %d" % listener in e.cases.evidence_for(look, e.clock.t)) is button    # our link, number or none
-    answer(e, look, {"title": "Unknown nc listens on 4444", "why": ["not in any package", "second"], "security": True,
-                     "finding": listener})
-    assert items_on(e) == {} and [c[0] for c in e.notifier.calls] == ["security"]    # not a second case, not a second push
+    answer(e, look, {"title": "Unknown nc listens on 4444", "why": ["not in any package"], "finding": listener})
+    assert items_on(e) == {} and len(e.notifier.calls) == 1
     assert look_lines(e, look) == ["still open as case %d (nc listens on 0.0.0.0 port 4444/tcp): "
                                    "Unknown nc listens on 4444" % case]
-    assert [ln["text"] for ln in e.store.lines(case) if ln["kind"] == "attention"] == [
-        "the daily look (case %d) named this case for: Unknown nc listens on 4444: not in any package" % look["id"]]
-
-
-def test_a_security_item_naming_a_plain_case_and_a_finding_whose_security_case_pushed_is_that_security_case(e):
-    extra = card(("warn", "nc listens on 0.0.0.0 port 4444/tcp", "listen:tcp/4444"), ("fail", "app.service failed",
-                 "unit:app.service"), buttons=[restart_button("listen:tcp/4444", "nc.service")])
-    feed(e, "host", "vps", [], extra=extra)
-    feed(e, "host", "vps", [], extra=extra)    # seen twice: the failed unit's rule case opens, a plain case
-    listener, unit = fid(e, "host", "vps", "listen:tcp/4444"), fid(e, "host", "vps", "unit:app.service")
-    plain = e.store.finding(unit)["case_id"]
-    assert e.store.case(plain)["kind"] == "rule"
-    secure = e.cases.open_for_finding(e.store.finding(listener), "security", e.clock.t, card="vps")
-    e.cases.tick(e.clock.t + WAIT_S)
-    pushed = list(e.notifier.calls)
-    assert [c[0] for c in pushed].count("security") == 1 and e.store.finding(listener)["case_id"] == secure
-    look = look_of(e)
-    assert "finding %d" % listener in e.cases.evidence_for(look, e.clock.t)
-    # the case the item names does not push, so it does not count: the named finding's own case is tried next
-    answer(e, look, {"title": "Unknown nc listens on 4444", "why": ["not in any package", "second"], "security": True,
-                     "case": plain, "finding": listener})
-    assert items_on(e) == {} and e.notifier.calls == pushed    # not a second security case, not a second push
-    assert look_lines(e, look) == ["still open as case %d (nc listens on 0.0.0.0 port 4444/tcp): "
-                                   "Unknown nc listens on 4444" % secure]
-    assert [ln["text"] for ln in e.store.lines(secure) if ln["kind"] == "attention"] == [
-        "the daily look (case %d) named this case for: Unknown nc listens on 4444: not in any package" % look["id"]]
-    assert [ln["text"] for ln in e.store.lines(plain) if ln["kind"] == "attention"] == []    # the plain case gets none
 
 
 @pytest.mark.parametrize("button", [False, True], ids=["no button: no number", "a button: numbered"])
-def test_a_plain_item_naming_a_finding_whose_own_case_is_open_reads_still_open_as_that_case(e, button):
+def test_an_item_naming_a_finding_whose_own_case_is_open_reads_still_open_as_that_case(e, button):
     line = ("fail", "app.service failed", "unit:app.service")
     extra = card(line, buttons=[restart_button("unit:app.service", "app.service")] if button else ())
     feed(e, "host", "vps", [], extra=extra)

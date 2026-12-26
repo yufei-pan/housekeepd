@@ -42,6 +42,11 @@ from hkcore.triage import button_note, refused_restart
 
 GREY_WARN_S = 600
 #   ten 60 s runs: nothing stayed grey that long in the measured week, so it never misfired
+WATCHES = ("security", "logins", "setuid")    # the tools whose silence could hide what they watch for (the user's pick,
+#   2026-12-24): one with no fresh data for SILENT_S, while its host answers, is a fail, which pushes once
+SILENT_S = 3600    # twelve failed runs in a row of a 5-minute watch, or a failed run of the daily one and its repeat this long
+#   after it. In the week to 2026-12-25 no 5-minute watch was silent for more than 11 minutes. The daily one was four times,
+#   each for one run that a reboot had cut: so a failed run says it, never the clock, and it is run again in an hour
 HEALTH_STALE_S = 120    # the tick is "stale" past this: its longest ordinary gap in a week was 70.4 s
 DEBOUNCE_RUNS = 2
 #   one missed run of a 60 s tool is a blip: unreachable streaks of one run were seen in the week
@@ -512,6 +517,7 @@ class Engine:
                 self._apply_tool_states()
                 return True
             self.store.set_tool_off(tool.name, reason or OFF_NO_WHY, replaced_by, who, now)
+            self.store.clear_grey(tool.name)    # nothing runs while it is off: a silence's hour starts when it is on again
             self._apply_tool_states()
             self._close_departed()
             if replaced_by:    # the new tool's findings are its own, so the rule would sit dead as active
@@ -641,14 +647,18 @@ class Engine:
         whole `every` away; a time it was marked due for while this one ran stands (`_rerun`). A run that never reached its
         host read nothing, so it is due again in RETRY_S: a reboot cut the daily and six-hourly cards' runs, and they
         stayed grey for a day (four times in a week, 2026-12). Not while the host has its unreachable finding: its cards
-        are all due as soon as it answers (`_reached`)."""
+        are all due as soon as it answers (`_reached`). One of WATCHES whose run failed runs again in SILENT_S, a daily one
+        too: what fails twice an hour apart is told (`_set_grey`)."""
         with self._lock:
             self._running.discard(key)
             if key in self._rerun:
                 self._rerun.discard(key)
                 return
             cut = r is not None and r.unreachable and self._find(HOSTS_TOOL, key[1], UNREACHABLE) is None
-            self.next_due[key] = self.clock() + (min(tool.every, RETRY_S) if cut else tool.every)
+            wait = RETRY_S if cut else tool.every
+            if tool.name in WATCHES and (self.store.latest(*key) or {}).get("grey_since"):
+                wait = min(wait, SILENT_S)
+            self.next_due[key] = self.clock() + min(wait, tool.every)
 
     def _tool_env(self, host):
         """The environment for a run: the engine's own `env`, which the daemon builds with the configured paths of its
@@ -1147,7 +1157,7 @@ class Engine:
             self._mark_due(host.name, skip=(tool.name, host.name))    # its other cards refresh at once
 
     def _apply_unreachable(self, tool, host, r, now):
-        self._set_grey(tool, host, r.reason or "unreachable", now)
+        self._set_grey(tool, host, r.reason or "unreachable", now, answered=False)
         row = self._find(HOSTS_TOOL, host.name, UNREACHABLE)
         if row is None and now - self._last_ok.get(host.name, self.started) < UNREACHABLE_AFTER_S:
             return
@@ -1155,23 +1165,38 @@ class Engine:
         self._observe(HOSTS_TOOL, host.name, UNREACHABLE, row, key=UNREACHABLE,
                       level="warn" if host.may_be_off else "fail",
                       text="unreachable from %s (%s)" % (self.here or "housekeepd", reason), now=now, debounce=False)
-        if row is None:    # one finding per host: its cards' grey warnings go
+        if row is None:    # one finding per host: its cards' grey warnings go, but one that pushed stays for its "Resolved"
             for other in self.store.open_findings():
-                if other["host"] == host.name and other["ident"] == GREY:
+                if other["host"] == host.name and other["ident"] == GREY and not other["pushed"]:
                     self._close(other, now, resolve=False)
 
-    def _set_grey(self, tool, host, reason, now):
+    def _set_grey(self, tool, host, reason, now, *, answered=True):
         """Keeps the last good output, marks the card grey and, after GREY_WARN_S, opens the grey warning
         (not while the host is unreachable: its one host finding says it all). A tool that cannot reach a host
-        other tools still reach (its login's key refused) warns this way too."""
+        other tools still reach (its login's key refused) warns this way too. For one of WATCHES that is silent (_silent) it
+        is a fail: a rule case, which pushes once, and "Resolved" with its next good run."""
         latest = self.store.latest(tool.name, host.name) or {}
         since = latest.get("grey_since") or now
         self.store.set_latest(tool.name, host.name, latest.get("run_id"), latest.get("output"),
                               latest.get("updated"), since, reason, detail=latest.get("detail"), exit=latest.get("exit"))
         if now - since > GREY_WARN_S and self._find(HOSTS_TOOL, host.name, UNREACHABLE) is None:
             text = "%s: no fresh data for %d min (%s)" % (self._label(tool), (now - since) // 60, reason)
-            self._observe(tool.name, host.name, GREY, self._find(tool.name, host.name, GREY), key=GREY,
-                          level="warn", text=text, now=now)
+            prev = self._find(tool.name, host.name, GREY)
+            silent = tool.name in WATCHES and self._silent(host, since, prev, now, answered)
+            self._observe(tool.name, host.name, GREY, prev, key=GREY, level="fail" if silent else "warn", text=text, now=now,
+                          debounce=not silent)    # an hour of failed runs is no blip
+
+    def _silent(self, host, since, prev, now, answered):
+        """True when a watch's runs have failed for SILENT_S on a host that answers: `since` its first failed run, or the end
+        of the host's last outage when that is later. A run that did not reach the host (`answered` false) makes no fail, as
+        the host may just have gone, before its own finding says so. `prev`, its open warning: a fail already said stays
+        one."""
+        if prev is not None and prev["level"] == "fail":
+            return True
+        if not answered:
+            return False
+        back = [f["closed"] for f in self.store.closed_findings(since) if f["host"] == host.name and f["ident"] == UNREACHABLE]
+        return now - max([since, *back]) >= SILENT_S
 
     def _error(self, tool, host, exc, now):
         self._log("%s on %s" % (tool.name, host.name), exc)
@@ -1202,7 +1227,8 @@ class Engine:
         - security (new, _baseline): a security case, at any level. `members`, for a group's finding, are its lines: a
           member with no item is new to the watch, and one its open case hasn't told is one more push (group_changed);
         - detector: a detector case (never pushed), or a rule case at `fail`;
-        - hog: always a note, hidden until `hold` has passed; then a hog case, at most one a day (HOG_AGAIN_S)."""
+        - hog: always a note, hidden until `hold` has passed and once judged harmless (_held); at the hold a hog case, at
+          most one a day (HOG_AGAIN_S)."""
         if kind == "hog":
             level = "note"    # triage decides whether a hog pushes: never a warn or fail of its own
         fixes = {} if fixes is None else fixes
@@ -1267,8 +1293,9 @@ class Engine:
         return last is None or now - last["closed"] >= HOG_AGAIN_S
 
     def _held(self, row, now):
-        """A hog still inside its hold: hidden from status, the verdict and the digest."""
-        return row["kind"] == "hog" and now - row["first_seen"] < (row["hold"] or 0)
+        """A hog still inside its hold, or one the triage model judged harmless (CaseBook.hog_quiet): hidden from status, its
+        card, the verdict and the digest's notes."""
+        return row["kind"] == "hog" and (now - row["first_seen"] < (row["hold"] or 0) or self.cases.hog_quiet(row))
 
     # -- Expected ---------------------------------------------------------------------------------------
 
@@ -1883,6 +1910,8 @@ class Engine:
         with self._lock:
             now = self.clock()
             self.apply(tool, host, run_id, r, now)    # as a scheduled run: the card and the findings follow
+            if tool.name in WATCHES and not (r.ok or r.incomplete):    # it frees no run slot: the repeat _slot_free gives
+                self.next_due[tool.name, host.name] = min(self.next_due.get((tool.name, host.name), 0), now + SILENT_S)
             last = self.store.latest(tool.name, host.name)    # a scheduled run applied while the check ran is newer: it
             superseded = bool(last and last["run_id"] is not None and last["run_id"] > run_id)    # read the host later
             read = parse(last["output"] if superseded else r.output)
@@ -1955,8 +1984,8 @@ class Engine:
         return True
 
     def _shown(self, opened, now):
-        """The open findings `opened` that the page lists: not expired, not a hog still inside its hold, and not a note
-        the user dismissed (CaseBook.note_dismissed). The one rule, for status and for fixable."""
+        """The open findings `opened` that the page lists: not expired, not a hog inside its hold or judged harmless (_held),
+        and not a note the user dismissed (CaseBook.note_dismissed). The one rule, for status and for fixable."""
         return [r for r in opened if (r["expires"] is None or r["expires"] > now) and not self._held(r, now)
                 and not self.cases.note_dismissed(r)]
 
@@ -1975,7 +2004,8 @@ class Engine:
         opened = self.store.open_findings()
         rows = self._shown(opened, now)
         secure = {(r["tool"], r["host"], r["ident"]): r for r in opened if r["kind"] == "security"}
-        aside = {(r["tool"], r["host"], r["ident"]): r["text"] for r in opened if self.cases.note_dismissed(r)}
+        aside = {(r["tool"], r["host"], r["ident"]): r["text"] for r in opened
+                 if self.cases.note_dismissed(r) or self._held(r, now)}
         latest = {(r["tool"], r["host"]): r for r in self.store.all_latest()}
         host_rank = {h.name: i for i, h in enumerate(self.hosts)}
 
@@ -2069,7 +2099,7 @@ class Engine:
         return bool(case and self.cases.dismisses_note(case))
 
     def _quiet(self, row):
-        """True for a finding whose case triage kept quiet: a hog (it stays a note) or a capture's event note."""
+        """True for a finding whose case triage kept quiet and which the page still lists: a capture's event note."""
         if row["case_id"] is None or row["level"] != "note":
             return False
         case = self.store.case(row["case_id"])
@@ -2097,8 +2127,8 @@ class Engine:
     def _card_text(self, tool, host, row, secure, aside):
         """The card's markdown: the latest output less its `detail` blocks (the detail view's alone), less the
         security lines the baseline rules no finding (a known item of a `known=hide` tool, an expected one: _ruling),
-        and less the notes the user dismissed (`aside`, {(tool, host, ident): text} of CaseBook.note_dismissed, matched
-        on their words too), so the page and hk draw no colour the verdict does not count. A line with no item yet
+        and less the notes the page leaves out (`aside`, {(tool, host, ident): text}: those the user dismissed and the hogs of
+        _held, matched on their words too), so the page and hk draw no colour the verdict does not count. A line with no item yet
         (still on its debounce) has no ruling and stays. `hk read` and the run keep the tool's whole output."""
         text = drop_detail(row.get("output"))
         mine = {ident: words for (t, h, ident), words in aside.items() if (t, h) == (tool.name, host.name)}

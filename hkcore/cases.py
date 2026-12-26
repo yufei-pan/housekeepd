@@ -271,9 +271,6 @@ def parse_after(value, today):
         raise ValueError("expected a date like 2026-11-09, today or tomorrow, got %r" % (str(value)[:40],))
 
 
-LOOK_SECURITY = "a security problem in the daily look: "    # a security case a look opens: its title's start
-
-
 def _turned_down(case):
     """An idea a person closed with their own say: `dismissed`, or `done: <words>`. The scout is told of these whatever
     their age."""
@@ -294,8 +291,14 @@ def _case_hosts(case):
     return case["card"].split(", ") if case["source"] == "scout" and case.get("card") else [case["host"]]
 
 
+# A hog's command in its finding's text (tools/host/run, judge_hogs): after the pid, up to the paren that closes it.
+# The process's ages stand after that paren; lines of an earlier form, and the stored cases of them, have them before the
+# pid or nowhere
+_HOG_COMMAND = re.compile(r"\bpid \d+: (.*)\)(?:, started .*)?$")
+
+
 def _attention(case):
-    """A case a daily look opened (an attention item, or a security problem it found)."""
+    """A case a daily look opened: an attention item."""
     return case.get("source") == "look" and (case.get("ident") or "").startswith("attention:")
 
 
@@ -461,7 +464,7 @@ class CaseBook:
 
     def _repeatable(self, case, now):
         """{id: case} of what capture `case` may be counted on, the oldest first: the suggestions that name its host,
-        and the plain items a daily look raised and the captures that pushed there, open or closed at most REPEAT_S ago.
+        and the items a daily look raised and the captures that pushed there, open or closed at most REPEAT_S ago.
         Not one that a word closed (_ended_by_word), an older filing of a key filed again since, a capture that was
         itself counted on another case, or one the user dismissed after it had settled (its `dismissed` line: its close
         reason stays). One rule: what the triage model is shown (earlier_cases) and what its answer may name (_count)."""
@@ -1017,7 +1020,9 @@ class CaseBook:
 
     def digest_parts(self, since, now):
         """What the digest adds (Notifier.maybe_digest's `extras`), for what happened since the last digest:
-        - `look_lines`: the daily looks' digest lines, `<host>: <line>`, in host order;
+        - `look_first`: what the looks opened that still needs the user, `<host>: needs you: <title>`, then one line for
+          what they closed; the digest never cuts these (none had a push);
+        - `look_lines`: the daily looks' own digest lines, `<host>: <line>`, in host order;
         - `inbox_lines`: `<title>: <why's first line>` per note answered since then, open or closed;
         - `needs_claude`: open cases waiting for Claude Code;
         - `quiet`: {"capture": n, "hog": m} the triage model kept quiet;
@@ -1035,17 +1040,17 @@ class CaseBook:
                 rows.setdefault(c["id"], c)
             order = {name: i for i, name in enumerate(self._host_names())}
             cases = sorted(rows.values(), key=lambda c: (order.get(c["host"], len(order)), c["opened"], c["id"]))
-            # what the looks opened that still needs the user comes first (the 8-line cap never cuts it before a
-            # routine line), then one line for what they closed (it left Needs you; a day of many closes is still one
-            # line, so it costs the looks' own lines at most that one, and 8 needs-you lines cut it), then each look's
-            # own lines; each in host order
-            look_lines = ["%s: needs you: %s" % (c["host"], c["title"]) for c in cases
+            # what the looks opened that still needs the user, then one line for what they closed (it left Needs you; a
+            # day of many closes is still one line); each look's own lines go apart, as only those may be cut. Each in
+            # host order
+            look_first = ["%s: needs you: %s" % (c["host"], c["title"]) for c in cases
                           if _attention(c) and c["closed"] is None and c["opened"] >= since]
             closed = ["%s: %s" % (c["host"], c["title"]) for c in cases if _resolved_by_look(c) and c["closed"] >= since]
             if closed:
                 names = "; ".join(closed)
-                look_lines.append("Closed by the daily look: %d (%s)" % (
+                look_first.append("Closed by the daily look: %d (%s)" % (
                     len(closed), names if len(names) <= LINE_MAX else "see the page"))    # the names, if one line holds them
+            look_lines = []
             for c in cases:
                 if c["kind"] == "look" and c["ident"] == "daily" and (c["closed"] or 0) >= since:
                     look_lines += ["%s: %s" % (c["host"], line) for line in (_verdict_of(c) or {}).get("digest") or []]
@@ -1063,7 +1068,7 @@ class CaseBook:
             for c in cases:
                 if c["decided"] == "quiet" and c["kind"] in quiet and (c["decided_at"] or 0) >= since:
                     quiet[c["kind"]] += 1
-            return {"look_lines": look_lines, "inbox_lines": inbox,
+            return {"look_first": look_first, "look_lines": look_lines, "inbox_lines": inbox,
                     "needs_claude": sum(1 for c in cases
                                         if c["closed"] is None and _claude_label(c) == "for Claude Code"),
                     "quiet": quiet, "agent_tools_line": self._agent_tools_line(now),
@@ -1453,7 +1458,7 @@ class CaseBook:
 
     def _settle(self, case, now):
         """Closes what is done: a capture with its decision and its verdict (or with none coming: triage off or
-        given up), and a hog the triage model kept quiet (its finding stays, as a note). Never one that is the user's to
+        given up), and a hog the triage model kept quiet (its finding goes from the page: hog_quiet). Never one that is the user's to
         end (_yours): a capture can count a repeat before its own triage ends."""
         if case["closed"] is not None or case["decided"] is None or self._yours(case):
             return
@@ -1593,18 +1598,11 @@ class CaseBook:
         its digest lines; a review keeps its suggestions, stays open for the user and marks the host reviewed. An
         attention item opens no case when it names an open case on its host as its `case`, or as its `finding` one of
         the host's open findings whose own case that is (our link, not the model's word; the named case is tried first,
-        then the finding's own, and a security item takes the first that pushes); nor when it is a plain item
-        naming as its `finding` one the page lists with a fix button (Engine.fixable), which is already the user's to
-        tap; nor when its title matches an open item a look raised. Security in a deferred note, or a look's attention
-        item marked security, opens a security case, which pushes (a look's verdict keeps no `security` of its own:
-        triage._KIND_FIELDS). A security item counts as naming a case only when that case pushes (a security case, or a
-        note flagged security), and never counts as naming a finding that has no such case, which pushes nothing by
-        being listed; one naming any other case still opens a security case and pushes, unless its title matches an
-        open security case a look raised."""
+        then the finding's own) or one the page lists with a fix button (Engine.fixable), which is already the user's to
+        tap; nor when its title matches an open item a look raised. None pushes: they go into the digest, and a tool's own
+        security finding pushes by itself."""
         kind, cid = case["kind"], case["id"]
         if kind == "note":
-            if v.get("security") and not case.get("urgent"):
-                self._open_from(case, "inbox", "security", case["title"], "note:%d" % cid, v.get("why") or [], now)
             if v.get("settled") is True:
                 self._close(case, "settled by " + MODEL, now)
             else:
@@ -1614,54 +1612,32 @@ class CaseBook:
             attention = [a for a in v.get("attention") or [] if isinstance(a, dict)]
             open_here = {c["id"]: c for c in self.store.cases(open_only=True, limit=1000000)
                          if c["host"] == case["host"] and c["id"] != cid}
-            open_att = [c for c in open_here.values() if _attention(c)]
-            already = {_same_title(c["title"]) for c in open_att}    # a plain item matches either kind
-            already_sec = {_same_title(c["title"]) for c in open_att if c["kind"] == "security"}
+            already = {_same_title(c["title"]) for c in open_here.values() if _attention(c)}
             on_host = {f["id"]: f for f in self.store.open_findings() if f["host"] == case["host"]}
             fixable = self.fixable(case["host"], now) if self.fixable is not None else {}
             for n, a in enumerate(attention):
                 title = a.get("title") or case["title"]
-                sec = a.get("security") is True
-                # the open case the model says the item is about (R39), then the one a finding it names has (our link,
-                # so a finding whose own security case pushed already is not pushed a second time: the double push the
-                # 2026-11-16 change removed); the first that counts. A security item is already with the user only as a
-                # case that pushes: kind security, or a note flagged security (the titles' rule reads only the security
-                # cases a look raised, never a flagged note); a plain item counts whichever open case it is, so the
-                # named case wins
-                links = (open_here.get(a.get("case")),
-                         open_here.get((on_host.get(a.get("finding")) or {}).get("case_id")))
-                named = next((c for c in links if c is not None
-                              and (not sec or c["kind"] == "security" or c.get("security"))), None)
+                # the open case the model says the item is about (R39), then the one a finding it names has (our link)
+                named = open_here.get(a.get("case")) or open_here.get((on_host.get(a.get("finding")) or {}).get("case_id"))
                 if named is not None:
-                    # the look's line names the case by its own title, so a wrong id reads as one; a security item's
-                    # words also go onto the case it names (nothing else of them is kept where the user was pushed),
-                    # but a plain item's do not: a line a day would stop an open ask or idea going idle
+                    # the look's line names the case by its own title, so a wrong id reads as one. The case itself gets no
+                    # line: a line a day would stop an open ask or idea going idle
                     self.store.add_line(cid, now, "attention", "still open as case %d (%s): %s" % (
                         named["id"], one_line(named["title"] or ""), title))
-                    if sec:
-                        why = (a.get("why") or [""])[0]
-                        self.store.add_line(named["id"], now, "attention", "the daily look (case %d) named this case "
-                                            "for: %s%s" % (cid, title, ": " + why if why else ""))
                     continue
-                # a plain item about a finding the page lists with a fix button: the user has it with its tap, and a
-                # case beside it was a second answer to one question that could disagree with the first (by 2026-11-26
-                # the looks had 11 reboot cases open beside 6 hosts' "reboot pending" findings, one saying its host had
-                # no fix tool beside that host's Reboot button). A security item still opens and pushes: a finding
-                # pushes nothing by being listed. The line names the finding by its own text, so a wrong number shows
-                # as one
-                found = None if sec else fixable.get(a.get("finding"))
+                # about a finding the page lists with a fix button: the user has it with its tap, and a case beside it was a
+                # second answer to one question that could disagree with the first (by 2026-11-26 the looks had 11 reboot
+                # cases open beside 6 hosts' "reboot pending" findings, one saying its host had no fix tool beside that
+                # host's Reboot button). The line names the finding by its own text, so a wrong number shows as one
+                found = fixable.get(a.get("finding"))
                 if found is not None:
                     self.store.add_line(cid, now, "attention", "still shown as finding %d (%s): %s" % (
                         found["id"], one_line(found["text"] or ""), title))
                     continue
-                # a security item is still open only as a security case: one open as a plain case still pushes
-                seen = (_same_title(LOOK_SECURITY + title) in already_sec if sec else
-                        _same_title(title) in already or _same_title(LOOK_SECURITY + title) in already)
-                if seen:
+                if _same_title(title) in already:
                     self.store.add_line(cid, now, "attention", "still open: %s" % title)
                     continue
-                self._open_from(case, "look", "security" if sec else "look", (LOOK_SECURITY if sec else "") + title,
-                                "attention:%d:%d" % (cid, n), a.get("why") or [], now)
+                self._open_item(case, title, "attention:%d:%d" % (cid, n), a.get("why") or [], now)
             self._close(self.store.case(cid), "looked", now)
         elif kind == "review":
             known = {i["key"]: i for i in self.store.items(host=case["host"])}
@@ -1677,8 +1653,7 @@ class CaseBook:
     def _look_resolved(self, look, items, now):
         """A daily look's `resolved` items ({"id", "why"}, triage._resolved): an open item a look raised on the look's
         host closes `resolved by the daily look: <why>` where the user's Resolve would close it (resolve_refused), except
-        four kinds. One that counts a problem that comes back waits for the user's word (_yours).
-        A security item closes by the user's own Resolve: an event that has passed is not a fix. One with
+        three kinds. One that counts a problem that comes back waits for the user's word (_yours). One with
         a turn at work closes by it too, which stops the turn; and one holding the user's words for Claude Code, which
         a close would lose. Each of them, closed or not, gets a line on the look's case; ids that are no such item share one
         line, since the model may name any number of them. Nothing pushes. A wrong close can come back: the next look may
@@ -1689,9 +1664,7 @@ class CaseBook:
         for item in [i for i in items if i["id"] in mine]:
             cid = item["id"]
             case = self.store.case(cid)    # read now: an id named twice has closed by then
-            if case.get("security") or case["kind"] == "security":
-                refused = "a security item closes by your own Resolve"
-            elif case["agent_state"] not in IDLE_STATES:
+            if case["agent_state"] not in IDLE_STATES:
                 refused = "a turn is at work on it"
             elif case["agent_held"]:
                 refused = "it holds your words for Claude Code"
@@ -1711,21 +1684,19 @@ class CaseBook:
             self.store.add_line(look["id"], now, "attention",
                                 "not resolved: %s: not an open item a daily look raised on %s" % (named, look["host"]))
 
-    def _open_from(self, parent, source, kind, title, ident, why, now):
-        """A case a verdict opened (a look's attention item, a security problem in a note or a look). It gets no
-        triage of its own: the parent's why is its verdict, and it is decided at once (a security case pushes)."""
+    def _open_item(self, look, title, ident, why, now):
+        """The case of an attention item of `look`. It gets no triage of its own: the look's why is its verdict, and it is
+        decided at once."""
         v = {"why": list(why)}
         cid = self.store.add_case(
-            host=parent["host"], source=source, kind=kind, title=title, ident=ident,
-            evidence="from case %d (%s)" % (parent["id"], parent["title"]), opened=now,
-            priority=priority_of(kind), deadline=now, triage="done", verdict=json.dumps(v),
-            security=int(kind == "security"))
-        self.store.add_line(cid, now, "opened", "from case %d: %s" % (parent["id"], parent["title"]))
+            host=look["host"], source="look", kind="look", title=title, ident=ident,
+            evidence="from case %d (%s)" % (look["id"], look["title"]), opened=now,
+            priority=P_LOOK, deadline=now, triage="done", verdict=json.dumps(v))
+        self.store.add_line(cid, now, "opened", "from case %d: %s" % (look["id"], look["title"]))
         if v["why"]:
             self.store.add_line(cid, now, "verdict", "\n".join(v["why"]))
-        self.store.add_line(parent["id"], now, "opened case", "case %d: %s" % (cid, title))
-        self._apply(self.store.case(cid), v, now)    # a failed queue: the next tick tries again
-        return cid
+        self.store.add_line(look["id"], now, "opened case", "case %d: %s" % (cid, title))
+        self._apply(self.store.case(cid), v, now)
 
     def _needs_claude(self, case_id, now):
         case = self.store.case(case_id)
@@ -2281,6 +2252,22 @@ class CaseBook:
         return bool(case and case["closed"] is not None and case["source"] == "finding"
                     and (case["close_reason"] or "").startswith("dismissed"))
 
+    def hog_quiet(self, f):
+        """True for open finding row `f` when it is a hog the triage model judged harmless: its case closed kept quiet, or,
+        for one back with no case (one opens at most every HOG_AGAIN_S), the last case of the same hog did; and it still
+        names the command that case judged (the key is the process's name alone: another program under it was never
+        judged). The page, its card, the counts and the daily look leave it out until a case opens on it again; that case
+        is under Closed, and the digest counts it. One still being judged, one that pushed, one never judged (triage off)
+        and one with no command to compare show."""
+        if f["kind"] != "hog":
+            return False
+        case = self.store.case(f["case_id"]) if f["case_id"] is not None else \
+            self.store.last_closed_case(f["host"], "hog", "%s/%s" % (f["tool"], f["ident"]))
+        if not (case and case["closed"] is not None and case["decided"] == "quiet"):
+            return False
+        judged, seen = (_HOG_COMMAND.search(text or "") for text in (case["title"], f["text"]))
+        return bool(judged and seen and judged[1] == seen[1])
+
     def dismisses_note(self, case):
         """The note's own Dismiss (the status's `dismiss`): the case is a capture whose note is open, or a finding's case
         whose note Dismiss sets aside (tool_note), and it takes Dismiss (`taps`), the one rule for the note's row, the case
@@ -2350,15 +2337,15 @@ class CaseBook:
 
     def _looked_at(self, tool):
         """Whether the daily look reads `tool`'s findings and the cases opened on them: not for a tool with `look =
-        false` (a card whose findings the local model must not judge there, since a look's security item pushes)."""
+        false` (a card whose findings aren't the local model's to raise again: what a look raises stands under Needs you)."""
         return getattr(self.tools.get(tool), "look", True)
 
     def evidence_for(self, case, now):
         """The evidence the triage model gets: a daily look's is read now (the open items the looks raised, the items
         they closed, the host's open findings, and its cases of the last 24 h or since the last look that read it (closed
         `looked`) began, whichever reaches further back: titles and first why lines, but nothing the scout filed, which
-        it would raise as attention items, except a --security one, or a look finding the same hole would push it a
-        second time); every other case's is what it opened with. A finding the page lists with a
+        it would raise as attention items, except a --security one, or a look finding the same hole would open a
+        second case for it); every other case's is what it opened with. A finding the page lists with a
         fix button (Engine.fixable) carries its number, which an item's `finding` names it by. The open items and the
         closes come first and outside the cap, so every item the look may name by id (_look_resolved) is shown, and a
         look's closes are still there when the next one reads."""
@@ -2366,9 +2353,10 @@ class CaseBook:
             return case.get("evidence") or ""
         host = case["host"]
         with self._locked():
-            # a note the user dismissed is left out, as the page leaves it out: a look shown it would raise it again
+            # a note the user dismissed is left out, as the page leaves it out: a look shown it would raise it again. So is
+            # a hog triage judged harmless: looks raised one such process twice more, each a case under Needs you
             findings = [f for f in self.store.open_findings() if f["host"] == host and not self.note_dismissed(f)
-                        and self._looked_at(f["tool"])]
+                        and not self.hog_quiet(f) and self._looked_at(f["tool"])]
             fixable = self.fixable(host, now) if self.fixable is not None else {}
             last = self.store.last_closed_case(host, "look", "daily", "looked")    # the look before this one that read
             # the host (one that gave up or was dismissed closed nothing). A close lands after its look began, and

@@ -17,7 +17,7 @@ from hkcore.blocks import segments, strip_spans
 from hkcore.cases import HOG_AGAIN_S, WAIT_S
 from hkcore.config import AgentConfig, Config, find_host, load_hosts
 from hkcore.engine import (CUT_NOTE, DEBOUNCE_RUNS, EVENT_KEEP_S, EXPECT_SETTLE_S, GREY_WARN_S, HEALTH_STALE_S,
-                           METRICS_MAX, UNREACHABLE, UNREACHABLE_AFTER_S, Engine, fold_notes)
+                           METRICS_MAX, SILENT_S, UNREACHABLE, UNREACHABLE_AFTER_S, WATCHES, Engine, fold_notes)
 from hkcore.notify import Notifier, PushError, digest_text
 from hkcore.runner import RunResult
 from hkcore.store import Store
@@ -776,6 +776,162 @@ def test_grey_warn_closes_when_its_host_becomes_unreachable(engine):
     assert "hk:grey" in open_idents(engine)
     unreachable_minutes(engine, "router", 4)
     assert open_idents(engine) == {"hk:unreachable"}
+
+
+# -- a watch with no fresh data ---------------------------------------------------------------------------------
+
+
+BOOM = {"exit": 1, "reason": "exit 1: ss -HltnupS failed (124)"}
+
+
+def watch_run(engine, tool, host="router", *, step=300, **run):
+    """One run of `tool`, good unless `run` says otherwise, on a host whose own card answers."""
+    feed(engine, "host", host, [], step=step)
+    feed(engine, tool, host, [], step=0, **run)
+    engine.cases.tick(engine.clock.t)
+
+
+@pytest.fixture
+def watches(tmp_path):
+    folder = tmp_path / "tools"
+    make_tools(folder)
+    make_tool(folder, "logins", 'title = "Logins"\nevery = "5m"\nhost = "all"\nevents = true\n', RUN)
+    make_tool(folder, "setuid", 'title = "setuid files"\nevery = "24h"\nhost = "all"\n', RUN)
+    make_tool(folder, "cve", 'title = "CVE watch"\ncard = true\nevery = "6h"\nhost = "all"\nkeep_detail = true\n', RUN)
+    e = make_engine(tmp_path, tools=load_tools(folder, [h.name for h in HOSTS]))
+    yield e
+    e.close()
+    e.store.close()
+
+
+@pytest.mark.parametrize("tool, title", [("security", "Security"), ("logins", "Logins")])
+def test_a_watch_with_no_fresh_data_for_an_hour_pushes_once_and_its_resolved(watches, tool, title):
+    watch_run(watches, tool)
+    for _ in range(12):    # the first failed run, and 55 minutes more of them
+        watch_run(watches, tool, **BOOM)
+    assert level_of(watches, "router", "hk:grey") == "warn" and calls(watches) == []
+    watch_run(watches, tool, **BOOM)    # an hour after the first
+    assert level_of(watches, "router", "hk:grey") == "fail"
+    wait(watches)
+    [push] = calls(watches)
+    assert push[:2] == ("fail", "router: %s: no fresh data for 60 min (%s)" % (title, BOOM["reason"]))
+    for _ in range(12):    # it goes on: no second push
+        watch_run(watches, tool, **BOOM)
+    wait(watches)
+    assert kinds(watches) == ["fail"]
+    watch_run(watches, tool)
+    assert kinds(watches) == ["fail", "resolved"] and level_of(watches, "router", "hk:grey") is None
+    assert calls(watches)[1][1].startswith("Resolved: router: %s: no fresh data for " % title)
+    assert [c["kind"] for c in watches.store.cases(limit=10)] == ["rule"] and SILENT_S == 3600
+
+
+@pytest.mark.parametrize("tool", ["updates", "cve"])
+def test_a_card_that_is_no_watch_only_warns_however_long_it_is_silent(watches, tool):
+    for _ in range(40):
+        watch_run(watches, tool, **BOOM)
+    wait(watches)
+    assert level_of(watches, "router", "hk:grey") == "warn" and calls(watches) == []
+    assert WATCHES == ("security", "logins", "setuid")    # the three the user was asked about
+
+
+BLIP = {"exit": 255, "unreachable": True, "reason": "unreachable: ssh exit 255"}
+
+
+def test_a_run_that_never_reached_its_host_turns_no_watch_red(watches):
+    watch_run(watches, "setuid", exit=1, reason="exit 1: find failed")
+    watch_run(watches, "setuid", step=3600, **BLIP)    # its repeat, on a host silent for under 3 minutes: maybe just gone
+    assert level_of(watches, "router", "hk:unreachable") is None and level_of(watches, "router", "hk:grey") == "warn"
+    wait(watches)
+    assert calls(watches) == []
+    watch_run(watches, "setuid", exit=1, reason="exit 1: find failed")    # the host answers, the watch still fails
+    assert level_of(watches, "router", "hk:grey") == "fail"
+    watch_run(watches, "setuid", **BLIP)    # a fail already said stays one
+    assert level_of(watches, "router", "hk:grey") == "fail"
+    wait(watches)
+    assert kinds(watches) == ["fail"]
+
+
+def test_a_watch_turned_off_starts_its_hour_afresh_when_it_is_on_again(watches):
+    watch_run(watches, "security")
+    watch_run(watches, "security", **BOOM)
+    watches.set_tool_off("security", "for a while", "page", watches.clock.t)
+    watches.clock.t += 3 * 86400
+    watches.set_tool_on("security", watches.clock.t)
+    watch_run(watches, "security", **BOOM)    # its first failed run since
+    wait(watches)
+    assert level_of(watches, "router", "hk:grey") is None and calls(watches) == []
+
+
+def test_a_resolve_check_that_fails_on_a_slow_watch_is_repeated_in_an_hour_too(watches):
+    """A check holds no run slot, so the schedule a healthy daily watch had would have stood for a day."""
+    new = "warn [setuid:/usr/bin/odd] new setuid file /usr/bin/odd"
+    feed_kind(watches, "setuid", "router", SEC, [])    # the baseline
+    feed_kind(watches, "setuid", "router", SEC, [new])
+    feed_kind(watches, "setuid", "router", SEC, [new])
+    wait(watches)
+    [case] = sec_cases(watches)
+    watches.next_due[("setuid", "router")] = watches.clock.t + 86400    # its last scheduled run went well
+    watches.runner.script[("setuid", "router")] = result("setuid", "router", 0, exit=1, reason="exit 1: find failed")
+    assert watches.resolve_case(case["id"], watches.clock.t)["check"] == "unknown"
+    assert watches.next_due[("setuid", "router")] - watches.clock.t == SILENT_S
+
+
+@pytest.mark.parametrize("tool, every", [("setuid", 86400)])
+def test_a_slow_watchs_failed_run_is_repeated_in_an_hour_and_its_second_failure_pushes(watches, tool, every):
+    def ran(output=None):
+        """What the engine's own schedule does at this moment: the instance's run, once it is due."""
+        watches.runner.script[(tool, "router")] = output or "all quiet\n"
+        for f in watches.tick(watches.clock.t):
+            f.result(10)
+        watches.cases.tick(watches.clock.t)
+        return watches.next_due[(tool, "router")] - watches.clock.t
+
+    failed = result(tool, "router", 0, exit=1, reason="exit 1: find failed")
+    cut = result(tool, "router", 0, exit=255, unreachable=True, reason="unreachable: ssh exit 255")
+    assert ran() == every
+    for once in (failed, cut):    # one failed run, or one a reboot cut: an hour later it has fresh data, and nobody hears of it
+        watches.clock.t += every
+        assert ran(once) == SILENT_S
+        watches.clock.t += SILENT_S
+        assert ran() == every and level_of(watches, "router", "hk:grey") is None
+    watches.clock.t += every
+    assert ran(failed) == SILENT_S and level_of(watches, "router", "hk:grey") is None
+    watches.clock.t += SILENT_S
+    assert ran(failed) == SILENT_S and level_of(watches, "router", "hk:grey") == "fail"    # and again in an hour: "Resolved" comes soon
+    wait(watches)
+    assert kinds(watches) == ["fail"] and calls(watches)[0][1].endswith("no fresh data for 60 min (exit 1: find failed)")
+    watches.clock.t += SILENT_S
+    assert ran() == every and kinds(watches) == ["fail", "resolved"]
+
+
+def test_the_hour_starts_when_the_host_answers_again(watches):
+    watch_run(watches, "security")
+    unreachable_minutes(watches, "router", 180)    # three hours off
+    assert kinds(watches) == ["fail"]    # the host's own
+    watch_run(watches, "security", **BOOM)    # its first runs after the start fail
+    assert kinds(watches) == ["fail", "resolved"] and level_of(watches, "router", "hk:grey") == "warn"
+    for _ in range(11):
+        watch_run(watches, "security", **BOOM)
+    wait(watches)
+    assert level_of(watches, "router", "hk:grey") == "warn" and kinds(watches) == ["fail", "resolved"]
+    watch_run(watches, "security", **BOOM)
+    wait(watches)
+    assert kinds(watches) == ["fail", "resolved", "fail"]
+
+
+def test_an_outage_of_the_host_keeps_the_watchs_push_for_its_resolved(watches):
+    for _ in range(14):
+        watch_run(watches, "security", **BOOM)
+    wait(watches)
+    assert kinds(watches) == ["fail"]
+    unreachable_minutes(watches, "router", 10)
+    assert kinds(watches) == ["fail", "fail"]
+    watch_run(watches, "security", **BOOM)    # back, and still silent: told already
+    wait(watches)
+    assert kinds(watches) == ["fail", "fail", "resolved"] and level_of(watches, "router", "hk:grey") == "fail"
+    watch_run(watches, "security")
+    assert kinds(watches) == ["fail", "fail", "resolved", "resolved"]
+    assert calls(watches)[-1][1].startswith("Resolved: router: Security: no fresh data for ")
 
 
 def test_restart_does_not_repush_or_resolve(tmp_path):
@@ -2972,7 +3128,16 @@ def test_twenty_new_listeners_are_twenty_cases_and_named_in_the_summary(tmp_path
 
 
 HOG = "status hog hold=30m"
-BUSY = "note [hog:cpu:sd-cli] sd-cli at 100% of a core"
+A_MODEL, B_MODEL = "/usr/bin/sd-cli -m a.gguf", "/usr/bin/sd-cli -m b.gguf"
+
+
+def running(command, pid=41, age="2.0 h"):
+    """A busy sd-cli's line, as the host tool writes it (tools/host/run, judge_hogs)."""
+    return ("note [hog:cpu:sd-cli] sd-cli at 100%% of a core (pid %d: %s), started %s ago, %s of CPU since"
+            % (pid, command, age, age))
+
+
+BUSY = running(A_MODEL)
 
 
 def test_hog_hidden_until_hold_then_one_case_a_day(engine):
@@ -2999,17 +3164,122 @@ def test_hog_hidden_until_hold_then_one_case_a_day(engine):
     assert len(engine.store.cases(limit=10)) == 2
 
 
-def test_quiet_hog_stays_a_note_marked_quiet(engine):
+def hog_shown(engine):
+    """How a hog stands: (the findings' notes, the verdict's count, whether its line is on the host's card)."""
+    s = engine.status(engine.clock.t)
+    text = next(sec["markdown"] for c in s["cards"] if c["tool"] == "host" for sec in c["sections"] if sec["host"] == "vps")
+    return [f["key"] for f in s["findings"]], s["verdict"]["notes"], "sd-cli at 100% of a core" in text
+
+
+def test_a_hog_judged_harmless_leaves_the_page_and_its_card_and_stays_under_closed(engine):
+    from hkcore.triage import Verdict
+    feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert hog_shown(engine) == ([], 0, False)    # inside its hold
+    for _ in range(31):
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    [case] = engine.store.cases(limit=10)
+    assert hog_shown(engine) == (["hog:cpu:sd-cli"], 1, True)    # while it is judged
+    engine.cases.verdict(case["id"], Verdict(["a render the user started"], push=False), None, engine.clock.t)
+    done = engine.store.case(case["id"])
+    assert (done["decided"], done["close_reason"]) == ("quiet", "kept quiet by {model}")    # under Closed
+    assert hog_shown(engine) == ([], 0, False) and calls(engine) == []
+    assert engine.cases.digest_parts(NOW, engine.clock.t)["quiet"] == {"capture": 0, "hog": 1}
+    look = {"kind": "look", "ident": "daily", "host": "vps", "id": 0}
+    assert "- note host: sd-cli" not in engine.cases.evidence_for(look, engine.clock.t)    # a look would raise it again
+    feed_kind(engine, "host", "vps", HOG, [BUSY.replace("100%", "174%")])    # its words change with every run
+    assert hog_shown(engine) == ([], 0, False) and len(engine.store.cases(limit=10)) == 1
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])    # it calms down, and is back within the day: a new row, with no case of its own
+    for _ in range(32):
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert open_rows(engine)[0]["case_id"] is None and hog_shown(engine) == ([], 0, False)
+    engine.clock.t = done["closed"] + HOG_AGAIN_S    # a day later it is judged afresh, and shows while it is
+    feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert len(engine.store.cases(limit=10)) == 2 and hog_shown(engine) == (["hog:cpu:sd-cli"], 1, True)
+
+
+def test_a_hog_the_model_pushes_pushes_and_shows_until_it_calms_down(engine):
     from hkcore.triage import Verdict
     for _ in range(32):
         feed_kind(engine, "host", "vps", HOG, [BUSY])
     [case] = engine.store.cases(limit=10)
+    engine.cases.verdict(case["id"], Verdict(["it has spun for nine days"], push=True), None, engine.clock.t)
+    [push] = calls(engine)
+    assert push[0] == "hog" and push[1].startswith("vps: sd-cli at 100% of a core (pid 41: ")
+    assert hog_shown(engine) == (["hog:cpu:sd-cli"], 1, True)
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])
+    assert engine.store.case(case["id"])["closed"] is not None and hog_shown(engine) == ([], 0, False)
+    for _ in range(32):    # back within the day: no second case, and nobody judged it harmless, so it shows
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert len(engine.store.cases(limit=10)) == 1 and hog_shown(engine) == (["hog:cpu:sd-cli"], 1, True)
+
+
+def judged_harmless(engine, line=BUSY):
+    """A hog past its hold, its case kept quiet by the model."""
+    from hkcore.triage import Verdict
+    for _ in range(32):
+        feed_kind(engine, "host", "vps", HOG, [line])
+    [case] = engine.store.cases(limit=10)
     engine.cases.verdict(case["id"], Verdict(["a render the user started"], push=False), None, engine.clock.t)
+    return case
+
+
+def test_another_program_under_a_judged_hogs_name_shows(engine):
+    """A hog's key is its process name. The verdict was about one command: another one under the name was never judged."""
+    judged_harmless(engine)
+    look = {"kind": "look", "ident": "daily", "host": "vps", "id": 0}
+    feed_kind(engine, "host", "vps", HOG, [running(B_MODEL, pid=97)])    # the same row, another command
+    assert hog_shown(engine) == (["hog:cpu:sd-cli"], 1, True) and calls(engine) == []
+    assert "- note host: sd-cli" in engine.cases.evidence_for(look, engine.clock.t)
+    feed_kind(engine, "host", "vps", HOG, [running(A_MODEL, pid=98, age="3.0 h")])    # the judged one again, restarted
+    assert hog_shown(engine) == ([], 0, False)
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])    # gone, and another comes within the day: a new row, with no case of its own
+    for _ in range(32):
+        feed_kind(engine, "host", "vps", HOG, [running(B_MODEL)])
+    assert len(engine.store.cases(limit=10)) == 1 and hog_shown(engine) == (["hog:cpu:sd-cli"], 1, True)
+
+
+@pytest.mark.parametrize("judged", [
+    "sd-cli at 100%% of a core (pid 7: %s)",    # no ages: what the cases already stored hold
+    "sd-cli at 100%% of a core, started 9.0 h ago, 8.0 h of CPU since (pid 7: %s)",    # the ages before the pid
+    "sd-cli uses 40%% of memory (12.0 GiB, pid 7: %s)",
+])
+def test_a_judged_hog_is_known_by_its_command_in_every_order_of_its_line(engine, judged):
+    """A hog judged before the line changed stays hidden while the command is the same, and a line with none to read
+    hides nothing."""
+    judged_harmless(engine, "note [hog:cpu:sd-cli] " + judged % A_MODEL)
+    for line, shown in ((running(A_MODEL), []), (running(B_MODEL), ["hog:cpu:sd-cli"]),
+                        ("note [hog:cpu:sd-cli] " + judged % A_MODEL, []),
+                        ("note [hog:cpu:sd-cli] sd-cli at 100% of a core", ["hog:cpu:sd-cli"])):
+        feed_kind(engine, "host", "vps", HOG, [line])
+        assert hog_shown(engine)[0] == shown, line
+
+
+def test_a_hog_nobody_judged_stays_on_the_page(engine):
+    for _ in range(32):
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    [case] = engine.store.cases(limit=10)
+    wait(engine)    # no verdict ever comes: the model is down, or triage is off
+    assert engine.store.case(case["id"])["decided"] == "digest" and hog_shown(engine) == (["hog:cpu:sd-cli"], 1, True)
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])    # it calms down: its case closes, unjudged
     assert engine.store.case(case["id"])["closed"] is not None
-    [f] = findings(engine)
-    assert f["level"] == "note" and f["quiet"] is True
-    feed_kind(engine, "host", "vps", HOG, [BUSY])
-    assert len(engine.store.cases(limit=10)) == 1
+    for _ in range(32):    # back within the day, with no case of its own: the last one never called it harmless
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert len(engine.store.cases(limit=10)) == 1 and hog_shown(engine) == (["hog:cpu:sd-cli"], 1, True)
+
+
+def test_only_a_hog_goes_from_what_a_look_reads_once_kept_quiet(engine):
+    from hkcore.triage import Verdict
+    title = "app-guard killed a process (pid 7: stress)"    # words a hog's line has too
+    engine.on_event("vps-firewatcher", {"host": "vps", "title": title, "push": False}, engine.clock.t)
+    [case] = engine.store.cases(limit=10)
+    engine.cases.verdict(case["id"], Verdict(["a load test"], push=False), None, engine.clock.t)
+    assert engine.store.case(case["id"])["decided"] == "quiet" and engine.store.case(case["id"])["closed"] is not None
+    look = {"kind": "look", "ident": "daily", "host": "vps", "id": 0}
+    assert "- note firewatcher: %s" % title in engine.cases.evidence_for(look, engine.clock.t)
 
 
 def test_late_no_push_closes_a_hog_that_went_to_the_digest(engine):
@@ -3021,7 +3291,7 @@ def test_late_no_push_closes_a_hog_that_went_to_the_digest(engine):
     assert engine.store.case(case["id"])["decided"] == "digest"
     engine.cases.verdict(case["id"], Verdict(["fine"], push=False), None, engine.clock.t)
     c = engine.store.case(case["id"])
-    assert c["closed"] is not None and c["decided"] == "quiet" and findings(engine)[0]["quiet"] is True
+    assert c["closed"] is not None and c["decided"] == "quiet" and findings(engine) == []
 
 
 def test_detector_warn_opens_a_case_that_never_pushes(engine):
@@ -4282,7 +4552,7 @@ def test_needs_you_is_one_set_for_the_verdict_the_exit_code_and_the_case_lines(e
     from hkcore import cli, term
     review = _own_case(engine, "review", "Security review: vps")
     look = _own_case(engine, "look", "nginx restarts every hour")
-    sec = _own_case(engine, "security", "a security problem in the daily look: x", security=1)
+    sec = _own_case(engine, "security", "A hole in the proxy", source="scout", security=1)
     note = _own_case(engine, "note", "confirm the restic prune", source="inbox", needs_claude=1)
     _own_case(engine, "review", "Security review: gpu1", triage="queued")    # still with the model
     _own_case(engine, "note", "check later", source="inbox", triage="waiting")    # waits for its date
@@ -4339,15 +4609,9 @@ def test_quiet_finding_text_carries_the_suffix_from_the_source(engine):
     engine.on_event("vps-firewatcher", {"host": "vps", "title": "x", "push": False}, engine.clock.t)
     [event] = engine.store.cases(limit=10)
     engine.cases.verdict(event["id"], Verdict(["a loop test"], push=False), None, engine.clock.t)
-    for _ in range(32):
-        feed_kind(engine, "host", "vps", HOG, [BUSY])
-    hog = next(c for c in engine.store.cases(limit=10) if c["kind"] == "hog")
-    engine.cases.verdict(hog["id"], Verdict(["a render"], push=False), None, engine.clock.t)
     stored = {f["ident"]: f["text"] for f in engine.store.open_findings()}
     shown = {f["key"]: f["text"] for f in findings(engine)}
     assert stored["event:1"] == "x" and shown["event:1"] == "x (kept quiet by owl)"
-    key = next(k for k in shown if k.startswith("hog:"))
-    assert shown[key] == stored[key] + " (kept quiet by owl)" and "kept quiet" not in stored[key]
 
 
 def test_status_carries_the_triage_name(engine):
@@ -4982,7 +5246,7 @@ def test_a_tap_on_a_warn_with_no_case_opens_one_that_doesnt_push_or_count_twice(
     wait(engine)
     assert calls(engine) == [] and engine.store.case(cid)["closed"] is None
     digest = engine.cases.digest_parts(0, engine.clock.t)
-    assert digest["needs_claude"] == 0 and digest["look_lines"] == [] and digest["inbox_lines"] == []
+    assert digest["needs_claude"] == 0 and digest["look_first"] + digest["look_lines"] + digest["inbox_lines"] == []
 
 
 def test_a_note_finding_takes_a_tap_too(engine):

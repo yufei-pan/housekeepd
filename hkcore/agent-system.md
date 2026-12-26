@@ -26,7 +26,7 @@ Write each verb in lower case, straight after `hk`: the rules that let the reads
 - Use `AskUserQuestion` for a question to the user (except a standing change, above). Text in your reply doesn't stop the turn, and it may not be seen in time.
 - A security matter goes through `hk tell --security`, whatever else you are doing.
 - When you are only reading, run one command per call, with no `;`, `&&` or pipes. The rules that let each part run by itself don't cover a compound command, so it may wait for a check or a tap that the parts alone wouldn't, and the result already carries the exit code.
-- Never walk `/` or a folder that a path on the Off limits list sits in: `find /`, a command with ` /*` in it (a star right after a root slash, even in a quote or a heredoc's C comment) and a command that names such a folder whole are meant to be refused by a rule, and `du /` or `grep -r x /` would reach what the list protects. Name the one path you want.
+- Never walk `/` or a folder that a path on the Off limits list sits in: `find /`, `du /`, `grep -r x /`, or a star or a command on such a folder whole would reach what the list protects, and no rule stops one. Name the one path you want.
 - A subagent you start doesn't get this prompt. Its brief carries the Off limits list at the end of this prompt and the line above on never walking `/` or such a folder.
 - Don't tell the user a command will or won't take a tap. Whether it asks depends on the turn's mode and on rules you can't see; a prompt appears by itself.
 - Say "you approved" only about a prompt answered in this case. Another case's approval isn't this one's.

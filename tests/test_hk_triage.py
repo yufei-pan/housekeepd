@@ -170,9 +170,9 @@ def test_messages_name_the_fields_for_each_kind():
         return messages_for(dict(RULE, **case), "", "", [], [], "m")[0]["content"]
     assert '"push": true or false' in system({"kind": "capture"})
     assert '"push": true or false' in system({"kind": "note", "urgent": 1})
-    assert '"push"' not in system({"kind": "note"}) and '"security"' in system({"kind": "note"})
+    assert '"push"' not in system({"kind": "note"}) and '"security"' not in system({"kind": "note"})
     assert '"digest"' in system({"kind": "look"}) and '"attention"' in system({"kind": "look"})
-    assert "a security problem the user must hear about now" not in system({"kind": "look"})    # the verdict's own mark is gone
+    assert '"security"' not in system({"kind": "look"})    # no mark: a look's items go into the digest and push nothing
     assert '"suggestions"' in system({"kind": "review"})
     assert "only for entries that need the user's attention" in system({"kind": "review"})
     assert "key, copied exactly from the evidence, without its tool name" in system({"kind": "review"})
@@ -196,22 +196,14 @@ def test_check_verdict_why_lines_and_push_only_where_the_model_decides():
     assert check_verdict({"why": 3}, RULE, TOOLS, W_HOSTS, TODAY) == (None, "no why")
 
 
-def test_a_security_item_past_the_attention_cap_is_kept_ahead_of_plain_ones():
-    """The cap keeps 3 items: a 4th marked security is moved ahead, the plain ones keep their order."""
-    items = [{"title": "a"}, {"title": "b"}, {"title": "c"}, {"title": "sshd allows passwords", "security": True}]
-    look, _ = check_verdict({"why": "w", "attention": items}, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
-    assert [(a["title"], a["security"]) for a in look.attention] == [("sshd allows passwords", True), ("a", False),
-                                                                      ("b", False)]
-
-
 def test_an_attention_item_names_the_open_case_it_is_about():    # R39
     system, user = (m["content"] for m in messages_for(dict(RULE, kind="look"), "", "", [], [], "m"))
     # the number alone: the evidence prints `id 556`, and "#556", "id 556" or "case 556" read as no id
     assert ('"case" (optional): the id of the open case in the evidence it is about, as the number alone, with no '
             '"id", "#" or "case" before it') in system
     assert ('Every open case in the evidence has its id: an item about a matter one of them already covers must give '
-            'that id as "case", and then opens nothing new, since the user already has it (a security item only when '
-            'that case is a security case).') in user
+            'that id as "case", and then opens nothing new, since the user already has it.') in user
+    assert "anything new that needs the user, a security problem too, is an attention item" in user
 
     def kept(items):
         look, _ = check_verdict({"why": "w", "attention": items}, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
@@ -231,21 +223,19 @@ def test_a_new_attention_item_is_kept_ahead_of_ones_naming_an_open_case():    # 
     its `case` parses as an id (check_verdict has no open-case set), so an id naming no open case sorts as named too."""
     def kept(items):
         look, _ = check_verdict({"why": "w", "attention": items}, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
-        return [(a["title"], a["security"], a.get("case")) for a in look.attention]
+        return [(a["title"], a.get("case")) for a in look.attention]
     named_three = [{"title": "login", "case": 556}, {"title": "quota", "case": 683}, {"title": "reboot", "case": 658}]
     assert kept(named_three + [{"title": "NEW disk failing"}]) == [
-        ("NEW disk failing", False, None), ("login", False, 556), ("quota", False, 683)]
+        ("NEW disk failing", None), ("login", 556), ("quota", 683)]
     assert kept(named_three + [{"title": "NEW disk failing"}, {"title": "NEW fan failing"}]) == [
-        ("NEW disk failing", False, None), ("NEW fan failing", False, None), ("login", False, 556)]    # their order
-    # within the security class too, and security items still come ahead of every plain one
-    named_sec = [{"title": "s%d" % n, "security": True, "case": n} for n in (1, 2, 3)]
-    assert kept(named_sec + [{"title": "NEW backdoor", "security": True}, {"title": "plain"}]) == [
-        ("NEW backdoor", True, None), ("s1", True, 1), ("s2", True, 2)]
-    assert kept([{"title": "p1"}, {"title": "p2"}, {"title": "p3"}, {"title": "s", "security": True, "case": 9}]) == [
-        ("s", True, 9), ("p1", False, None), ("p2", False, None)]
+        ("NEW disk failing", None), ("NEW fan failing", None), ("login", 556)]    # their order
     # nothing named: the order the model gave stays
     assert kept([{"title": "a"}, {"title": "b"}, {"title": "c"}, {"title": "d"}]) == [
-        ("a", False, None), ("b", False, None), ("c", False, None)]
+        ("a", None), ("b", None), ("c", None)]
+    # a mark an older prompt asked for is no field: it moves nothing and is not kept
+    marked = {"why": "w", "attention": [{"title": "a"}, {"title": "b"}, {"title": "c"}, {"title": "s", "security": True}]}
+    look, _ = check_verdict(marked, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
+    assert look.attention == [{"title": t, "why": []} for t in "abc"]
 
 
 def test_an_attention_item_names_the_open_finding_it_is_about():
@@ -257,10 +247,9 @@ def test_an_attention_item_names_the_open_finding_it_is_about():
     assert ('"finding" (optional): the number of the open finding in the evidence it is about, as the number alone, '
             'with no "finding" or "#" before it} for things that need the user') in system
     assert ('An open finding that has a number in the evidence is already on the user\'s page with its own fix button: '
-            'an item about a matter one of them shows must give that number as "finding", and then opens nothing new '
-            '(a security item opens all the same). A non-security item that names an open case or finding is not '
-            'shown to the user as a case of its own, so what the look found out about it belongs in the digest '
-            'lines.') in user
+            'an item about a matter one of them shows must give that number as "finding", and then opens nothing new. '
+            'An item that names an open case or finding is not shown to the user as a case of its own, so what the look '
+            'found out about it belongs in the digest lines.') in user
 
     def kept(items):
         look, _ = check_verdict({"why": "w", "attention": items}, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
@@ -272,23 +261,21 @@ def test_an_attention_item_names_the_open_finding_it_is_about():
                  {"title": "f", "finding": 1.5, "case": 7}]) == [("d", None, None), ("e", None, None), ("f", 7, None)]
 
 
-def test_a_plain_item_naming_a_finding_sorts_as_named_as_one_naming_a_case_does():
-    """The sort reads only the shape of the number (_case_id), as it does for `case`: a plain item with a well-formed
+def test_an_item_naming_a_finding_sorts_as_named_as_one_naming_a_case_does():
+    """The sort reads only the shape of the number (_case_id), as it does for `case`: an item with a well-formed
     `finding` sorts among the named ones, behind a new matter, even when that finding is closed, on another host or has
     no fix button, so it opens as ever and the cap can cut it (the same trade-off as an id that names no open case). A
-    malformed number is no number, and a security item's `finding` does not count: it can open its case all the same."""
+    malformed number is no number."""
     def kept(items):
         look, _ = check_verdict({"why": "w", "attention": items}, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
-        return [(a["title"], a["security"], a.get("finding")) for a in look.attention]
+        return [(a["title"], a.get("finding")) for a in look.attention]
     shown_three = [{"title": "reboot", "finding": 32}, {"title": "unit", "finding": 9591},
                    {"title": "disk", "finding": 7}]
     assert kept(shown_three + [{"title": "NEW disk failing"}]) == [
-        ("NEW disk failing", False, None), ("reboot", False, 32), ("unit", False, 9591)]
-    assert kept([{"title": "s1", "security": True, "case": 1}, {"title": "s2", "security": True, "finding": 5},
-                 {"title": "p"}]) == [("s2", True, 5), ("s1", True, None), ("p", False, None)]
+        ("NEW disk failing", None), ("reboot", 32), ("unit", 9591)]
     for bad in ("#5862", "finding 5862"):    # no number, so it sorts with the new matters, in the model's own order
         assert kept([{"title": "x", "finding": bad}, {"title": "NEW"}, {"title": "y"}, {"title": "z"}]) == [
-            ("x", False, None), ("NEW", False, None), ("y", False, None)]
+            ("x", None), ("NEW", None), ("y", None)]
 
 
 def test_fields_kept_only_for_their_kinds():
@@ -299,17 +286,16 @@ def test_fields_kept_only_for_their_kinds():
     rule, _ = check_verdict(full, RULE, TOOLS, W_HOSTS, TODAY)
     assert rule == Verdict(why=["w"])
     urgent, _ = check_verdict(full, {"kind": "note", "host": "hub", "urgent": 1}, TOOLS, W_HOSTS, TODAY)
-    assert (urgent.push, urgent.settled, urgent.security) == (True, True, False)
+    assert (urgent.push, urgent.settled) == (True, True)
     deferred, _ = check_verdict(full, {"kind": "note", "host": "hub", "urgent": 0}, TOOLS, W_HOSTS, TODAY)
-    assert (deferred.push, deferred.settled, deferred.security) == (None, True, True)
+    assert deferred == Verdict(why=["w"], settled=True)    # no mark of its own: what is urgent says so when it is told
     look, _ = check_verdict(full, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
-    assert not look.security and look.push is None and look.digest == ["d1", "d2", "d3"] and not look.suggestions
+    assert look.push is None and look.digest == ["d1", "d2", "d3"] and not look.suggestions
     assert [a["title"] for a in look.attention] == ["t" * 79 + "…", "b", "c"]
-    assert look.attention[0] == {"title": "t" * 79 + "…", "why": ["because"], "security": True}
-    assert look.attention[1]["security"] is False
+    assert look.attention[0] == {"title": "t" * 79 + "…", "why": ["because"]}
     review, _ = check_verdict(full, {"kind": "review", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
     assert len(review.suggestions) == 50 and review.suggestions[0] == {"item": "k0", "suggestion": "s"}    # no cap
-    assert not review.attention and not review.digest and review.security is False
+    assert not review.attention and not review.digest
 
 
 def test_a_look_names_the_open_items_whose_cause_is_gone_by_id_and_why():

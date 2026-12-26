@@ -805,7 +805,7 @@ def test_a_long_finding_keeps_its_case_link_when_clipped():
 def test_a_security_case_without_a_finding_turns_the_verdict_red():
     st = host_status()
     st.update(findings=[], verdict={"text": "1 thing needs you", "need_you": 1, "notes": 0})
-    st["open_cases"] = [_case(5, "vps", "security", "a security problem in the daily look: x", needs_you=True,
+    st["open_cases"] = [_case(5, "vps", "security", "A hole in the proxy", needs_you=True,
                               level="fail")]
     assert render_status(st, 80, True).splitlines()[0] == "\x1b[1;31m1 thing needs you\x1b[0m"
     st["open_cases"][0]["level"] = "warn"    # a review, say: amber, as on the page

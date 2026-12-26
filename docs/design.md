@@ -67,8 +67,8 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 - `triage = false` (default true) takes a tool off triage's belt, and `maybe_look` queues no Security review for its
   known items. Nothing else reads it.
 - `look = false` (default true): the daily look's evidence (`evidence_for`) leaves out the tool's open findings and the
-  cases opened on them by a tap (source `finding`, ident `<tool>/...`), since a look's item marked security opens a
-  security case, which pushes. It keeps the look from turning a finding that pushes nothing into a push; a finding that
+  cases opened on them by a tap (source `finding`, ident `<tool>/...`): it is for a card whose findings aren't the local
+  model's to raise again, since what a look raises stands under Needs you and leads the digest. A finding that
   pushes by itself (a fail, a security item, a failed auto-fix) pushes whatever the key says. `look` is read before
   every other key, so a tool a later key breaks keeps it. Nothing else reads it, so such a tool is `triage = false` too:
   triage's verdict on another case it ran the tool for carries its words.
@@ -526,7 +526,7 @@ it doesn't know:
   doesn't hold (SO_REUSEADDR lets a second one bind a UDP port), is judged apart, under its own name. Either failing
   fails the run (exit 1, the reason on stderr): what a failed `ss` printed may end on a cut line, which reads as a listener the kernel holds, and a failed list leaves a socket
   unit's listener keyed `systemd`, so either would push a false new listener. A failed run opens and closes nothing,
-  and the card greys and warns after 10 minutes. Where systemd isn't the init (`/run/systemd/system` isn't a folder:
+  and the card greys, warns after 10 minutes and pushes after an hour ("A silent watch", under The engine). Where systemd isn't the init (`/run/systemd/system` isn't a folder:
   sd_booted(3)'s own test, which also holds for a host with no `systemctl`) there are no socket units and `list-sockets`
   isn't run: it would exit 1, saying it can't operate, and grey the card of a host that never had a socket unit.
   `ss -p` reads every process's open files before it lists the sockets, so a socket opened in between has no process
@@ -536,7 +536,21 @@ it doesn't know:
   gone. The Security card, the inventory and the CVE watch share this read (`hkinv.read_sockets`), so all three say
   the same of one socket. A listener the kernel holds is still there; nothing is stored between runs, and a second
   read that fails fails the Security run as the first would (and leaves the inventory's and the CVE watch's sockets
-  unanswered, as a failing first read does). An SCTP socket can hold several addresses and `ss` prints one of them
+  unanswered, as a failing first read does). A listener on a container network only is no finding, so it
+  has no item, no case and no push; the card names it (at most 14, `ALONE_SHOWN`: the most seen at once was 14, on
+  2026-12-21), and `--detail` lists them in a block of
+  their own (`split`; the user's pick of 2026-12-24, "Yes, show them on the card only (Recommended)": of 24 listener pushes in
+  eight weeks 11 were test servers bound so, and none of the 24 was a threat). It is bound to a private address (RFC 1918, RFC
+  4193, link-local) that no interface holds but bridges whose every port is a container's: a veth with its other end in
+  another network namespace. `ip -d -j addr` says so on the host itself (`container_bridges`), asked only when a socket is
+  bound to a private address. A bridge with no port counts too: Docker's have none while no container is up, and so does a
+  VM's bridge while the VM is off, until it starts. What is checked is the interfaces, not who can send there: a machine
+  that routes to such an address through the host, by hand, may still reach it. A bridge with a network card, a bond, a
+  VLAN, a tunnel or a VM's tap on it, one whose public
+  address may be routed to the host, a wildcard bind, and a host where `ip` doesn't answer or says something else are judged by
+  the list as ever. When the same program later listens where something outside reaches it, that is its first sighting, and
+  it pushes. A tunnel's target at such an address is reviewed as any target is, and the inventory's `exposed:*` flags don't
+  read the rule. An SCTP socket can hold several addresses and `ss` prints one of them
   (iproute2 6.15, tried 2026-12-24: one open to all read as the address of its latest client), so `parse_ss` gives it
   the address `*`: it counts as beyond loopback unless it is bound to a device that isn't, and no text names an address
   of it. A container's published SCTP port is not read from `ss` and keeps the address docker names. No named tunnel
@@ -1511,6 +1525,18 @@ error.
   keeps the last good output; after 10 minutes it warns. Any exit is an answer of the host's, the wrapper's own timeout
   (124) too; a run that the core had to kill, since nothing came back in the tool's time and 25 s more, is none: it neither
   closes the host finding nor puts it off.
+- **A silent watch.** `security`, `logins` and `setuid` (`WATCHES`) look for what somebody may want to hide. So their
+  warning becomes a `fail` after an hour of failed runs (`SILENT_S`) on a host that answers: a rule case, one push, and
+  "Resolved" with the next good run (the user's pick of 2026-12-24, "Yes, one push and its "Resolved" (Recommended)",
+  asked for these three). An hour is twelve failed runs of a 5-minute watch. The daily one runs again an hour after a
+  failed run, or after a failed Resolve check, in place of a day, so two failures an hour apart tell of it. A failed run
+  says it, never the clock: in the week to 2026-12-25 a clock alone would have pushed four times, each for one daily run
+  that a reboot had cut, and this rule not once (no 5-minute watch was silent for more than 11 minutes). A run that did
+  not reach its host makes no `fail`, as the host may just have gone, before its own finding says so. The hour starts
+  again when the host's unreachable finding closes, so a first failed run after a night off says nothing, and when a tool
+  that was off is on again. A push already sent keeps its finding through an outage, for its "Resolved". An incomplete
+  run (exit 3) is fresh data: its card says what it could not read. `setuid` has none, so its walk, cut short, prints a
+  `warn` line. A tool whose own `tool.toml` is broken never runs, and its card says so with no push.
 - **Status.** `Engine.status()` builds the JSON that the page, `hk` and the digest share: the verdict, what needs
   you, every card with its sections, findings and buttons. Display text is built here once (the "kept quiet by
   <name>" suffix, for example), so the page and the CLI never disagree.
@@ -1569,7 +1595,14 @@ form stays accepted.)
 
 **Hogs.** The host tool reports a process at 90 % of a core for 30 minutes, or at 30 % of memory for 10 minutes,
 as a hog with a hold. It stays hidden until the hold passes, then opens at most one case per process name per day.
-The model decides whether it pushes. A CPU hog's note also says how long ago the process started and how much CPU it
+The model decides whether it pushes. Its note shows, on the page and its card, while it is being judged, after it pushed, and
+with triage off. One judged harmless goes from both (`CaseBook.hog_quiet`), and from what the daily look reads, which
+raised one such process twice more; its case stays under Closed and in the digest's count, and a day later the hog is
+judged afresh. The finding's key is the process's name alone, so it stays away only while its line names the command that
+case judged, read after the pid in any order of the line's parts: another program under the name (a second VM's `kvm`
+stood hidden behind the first's verdict for 3 hours in the week before) was never judged, and shows. Until 2026-12-24 its note stood there until the process calmed down: some hog did 46% of the time from 12-02
+on, and 182 of 190 had been kept quiet (the user's pick, "Both quieter (Recommended)").
+A CPU hog's note also says how long ago the process started and how much CPU it
 has used since, so a process that has spun at a core for days reads apart from a short build. Both come from the
 sample's own read of `/proc/<pid>/stat`, and the age from the kernel's boot clock, which lxcfs can't rewrite as it
 does `/proc/uptime`. They stand after the command, so that the title a Noise or Should-have-pushed tap cuts into the
@@ -1611,9 +1644,9 @@ scheduled, changing nothing, on that host, not `events`) is checked; `detail` na
 exception: its word would close a case whose note goes on): a person's own look or a detector's case at a warn or a fail
 (`own`, below),
 `capture`, `note`, `ask`, a look's attention item, `review` and `autofix` once its finding is closed; a security note, a
-security case from a look or the scout, and a security case whose tool is off (Dismiss's orphan), once they have pushed,
+security case of the scout's, and a security case whose tool is off (Dismiss's orphan), once they have pushed,
 so a fixed security matter reads `resolved by the user` and not `dismissed`, which the daily look and the scout read as
-"not a problem". The daily look closes an attention item too, but never a security one (below). Kinds: `rule`,
+"not a problem". The daily look closes an attention item too (below). Kinds: `rule`,
 `detector`, `hog`, `finding` and `security` from a finding are checked while their finding is open and its tool can run.
 What the word never closes: a finding's case, which closes when its finding clears (so for `events`, such as logins, and
 a tool that can't run now, it has no Resolve), unless it is a person's own look, a detector's case or a check could not
@@ -1660,9 +1693,8 @@ note aside, and Resolve's word stays refused while the note goes on), and so do 
 event's notes, which take no Dismiss.
 
 **The daily look closes what it found gone.** An attention item closes by a person's tap or by a later daily look. The
-look's evidence opens with each open attention item on its host, with its id (`- look, open, id <n>: <title>`; a
-security item's line says `security` where this says `look`; the other open cases carry their ids too, for an
-attention item's `case`, but only these may be named under `resolved`), and then the items the looks closed (`- look, closed
+look's evidence opens with each open attention item on its host, with its id (`- look, open, id <n>: <title>`; the other
+open cases carry their ids too, for an attention item's `case`, but only these may be named under `resolved`), and then the items the looks closed (`- look, closed
 (resolved by the daily look: <why>): <title>`); both lists stand outside the evidence's cap, so a cut never reaches an
 item it may name under `resolved` or a close the next look must see. The other open cases, which an attention item may
 name as its `case`, sit inside the cap (`LOOK_EVIDENCE_MAX`): the model is shown no id for one the cap cut from the middle,
@@ -1680,10 +1712,8 @@ else is counted, and the first three are quoted, in an `attention` line on the l
 case id and a why: …`; `CaseBook.verdict` gives a look's note that kind). Then `CaseBook._look_resolved`, which runs
 before the look's attention items, accepts only the id of an attention case open on the look's host when the verdict
 comes in. Those are the ids the evidence listed, since that list stands outside the cap and one look per host is open
-at a time, so an id the look was not shown never closes. It refuses four kinds the user's Resolve takes. One that counts a problem that comes
-back (below) waits for the user's word: nothing wrong this morning is not the end of it. A security
-item closes by that Resolve alone: an event that has passed (a login, a listener gone by the morning) is not a fix, and
-text an outsider writes into a host's journal could otherwise steer the look into closing one. An item with a turn at
+at a time, so an id the look was not shown never closes. It refuses three kinds the user's Resolve takes. One that counts a problem that comes
+back (below) waits for the user's word: nothing wrong this morning is not the end of it. An item with a turn at
 work or a prompt open (`agent_state` not idle) closes by it too, which stops the turn. So does one that holds the user's
 words for Claude Code (`agent_held`: the turn ended before it took them): a look's close would end the case with the
 words unanswered. For the rest the look asks the user's own rule (`resolve_refused`). A closing item gets a `resolved` line (`by the daily look, case <look>: <why>`) and
@@ -1821,29 +1851,15 @@ the mode like any command, and the classifier judges it in `auto` ("A turn's run
 below); a site's own `permissions.ask` is joined as it gives it, and is the only ask there is. `deny`, in every mode,
 refused with no prompt: each host's `off_limits`, in both the Bash form (`cat`, `ls` and `cd`) and the Read form (the
 path and everything under it), which protect the disks behind them (an `off_limits` entry with nothing but slashes and
-stars makes no rule, since it would deny every command); and the walks that reach them with no text such a deny could
-match: `find /` and a literal star right after a slash of the root (` /\**`, `ROOT_WALKS`: `/*`, `/**`, `/*/x`; `\*` as
-a literal star, as below), and a
-command that names an entry's parent folder whole (`/srv` for `/srv/pool*`, cut back to its leading folders with no
-wildcard, de-duplicated; an entry at the root adds none: the bare-root limit covers it), with or without its slash, last
-or followed by more words, or with a star glued to the parent or right after its slash (`ls -d /srv/`, `ls /srv*`, `ls
--l /srv/*`, `ls /srv/*/`; written `\*`, which one real turn on Claude Code 2.1.347 (auto mode, 2026-12-14) read as a
-literal star in ` /\**`: `echo x /*` was refused by a settings rule and `echo x /etc` ran; the permissions page
-documents `*` as the Bash wildcard and mentions no escape. Not probed: the forms after a folder name, which would
-match nothing if `\*` is no literal star there). A deny matches words, so text that holds them is refused too: `hk tell
-"see /srv for it"`, a C comment's ` /* ` in a heredoc; the turn rewords it. No deny is a spelling filter on a word of
+stars makes no rule, since it would deny every command). A deny matches words, so text that only holds such a path is
+refused too, and the turn rewords it. A walk that reaches the path without naming it (`find /`, `du /`, `ls /*`, `ls /srv`
+or `ls /srv/*` for `/srv/pool*`) is refused by no rule of ours: the mode judges it, and the prompt tells the turn not to.
+Rules on the words of a walk stood from 2026-12-13 to 12-24 and refused three commands, each an `echo` of such words (the
+user's pick, "Both go (Recommended)"). No deny is a spelling filter on a word of
 ours: what is the user's (`hk ask`, `hk prompt`, `hk prompts`, `hk tui`, `hk tool approve|reject`) is refused by the CLI
 itself under `HK_AGENT` (`agent_refusal`), however the command writes it, and so is a `hk run` with `HK_AGENT` set and
 no case number in `HK_CASE` (the server takes a run that names no case as the user's typed command, by hand; a command
-that unsets both is the approved root class). Not caught by any rule of ours, and left to the mode and the agent's
-notes, the approved limit on patterns (in `auto` such a command can wait for the classifier's review: Claude Code's
-permissions page, "Read-only commands", read 2026-12-13, says the built-in read-only set runs without a prompt on paths
-in the working directories and, in auto mode, "can also wait for the classifier's review", and doesn't say when it
-doesn't; for `default` (Manual mode) it says most of these commands prompt on paths outside the working directories,
-and doesn't say which (`du` is in the set); neither has been seen on a real bare-root walk): a bare ` /`, which is also `cd
-/`, `df /`, a path in a search pattern and division in `awk` (so `du /` and `grep -r x /`), `/srv/foo`, quoted
-spellings, `//srv`, `/srv/.`, a glob that is not a star at that place (`/dis*`, `/disk?/`), `find` with an option before
-the `/` (`find -L /`), a command that reaches a tree from its working folder. `allow` for the read verbs, `hk settle` (a
+that unsets both is the approved root class). `allow` for the read verbs, `hk settle` (a
 write: it closes the note `HK_CASE` names, which is the turn's own as housekeepd sets it; `/api/settle` takes the case
 from the request and the CLI token says which turn sent it nowhere, so setting `HK_CASE` to another case's number is
 among the standing changes below, left to the classifier) and `Read` of `/var/log`, `/etc`, `/proc`, `/sys` and `/usr`
@@ -2510,7 +2526,8 @@ keeps the deadline and puts a running triage back in the queue.
 
 - rule fails and security items push, with or without a why; a rule fail that cleared during the wait does not;
 - captures, hogs and urgent notes push when the model says so; a capture with `always_notify` always pushes;
-- detector, finding, look, review and ask cases never push on their own; a security matter a look finds opens a security case;
+- detector, finding, look, review and ask cases never push on their own: what a look finds, a security problem too, goes
+  into the digest;
 - a tool case always pushes;
 - with triage off, urgent notes push after the wait, captures push only with `always_notify`, hogs go to the digest;
 - a late "push" verdict on a capture or hog that went to the digest still pushes once, within 30 minutes.
@@ -2924,56 +2941,39 @@ this was built.
 
 **The daily look.** At `look_at` each reachable host gets a look case: processes, services, its findings and recent
 cases, and the inbox notes that are due. Its lines go into the digest, which waits up to 15 minutes for them.
-Its verdict's fields are `why`, `digest`, `attention` (what needs the user, a case each: a plain item that names an
-open case, a finding whose own case is open, or a finding the page lists with a fix button opens none; a security item
-opens none only when the open case it names pushes, or its named finding's own does) and `resolved`
+Its verdict's fields are `why`, `digest`, `attention` (what needs the user, a case each, but for an item that names an
+open case, a finding whose own case is open, or a finding the page lists with a fix button) and `resolved`
 (the open attention items its check found gone, by id: "The daily look closes what it found gone", under Cases).
-A security problem is an attention item with `"security": true`, opened as a security case titled by the item and
-matched by that title against the open security cases the looks raised; items marked security go first, so the
-cap of 3 never cuts one. Every open case in the evidence carries its id, and an item may name the one it is about
+Nothing a look says pushes, a security problem included: its items are the first lines of the digest half an hour later,
+never cut for size, and the tools' own security findings push by themselves, at once. Until 2026-12-24 an item could be marked security and then opened a
+security case, which pushed (a deferred note's verdict could too, and none ever did): 9 of 357 looks pushed one, none both
+new and important (the user's pick, "Both quieter (Recommended)"). Five of the nine were a mark on a host the model
+called healthy, two were listeners still waiting for their first review, and one repeated a login that had just pushed.
+Every open case in the evidence carries its id, and an item may name the one it is about
 (`"case": <id>`, the number alone: the field's text says so, as the evidence prints `id 556` and a "#556" or an
 "id 556" reads as no id): an item naming an open case on the look's host opens nothing and adds `still open as case
 <id> (<that case's title>): <item title>` to the look, as a title match adds `still open: <title>`; the case's own
-title is there so a wrong id shows as one. A security item counts as open that way only when the case it names
-pushes (kind `security`, or a note flagged security; a title match reads only the security cases a look raised): one
-naming any other case is judged by its title, and opens a security case, as before, unless the finding it also names has
-a case of its own that pushes (below). A security item's words also go onto the case it names, as an
-`attention` line (`the daily look (case <n>) named this case for: <item title>: <its first why line>`): a wrong id
-silences the item, and the case the user was pushed about is then the only place its words are kept. A plain item
-leaves no line on the case it names: the line would count as activity, and an open ask or idea goes idle, or expires,
-by its last line. Items that name no case id (nor, for a plain item, a `finding` number: see below) come before those
-that name one, within each of the security class and the rest, before the cap of 3, so the cap does not drop a new
+title is there so a wrong id shows as one. The item leaves no line on the case it names: the line would count as activity,
+and an open ask or idea goes idle, or expires, by its last line. Items that name no case id and no `finding` number (below)
+come before those that name one, before the cap of 3, so the cap does not drop a new
 matter in favour of one already open (an item naming an open case opens nothing, and the model raises open matters
-daily). The sort reads only the shape of the id (the number alone; a plain item's `finding` number likewise), not
+daily). The sort reads only the shape of the id or the number (the number alone), not
 whether it names an open case: that is decided after the verdict is read, so an id that names no open case still sorts
 as named, and with 4 or more items the cap can cut it though it would have opened (a shape not seen in 27 real looks).
-Why: on 2026-11-14 a root login opened finding security case
-556 (pushed), and the next look raised the same login as a security item while its why said "Already open as a
-case.": a finding's case has no title a look's item could match, and the prompt's "one already open as a case needs
-no second one" (since 2026-11-03) did not hold the model; it opened 564 and pushed again. Since 2026-11-15 a look is not asked for a `security` of its own, and its parsed verdict keeps
-none (the stored field is always false): such a mark had no title but the summary's first line, so it matched an open
-case only while that line stayed word for word the same, and the local model set it for items it only listed as still
-open ("<host> is healthy ...": 4 of the 7 security cases looks opened from 2026-11-05 to 11-14, each pushed).
 A finding the page lists with at least one fix button carries its number in the evidence as well, at any level (`- note
 updates, finding 5862: reboot pending (kernel 6.1.1 -> 6.1.2)`): `Engine.fixable` answers it from the page's own rules,
-the rows `status` shows (not an expired finding, not a hog still inside its hold, not a note the user dismissed) that
+the rows `status` shows (not an expired finding, not a hog inside its hold or judged harmless, not a note the user dismissed) that
 have a button by `Engine._actions` (less a tool that is off and a restart the site's list refuses), so the look and the page read the
 same rows and the same buttons (`_shown`, `_actions`; the page also folds repeated dismissable event notes into one row,
 which `fixable` does not: it reads the rows before the fold, a folded note has an open capture case, which the case link
 below answers first, and no tool prints a button for an event note today); every other finding's line is as it was, and
 a CaseBook with no engine numbers none. An item may name the finding it is about (`"finding": <number>`, the number
-alone, read as `case` is): a plain item naming a numbered finding of the look's host opens nothing and adds `still shown
+alone, read as `case` is): an item naming a numbered finding of the look's host opens nothing and adds `still shown
 as finding <n> (<that finding's text>): <item title>` to the look. The look's own digest lines are untouched, so it can
 still mention the matter, but the item has no `<host>: needs you: <title>` digest line either, as one naming a case has
 none: that line stood for a case, and there is none. A finding of the host whose own case is open is read as naming that
-case, numbered or not (our link, not the model's word), when the case the item names does not count: the rules for `case`
-above then apply, so a plain item reads `still open as case <id> (...)`, and a security item counts only when that case
-pushes, its words go onto that case, and a finding whose security case has pushed is not pushed a second time by a
-look's item naming it, whether the item names only the finding or also another open case that does not push (the first
-link that counts is taken: the case the item names, then the finding's own). A security item naming a numbered finding
-that has no such case opens a security case and pushes as before, since a finding pushes nothing by being listed. A
-plain item naming a finding sorts with the items that name a case, before the cap, by the shape of the number alone, as
-`case` does. A number naming another host's finding, a closed one, one the page does not list with a fix button (no
+case, numbered or not (our link, not the model's word), when the item names no open case itself: it then reads `still open as
+case <id> (...)`. A number naming another host's finding, a closed one, one the page does not list with a fix button (no
 button, a held hog, an expired finding) that has no open case, or none, opens the item as before. Why: by 2026-11-26 the
 looks had 11 reboot cases open beside 6 hosts' `reboot pending` findings, each with its Reboot button: 17 lines for 6
 pending reboots in the list the user reads first, two cases for one kernel on one host, and one case saying a host had
@@ -3065,15 +3065,16 @@ it; the scout reviews it, through `listeners:<host>`.
   isn't over. A Stop or a second restart clears it with no result push: the first was asked for, and the second has a
   push of its own. There is no digest line per turn.
 - With `fix_buttons = "view"` every button, Allow, Deny and Ask Claude included, is a VIEW link to `#case/<id>`.
-- The digest goes once a day at `digest_at`: first `Claude waits for your answer:`, one line per prompt that had no push
-  (above), never dropped for size; then open warnings, what cleared since the last digest, the daily look,
-  inbox answers, the notes waiting for a person, and the counts of what the local model kept quiet. The daily look's lines
-  (at most 8, then `… N more on the page`) are, in this order: `<host>: needs you: <title>` for each attention item
-  opened since the last digest and still open (host order); then one line for the items the looks closed since then
-  (their close reason starts `resolved by the daily look: `), `Closed by the daily look: <n> (<host>: <title>; ...)`,
-  the items joined by `; ` when that fits `LINE_MAX` and `see the page` when not; then each look's own digest lines
-  (host order). Many closes are still one line, so they cost the looks' own lines at most that one; 8 needs-you lines
-  leave no room for it, and the page still lists the closes. From the safe list
+- The digest goes once a day at `digest_at`. Its first lines had no push, so no size cut drops them: what the daily looks
+  raised (`look_first`), `<host>: needs you: <title>` for each attention item opened since the last digest and still open
+  (host order), then one line for the items the looks closed since then (their close reason starts `resolved by the daily
+  look: `), `Closed by the daily look: <n> (<host>: <title>; ...)`, the items joined by `; ` when that fits `LINE_MAX` and
+  `see the page` when not; then `Claude waits for your answer:`, one line per prompt that had no push (above). Then open
+  warnings, the daily look's own digest lines (`Daily look:`, host order, at most 8, then `… N more on the page`), inbox
+  answers, the notes waiting for a person, the counts of what the local model kept quiet, and what cleared since the last
+  digest. Until 2026-12-24 a look's `needs you` lines stood in the `Daily look:` section, which the size cut takes before any
+  open finding: with two dozen findings open, none of its lines was left (the digests of 12-22 to 12-25 showed none). From
+  the safe list
   (`SafeList.digest_parts`): "Fixed automatically", one line per run judged worked since the last digest
   (`safe_runs.judged`, the verdict time: the finding closing while the tool is still running is judged when the
   tool ends; a restarted run, at its deadline), and a finding leaves the cleared lines only while its fixed line is

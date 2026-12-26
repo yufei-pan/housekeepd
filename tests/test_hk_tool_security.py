@@ -274,10 +274,13 @@ def test_detail_lists_every_beyond_socket_with_its_entry():
 
 # -- whole runs -------------------------------------------------------------------------------------------------
 
-def fake_run(ss_text, sockets_text=SOCKET_UNITS, rc=0, sockets_rc=0):
+def fake_run(ss_text, sockets_text=SOCKET_UNITS, rc=0, sockets_rc=0, ip=None):
+    """`ip`: what `ip -d -j addr` answers, (exit, text), or None where there is no `ip`."""
     def run(argv, timeout=10):
         if argv[0] == "ss":
             return rc, ss_text, "" if rc == 0 else "ss: boom"
+        if argv == ["ip", "-d", "-j", "addr"] and ip is not None:
+            return ip[0], ip[1], ""
         if argv[:2] == ["systemctl", "list-sockets"]:
             return sockets_rc, sockets_text, "" if sockets_rc == 0 else "Failed to connect to bus"
         return 127, "", "not found"
@@ -321,6 +324,147 @@ def test_ss_failing_fails_the_tool(monkeypatch, capsys):
     monkeypatch.setenv("HK_HOST", "hub")
     rc, text = go("hub", "", rc=127)
     assert rc == 1 and text == "" and "ss -HltnupS failed" in capsys.readouterr().err
+
+
+# -- a listener on container networks only ------------------------------------------------------------------------
+
+def link(name, kind=None, *ips, master=None, **fields):
+    """One interface as `ip -d -j addr` prints it (iproute2 6.1 to 7.4 on real hosts), the fields the tool reads."""
+    out = {"ifname": name, "addr_info": [{"family": "inet6" if ":" in ip else "inet", "local": ip} for ip in ips], **fields}
+    if kind:
+        out["linkinfo"] = {"info_kind": kind}
+    if master:
+        out["master"] = master
+    return out
+
+
+def bridge(name, *ips):
+    return link(name, "bridge", *ips)
+
+
+def veth(name, master, peer="container"):
+    """A container's port, its other end in another network namespace; `peer`: the other end's name when it is in this one."""
+    return link(name, "veth", master=master, link_index=2, link_netnsid=0) if peer == "container" else \
+        link(name, "veth", master=master, link=peer)
+
+
+def addrs(*links):
+    return json.dumps([link("lo", None, "127.0.0.1", "::1"), link("eth0", None, "192.0.2.10", "192.0.2.11")] + list(links))
+
+
+def listeners_of(ss_text, ip, argv=(), expected_dir=None):
+    """(the card's text, its parsed findings) of a whole run where `ip -d -j addr` answers `ip`."""
+    rc, text = go("vps", ss_text, argv, expected_dir=expected_dir, ip=ip if isinstance(ip, tuple) else (0, ip))
+    assert rc == 0
+    return strip_spans(text), blocks.parse(text).findings
+
+
+@pytest.fixture
+def vps_env(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "vps")
+
+
+DOCKER = addrs(bridge("docker0", "198.51.100.1", "fe80::1"), veth("veth1", "docker0"), veth("veth2", "docker0"),
+               bridge("br-empty", "203.0.113.1"))    # a network with no container up has no port
+SSHD = tcp("0.0.0.0:22", u("sshd"))
+
+
+def test_a_listener_on_container_networks_only_is_named_on_the_card_and_is_no_finding(vps_env):
+    text, found = listeners_of(ss(SSHD, tcp("198.51.100.1:41931", u("testd")), udp("203.0.113.1:41932", u("other")),
+                                  tcp("[::ffff:198.51.100.1]:41933", u("mapped")), tcp("[fe80::1]%docker0:41934", u("local"))), DOCKER)
+    assert found == [] and "```status" not in text
+    assert text.startswith("1 listening port beyond loopback and the tailnet, all expected")
+    assert ("On container networks only, not on the list: local on [fe80::1]%docker0 port 41934/tcp, mapped on "
+            "[::ffff:198.51.100.1] port 41933/tcp, other on 203.0.113.1 port 41932/udp, testd on 198.51.100.1 port 41931/tcp\n") in text
+    # the interface `ss` names decides for an address two bridges hold, one of which leads out
+    both = addrs(bridge("docker0", "fe80::1"), bridge("br0", "fe80::1"), link("eth1", None, master="br0"))
+    assert listeners_of(ss(SSHD, tcp("[fe80::1]%docker0:41934", u("local"))), both)[1] == []
+    text, _ = listeners_of(ss(*[tcp("198.51.100.1:%d" % (41000 + n), u("testd")) for n in range(17)]), DOCKER)
+    assert text.count("port 410") == mod.ALONE_SHOWN == 14 and "port 41013/tcp and 3 more\n" in text
+
+
+def test_the_detail_lists_them_apart_and_a_list_line_or_a_tap_covers_one(vps_env, tmp_path):
+    (tmp_path / "vps.txt").write_text("tcp 22 sshd\ntcp 41931 testd  # mine\n")
+    here = ss(SSHD, tcp("198.51.100.1:41931", u("testd")), tcp("198.51.100.1:41932", u("other")), tcp("198.51.100.1:41933", u("tapped")))
+    text, found = listeners_of(here, DOCKER, ["--detail", "expected=listen:tcp/41933:tapped"], expected_dir=tmp_path)
+    assert found == [] and "not on the list: other on 198.51.100.1 port 41932/tcp\n" in text
+    log = text.split("```log listeners on container networks only\n")[1].split("```")[0].splitlines()
+    assert log == ["tcp 198.51.100.1:41931  testd  = tcp 41931 testd  # mine", "tcp 198.51.100.1:41932  other  not on the list",
+                   "tcp 198.51.100.1:41933  tapped  = expected in housekeepd"]
+
+
+PUBLIC = "100.128.0.1"    # not private (the first address past the tailnet's range): what outside may route to the host
+OUTSIDE = {    # each: what the host's interfaces are, and what the listener on br0 is bound to
+    "a network card is a port": (addrs(bridge("br0", "198.51.100.1"), veth("veth1", "br0"), link("eth1", None, master="br0")), "198.51.100.1"),
+    "a bond is a port": (addrs(bridge("br0", "198.51.100.1"), link("bond0", "bond", master="br0")), "198.51.100.1"),
+    "a VLAN is a port": (addrs(bridge("br0", "198.51.100.1"), link("eth0.5", "vlan", master="br0")), "198.51.100.1"),
+    "a tunnel is a port": (addrs(bridge("br0", "198.51.100.1"), link("vx0", "vxlan", master="br0")), "198.51.100.1"),
+    "a VM is a port": (addrs(bridge("br0", "198.51.100.1"), veth("veth1", "br0"), link("tap9", "tun", master="br0")), "198.51.100.1"),
+    "a veth into another bridge here": (addrs(bridge("br0", "198.51.100.1"), veth("veth1", "br0", peer="veth2"),
+                                              veth("veth2", "br1", peer="veth1"), bridge("br1")), "198.51.100.1"),
+    "a port of a kind not said": (addrs(bridge("br0", "198.51.100.1"), {**veth("veth1", "br0"), "linkinfo": {}}), "198.51.100.1"),
+    "a public address": (addrs(bridge("br0", PUBLIC), veth("veth1", "br0")), PUBLIC),
+    "the address is a card's too": (addrs(bridge("br0", "192.0.2.11"), veth("veth1", "br0")), "192.0.2.11"),
+    "the address is no bridge's": (DOCKER, "192.0.2.11"),
+    "an address no interface holds": (DOCKER, "198.51.100.200"),
+    "the same link-local address on a bridge that leads out": (
+        addrs(bridge("docker0", "fe80::1"), bridge("br0", "fe80::1"), link("eth1", None, master="br0")), "[fe80::1]%br0"),
+    "any address": (DOCKER, "0.0.0.0"), "any address of both versions": (DOCKER, "*"),
+    "any address, by the bridge's device": (DOCKER, "0.0.0.0%docker0"),
+    "ip fails": ((1, DOCKER), "198.51.100.1"), "ip times out": ((124, ""), "198.51.100.1"), "ip prints nothing": ("", "198.51.100.1"),
+    "ip prints no JSON": ("2: docker0    inet 198.51.100.1/16", "198.51.100.1"), "ip prints another shape": ('{"a": 1}', "198.51.100.1"),
+    "ip prints rows of another shape": ("[1, 2]", "198.51.100.1"), "ip prints no addresses": ('[{"ifname": "docker0"}]', "198.51.100.1"),
+    "ip prints an address that is none": ('[{"ifname": "docker0", "addr_info": [{"local": "x"}]}]', "198.51.100.1"),
+}
+
+
+@pytest.mark.parametrize("ip, bound", OUTSIDE.values(), ids=OUTSIDE)
+def test_every_other_listener_is_judged_as_ever(vps_env, ip, bound):
+    text, [f] = listeners_of(ss(SSHD, tcp(bound + ":41931", u("testd"))), ip)
+    assert (f.level, f.key, f.kind, f.text) == (
+        "warn", "listen:tcp/41931:testd", "security", "testd listens on %s port 41931/tcp, not on the expected list" % bound)
+    assert text.startswith("2 listening ports beyond loopback and the tailnet, 1 not expected") and "container networks only" not in text
+
+
+def test_a_program_that_listens_on_a_card_too_is_a_finding_for_what_leads_out(vps_env):
+    _, [f] = listeners_of(ss(tcp("198.51.100.1:41931", u("testd")), tcp("192.0.2.11:41931", u("testd"))), DOCKER)
+    assert f.text == "testd listens on 192.0.2.11 port 41931/tcp, not on the expected list"
+
+
+def test_ip_is_asked_only_for_a_listener_on_a_private_address(vps_env):
+    asked = []
+    answer = fake_run(ss(SSHD, tcp(PUBLIC + ":80", u("web")), tcp("127.0.0.1:1", u("a")), tcp("100.64.0.12:2", u("b"))))
+    mod.main([], run=lambda argv, timeout=10: asked.append(argv[0]) or answer(argv, timeout), expected_dir=EXP, out=io.StringIO(),
+             read_cmdline=lambda pid: None, root=BOOTED.name)
+    assert asked == ["ss", "systemctl"]
+
+
+def test_a_listener_that_leads_out_pushes_and_one_on_a_container_bridge_never_does(vps_env, tmp_path):
+    """The tool's own output through the engine: a new listener on a bridge with a network card, or at a public address of a
+    bridge with none, pushes at its second run; the same program on a container bridge opens nothing."""
+    from test_hk_engine import calls, feed, findings, make_engine, wait
+    lan = addrs(bridge("docker0", "198.51.100.1"), veth("veth1", "docker0"), bridge("br0", "192.0.2.20"),
+                link("eth1", None, master="br0"), bridge("br1", PUBLIC), veth("veth2", "br1"))
+    engine = make_engine(tmp_path)
+    try:
+        def run_of(*lines):
+            rc, text = go("vps", ss(SSHD, *lines), ip=(0, lan))
+            feed(engine, "security", "vps", [], extra=text, step=300)
+        run_of()    # the baseline
+        for _ in range(3):
+            run_of(tcp("198.51.100.1:41931", u("testd")))
+        wait(engine)
+        assert calls(engine) == [] and findings(engine) == [] and engine.store.cases(limit=10) == []
+        assert engine.store.item("security", "vps", "listen:tcp/41931:testd") is None    # not seen: it is new once it leads out
+        for _ in range(2):
+            run_of(tcp("192.0.2.20:41931", u("testd")), tcp(PUBLIC + ":41932", u("testd")))
+        wait(engine)
+        assert [c[:2] for c in calls(engine)] == [
+            ("security", "vps: testd listens on 192.0.2.20 port 41931/tcp, not on the expected list"),
+            ("security", "vps: testd listens on %s port 41932/tcp, not on the expected list" % PUBLIC)]
+    finally:
+        engine.close()
+        engine.store.close()
 
 
 # What `ss` printed before it failed, its last line cut before its process: read as a listing, that line would push as a
@@ -470,15 +614,19 @@ def test_whole_tool_on_python_39(tmp_path):
         SS = open(%(ss)r).read()
         def run(argv, timeout=10):
             if argv[0] == "ss":
-                return 0, SS, ""
+                return 0, SS + %(line)r, ""
+            if argv[0] == "ip":
+                return 0, %(ip)r, ""
             return 0, "[::]:10676  cockpit.socket  cockpit.service\\n", ""
         sys.exit(mod.main(["--detail"], run=run, expected_dir=%(exp)r, root=%(root)r))
     ''') % {"lib": str(HK / "tools" / "_lib"), "tests": str(HK / "tests"), "ss": str(HK / "tests" / "fixtures" / "sockets" / "hub.txt"),
-           "exp": str(EXP), "root": BOOTED.name}
+           "exp": str(EXP), "root": BOOTED.name, "line": tcp("198.51.100.1:41931", u("testd")) + "\n",
+           "ip": addrs(bridge("docker0", "198.51.100.1"), veth("veth1", "docker0"))}
     r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=dict(os.environ, HK_HOST="hub"), timeout=60)
     assert r.returncode == 0, r.stderr
     assert "warn [listen:tcp/10676:cockpit.socket] cockpit.socket listens on * port 10676/tcp, not on the expected list" in r.stdout
     assert r.stdout.startswith("44 listening ports")
+    assert "On container networks only, not on the list: testd on 198.51.100.1 port 41931/tcp\n" in r.stdout
 
 
 def test_the_tunnel_cards_paths_run_on_python_39(tmp_path):
@@ -850,6 +998,17 @@ def test_one_finding_per_target_keyed_by_address_and_port_whoever_listens(tunnel
         rc, text, parsed = tunnel_go(tunnel_host, listeners)
         keys.append(target_keys(parsed))
     assert keys == [["tunnel:127.0.0.1/6543", "tunnel:127.0.0.1/6544"]] * 3    # the program is in the words, never the key
+
+
+def test_a_target_on_a_container_bridge_is_reviewed_and_names_what_listens(tunnel_host):
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nname = "app"\nlocalIP = "198.51.100.1"\nlocalPort = 41931\n')
+    answer = tunnel_run(tunnel_host, ss(tcp("198.51.100.1:41931", u("testd"))))
+    out = io.StringIO()
+    mod.main([], run=lambda argv, timeout=10, **kw: (0, DOCKER, "") if argv == ["ip", "-d", "-j", "addr"] else
+             (0, "3: docker0    inet 198.51.100.1/16 scope global docker0\\n", "") if argv[0] == "ip" else answer(argv, timeout),
+             expected_dir=EXP, out=out, read_cmdline=lambda pid: None, root=str(tunnel_host.root))
+    assert [(f.key, f.kind, f.text) for f in blocks.parse(out.getvalue()).findings] == [
+        ("tunnel:198.51.100.1/41931", "security", "a tunnel publishes 198.51.100.1:41931 (testd listens there), not on the expected list")]
 
 
 def test_a_listener_both_beyond_and_published_has_a_finding_of_each_kind(tunnel_host, tmp_path):

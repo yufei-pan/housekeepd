@@ -54,63 +54,6 @@ class RulesError(Exception):
     """A file the agent's rules or prompt need can't be used; the text names it."""
 
 
-# Walks of the whole tree, which reach every off_limits entry with no text an off_limits deny could match, and wake the
-# disks behind them: refused in every mode, since none is ever right (the star forms rest on `\*` being a literal star:
-# see below). Not caught by a rule of ours, and left to the mode
-# and the notes (the common spellings are caught, not every walk): `du /`, `grep -r x /` and the like, since a bare ` /`
-# is also `cd /`, `df /`, a path in a search pattern and division in `awk` (27 of those 30 days' prompts were such, from
-# an ask on them); a glob that is not a star right after the slash (`/dis*`, `/disk?/`); `find` with an option before
-# `/` (`find -L /`). In `auto` such a walk can wait for the classifier's review: Claude Code's permissions page
-# ("Read-only commands") says its built-in read-only set runs without a prompt on paths in the working directories and,
-# in auto mode, "can also wait for the classifier's review" (it doesn't say when they don't); for Manual mode, which is
-# `default`, it says "most of these commands prompt" on "Paths outside your working directories" and doesn't say which
-# (`du` is in the set): the turn's mode decides, and no real walk of the root has been seen either way.
-# `\*` acts as a literal star in ` /\**`: one real turn (Claude Code 2.1.347, 2026-12-14) had `echo x /*` refused and
-# `echo x /etc` run (the page documents `*` as the wildcard and mentions no escape). By the pattern that one rule covers
-# `/*`, `/**`, `/*/` and `/*/x`; only `/*` was seen. Its side effect: a command that holds ` /*` anywhere, a C comment
-# in a heredoc included, is refused.
-ROOT_WALKS = ("Bash(*find / *)", "Bash(*find /)", "Bash(* /\\**)")
-
-
-def _glob_free_parent(path):
-    """The folder an off_limits entry lives in, cut back to its leading folders with no wildcard (`/srv/pool*` and
-    `/srv/*/x` both give `/srv`), or "" for an entry that isn't absolute or sits in the root."""
-    parts = [part for part in path.split("/") if part]
-    if not path.startswith("/") or len(parts) < 2:
-        return ""
-    keep = []
-    for part in parts[:-1]:
-        if any(char in part for char in "*?["):
-            break
-        keep.append(part)
-    return "/" + "/".join(keep) if keep else ""
-
-
-def off_limits_parents(hosts):
-    """Each host's off_limits parent folders, once each: a command that names one whole (`grep -r x /srv`) walks the
-    off-limits entry too, with no text a deny could match. An entry `_makes_rule` rejects adds none, and so does an entry
-    at the root (`/pool*`): it has no parent folder to name, and a bare-root walk is the known limit (`ROOT_WALKS`)."""
-    return list(dict.fromkeys(parent for host in hosts for glob in host.off_limits
-                              if _makes_rule(glob.rstrip("/")) and (parent := _glob_free_parent(glob.rstrip("/")))))
-
-
-def whole_tree_rules(trees):
-    """A deny for a command that names a tree whole: `grep -r x /srv` walks every off_limits entry under /srv, and no
-    off_limits deny sees it because the command never says so. These protect the disks behind an off_limits entry (a
-    walk wakes them), not secrets. The path stands alone as an argument, with or without its slash, last or followed by
-    more words (`* /srv`, `* /srv *`, `* /srv/`, `* /srv/ *`), or with a star glued to it or right after its slash, and
-    anything after the star (`* /srv\\**`, `* /srv/\\**`: `/srv*`, `/srv/*`, `/srv/*/`, `/srv/**`, written `\\*`, read
-    as a literal star as Claude Code read it in ` /\\**` on one real turn (2.1.347, 2026-12-14); these two forms are
-    not probed themselves, and if `\\*` is no literal star here they match nothing). It deliberately doesn't catch
-    `/srv/foo`, a quoted or `//srv` spelling, a glob that is not a star at that place (`/sr?`), or a command that
-    reaches the tree from its working folder (`cd x && grep -r y .`): that stays with the approved limit on patterns. A
-    command whose words name the tree whole, `hk tell "see /srv for it"` included, is refused, and the turn rewords it."""
-    names = list(dict.fromkeys(tree.rstrip("/") for tree in trees if tree.rstrip("/")))
-    return [rule for name in names for rule in ("Bash(* %s)" % name, "Bash(* %s *)" % name, "Bash(* %s/)" % name,
-                                                "Bash(* %s/ *)" % name, "Bash(* %s\\**)" % name,
-                                                "Bash(* %s/\\**)" % name)]
-
-
 # No deny keeps a secret out (2026-11-07, the user's pick "Stay root"): a turn runs as root, and on one host a root
 # process can't be walled off from root's files, so a list of secret paths is a spelling filter (a glob passed it). What
 # keeps a secret out of what the model sees is the model, its instructions and the tool-result redaction hook.
@@ -127,15 +70,14 @@ def skipped_off_limits_lines(hosts):
 
 
 def deny_rules(hosts):
-    """What the agent may never run, each refused with no prompt in every mode (the star forms read `\\*` as a
-    literal star, as Claude Code did for ` /\\**` on one real turn, 2026-12-14). First each host's off_limits, which
-    protect disks a read or a walk would wake, not secrets: each gets the Bash form (`cat`, `ls` and `cd` need it) and
-    the Read form, as the path itself and as everything under it. An entry with nothing in it but slashes and stars
-    would deny every command, so it makes no rule (the prompt still lists it). Then the walks of the root
-    (`ROOT_WALKS`) and of each off_limits parent (`whole_tree_rules`): those walls are word spellings (their docstring
-    says which a respelling passes). No rule names an `hk` verb: the CLI refuses what is the user's
-    (`cli.agent_refusal`, and a run that names no case, `cli.cmd_run`) at the source, while `HK_AGENT` is set, however
-    the verb is quoted or escaped. Every rule appears once."""
+    """What the agent may never run, each refused with no prompt in every mode: each host's off_limits, which protect disks
+    a read or a walk would wake, not secrets. Each gets the Bash form (`cat`, `ls` and `cd` need it) and the Read form, as
+    the path itself and as everything under it. An entry with nothing in it but slashes and stars would deny every
+    command, so it makes no rule (the prompt still lists it). A walk that reaches such a path without naming it (`find /`,
+    `du /`, a star or a command on the folder it sits in) is the mode's and the prompt's, by no rule of ours: rules on
+    those words refused only commands that mentioned them (the user's pick of 2026-12-24, "Both go"). No rule names an
+    `hk` verb: the CLI refuses what is the user's (`cli.agent_refusal`, and a run that names no case, `cli.cmd_run`) at the
+    source, while `HK_AGENT` is set, however the verb is quoted or escaped. Every rule appears once."""
     rules = {}
     for host in hosts:
         for glob in host.off_limits:
@@ -143,8 +85,7 @@ def deny_rules(hosts):
             if _makes_rule(glob):
                 rules["Bash(*%s*)" % glob] = rules["Read(//%s)" % glob.lstrip("/")] = None
                 rules["Read(//%s/**)" % glob.lstrip("/")] = None
-    walls = [*ROOT_WALKS, *whole_tree_rules(off_limits_parents(hosts))]
-    return list(dict.fromkeys([*rules, *walls]))
+    return list(rules)
 
 
 # What Claude Code's auto mode classifier is given, as `autoMode` in the settings: its own rules (`$defaults`) and one

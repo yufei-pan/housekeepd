@@ -522,8 +522,9 @@ def test_a_look_that_finds_the_scouts_hole_too_names_its_case_and_pushes_nothing
     book.tick(NIGHT)
     book.maybe_look(NOW)
     [look] = [c for c in store.triage_rows(("queued",)) if c["kind"] == "look" and c["host"] == "hub"]
-    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "The same hole", "security": True, "case": hole}]), None, NOW)
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "The same hole", "case": hole}]), None, NOW)
     assert [c[1] for c in notifier.calls] == ["hub: A real hole"]
+    assert [c["title"] for c in store.cases(limit=100) if c["ident"].startswith("attention:")] == []    # no second case
 
 
 def test_the_scout_takes_back_a_suggestion_that_still_waits(store, book, notifier, scout):

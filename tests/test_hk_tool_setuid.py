@@ -78,12 +78,16 @@ def test_setuid_find_timeout_is_incomplete():
     fake = Find(rec("/usr/bin/su") + "4755\troot\troot\t10\t1.0\t/usr/bin/cu", rc=124)    # the last record was cut
     rc, text, p = go(fake)
     assert rc == 3
-    assert [f.key for f in p.findings] == ["setuid:/usr/bin/su"] and "timed out after 280 s" in text
+    assert [f.key for f in p.findings] == ["partial", "setuid:/usr/bin/su"] and "timed out after 280 s" in text
+    # the tool has no card: a line of its own is what says so on the page and in the digest
+    assert (p.findings[0].level, p.findings[0].kind, p.findings[0].text) == (
+        "warn", "", "the scan timed out after 280 s, so a new setuid file may be missed")
 
 
 def test_setuid_find_killed_by_a_signal_is_incomplete():
     rc, text, p = go(Find(rec("/usr/bin/su"), rc=-9))    # the OOM killer
-    assert rc == 3 and [f.key for f in p.findings] == ["setuid:/usr/bin/su"] and "killed (signal 9)" in text
+    assert rc == 3 and [f.key for f in p.findings] == ["partial", "setuid:/usr/bin/su"] and "killed (signal 9)" in text
+    assert p.findings[0].text == "find was killed (signal 9), so a new setuid file may be missed"
     assert go(Find("", rc=-9))[0] == 3
 
 

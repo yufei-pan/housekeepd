@@ -157,35 +157,24 @@ change takes it. Reviewers read this first and don't raise these again.
   through in auto mode). A determined agent could edit installed tools, read the token or any key on the host, or send
   forged page headers to the socket. A turn that clears the whole environment (`env -i`, `sudo`), or posts with the CLI
   token it can read to any route that token reaches (`/api/run`, the answer to a prompt, the approval or rejection of a
-  proposed tool), reaches housekeepd as if the user had typed it, beside the `env -u HK_AGENT` it already names. Of the
-  walks that reach an off-limits path without naming it, `find /`, a star right after a root slash (`/*`, `/**`, `/*/x`)
-  and a command that names the path's parent folder whole, or with a star glued to it or right after its slash, are
-  refused as written (a quoted `"/srv"` or a `//srv` is not), and the refusals match words, so a command that only names
-  the folder (a message such as `hk tell "the disks under /srv are fine"`) is refused too: the turn rewords it, and no
-  prompt can allow it (the star forms read `\*` as a literal star, as one real turn on Claude Code 2.1.347 showed for
-  ` /\**` on 2026-12-14; the forms after a folder name are not probed themselves, and if `\*` is no literal star there
-  they refuse nothing); one that names the root with a bare ` /` (`du /`, `grep -r x /`) is stopped by no rule of
-  ours since 2026-12-13, so the turn's mode decides: in auto mode it can wait for the classifier's review (Claude Code's
-  permissions page, "Read-only commands": its read-only set runs without a prompt on paths in the working directories
-  and, in auto mode, "can also wait for the classifier's review"; the page doesn't say when it doesn't; for default
-  (Manual mode) it says most of these commands prompt on paths outside the working directories, and doesn't say which
-  (`du` is in the set); neither is seen on a real walk); the agent's instructions tell the turn
-  not to (a helper agent gets them only through its brief); such a walk may wake the disks behind an off-limits path,
-  and probing sleeping disks has been seen to reset their disk controller, stalling the other disks on it for some
-  seconds.
-  A glob that is not a star at that place (`/dis*`, `/disk?/`), a glob that only expands to an off-limits path
-  (`ls -d /srv/p*`) and `find` with an option before the `/` (`find -L /`) are no refusals either; an off-limits entry in the root itself has no parent folder to refuse.
-- Why: an unprivileged agent would lose `claude --resume` from the user's root terminal and most of its reach.
-- Revisit when: an unprivileged agent would still be useful.
-- Approved: 2026-11-04, "Accept, write it down (Recommended)"; 2026-12-13, the user, of this text, told the stall:
-  "Accept stands (Recommended)": "The three ask rules go; a du / or grep -r / by a turn is stopped only by the
-  turn's notes, and may wake those disks with a possible short stall of the pool SSDs. In 30 days the rules caught
-  27 commands, none such a walk." (Their first "Accept (Recommended)" that day was on wording since withdrawn,
-  so it is no approval of this text; the 2026-11-04 approval is of the earlier wording.) The CLI token's routes to the
-  answer to a prompt and to the approval or rejection of a proposed tool, beside the run endpoint the question named,
-  and the sentence on a glob that only expands to an off-limits path (`ls -d /srv/p*`), added after "Accept stands":
-  2026-12-13, decided on the user's behalf (not their words; they may reverse it). The star forms' words were narrowed
-  on 2026-12-14 after a real turn; the approvals above are of their earlier wording, "not yet probed".
+  proposed tool), reaches housekeepd as if the user had typed it, beside the `env -u HK_AGENT` it already names. A walk
+  that reaches an off-limits path without naming it (`find /`, `du /`, `ls /*`, a command on the folder the path sits in, a
+  glob that only expands to it such as `ls -d /srv/p*`) is stopped by no rule of ours: the turn's mode decides, and the
+  agent's instructions tell the turn not to (a helper agent gets them only through its brief). Such a walk may wake the
+  disks behind the path, and probing sleeping disks has been seen to reset their disk controller, stalling the other disks
+  on it for some seconds.
+- Why: an unprivileged agent would lose `claude --resume` from the user's root terminal and most of its reach. Rules on
+  the words of a walk refused three commands in the eleven days they stood, each only an `echo` of such words.
+- Revisit when: an unprivileged agent would still be useful, or a turn's walk is seen to wake such a disk.
+- Approved: 2026-11-04, "Accept, write it down (Recommended)"; 2026-12-13, the user, told the stall: "Accept stands
+  (Recommended)": "The three ask rules go; a du / or grep -r / by a turn is stopped only by the turn's notes, and may wake
+  those disks with a possible short stall of the pool SSDs. In 30 days the rules caught 27 commands, none such a walk.";
+  2026-12-24, the user, for `/*` and the folder such a path sits in: "Both go (Recommended)", the option's text:
+  "they go (65 lines); naming the disk itself is still refused." The rule on `find /` went with them: the question did not
+  name it, so that is a call made on the user's behalf (not their words; they may reverse it). The CLI token's routes to the
+  answer to a prompt and to the approval or
+  rejection of a proposed tool, beside the run endpoint the question of 2026-12-13 named: 2026-12-13,
+  decided on the user's behalf (not their words; they may reverse it).
 
 ### Turns taken in a terminal aren't on the page
 - Kind: known limitation.
@@ -675,34 +664,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Revisit when: OSV can be asked by hash.
 - Approved: 2026-11-06, "Accept, write it down (Recommended)".
 
-### A look can push the same matter as a security case that opened while it ran
-- Kind: known limitation.
-- What the operator sees: a look reads its evidence once, then runs its tools for a minute or two; a security case that
-  opens in that window (a new root login, a scout's filing) isn't in what the look read, so a look that raises the same
-  matter can't name that case, and a second security case and push follow, with another title. The next day's look says
-  `still open` and pushes nothing, so the worst case is one extra push per matter.
-- Why: the titles differ, so stopping it needs a comparison of meaning, as in "The same idea can come back in other
-  words".
-- Revisit when: it happens more than once a month.
-- Approved: 2026-11-16, decided on the user's behalf (not their words; they may reverse it), as a widening of the entry
-  of 2026-11-06 for a filing held to digest time, which is no longer held.
-
-### A look's security item that names an open security case doesn't push
-- Kind: known limitation.
-- What the operator sees: while a host has an open security case (or a note flagged security), a daily look that
-  raises a new, different security problem there but names that open case as the one it is about opens nothing and
-  pushes nothing: the item's title and first why line become a line on the named case, and the morning's look shows
-  its title beside that case's own title. A tool's own security finding (a new login, listener or CVE) still opens its
-  own case and pushes by code; only what the look alone found can be missed this way.
-- Why: naming the open case is how a look stops pushing one matter twice. On the real local model it named the open
-  case it was about every time, and a different problem beside an open security case got its own case and push every
-  time (the same kind of problem too). Opening and pushing every security item brings the double push back, and
-  repeated pushes wear the alert down.
-- Revisit when: a look's line on a security case turns out to be about another matter, or a run shows the model naming
-  the wrong case.
-- Approved: 2026-11-16, decided on the user's behalf (not their words; they may reverse it):
-  "Accept, write it down (Recommended)".
-
 ### Two reports of one occurrence count as two
 - Kind: known limitation.
 - What the operator sees: the count on a problem that comes back ("came back 4 times since ...") can be higher than the
@@ -1107,17 +1068,6 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: no Dismiss in housekeepd has an Undo; one would be a tap and a state of its own.
 - Revisit when: a note dismissed by mistake is needed back.
 - Approved: 2026-12-02, decided on the user's behalf (not their words; they may reverse it).
-
-### A hog's note has no Dismiss
-- Kind: known limitation.
-- What the operator sees: a note about a process using a lot of CPU or memory (a hog, such as a process at 174% of a
-  core) has no Dismiss, on its row or on its hog case. Its row links to that case, whose page has Look into it while
-  the agent is on and Claude hasn't started on it. It goes by itself once the process calms down.
-- Why: a hog's words carry the sample's share and the process id, so a Dismiss kept while its words stay the same
-  would last one run; and a hog's case can push (the local model may push it), so the reason a note's Dismiss is safe,
-  that a tool's note never pushes, doesn't hold for it.
-- Revisit when: a hog the operator knows about stays on the card for days.
-- Approved: 2026-12-02, the user: "Accept it (Recommended)".
 
 ### A Claude turn's restart that is no fix is refused
 - Kind: known limitation.
