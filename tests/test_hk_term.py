@@ -197,6 +197,12 @@ def test_a_last_value_that_is_old_carries_its_time():
     assert _line(stopped, 120, name="Battery").startswith("Battery 50 % (12:00)  ")
 
 
+def test_a_counters_line_says_by_how_much_it_grew():
+    low = 7.5 * 2 ** 40
+    a = history_answer([low, low + 15.9 * 2 ** 30], "host.written_bytes")
+    assert "  7.5 to 7.5 TiB (+15.9 GiB), lowest " in _line(a, 140, name="Written"), _line(a, 140, name="Written")
+
+
 def test_a_block_of_several_charts_says_its_window():
     a = _of([1, 2])
     draw = lambda **spec: [l.split("  ")[0] for l in render_stream("```chart\n%s\n```\n" % json.dumps(spec), 80, False,

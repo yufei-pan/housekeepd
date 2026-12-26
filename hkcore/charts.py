@@ -157,6 +157,13 @@ def spread(lo, hi, unit):
     return "%s to %s" % (a, b)
 
 
+def beyond(lo, hi, unit):
+    """` (+15.9 GiB)`: what the highest is over the lowest, said behind it where the two print alike and are not (a counter
+    in the TiB that grew by a day's writes); else nothing."""
+    by = amount(hi - lo, unit)
+    return " (+%s)" % by if amount(lo, unit) == amount(hi, unit) and by != amount(0, unit) else ""
+
+
 def when(t, now):
     """`14:38` today, `yesterday 14:38`, else `Mon, Dec 21, 12:59`; on the hub's clock, where `hk` runs."""
     at, today = datetime.datetime.fromtimestamp(t), datetime.datetime.fromtimestamp(now)

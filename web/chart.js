@@ -104,6 +104,12 @@ const dateLabel = (d) => `${MONTHS[d.month - 1]} ${d.day}`;
 const dayNumber = (d) => Date.UTC(d.year, d.month - 1, d.day) / (DAY_S * 1000);    // 1970-01-01, a Thursday, is 0
 const weekday = (d) => DAYS[(((dayNumber(d) + 4) % 7) + 7) % 7];
 
+// hkcore/charts.py beyond(): ` (+15.9 GiB)` behind the highest, where it prints as the lowest does and is not that.
+export function beyond(lo, hi, unit) {
+  const by = amount(hi - lo, unit);
+  return amount(lo, unit) === amount(hi, unit) && by !== amount(0, unit) ? ` (+${by})` : "";
+}
+
 // hkcore/charts.py when(): `14:38` today, `yesterday 14:38`, else `Mon, Dec 21, 12:59`. `clocked` false: the day alone.
 export function when(t, now, clocked = true) {
   const d = wall(t);
@@ -150,7 +156,7 @@ export function timeTicks(t0, t1, width) {
 
 // -- the words ------------------------------------------------------------------------------------------------
 
-// hkcore/charts.py amount() and spread(), held to them by a test: the terminal writes the same.
+// hkcore/charts.py amount(), spread() and beyond(), held to them by a test: the terminal writes the same.
 const SIZES = { B: ["B", "KiB", "MiB", "GiB", "TiB", "PiB"], "B/s": ["B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s", "PiB/s"] };
 const TIMES = [[DAY_S, "d"], [3600, "h"], [60, "min"], [1, "s"]];
 const fixed = (v, places) => (v >= 1e15 ? v.toExponential(3) : v.toFixed(places));
@@ -291,7 +297,8 @@ function itemHtml(item, i, width, now, said) {
   const at = (what) => (item.timed ? ` (${when(what[0], now)})` : "");
   // one sample: no change could be seen, and its lowest is its highest
   const words = item.count < 2 ? [] : item.low[1] === item.high[1] ? ["no change"]
-    : [`lowest ${amount(item.low[1], item.unit)}${at(item.low)}`, `highest ${amount(item.high[1], item.unit)}${at(item.high)}`];
+    : [`lowest ${amount(item.low[1], item.unit)}${at(item.low)}`,
+      `highest ${amount(item.high[1], item.unit)}${beyond(item.low[1], item.high[1], item.unit)}${at(item.high)}`];
   if (item.first) words.unshift(`since ${when(item.first, now)}`);
   const last = amount(item.last[1], item.unit);
   const then = item.old ? `(${when(item.last[0], now)})` : "";    // from before the window's end, as the server says

@@ -210,6 +210,16 @@ SPREADS = [(31, 80, "%", "31 to 80 %"), (40, 90.5, "", "40 to 90.5"), (900, 2048
            (-130.2, 45.55, "A", "-130.2 to 45.55 A"), (20, 90, "s", "20 s to 1.5 min"), (40.6, 1480, "tokens/s", "40.6 to 1480 tokens/s")]
 
 
+# [lowest, highest, unit, what follows the highest]: only where the two print alike and are not
+BEYOND = [(7.5 * 2 ** 40, 7.5 * 2 ** 40 + 15.9 * 2 ** 30, "B", " (+15.9 GiB)"), (13.231, 13.234, "V", " (+0.003 V)"),
+          (187.62, 187.64, "V", " (+0.02 V)"), (12.01, 12.04, "%", ""), (12, 12, "%", ""), (12, 13, "%", ""), (2000.1, 2000.4, "", " (+0.3)")]
+
+
+def test_two_numbers_that_print_alike_say_by_how_much_they_differ():
+    for lo, hi, unit, want in BEYOND:
+        assert charts.beyond(lo, hi, unit) == want, (lo, hi, unit)
+
+
 def test_the_words(pacific):
     for v, unit, want in AMOUNTS:
         assert charts.amount(v, unit) == want
@@ -233,18 +243,19 @@ def test_the_page_writes_the_same_words(pacific):
     units = sorted(set(charts.UNITS.values())) + [""]
     values = [[v, u] for v, u, _ in AMOUNTS] + [[rnd.choice((1, -1)) * rnd.choice((round(rnd.random() * 10 ** rnd.randint(0, 6), rnd.randint(0, 4)),
                                                  rnd.randint(0, 4000) / 8)), rnd.choice(units)] for _ in range(4000)]
-    pairs = [[lo, hi, u] for lo, hi, u, _ in SPREADS] + [[a, b, u] for (a, u), (b, _) in zip(values, values[7:])]
+    pairs = ([[lo, hi, u] for lo, hi, u, _ in SPREADS] + [[lo, hi, u] for lo, hi, u, _ in BEYOND]
+             + [[a, b, u] for (a, u), (b, _) in zip(values, values[7:])] + [[a, a * 1.0001, u] for a, u in values])
     now = datetime.datetime(2026, 12, 26, 14, 40).timestamp()
     times = [now - rnd.random() * rnd.choice((1, 2, 30, 365)) * DAY for _ in range(1000)]
     script = """
-import { amount, RANGES, setZone, spread, when } from "%s";
+import { amount, beyond, RANGES, setZone, spread, when } from "%s";
 let input = "";
 process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) input += chunk;
 const { values, pairs, times, now } = JSON.parse(input);
 setZone("America/Los_Angeles");
 process.stdout.write(JSON.stringify([values.map((v) => amount(...v)), pairs.map((p) => spread(...p)), times.map((t) => when(t, now)),
-  RANGES]));
+  pairs.map((p) => beyond(...p)), RANGES]));
 """ % (HK / "web" / "chart.js").as_uri()
     r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60,
                        input=json.dumps({"values": values, "pairs": pairs, "times": times, "now": now}))
@@ -252,7 +263,8 @@ process.stdout.write(JSON.stringify([values.map((v) => amount(...v)), pairs.map(
     *both, ranges = json.loads(r.stdout)
     assert dict(ranges) == term.SPANS    # a block's window, as the page's row says it
     for theirs, ours, asked in zip(both, ([charts.amount(*v) for v in values], [charts.spread(*p) for p in pairs],
-                                          [charts.when(t, now) for t in times]), (values, pairs, times)):
+                                          [charts.when(t, now) for t in times], [charts.beyond(*p) for p in pairs]),
+                                   (values, pairs, times, pairs)):
         assert len(theirs) == len(ours)
         for a, b, what in zip(theirs, ours, asked):
             assert a == b, what

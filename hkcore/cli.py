@@ -970,8 +970,8 @@ def cmd_history(client, argv):
     found, positional = split_options(argv, HISTORY_USAGE, flags=("--json",),
                                       valued=("--host", "--since", "--from", "--to"))
     if found.get("--help"):
-        say(HISTORY_USAGE + "\n\nA sparkline of the metric with its last value, min (when), avg and max (when), and its unit where\n"
-            "its name has one; a blank in it is a time with no sample. --json for the points, every one\n"
+        say(HISTORY_USAGE + "\n\nA sparkline of the metric with its last value, min (when), avg and max (when), its unit where its\n"
+            "name has one and the number of samples; a blank in it is a time with no sample. --json for the points, every one\n"
             "([time, min, avg, max]). --since takes 30m, 24h, 7d (default 24h), back from --to when that is given;\n"
             "--from/--to take ISO times.\n"
             "With no metric: the names with a sample in that time, one a line, each with the hosts that have it\n"
@@ -999,13 +999,14 @@ def cmd_history(client, argv):
     if not points:
         say(term.clip("%s · %s · no data" % (where, span), term_width()) + "\n")
         return 0
-    avgs, now = [p[2] for p in points if p[2] is not None], time.time()
+    now = time.time()
     if data["first"]:
         span += ", since " + charts.when(data["first"], now)
+    span += " · %d sample%s" % (data["count"], "" if data["count"] == 1 else "s")
     amount = lambda v: charts.amount(v, data["unit"])
-    words = "last %s · min %s (%s) · avg %s · max %s (%s)" % (
-        amount(data["last"][1]), amount(data["low"][1]), charts.when(data["low"][0], now), amount(sum(avgs) / len(avgs)),
-        amount(data["high"][1]), charts.when(data["high"][0], now))
+    words = "last %s · min %s (%s) · avg %s · max %s%s (%s)" % (
+        amount(data["last"][1]), amount(data["low"][1]), charts.when(data["low"][0], now), amount(data["avg"]),
+        amount(data["high"][1]), charts.beyond(data["low"][1], data["high"][1], data["unit"]), charts.when(data["high"][0], now))
     say("\n".join([term.clip("%s · %s" % (where, span), term_width()), term.over_time(data, width),
                    *term.wrap(words, term_width())]) + "\n")
     return 0

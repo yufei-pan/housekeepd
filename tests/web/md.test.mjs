@@ -256,6 +256,14 @@ test("a chart says what it shows, now, and the lowest and the highest with their
   assert.match(texts(young), /^m 50 % since Tue, Oct 27, \d\d:00 · lowest /);
 }));
 
+test("where the lowest and the highest print alike and are not, the difference follows", () => inZone(() => {
+  const low = 7.5 * 2 ** 40;
+  const written = answer([[NOON - 600, low, low, low], [NOON, low + 15.9 * 2 ** 30, low + 15.9 * 2 ** 30, low + 15.9 * 2 ** 30]],
+    { unit: "B", scale: [0, 5 * 2 ** 40, 10 * 2 ** 40] });
+  assert.equal(texts(renderChart({ metric: "w" }, [written], { now: NOON })),
+    "w 7.5 TiB lowest 7.5 TiB (11:50) · highest 7.5 TiB (+15.9 GiB) (12:00)");
+}));
+
 test("a chart with no data says so and why, by its name", () => {
   const none = (spec, data) => texts(renderChart(spec, data));
   assert.equal(none({ metric: "power.pack_v", name: "Pack" }, [answer([])]), "Pack: no data");

@@ -491,16 +491,16 @@ def test_a_charts_since_that_is_no_text_is_none_as_on_the_page():
 
 def test_history_sparkline_and_json(srv):
     srv.engine.metric_hosts_result = {"power.pack_v": ["hub"]}
-    noon = datetime.datetime.combine(datetime.date.today(), datetime.time(0, 1)).timestamp()    # today, whatever the hour
+    noon = datetime.datetime.combine(datetime.date.today(), datetime.time()).timestamp()    # today, whatever the hour
     pts = [(noon + 5 * i, 50.0 + i, 51.0 + i, 52.0 + i) for i in range(8)]
     srv.engine.history_result = {("power.pack_v", "hub"): pts}
     code, out, _ = run_hk(["history", "power.pack_v", "--since", "24h"], srv, env={"COLUMNS": "100"})
     lines = out.splitlines()
-    assert code == 0 and lines[0] == "power.pack_v on hub · last 24h" and len(lines[1]) == 60 and set(lines[1]) & set(term.SPARKS)
-    assert re.fullmatch(r"last 58 V · min 50 V \(00:01\) · avg \d\d(\.\d+)? V · max 59 V \(00:01\)", lines[2]), lines[2]
+    assert code == 0 and lines[0] == "power.pack_v on hub · last 24h · 8 samples" and len(lines[1]) == 60 and set(lines[1]) & set(term.SPARKS)
+    assert lines[2] == "last 58 V · min 50 V (00:00) · avg 54.5 V · max 59 V (00:00)", lines[2]
     srv.engine.first_result = {("power.pack_v", "hub"): noon}    # younger than what was asked: it says since when
     out = run_hk(["history", "power.pack_v", "--since", "365d"], srv, env={"COLUMNS": "100"})[1]
-    assert out.splitlines()[0] == "power.pack_v on hub · last 365d, since 00:01"
+    assert out.splitlines()[0] == "power.pack_v on hub · last 365d, since 00:00 · 8 samples"
     srv.engine.first_result = {}
     run_hk(["history", "power.pack_v", "--since", "2h"], srv)
     call = srv.engine.calls[-1]
@@ -520,6 +520,21 @@ def test_history_sparkline_and_json(srv):
     assert code == 0 and "no data" in out
     code, _, err = run_hk(["history", "power.pack_v", "--since", "forever"], srv)
     assert code == 2 and err.startswith("hk: since:")
+
+
+def test_history_averages_every_sample_and_says_by_how_much_a_counter_grew(srv):
+    srv.engine.metric_hosts_result = {"power.pack_v": ["hub"], "host.written_bytes": ["hub"]}
+    now = time.time()
+    # nine samples of 10 in one old row and one of 100: an average of the slices would be 55
+    srv.engine.history_result = {("power.pack_v", "hub"): [(now - 5000, 10.0, 10.0, 10.0, 9), (now - 600, 100.0, 100.0, 100.0)]}
+    out = run_hk(["history", "power.pack_v"], srv, env={"COLUMNS": "120"})[1]
+    assert "· 10 samples" in out and " · avg 19 V · " in out, out
+    low = 7.5 * 2 ** 40
+    srv.engine.history_result = {("host.written_bytes", "hub"): [(now - 3600, low, low, low), (now - 600, *[low + 15.9 * 2 ** 30] * 3)]}
+    out = run_hk(["history", "host.written_bytes"], srv, env={"COLUMNS": "120"})[1]
+    assert "· min 7.5 TiB (" in out and " · max 7.5 TiB (+15.9 GiB) (" in out, out
+    srv.engine.history_result = {("host.written_bytes", "hub"): [(now - 600, low, low, low)]}
+    assert "· 1 sample\n" in run_hk(["history", "host.written_bytes"], srv, env={"COLUMNS": "120"})[1]
 
 
 def test_history_with_no_metric_lists_the_names_there_are(srv):

@@ -458,7 +458,7 @@ def _chart_line(label, room, data=None, numbers=None):
             lowest, most = "", min(BARS, len(numbers))    # a few are not stretched across the line
         head = "%s %s%s" % (safe(label), charts.amount(last, unit), then)
         # one sample: no change could be seen, and its lowest is its highest
-        over = "" if count < 2 else "no change" if low == high else charts.spread(low, high, unit)
+        over = "" if count < 2 else "no change" if low == high else charts.spread(low, high, unit) + charts.beyond(low, high, unit)
         if count < 2 or low == high:
             lowest = ""
         spare = room - vwidth(head) - 2

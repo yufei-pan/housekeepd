@@ -3819,7 +3819,9 @@ lined up, so one wide cell widens no other row. A finding's line starts with a d
 status` and a run's output. A wrapped finding, case or fold continues four spaces in, deeper than a button's ` → ` line,
 so words from outside never read as one. A chart whose numbers can't be scaled says `(no data)`. A card that can't be
 drawn says so in one line (`term.section_lines`, for the dashboard and `hk tui`), as on the page, and the others are
-drawn. A chart is a line: `Battery 72 %  ▆▆▅▄▂▁▂▃▅▆▆  31 to 80 %, lowest 05:10`, its bars on the scale the server gives, the window
+drawn. Where the lowest and the highest print alike and are not, the difference follows, here as on the page and in
+`hk history` (`7.5 to 7.5 TiB (+15.9 GiB)`: a counter that grew by a day's writes). A chart is a line:
+`Battery 72 %  ▆▆▅▄▂▁▂▃▅▆▆  31 to 80 %, lowest 05:10`, its bars on the scale the server gives, the window
 from edge to edge, a hole blank. It says what the page says: a last value that is `old` carries its time, a history that
 begins inside the window says `since <when>`, and one sample has no words of a change or a range. The bars are 40 columns where
 there is room; in a narrow place they give way down to 24 (one an hour of a day), then the words behind them go (the lowest
