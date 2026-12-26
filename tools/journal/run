@@ -137,15 +137,18 @@ def oldest_first(text):
 def container_lines(out, err):
     """The two streams of `docker logs`, the program's stdout and stderr, as one log: by docker's time for each line, which
     is then written as the journal's are, in the host's own time to the second. A line with no time (the program wrote a
-    carriage return) stays behind the one before it."""
+    carriage return) stays behind the one before it. Colour codes are taken out, as journalctl takes them out of the
+    journal's lines and `docker logs` doesn't."""
     entries = []
-    for line in out.splitlines() + err.splitlines():
+    for line in hktool.ANSI.sub("", out).splitlines() + hktool.ANSI.sub("", err).splitlines():
         if not entries or DOCKER_STAMP.match(line):
             entries.append([line])
         else:
             entries[-1].append(line)
     entries.sort(key=lambda entry: entry[0][:30])    # 30: the time's own length, so equal times keep each stream's order
     for entry in entries:
+        if not DOCKER_STAMP.match(entry[0]):    # only the first can lack it, as podman under docker's name writes times
+            continue
         try:
             at = datetime.datetime.fromisoformat(entry[0][:19] + "+00:00").astimezone()
             entry[0] = at.isoformat() + entry[0][30:]
@@ -183,7 +186,9 @@ def main(argv=None, run=run_cmd, out=None, now=None):
         return 1
     kept = container_lines(text, err) if container else [l for l in oldest_first(text) if l != "-- No entries --"]
     stamps = [m.group(0) for m in (STAMP.match(l) for l in kept) if m]
-    cut = len(stamps) >= asked    # journalctl (or docker) gave all it was asked for: older lines may be there too
+    # docker's `--tail` counts its own entries, each behind a time: a line over 16 KB is several, with their times inside it
+    entries = len(DOCKER_STAMP.findall(text + err)) if container else 0
+    cut = max(len(stamps), entries) >= asked    # all that was asked for came: older lines may be there too
     if grep:
         needles = [t.casefold() for t in grep]
         kept = [l for l in kept if any(n in l.casefold() for n in needles)]
@@ -196,10 +201,13 @@ def main(argv=None, run=run_cmd, out=None, now=None):
     if any(c in PATTERN_CHARS for t in grep for c in t):
         head += "; the search was matched as plain text, not as a pattern (only %s means either-or)" % GREP_OR
     if cut:    # a read cut by the cap says so, so "0 lines" never reads as "none since then"
-        head += ("; searched only the last %d lines, back to %s; name a unit or a shorter since to reach further"
-                 % (asked, stamps[0]))
-    elif container:    # an update makes it anew, with an empty log
-        head += "; a container's log holds nothing from before the container was made"
+        head += "; searched only the last %d lines, back to %s" % (asked, stamps[0])
+        if not container:
+            head += "; name a unit or a shorter since to reach further"
+        elif not grep:    # `--tail` keeps the newest, so a shorter since reaches no further back: only a search reads more
+            head += "; a grep reaches further back"
+    elif container:    # an update makes it anew, with an empty log; `max-size`, where set, drops the oldest lines
+        head += "; a container's log holds nothing from before the container was made, nor lines that its rotation has dropped"
     elif starts_later(run, since, max(1, ends - time.monotonic())):
         head += "; the journal here starts later than that"
     report.md(head)

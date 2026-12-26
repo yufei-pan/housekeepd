@@ -3379,3 +3379,7 @@ entries go last, in the same commit as the change:
 - Lesson: when a reader's question is asked of a second kind of thing, that kind gets a prefix in the same parameter, with
   the same bounds and the same way out, and no tool of its own. A name of that kind is read where its log is kept or
   refused, never looked up in the wrong place and answered with "0 lines".
+- The second kind also counts in its own way. `docker logs --tail` counts its entries, and a line over 16 KB is several, so
+  a read cut by the cap came back short of the number asked for and passed for the whole log. Its lines keep their colour
+  codes too, which journalctl takes out. What "the same bounds" means is checked against what the second program really
+  writes, and the stand-in for it in the tests writes it the same way.

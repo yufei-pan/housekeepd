@@ -273,9 +273,13 @@ While `update.service` runs, a container that is not up is not judged: the run s
 fail from before the update holds through it and none opens for one the update is recreating.
 A container that is down has a Log button, as a failed unit has: `journal unit=docker:<name>`. Docker's default keeps a
 container's log in a file of its own, not in the journal, so `journal` reads it with `docker logs --timestamps --since
---tail` (`container_lines`): both streams as one log by docker's time for each line, shown in the host's own time, with the
-journal's own search, counts and cuts, through the one door every tool's output passes. The name is checked by
-`hktool.container_name`. An update makes a container anew with an empty log, so the answer says that nothing older is in it.
+--tail` (`container_lines`): both streams as one log by docker's time for each line, shown in the host's own time, colour
+codes taken out as journalctl takes them out, with the journal's own search, counts and cuts, through the one door every
+tool's output passes. The name is checked by `hktool.container_name`. `--tail` counts Docker's entries, and a line over
+16 KB is several, so a read is cut when docker's times in both raw streams reach the number asked for; a cut one says that
+only a search (`grep`) reaches further back, since a shorter `since` keeps the same newest lines. An update makes a
+container anew with an empty log, and `max-size`, where set, drops the oldest lines, so an answer that was not cut says
+that neither is in it.
 
 **An NVMe drive's lifetime writes.** The host card writes `nvme_written_bytes.<name>` for each NVMe controller whose
 SMART log (`nvme smart-log`, read every run for the health columns) holds a Data Units Written count that reads as a
