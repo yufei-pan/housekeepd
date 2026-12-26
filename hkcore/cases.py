@@ -2170,9 +2170,10 @@ class CaseBook:
 
     def set_notes(self, host, text, now, read=None):
         """The user's own edit of a host's notes (the host is a configured name), replaced whole; gives the notes as they
-        are stored, as the door shows them (_store_notes). `read` lists the texts the client read or sent since its last
-        answer: NotesStale unless the notes read as one of them, each as the door shows it, so no save drops what its
-        writer never saw. A save with no `read` is taken as it is. TooLong over the limit."""
+        are stored, as the door shows them (_store_notes). `read` lists the text the client read, and each it sent since
+        that may be stored (its save got no answer): NotesStale unless the notes read as one of them, each as the door
+        shows it, so no save drops what its writer never saw. A save with no `read` is taken as it is. TooLong over the
+        limit."""
         with self._locked():
             if read is not None:
                 known = self.config.secrets()

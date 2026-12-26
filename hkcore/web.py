@@ -639,7 +639,7 @@ class _Handler(BaseHTTPRequestHandler):
             add = m.re is _NOTES_ADD
             if add and not text.strip():
                 raise _Reply(400, "text: nothing to add")
-            read = req.get("read")    # a whole save: the text, or the texts, that its client read or sent (set_notes)
+            read = req.get("read")    # a whole save: the text, or the texts, that its client knows may be stored (set_notes)
             read = [read] if isinstance(read, str) else read
             if not add and read is not None and not (isinstance(read, list) and all(isinstance(r, str) for r in read)):
                 raise _Reply(400, "read: the notes as read: a text, or a list of texts")

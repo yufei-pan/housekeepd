@@ -3471,8 +3471,9 @@ entries go last, in the same commit as the change:
 
 ## 2026-12-26 A save names every text its writer has seen
 - Changed: the `read` of `POST /api/notes/<host>` is one text or a list of texts, and the save is taken when the notes
-  read as one of them, each compared as the door shows it. The page sends every text it has read or sent since its last
-  answer; `hk notes --set` sends one. It replaces "a save whose text is what the notes read now is taken".
+  read as one of them, each compared as the door shows it. The page sends the text it read and every text it has sent
+  since that may be stored: one whose save got no answer that gives the notes back. A refused text was never stored and is
+  not sent. `hk notes --set` sends one. It replaces "a save whose text is what the notes read now is taken".
 - Why we had to change: a save that landed with its answer lost, then more typing, was a 409 on every later save until a
   reload, which dropped the typed words.
 - Original design was wrong because: `read` named the one state the client knew of, and after a lost answer it can't

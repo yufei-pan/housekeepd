@@ -250,7 +250,8 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     rows = sorted((f for f in status["findings"] if f["level"] in rank), key=lambda f: rank[f["level"]])
     lines = [scrub_push(_oneline("%s %s: %s" % (f["level"], f["host"], f["text"])), known) for f in rows]
     # No line is cut here by a count of its own (a tool's, the model's, the scout's): the body's BODY_MAX bound below
-    # drops whole lines and says "… N more on the page". An inbox line alone comes in cut already (cases.INBOX_LINE_MAX).
+    # drops whole lines and says "… N more on the page". Two kinds come in cut already: an inbox line
+    # (cases.INBOX_LINE_MAX), and a question's, which says what its push would (agent.prompt_push).
     waits = [scrub_push(_oneline(x), known) for x in extras.get("prompt_lines") or ()]
     waits = ["Claude waits for your answer:"] + waits if waits else []
     first = [scrub_push(_oneline(x), known) for x in extras.get("look_first") or ()]    # no head: each says what it is

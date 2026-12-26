@@ -220,9 +220,7 @@ def agent_item(turns, waiting, titles, agents=None):
     has; a turn whose count isn't known while others are says "agents not tracked", never a blank that reads as none.
     `parts` is the one-line form for hk, its words in order: the count, the subagents of all the turns, the turns whose
     subagents aren't tracked, then the waiting cases named (in case order), that part with `state` `waiting`. The item's
-    `state` is `waiting` when any turn waits. Every word is built here, so each client shows the same (RULES 10). A
-    client from before `turns` existed joins `parts` into one line, amber by the item's `state`: the line it shows is
-    this one."""
+    `state` is `waiting` when any turn waits. Every word is built here, so each client shows the same (RULES 10)."""
     cases = list(turns)
     if not cases:
         return None
