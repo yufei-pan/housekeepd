@@ -2945,3 +2945,17 @@ entries go last, in the same commit as the change:
 - Lesson: a queue that waits for a person and is filled by a program gives that program a way to take back its own entries
   from the first version, on a route of its own that can do nothing else, bounded by one test: nobody has touched it since.
   What a person has tapped, answered or talked about is theirs.
+
+## 2026-12-25 A frame on one message reaches as far as its reader takes it
+- Changed: where a person's words follow ours in one start, our message ends with a line that says so
+  (`agentrules.OURS_END`), and `agent-system.md` says that the mark on our message covers our part alone and that what
+  follows with no mark is the user's.
+- Why we had to change: Claude Code makes our message and the person's one, and puts a line over ours saying that it is
+  no user input. Nothing says where that ends, and our own prompt added that such a message is never the user asking: a
+  turn asked for a yes before it did what the person had just typed. Told in a prompt how far the line over ours reaches,
+  the same ask was done at once.
+- Original design was wrong because: it said who speaks in each message's own fields and took the reader to keep the two
+  apart as the fields do. The reader gets one message with one frame at its head.
+- Lesson: a mark or a frame that another program puts on one message reaches as far as that program's reader takes it.
+  Say where your part ends, in words the reader sees, and read what the program really sends before you rely on it to
+  keep two speakers apart.

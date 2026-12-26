@@ -172,8 +172,10 @@ def user_lines(fake, n=None):
 
 
 def said(fake, n=None):
-    """What each line that starts a turn or joins one says, housekeepd's own text before a person's words included."""
-    return [line["message"]["content"] for line in user_lines(fake, n)]
+    """What each line that starts a turn or joins one says, housekeepd's own text before a person's words included, less
+    the line that ends ours where words follow it (`marked` shows each message as sent)."""
+    between = "\n\n%s\n\n" % agentrules.OURS_END
+    return [line["message"]["content"].replace(between, "\n\n") for line in user_lines(fake, n)]
 
 
 def marked(fake, n=None):
@@ -411,6 +413,39 @@ def test_a_note_of_housekeepds_goes_as_its_own_message_before_a_persons_words(ru
     assert texts_of("", no_words=False) == ("", NO_WORDS) and texts_of(limit, no_words=False) == (limit, "")
     ours, words = texts_of("", resumed=False, scout=True, no_words=False)
     assert ours.endswith(agentrules.SCOUT_TASK) and words == ""
+
+
+def test_our_message_ends_with_a_line_that_says_so_only_where_a_persons_words_follow_it(fake, clock, daemon):
+    """Claude Code gives Claude our first message and the person's as one, with its line over ours that this is no user
+    input and none where that ends, and a turn then asked for a yes before it did what the person had typed. So ours says
+    where it ends: a new case's, a limit's note, a restart's. Where it goes alone, it says nothing of what follows."""
+    reset = clock.t + 3600
+    play(fake, GOOD, GOOD, out_of_limit(reset), GOOD, WORKING, GOOD)
+    runner = daemon.boot()
+    end = "\n\n" + agentrules.OURS_END
+    cid = runner.cases.open_note("a note", now=clock.t, host="hub")
+    runner.ask(cid, "why?", clock.t)
+    settle(runner, clock, cid)
+    ours, theirs = marked(fake, 0)
+    assert ours[0] == "ours" and ours[1].endswith(end) and theirs == ("person", "why?", True)
+    picked = runner.cases.open_note("another", now=clock.t, host="hub")
+    pick(runner, picked, clock.t)    # nobody asked: our message goes alone
+    settle(runner, clock, picked)
+    [(whose, text, _)] = marked(fake, 1)
+    assert whose == "ours" and agentrules.OURS_END not in text
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    runner.tell(cid, "your tool was approved", clock.t)
+    clock.t = reset
+    runner.tick(clock.t)
+    settle(runner, clock, cid)
+    assert marked(fake, 3) == [("ours", agentrules.limit_message() + end, False), ("person", "your tool was approved", True)]
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner.ask(cid, "restart nginx", clock.t)
+    runner = daemon.crash()    # the word is in the row, and no `init` has taken it
+    wait_until(lambda: said(fake, 5))
+    assert marked(fake, 5) == [("ours", agentrules.restart_message("") + end, False), ("person", "restart nginx", True)]
 
 
 def test_first_message_quotes_a_captures_excerpt_and_redacts_known_secrets(runner, fake, clock):

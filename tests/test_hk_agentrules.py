@@ -525,6 +525,16 @@ def test_both_prompts_say_housekeepds_own_message_is_the_task_and_never_the_user
         assert "marked as not the user's" in text and "is your task" in text, text[:60]
 
 
+def test_the_prompt_says_the_mark_over_housekeepds_message_does_not_reach_the_users_words():
+    """Claude gets both as one message: without this a turn took what the user had typed for part of ours, which is never
+    the user asking, and asked for a yes first."""
+    text = " ".join(agentrules.SYSTEM_FILE.read_text().split())
+    for needle in ("The mark covers housekeepd's part alone", agentrules.OURS_END.split(".")[0],
+                   "a part after it with no mark is the user's own", "a standing decision too", "no yes to wait for first",
+                   "even where the quoted case holds the same words", "The notes below need not say this again"):
+        assert needle in text, needle
+
+
 def test_no_words_changes_nothing_without_asking():
     assert "what happened" in NO_WORDS and "why" in NO_WORDS and "what would fix it" in NO_WORDS
     assert "change nothing without asking" in NO_WORDS

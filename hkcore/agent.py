@@ -1849,9 +1849,13 @@ class AgentRunner:
                     if proc.stop_at is None:    # only this one line: the words told meanwhile go at the first `init`
                         # Ours before a person's words: `shouldQuery` false appends it and starts no turn, and Claude
                         # Code merges it into the next line, theirs, which starts one. So the two are one place in
-                        # `unseen`, the words', and a line of ours that goes alone starts the turn itself.
+                        # `unseen`, the words', and a line of ours that goes alone starts the turn itself. Claude reads
+                        # the two as one message, so ours then says where it ends (OURS_END). A quoted log line with
+                        # the same words can't pass for it: what others wrote stands between DATA markers, and
+                        # OURS_END comes after the last of them.
                         stamp = _stamp(proc, entry)
                         if ours and words:
+                            ours = _joined(ours, agentrules.OURS_END)
                             self._write(proc, {**_user_line(ours, proc.session, str(uuid.uuid4()), person=False),
                                                "shouldQuery": False})
                         if not self._write(proc, _user_line(words or ours, proc.session, stamp, person=bool(words))):

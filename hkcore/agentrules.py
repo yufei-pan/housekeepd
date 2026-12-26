@@ -374,6 +374,9 @@ def scout_message(brief, *, now, zone, known):
     return "\n".join(parts + ["", _data_rule(marker), "", SCOUT_TASK])
 
 
+# Where a person's words follow ours in one start (`AgentRunner._launch`), ours ends with this: Claude gets the two as one
+# message, with Claude Code's line over ours that it is no user input and none where that ends.
+OURS_END = "End of housekeepd's message. What follows is the user's own, typed or tapped."
 RESTART_NOTE = ("housekeepd restarted, which ended your last turn. Carry on from where you were. A command you had "
                 "running may or may not have finished, so check before repeating one that changes something.")
 UNPROVED_NOTE = ("Claude Code ended before it finished with the words below, so they may or may not have reached you. "
