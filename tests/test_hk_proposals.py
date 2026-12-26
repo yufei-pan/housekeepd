@@ -414,7 +414,7 @@ def test_approve_installs_exactly_what_was_reviewed(engine):
 
 
 def test_a_tools_modes_are_the_same_under_any_umask(engine):
-    """A tool that runs as another user must be able to read what root installed."""
+    """`run` stays executable whatever the umask: a run's tar keeps the modes."""
     old = os.umask(0o077)
     try:
         made = approved(engine)
@@ -661,6 +661,12 @@ def test_dismiss_on_a_tool_case_means_reject(engine, fake):
     assert text == tool_verdict_message("mine", False, "dismissed")
 
 
+def test_dismiss_rejects_its_own_cases_proposal_and_no_other(engine):
+    first, second = propose(engine, "first"), propose(engine, "second")
+    engine.dismiss_case(second["case"], NOW + 3)
+    assert [engine.store.proposal(p["proposal"])["state"] for p in (first, second)] == ["open", "rejected"]
+
+
 def test_dismiss_with_a_reason_on_a_tool_case_is_a_reject_with_that_reason(engine, fake):
     cid = parent_case(engine, fake)
     made = propose(engine, parent=cid)
@@ -740,6 +746,16 @@ def test_an_install_that_fails_leaves_the_old_version_and_the_proposal_open(engi
     assert "no room" in str(e.value)
     assert folder_digest(installed(engine)) == before
     assert engine.store.proposal(made["proposal"])["state"] == "open"
+    assert sorted(p.name for p in engine.config.agent_tools_dir.iterdir()) == ["mine"]
+
+
+def test_what_a_crash_left_beside_a_tool_does_not_refuse_its_next_approve(engine):
+    """Or every Approve of that tool is refused until the next start clears it."""
+    approved(engine)
+    for name in (".new-mine", ".old-mine"):
+        (engine.config.agent_tools_dir / name / "left").mkdir(parents=True)
+    made = approved(engine, files={**FILES, "extra": "x\n"})
+    assert folder_digest(installed(engine)) == folder_digest(frozen(engine, made))
     assert sorted(p.name for p in engine.config.agent_tools_dir.iterdir()) == ["mine"]
 
 
@@ -986,6 +1002,14 @@ def test_a_new_version_with_the_same_files_says_so(engine):
     assert review["diff"] == "" and review["undiffed"] == []
     changed = review_of(engine, propose(engine, files={**FILES, "extra": "more\n"}))
     assert changed["words"] == ["A new version of this tool"] and "+more" in changed["diff"]
+
+
+def test_a_third_version_is_compared_with_the_second(engine):
+    """Compared with the first, one that takes the second back reads "with the same files as the approved one"."""
+    approved(engine)
+    approved(engine, files={**FILES, "extra": "more\n"})
+    review = review_of(engine, propose(engine))
+    assert review["words"] == ["A new version of this tool"] and "-more" in review["diff"]
 
 
 def test_a_decided_proposals_page_still_says_what_was_decided(engine):
@@ -1266,7 +1290,9 @@ def test_a_removal_whose_reload_fails_still_turns_on_what_the_tool_replaced(engi
     approved(engine, replaces=["updates"])
     assert engine.tools["updates"].off
     monkeypatch.setattr(engine, "reload_tools", lambda: {"ok": False, "note": "the tools folder went away"})
-    assert engine.proposals.remove("mine", "cli", NOW)["on"] == ["updates"] and engine.tools["updates"].off == ""
+    answer = engine.proposals.remove("mine", "cli", NOW)
+    assert answer["on"] == ["updates"] and engine.tools["updates"].off == ""
+    assert answer["loaded"] is False and answer["note"] == "the tools folder went away"    # the page and hk say it
 
 
 def test_remove_after_folding_into_the_repo(engine, tmp_path):
@@ -1300,6 +1326,25 @@ def test_a_run_never_checks_a_folder_while_an_approve_has_it_half_swapped(engine
         assert not done.wait(0.3)    # the check waits for them
     assert done.wait(5)
     thread.join()
+
+
+@pytest.mark.parametrize("tap", ["approve", "remove"])
+def test_approve_and_remove_change_no_folder_while_the_engine_lock_is_held(engine, tap):
+    """A run checks its tool's folder under that lock: one that saw it half swapped would mark the tool broken."""
+    import threading
+    approved(engine)
+    made = propose(engine, files={**FILES, "extra": "more\n"})
+    before = folder_digest(installed(engine))
+    decide = {"approve": lambda: engine.proposals.approve(made["proposal"], "page", NOW),
+              "remove": lambda: engine.proposals.remove("mine", "page", NOW)}[tap]
+    with engine._lock:
+        thread = threading.Thread(target=decide)
+        thread.start()
+        thread.join(0.3)
+        assert installed(engine).exists() and folder_digest(installed(engine)) == before
+    thread.join(10)
+    assert not thread.is_alive()
+    assert engine.store.agent_tool("mine") is None if tap == "remove" else (installed(engine) / "extra").exists()
 
 
 def test_remove_clears_a_folder_nobody_approved(engine):
@@ -1382,6 +1427,22 @@ def test_a_crash_during_approve_is_finished_at_start(engine, steps):
     assert [p.name for p in engine.config.proposals_dir.iterdir() if p.name.startswith(".")] == []
     with pytest.raises(PermissionError):    # a later Reject can't undo it
         engine.proposals.reject(made["proposal"], "", "page", NOW + 9)
+
+
+def test_an_approve_cut_before_its_record_is_finished_at_start_with_who_tapped_and_when(engine, monkeypatch):
+    """With the marker Approve writes itself; the tests around this one write it by hand."""
+    made = propose(engine)
+
+    def cut(*a):
+        raise SystemExit("cut")
+    monkeypatch.setattr(engine.proposals, "_finish", cut)
+    with pytest.raises(SystemExit):
+        engine.proposals.approve(made["proposal"], "page", NOW + 7)
+    monkeypatch.undo()
+    engine.proposals.recover()
+    row = engine.store.proposal(made["proposal"])
+    assert (row["state"], row["who"], row["decided"]) == ("approved", "page", NOW + 7)
+    assert engine.tools["mine"].error is None
 
 
 def test_a_recovered_approve_tells_the_parent_once_the_agent_runs(engine, fake):
@@ -1472,7 +1533,7 @@ def test_a_refused_approve_leaves_no_marker(engine):
 
 
 def test_recover_drops_what_a_crash_left_beside_a_live_tool(engine):
-    approved(engine)
+    made = approved(engine)
     root = engine.config.agent_tools_dir
     (root / ".old-mine").mkdir()
     (root / ".new-mine").mkdir()
@@ -1481,6 +1542,19 @@ def test_recover_drops_what_a_crash_left_beside_a_live_tool(engine):
     engine.proposals.recover()
     assert sorted(p.name for p in root.iterdir()) == ["mine"]
     assert not (engine.config.proposals_dir / ".new-abc").exists()
+    assert frozen(engine, made).exists()    # the frozen copies stay: an open one's approval, the pages and the diffs
+
+
+def test_a_recovery_that_cant_delete_says_so_and_goes_on(engine, monkeypatch, capsys):
+    """It runs bare at the daemon's start: raising would keep the daemon from starting."""
+    approved(engine)
+    (engine.config.agent_tools_dir / ".new-mine").mkdir()
+
+    def busy(path):
+        raise OSError(16, "Device or resource busy")
+    monkeypatch.setattr(proposals, "_remove", busy)
+    assert engine.proposals.recover() == []
+    assert "recovering the agent tools: " in capsys.readouterr().err
 
 
 def test_recover_with_no_folders_does_nothing(engine):
