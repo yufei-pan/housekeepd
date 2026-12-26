@@ -1278,6 +1278,13 @@ def test_the_look_sees_old_open_cases_and_does_not_raise_them_again(store, book)
         "still open: SSHD allows  passwords", "still open: frps restarts hourly"]
 
 
+def test_a_look_item_titled_like_an_open_case_no_look_raised_still_needs_you(store, book):
+    open_fail(store, book)    # a rule case on vps, "frps.service failed"
+    look = look_of(store, book, "vps", NOW)
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "frps.service failed"}]), None, NOW + 60)
+    assert list(items_on(store)) == ["frps.service failed"]    # only a look's own open item is matched by its title
+
+
 def test_needs_you_lines_stand_before_the_looks_own_eight(store, book):
     book.maybe_look(NOW)
     for c in store.triage_rows(("queued",)):    # every host writes 3 routine lines; kvm, the last, needs the user

@@ -1536,7 +1536,9 @@ as a hog with a hold. It stays hidden until the hold passes, then opens at most 
 The model decides whether it pushes. Its note shows, on the page and its card, while it is being judged, after it pushed, and
 with triage off. One judged harmless goes from both (`CaseBook.hog_quiet`), and from what the daily look reads, which
 raised one such process twice more; its case stays under Closed and in the digest's count, and a day later the hog is
-judged afresh. Until 2026-12-24 its note stood there until the process calmed down: some hog did 46% of the time from 12-02
+judged afresh. The finding's key is the process's name alone, so it stays away only while its line names the command that
+case judged, read after the pid in any order of the line's parts: another program under the name (a second VM's `kvm`
+stood hidden behind the first's verdict for 3 hours in the week before) was never judged, and shows. Until 2026-12-24 its note stood there until the process calmed down: some hog did 46% of the time from 12-02
 on, and 182 of 190 had been kept quiet (the user's pick, "Both quieter (Recommended)").
 A CPU hog's note also says how long ago the process started and how much CPU it
 has used since, so a process that has spun at a core for days reads apart from a short build. Both come from the

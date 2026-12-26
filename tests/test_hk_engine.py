@@ -2889,7 +2889,16 @@ def test_twenty_new_listeners_are_twenty_cases_and_named_in_the_summary(tmp_path
 
 
 HOG = "status hog hold=30m"
-BUSY = "note [hog:cpu:sd-cli] sd-cli at 100% of a core"
+A_MODEL, B_MODEL = "/usr/bin/sd-cli -m a.gguf", "/usr/bin/sd-cli -m b.gguf"
+
+
+def running(command, pid=41, age="2.0 h"):
+    """A busy sd-cli's line, as the host tool writes it (tools/host/run, judge_hogs)."""
+    return ("note [hog:cpu:sd-cli] sd-cli at 100%% of a core (pid %d: %s), started %s ago, %s of CPU since"
+            % (pid, command, age, age))
+
+
+BUSY = running(A_MODEL)
 
 
 def test_hog_hidden_until_hold_then_one_case_a_day(engine):
@@ -2956,7 +2965,8 @@ def test_a_hog_the_model_pushes_pushes_and_shows_until_it_calms_down(engine):
         feed_kind(engine, "host", "vps", HOG, [BUSY])
     [case] = engine.store.cases(limit=10)
     engine.cases.verdict(case["id"], Verdict(["it has spun for nine days"], push=True), None, engine.clock.t)
-    assert [c[:2] for c in calls(engine)] == [("hog", "vps: sd-cli at 100% of a core")]
+    [push] = calls(engine)
+    assert push[0] == "hog" and push[1].startswith("vps: sd-cli at 100% of a core (pid 41: ")
     assert hog_shown(engine) == (["hog:cpu:sd-cli"], 1, True)
     feed(engine, "host", "vps", [])
     feed(engine, "host", "vps", [])
@@ -2964,6 +2974,73 @@ def test_a_hog_the_model_pushes_pushes_and_shows_until_it_calms_down(engine):
     for _ in range(32):    # back within the day: no second case, and nobody judged it harmless, so it shows
         feed_kind(engine, "host", "vps", HOG, [BUSY])
     assert len(engine.store.cases(limit=10)) == 1 and hog_shown(engine) == (["hog:cpu:sd-cli"], 1, True)
+
+
+def judged_harmless(engine, line=BUSY):
+    """A hog past its hold, its case kept quiet by the model."""
+    from hkcore.triage import Verdict
+    for _ in range(32):
+        feed_kind(engine, "host", "vps", HOG, [line])
+    [case] = engine.store.cases(limit=10)
+    engine.cases.verdict(case["id"], Verdict(["a render the user started"], push=False), None, engine.clock.t)
+    return case
+
+
+def test_another_program_under_a_judged_hogs_name_shows(engine):
+    """A hog's key is its process name. The verdict was about one command: another one under the name was never judged."""
+    judged_harmless(engine)
+    look = {"kind": "look", "ident": "daily", "host": "vps", "id": 0}
+    feed_kind(engine, "host", "vps", HOG, [running(B_MODEL, pid=97)])    # the same row, another command
+    assert hog_shown(engine) == (["hog:cpu:sd-cli"], 1, True) and calls(engine) == []
+    assert "- note host: sd-cli" in engine.cases.evidence_for(look, engine.clock.t)
+    feed_kind(engine, "host", "vps", HOG, [running(A_MODEL, pid=98, age="3.0 h")])    # the judged one again, restarted
+    assert hog_shown(engine) == ([], 0, False)
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])    # gone, and another comes within the day: a new row, with no case of its own
+    for _ in range(32):
+        feed_kind(engine, "host", "vps", HOG, [running(B_MODEL)])
+    assert len(engine.store.cases(limit=10)) == 1 and hog_shown(engine) == (["hog:cpu:sd-cli"], 1, True)
+
+
+@pytest.mark.parametrize("judged", [
+    "sd-cli at 100%% of a core (pid 7: %s)",    # no ages: what the cases already stored hold
+    "sd-cli at 100%% of a core, started 9.0 h ago, 8.0 h of CPU since (pid 7: %s)",    # the ages before the pid
+    "sd-cli uses 40%% of memory (12.0 GiB, pid 7: %s)",
+])
+def test_a_judged_hog_is_known_by_its_command_in_every_order_of_its_line(engine, judged):
+    """A hog judged before the line changed stays hidden while the command is the same, and a line with none to read
+    hides nothing."""
+    judged_harmless(engine, "note [hog:cpu:sd-cli] " + judged % A_MODEL)
+    for line, shown in ((running(A_MODEL), []), (running(B_MODEL), ["hog:cpu:sd-cli"]),
+                        ("note [hog:cpu:sd-cli] " + judged % A_MODEL, []),
+                        ("note [hog:cpu:sd-cli] sd-cli at 100% of a core", ["hog:cpu:sd-cli"])):
+        feed_kind(engine, "host", "vps", HOG, [line])
+        assert hog_shown(engine)[0] == shown, line
+
+
+def test_a_hog_nobody_judged_stays_on_the_page(engine):
+    for _ in range(32):
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    [case] = engine.store.cases(limit=10)
+    wait(engine)    # no verdict ever comes: the model is down, or triage is off
+    assert engine.store.case(case["id"])["decided"] == "digest" and hog_shown(engine) == (["hog:cpu:sd-cli"], 1, True)
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])    # it calms down: its case closes, unjudged
+    assert engine.store.case(case["id"])["closed"] is not None
+    for _ in range(32):    # back within the day, with no case of its own: the last one never called it harmless
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert len(engine.store.cases(limit=10)) == 1 and hog_shown(engine) == (["hog:cpu:sd-cli"], 1, True)
+
+
+def test_only_a_hog_goes_from_what_a_look_reads_once_kept_quiet(engine):
+    from hkcore.triage import Verdict
+    title = "app-guard killed a process (pid 7: stress)"    # words a hog's line has too
+    engine.on_event("vps-firewatcher", {"host": "vps", "title": title, "push": False}, engine.clock.t)
+    [case] = engine.store.cases(limit=10)
+    engine.cases.verdict(case["id"], Verdict(["a load test"], push=False), None, engine.clock.t)
+    assert engine.store.case(case["id"])["decided"] == "quiet" and engine.store.case(case["id"])["closed"] is not None
+    look = {"kind": "look", "ident": "daily", "host": "vps", "id": 0}
+    assert "- note firewatcher: %s" % title in engine.cases.evidence_for(look, engine.clock.t)
 
 
 def test_late_no_push_closes_a_hog_that_went_to_the_digest(engine):

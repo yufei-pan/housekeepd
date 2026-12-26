@@ -273,8 +273,8 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 - A **watch that goes silent** pushes once: `security`, `logins`, `setuid` or `cve` with nothing but failed runs for an hour,
   while its host answers. The daily and six-hourly ones run again an hour after a failed run. "Resolved" comes with the next
   good one. Any other card with no fresh data only warns, after 10 minutes.
-- An **event** and a **hog** push when the model says so. A hog it calls harmless goes from the page and its card, until it is
-  judged afresh a day later. An event sent with `always_notify` always pushes. With no
+- An **event** and a **hog** push when the model says so. A hog it calls harmless goes from the page and its card, while the same
+  command runs under its name, until it is judged afresh a day later. An event sent with `always_notify` always pushes. With no
   verdict in time they go to the digest, and a late "push" verdict still pushes them once. A pushed event's title is the
   first sentence of the model's why, and its body holds the whole why.
 - A **problem that comes back** is counted on one case. When the model pushes an event and names an earlier case of that

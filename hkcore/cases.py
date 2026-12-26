@@ -304,6 +304,12 @@ def _case_hosts(case):
     return case["card"].split(", ") if case["source"] == "scout" and case.get("card") else [case["host"]]
 
 
+# A hog's command in its finding's text (tools/host/run, judge_hogs): after the pid, up to the paren that closes it.
+# The process's ages stand after that paren; lines of an earlier form, and the stored cases of them, have them before the
+# pid or nowhere
+_HOG_COMMAND = re.compile(r"\bpid \d+: (.*)\)(?:, started .*)?$")
+
+
 def _attention(case):
     """A case a daily look opened: an attention item."""
     return case.get("source") == "look" and (case.get("ident") or "").startswith("attention:")
@@ -2278,14 +2284,19 @@ class CaseBook:
 
     def hog_quiet(self, f):
         """True for open finding row `f` when it is a hog the triage model judged harmless: its case closed kept quiet, or,
-        for one back with no case (one opens at most every HOG_AGAIN_S), the last case of the same hog did. The page, its
-        card, the counts and the daily look leave it out until a case opens on it again; that case is under Closed, and the
-        digest counts it. One still being judged, one that pushed and one never judged (triage off) show."""
+        for one back with no case (one opens at most every HOG_AGAIN_S), the last case of the same hog did; and it still
+        names the command that case judged (the key is the process's name alone: another program under it was never
+        judged). The page, its card, the counts and the daily look leave it out until a case opens on it again; that case
+        is under Closed, and the digest counts it. One still being judged, one that pushed, one never judged (triage off)
+        and one with no command to compare show."""
         if f["kind"] != "hog":
             return False
         case = self.store.case(f["case_id"]) if f["case_id"] is not None else \
             self.store.last_closed_case(f["host"], "hog", "%s/%s" % (f["tool"], f["ident"]))
-        return bool(case and case["closed"] is not None and case["decided"] == "quiet")
+        if not (case and case["closed"] is not None and case["decided"] == "quiet"):
+            return False
+        judged, seen = (_HOG_COMMAND.search(text or "") for text in (case["title"], f["text"]))
+        return bool(judged and seen and judged[1] == seen[1])
 
     def dismisses_note(self, case):
         """The note's own Dismiss (the status's `dismiss`): the case is a capture whose note is open, or a finding's case
