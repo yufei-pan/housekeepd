@@ -2133,7 +2133,7 @@ function caseEls(c, now, message, view) {
   const accept = () => tapButton("Accept", "tap tap-main tap-accept", say, async () => {
     const r = await postJSON(`/api/cases/${c.id}/accept`);
     if (r.ok) {
-      setText(say, tapWords(r.body, "Accepted: each change takes a tap."));
+      setText(say, tapWords(r.body, "Accepted: Claude is working on it."));
       await refreshCase(c.id, say.textContent);
       const panel = $("panel-body");
       drawHeld(() => { panel.scrollTop = panel.scrollHeight; });    // the page's own scroll moves what is under the thumb
