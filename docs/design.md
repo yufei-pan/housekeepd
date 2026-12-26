@@ -522,8 +522,9 @@ it doesn't know:
 - The Security card's listeners are `ss -HltnupS` (TCP, UDP and SCTP; an expected list's line starts with `tcp`, `udp`
   or `sctp`) and, for a socket systemd holds, its unit's name from `systemctl
   list-sockets` (the key's `cockpit.socket`), whoever holds it beside systemd: the unit's service does while it runs,
-  and so for a moment does a child systemd has just forked. Either failing fails the run (exit 1, the reason on
-  stderr): what a failed `ss` printed may end on a cut line, which reads as a listener the kernel holds, and a failed list leaves a socket
+  and so for a moment does a child systemd has just forked. Another program's own socket on that port, which pid 1
+  doesn't hold (SO_REUSEADDR lets a second one bind a UDP port), is judged apart, under its own name. Either failing
+  fails the run (exit 1, the reason on stderr): what a failed `ss` printed may end on a cut line, which reads as a listener the kernel holds, and a failed list leaves a socket
   unit's listener keyed `systemd`, so either would push a false new listener. A failed run opens and closes nothing,
   and the card greys and warns after 10 minutes. Where systemd isn't the init (`/run/systemd/system` isn't a folder:
   sd_booted(3)'s own test, which also holds for a host with no `systemctl`) there are no socket units and `list-sockets`

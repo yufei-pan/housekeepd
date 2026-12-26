@@ -118,6 +118,13 @@ def test_a_program_on_a_socket_units_port_without_systemd_is_its_own():
     assert warn_keys(f) == {"listen:tcp/10676:nc"}
 
 
+def test_another_programs_own_socket_on_a_socket_units_port_is_its_own():
+    """A program can bind a UDP port that a socket unit holds (SO_REUSEADDR), and take its datagrams: two sockets, and
+    only the one pid 1 holds is the unit's."""
+    text = ss(udp("0.0.0.0:111", u("systemd")), udp("0.0.0.0:111", u("nc")))
+    assert warn_keys(judge(text, expect("udp 111 rpcbind.socket"))) == {"listen:udp/111:nc"}
+
+
 # -- what counts as beyond ------------------------------------------------------------------------------------
 
 def test_loopback_and_tailnet_are_ignored():

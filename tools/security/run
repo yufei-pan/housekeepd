@@ -207,8 +207,9 @@ def classify(socks, expected, sockets_text="", cmdline=lambda pid: None, span=No
     for s in socks:
         if not beyond(s):
             continue
-        # an SCTP socket's address isn't read (parse_ss), so two programs' sockets on a port are not taken for one
-        key = (s.proto, s.addr, s.iface, s.port, s.names[0] if s.proto == "sctp" else "")
+        # an SCTP socket's address isn't read (parse_ss), so two programs' sockets on a port are not taken for one. Nor
+        # is another program's own socket on a systemd socket's port (SO_REUSEADDR): pid 1 doesn't hold it
+        key = (s.proto, s.addr, s.iface, s.port, s.names[0] if s.proto == "sctp" else "", 1 in s.pids)
         if key in merged:
             m = merged[key]
             merged[key] = m._replace(names=m.names + [n for n in s.names if n not in m.names],
