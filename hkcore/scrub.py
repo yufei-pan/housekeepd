@@ -11,6 +11,7 @@ rule looks at the text, never at another rule's result, and what redact() hides 
 TOKEN_RULES, VALUE_RULES and PLACEHOLDERS, with the names they use, are copied from claude-scrub (its claude_scrub.py, first
 at commit 3e79b19fb11d9bf272d063182ef39cdb7162cc20, 2026-11-07); a change there is copied again. An R or S number beside a
 rule is one of its design notes'."""
+import binascii
 import bisect
 import functools
 import html
@@ -56,6 +57,19 @@ PLACEHOLDERS = {'pass', 'password', 'passwd', 'pw', 'pwd', 'secret', 'token', 'p
 
 def mixed(v):  # letters and digits: a value, not a word or a number
     return re.search(r'[A-Za-z]', v) is not None and re.search(r'[0-9]', v) is not None
+
+
+def strict_b64(text):
+    """The bytes of strict base64 (its alphabet only, padding only at its end), or None."""
+    try:
+        return binascii.a2b_base64(text, strict_mode=True)
+    except ValueError:
+        return None
+
+
+def mixed_or_login(v):  # a token, or `Authorization: Basic`'s login: base64 of a text with a colon (`user:password`)
+    login = strict_b64(v) or b''  # 1 login in 30 has no digit in its base64; prose decodes to no text
+    return mixed(v) or b':' in login and login.decode('utf-8', 'surrogateescape').isprintable()
 
 
 def not_placeholder(v):
@@ -167,7 +181,7 @@ VALUE_RULES = [  # (name, pattern, check); group 1 is the secret, a match with a
     # R226). Both groups repeat possessively: a greedy group keeps a frame per repeat, 1.43 GB for 10 million spaces
     # after `bearer` (R226).
     ('bearer-token', r'''(?i:bearer|basic)(?:[ \t+]|%20)++((?:[A-Za-z0-9_\-.~+/]|%(?!20)[0-9A-Fa-f]{2}){16,}+=*)''',
-     mixed),
+     mixed_or_login),
     ('sshpass', r'''sshpass[ \t]+-p[ \t]*(?:\\*["'])?([^\s"'\\`…]{4,})''', not_placeholder),
     # The command as a word (not "*/mysql'" in a find), and the flag before any | ; & that ends it. mysql's `-p` may be
     # the first argument (claude-scrub's change of 2026-12-07): the options before it are optional and tried first, so

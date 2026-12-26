@@ -1069,6 +1069,22 @@ def test_the_x_bearer_token_is_hidden():
         assert not x_rule.search(text) and redact(text) == text, text
 
 
+def test_a_basic_login_whose_base64_holds_no_digit_is_hidden():
+    """`curl -v` prints `Authorization: Basic` and the base64 of `user:password`; about 1 login in 30 has no digit there, which
+    alone reads as a word. A text with a colon in it is a login; what stands after "basic" in prose is none, whether it is no
+    base64 at all, or is and holds a colon's byte among bytes that are no text."""
+    g = _random.Random(16)
+    logins = [_base64.b64encode(("demo:" + "".join(g.choice(_string.ascii_letters) for _ in range(g.randrange(8, 16)))).encode())
+              .decode() for _ in range(2000)]
+    logins = [t for t in logins if not re.search("[0-9]", t)]
+    assert len(logins) > 20 and {t[-2:].count("=") for t in logins} == {0, 1, 2}
+    for t in logins:
+        assert redact("> Authorization: Basic %s\r\n> Accept: */*" % t, ()) == "> Authorization: Basic [redacted]\r\n> Accept: */*"
+    for prose in ("Basic understanding-of-things", "basic authentication/authorization", "basic configuration/PreToolUse"):
+        assert redact(prose, ()) == prose
+    assert b":" in scrub.strict_b64("configuration/PreToolUse")
+
+
 def test_a_bearer_token_with_percent_escapes_is_hidden():
     """A URL-encoded bearer token holds `%`, which ended the bearer rule's value before claude-scrub's P3 (R19): 24
     random characters holding `%2B` and `%3D` are hidden whole (made up)."""
