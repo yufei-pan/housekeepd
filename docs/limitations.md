@@ -6,13 +6,11 @@ change takes it. Reviewers read this first and don't raise these again.
 
 ### A fail push in flight when its problem clears gets no "Resolved"
 - Kind: known limitation.
-- What the operator sees: in rare timing, a `fail` push is being sent, or is next in the same round of sends, at the
-  moment its finding clears. The phone gets the fail and no "Resolved" after it. The next digest lists it under
-  "Cleared since the last digest".
+- What the operator sees: in rare timing, a `fail` push is being sent at the moment its finding clears. The phone
+  gets the fail and no "Resolved" after it. The next digest lists it under "Cleared since the last digest".
 - Why: a fail push is withdrawn when its finding clears, and "Resolved" follows only a fail that reached the phone.
-  A push already being sent cannot be withdrawn, nor one behind it in the round: the pump reads the list of due pushes
-  once, then sends them one by one. Closing that window means locking the sends against the resolve for a whole round of
-  the pump (each send takes at most about 10 s).
+  A push already being sent cannot be withdrawn. Closing that window means locking the send against the resolve,
+  for a window of one send (at most about 10 s).
 - Revisit when: this is seen in practice.
 - Approved: 2026-11-01, the maintainer ticked "Resolved race in flight".
 

@@ -3114,7 +3114,9 @@ it; the scout reviews it, through `listeners:<host>`.
   (`notify.summary_text`). A prompt's push (kind `prompt`) and the digest neither count toward the 4 nor wait for them
   (`WINDOW_FREE`): a person is blocked on a prompt, and a summary can't carry its Allow. In the measured week only prompts
   were ever held by it.
-- The pump runs every second (`PUMP_S`): at 15 s every push waited 9.4 s at the median for it.
+- The pump runs every second (`PUMP_S`): at 15 s every push waited 9.4 s at the median for it. A round reads the due
+  pushes once and sends them one by one, and looks before each that it is still queued: one withdrawn while the ones
+  before it were being sent is not sent.
 - **A group's case** pushes once for each run that brings a new member. On an open case that is one more push
   (`CaseBook.group_changed`): the title has the new count and the body starts `<n> more since the last push`. A case
   that hasn't pushed yet does nothing more: its one push carries the count. New means no item and not on the case's

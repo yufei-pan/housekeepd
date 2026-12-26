@@ -468,6 +468,8 @@ class Notifier:
                 due = [_row(summary, "summary", title, body, top, security=security)] \
                     + [p for p in due if p["id"] not in merged]
             for p in due:
+                if self.store.push_status(p["id"]) != "queued":    # withdrawn while the ones before it were being sent
+                    continue
                 if self._stale(p, now):
                     self.store.cancel_push(p["id"])
                     continue

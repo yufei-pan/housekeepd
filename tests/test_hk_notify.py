@@ -211,6 +211,23 @@ def test_queue_only_enqueues(ntfy, store):
     assert store.due_pushes(T)[0]["id"] == pid
 
 
+def test_a_push_withdrawn_while_the_round_sends_the_ones_before_it_is_not_sent(ntfy, store):
+    """A finding can clear while an earlier push of the same round is on its way: the round read its list before that."""
+    sent = []
+
+    def send(url, title, body, priority, click, timeout=10, actions=None):
+        sent.append(title)
+        if title == "first":
+            assert n.withdraw(second) == "cancelled"
+
+    n = make(store, ntfy, send=send)
+    store.queue_push("fail", "first", "b", 4, T)
+    second = store.queue_push("fail", "second", "b", 4, T)
+    store.queue_push("fail", "third", "b", 4, T)
+    n.pump(T)
+    assert sent == ["first", "third"] and statuses_of(store) == ["sent", "cancelled", "sent"]
+
+
 def test_window_sends_four_then_one_summary(ntfy, store):
     n = make(store, ntfy)
     for i in range(7):
