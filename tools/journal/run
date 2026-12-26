@@ -159,17 +159,6 @@ def container_lines(out, err):
     return [line for entry in entries for line in entry]
 
 
-def clip(line):
-    """`line` in at most LINE_MAX characters, marked with an ellipsis where it was cut: at its last space or tab when that
-    lies in the second half, as `notify.cut_words` cuts, else where it is. A key holds neither, so one across the cut goes
-    whole: a part of it would be known by no rule of the redaction, which reads the line after this."""
-    if len(line) <= LINE_MAX:
-        return line
-    cut = line[:LINE_MAX - 1]
-    space = max(cut.rfind(" "), cut.rfind("\t"))
-    return (cut[:space] if space >= LINE_MAX // 2 else cut) + "…"
-
-
 def main(argv=None, run=run_cmd, out=None, now=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     now = time.time() if now is None else now
@@ -201,7 +190,7 @@ def main(argv=None, run=run_cmd, out=None, now=None):
     if grep:
         needles = [t.casefold() for t in grep]
         kept = [l for l in kept if any(n in l.casefold() for n in needles)]
-    kept = [clip(l) for l in kept[-lines:]]
+    kept = [hktool.cut_line(l, LINE_MAX) for l in kept[-lines:]]
     report = Report()
     when = datetime.datetime.fromtimestamp(since).strftime("%Y-%m-%d %H:%M")
     label = "kernel" if kernel else unit or "journal"

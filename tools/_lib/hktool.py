@@ -495,6 +495,17 @@ def cell(text, limit=60):
     return s.replace("|", "\\|")
 
 
+def cut_line(line, limit):
+    """`line` in at most `limit` characters, marked with an ellipsis where it was cut: at its last space or tab when that
+    lies in the second half, else where it is. A key holds neither, so one across the cut goes whole: a part of it would be
+    known by no rule of the redaction, which reads the line after this."""
+    if len(line) <= limit:
+        return line
+    cut = line[:limit - 1]
+    space = max(cut.rfind(" "), cut.rfind("\t"))
+    return (cut[:space] if space >= limit // 2 else cut) + "…"
+
+
 _SECRET_NAME = re.compile(r"pass|pwd|secret|token|key|auth", re.I)
 _ASSIGN = re.compile(r"^([A-Za-z_][\w.-]*)=")
 _AUTH_HEADER = re.compile(r"authorization:(.*)$", re.I)    # searched: -HAuthorization:, Proxy-Authorization:
