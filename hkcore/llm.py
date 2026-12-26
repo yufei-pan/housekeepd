@@ -40,15 +40,15 @@ class LLM:
         self.model = model or ""
         self.extra = dict(extra or {})
         self.timeout = float(timeout)
-        self._model_id = None
 
     def __repr__(self):
         return "LLM(%r, model=%r)" % (self.url, self.model)    # never the key
 
-    def _request(self, method, path, body=None):
+    def _request(self, method, path, body=None, deadline=None):
         """The decoded JSON answer. `timeout` is for the whole request, not for each wait as a socket's own is: a timer
-        shuts the socket when the time is up, wherever the answer is by then (its headers, its body)."""
-        deadline = time.monotonic() + self.timeout
+        shuts the socket when the time is up, wherever the answer is by then (its headers, its body). `deadline`: when
+        that is, for a request that shares its time with the one before it (`chat`)."""
+        deadline = time.monotonic() + self.timeout if deadline is None else deadline
         headers = {"Authorization": "Bearer %s" % self._key, "Accept": "application/json", "Connection": "close"}
         data = None
         if body is not None:
@@ -86,19 +86,18 @@ class LLM:
             raise LLMError("bad answer") from None
 
     def model_id(self):
-        """The configured model, else the first id `/models` lists (asked once, then kept)."""
+        """The configured model, else the first id `/models` lists: asked with each chat and never kept, so another model
+        served under a new name is the one the next chat names."""
         if self.model:
             return self.model
-        if self._model_id is None:
-            answer = self._request("GET", "/models")
-            try:
-                first = answer["data"][0]["id"]
-            except (KeyError, IndexError, TypeError):
-                raise LLMError("bad answer") from None
-            if not isinstance(first, str) or not first:
-                raise LLMError("bad answer")
-            self._model_id = first
-        return self._model_id
+        answer = self._request("GET", "/models")
+        try:
+            first = answer["data"][0]["id"]
+        except (KeyError, IndexError, TypeError):
+            raise LLMError("bad answer") from None
+        if not isinstance(first, str) or not first:
+            raise LLMError("bad answer")
+        return first
 
     def alive(self):
         """True when `GET /models` answers 200 with JSON, or with more than ANSWER_MAX: a long model list is a server that
@@ -115,10 +114,12 @@ class LLM:
         none. A server that sends no `finish_reason` is taken at its word.
         `max_tokens` 32768: the user's figure for a reasoning model, enough for almost anything; the largest replayed
         xhigh call used 7,334 reasoning tokens (8,952 in all), and a server that preallocates KV cache per request can
-        still run several requests at this size."""
+        still run several requests at this size. `timeout` is for the chat and the question of the model's name before it
+        together."""
+        deadline = time.monotonic() + self.timeout
         body = {"max_tokens": int(max_tokens), "temperature": 0.2, "reasoning_effort": effort, **self.extra,
                 "model": self.model_id(), "messages": messages, "stream": False}
-        answer = self._request("POST", "/chat/completions", body)
+        answer = self._request("POST", "/chat/completions", body, deadline)
         try:
             choice = answer["choices"][0]
             if isinstance(choice, dict) and choice.get("finish_reason") == "length":

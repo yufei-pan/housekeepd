@@ -350,7 +350,7 @@ class Config:
     ntfy_url: str = ""
     triage_url: str = ""    # the triage model's OpenAI-compatible API (also read as gufo_url)
     triage_key: str = ""    # its key (also gufo_key); triage is on only with both url and key
-    triage_model: str = ""    # empty means the first id its /models lists (also gufo_model)
+    triage_model: str = ""    # empty means the first id its /models lists, asked with each chat (also gufo_model)
     triage_extra: dict = field(default_factory=dict)    # fields of the operator's own server, sent with every triage request
     triage_name: str = "the model"    # what texts call the triage model, as written
     fix_buttons: str = "http"    # a push's fix button: "http" runs it on the tap, "view" opens the case instead

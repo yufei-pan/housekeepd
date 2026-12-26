@@ -549,7 +549,7 @@ opens scrolled to its end, the prompt and the reply box in view.
 
     triage_url = "http://127.0.0.1:8080/v1"
     triage_key = "…"
-    triage_model = ""          # empty: the first model its /v1/models lists
+    triage_model = ""          # empty: the first model its /v1/models lists, asked with each question
     triage_extra = {}          # fields your own server takes, sent with every request
     triage_name = "the model"  # what pushes, the page and hk call it ("kept quiet by <name>")
 

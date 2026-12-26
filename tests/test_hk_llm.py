@@ -44,7 +44,34 @@ def test_model_from_models_when_unset(fake_llm):
     g.chat([], effort="medium")
     g.chat([], effort="medium")
     assert [b["model"] for b in fake_llm.bodies()] == ["first", "first"]
-    assert sum(r[1] == "/v1/models" for r in fake_llm.requests) == 1    # asked once
+
+
+def test_a_model_served_under_a_new_name_is_the_one_the_next_chat_names(fake_llm):
+    """The server's model was swapped while the daemon ran. The name was asked once and kept until then: every chat named
+    the old model, the server refused it, and triage stood still until the daemon was restarted."""
+    fake_llm.models = ["old"]
+    fake_llm.replies = ["a", "b"]
+    g = LLM(fake_llm.url, KEY, timeout=5)
+    g.chat([], effort="low")
+    fake_llm.models = ["new"]
+    g.chat([], effort="low")
+    assert [b["model"] for b in fake_llm.bodies()] == ["old", "new"]
+
+
+def test_a_configured_model_is_never_asked_for(fake_llm):
+    fake_llm.replies = ["a"]
+    LLM(fake_llm.url, KEY, "m1", timeout=5).chat([], effort="low")
+    assert [r[1] for r in fake_llm.requests] == ["/v1/chat/completions"]
+
+
+def test_the_question_of_the_models_name_and_the_chat_share_one_limit(fake_llm, monkeypatch):
+    """What the first took is gone from the second's time, so a chat ends when the triage says it must."""
+    g = LLM(fake_llm.url, KEY, timeout=0.5)
+    monkeypatch.setattr(g, "model_id", lambda: time.sleep(0.6) or "m")
+    fake_llm.replies = ["a"]
+    with pytest.raises(LLMError) as e:
+        g.chat([], effort="low")
+    assert e.value.reason == "timeout"
 
 
 def test_alive(fake_llm):
