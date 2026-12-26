@@ -3065,6 +3065,36 @@ def test_an_empty_kev_is_not_answered_and_never_reads_as_none(tool, host, fake):
     assert "none known exploited" not in r
 
 
+EVERY_HIT = "cve:*/*"    # every key of the watch's, in an `unknown` line: this run could not ask what the watch is for
+
+
+@pytest.mark.parametrize("silent", ["the list", "the host's packages", "both"])
+def test_a_run_without_the_list_or_the_hosts_packages_says_that_it_could_not_ask(tool, host, fake, silent):
+    if silent != "the list":
+        host.packages = []
+    if silent != "the host's packages":
+        fake.replies["/kev"] = [("status", 500)] * 3
+    r = go(tool, host, fake)
+    said = {"the host's packages": "packages not read"}.get(silent, "CISA's known-exploited list not read")
+    assert r.rc == 3 and r.parsed.unknown == {EVERY_HIT: said}    # one of them: the list's words where both are lacked
+    assert "Not answered: " in r.findings["cve:not-asked"].text and not r.parsed.bad_lines
+
+
+@pytest.mark.parametrize("silent", ["OSV", "docker", "the origins", "the kernel"])
+def test_a_run_without_one_part_of_the_answer_does_not_say_so(tool, host, fake, monkeypatch, silent):
+    if silent == "OSV":
+        fake.replies["/v1/querybatch"] = [("status", 500)] * 3
+    elif silent == "docker":
+        host.answers[("docker", "ps")] = (1, "", "cannot connect")
+        host.answers[("dockerd", "--version")] = (0, "Docker version 29.0.0\n", "")
+    elif silent == "the origins":
+        monkeypatch.setattr(hkinv, "host_packages", lambda info, run: ([hkinv.Pkg("a", "1", "a", "1", None)], False))
+    else:
+        host.answers[("uname",)] = (1, "", "")
+    r = go(tool, host, fake)
+    assert r.rc == 3 and "cve:not-asked" in r.findings and EVERY_HIT not in r.parsed.unknown
+
+
 def test_a_detail_read_that_fails_is_exit_3_and_keeps_the_rest(tool, host, fake, tmp_path):
     go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A]))
     openssl_on_kev(host, fake)

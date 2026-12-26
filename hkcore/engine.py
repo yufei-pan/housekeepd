@@ -28,11 +28,11 @@ from hkcore.blocks import (LEVEL_ORDER, LINE_CUT, LINE_MAX, Walker, buttons_for,
                            group_face, one_line, parse, verdict_text)
 from hkcore.buttons import ButtonFilter
 from hkcore.cases import (EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S, UNREACHABLE, USER, CaseBook,
-                          _dismiss_refused, _reason, needs_you, note_refused, scout_turn_on, weigh_due)
+                          _dismiss_refused, _reason, needs_you, note_refused, scout_turn_on, turn_name, weigh_due)
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.inventory import InventoryFilter
-from hkcore.notify import DAILY_CAP, PRIORITY, clean_text, failing, tell_failing
+from hkcore.notify import DAILY_CAP, PRIORITY, _lasted, clean_text, failing, tell_failing
 from hkcore.proposals import Proposals
 from hkcore.runner import OUTPUT_CAP, RunResult, run_tool
 from hkcore.safelist import SafeList
@@ -41,12 +41,16 @@ from hkcore.triage import button_note, refused_restart
 
 GREY_WARN_S = 600
 #   ten 60 s runs: nothing stayed grey that long in the measured week, so it never misfired
-WATCHES = ("security", "logins", "setuid")    # the tools whose silence could hide what they watch for (the user's pick,
-#   2026-12-24): one with no fresh data for SILENT_S, while its host answers, is a fail, which pushes once
 SILENT_S = 3600    # twelve failed runs in a row of a 5-minute watch, or a failed run of the daily one and its repeat this long
 #   after it. In the week to 2026-12-25 no 5-minute watch was silent for more than 11 minutes. The daily one was four times,
 #   each for one run that a reboot had cut: so a failed run says it, never the clock. Such a cut run is run again in a
 #   minute (RETRY_S), any other failed run of a watch in an hour at the latest
+CVE_SILENT_S = 86400    # a day, five runs in a row of the 6-hourly CVE watch: the list it reads is somebody else's server,
+#   and an outage there is no news within hours. In the 30 days to 2026-12-26 nothing its runs lacked was away for longer
+#   than 12 hours
+WATCHES = {"security": SILENT_S, "logins": SILENT_S, "setuid": SILENT_S, "cve": CVE_SILENT_S}    # the tools whose silence
+#   could hide what they watch for (the user's picks, 2026-12-24 and, for `cve`, 2026-12-26): one with no fresh data for this
+#   long, while its host answers, is a fail, which pushes once
 HEALTH_STALE_S = 120    # the tick is "stale" past this: its longest ordinary gap in a week was 70.4 s
 DEBOUNCE_RUNS = 2
 #   one missed run of a 60 s tool is a blip: unreachable streaks of one run were seen in the week
@@ -247,6 +251,13 @@ def _could_not_tell_about(ident, unsure, parsed):
         if key in parsed.unknown:
             return one_line(parsed.unknown[key]) or "it could not look at %s" % one_line(ident)
     return ""
+
+
+def _unread(tool, parsed):
+    """What a watch's run lacked when it could not ask what the watch is for, in the run's own words: its line `unknown
+    [<tool>:*/*] <what>`, every key of the tool's own. None when it could, and for a tool that is no watch. The CVE watch
+    prints it without the known-exploited list or its host's packages; a feed that covers one part is none of that."""
+    return parsed.unknown.get(tool.name + ":*/*") if tool.name in WATCHES else None
 
 
 def _by_finding(actions):
@@ -653,8 +664,8 @@ class Engine:
         host read nothing, so it is due again in RETRY_S: a reboot cut the daily and six-hourly cards' runs, and they
         stayed grey for a day (four times in a week, 2026-12). Not while the host has its unreachable finding: its cards
         are all due as soon as it answers (`_reached`). Nor when only this instance's runs miss a host that answers
-        (`_alone`): that is no cut, and it keeps its pace. One of WATCHES whose run failed runs again in SILENT_S, a daily
-        one too: what fails twice an hour apart is told (`_set_grey`)."""
+        (`_alone`): that is no cut, and it keeps its pace. One of WATCHES whose run failed runs again in its time there at
+        the latest, a daily one in an hour: what fails twice an hour apart is told (`_set_grey`)."""
         with self._lock:
             self._running.discard(key)
             if key in self._rerun:
@@ -664,7 +675,7 @@ class Engine:
                    and not self._alone(key, self.clock()))
             wait = RETRY_S if cut else tool.every
             if tool.name in WATCHES and (self.store.latest(*key) or {}).get("grey_since"):
-                wait = min(wait, SILENT_S)
+                wait = min(wait, WATCHES[tool.name])
             self.next_due[key] = self.clock() + min(wait, tool.every)
 
     def _tool_env(self, host):
@@ -1032,7 +1043,11 @@ class Engine:
         host, security findings counted apart. A finding with no room is on the card alone until there is some. The bound
         takes nothing from a whole run: what such a run does not print closes as ever and makes that room (a cut run
         closes nothing, so it makes none). The card says each of these on its first lines, the cut first: at the end, a
-        block the run left open would take the line in."""
+        block the run left open would take the line in.
+        On the host housekeepd runs on, a watch's run that could not ask what it is for (_unread) is applied like any
+        other, but it ends no silence: the row keeps the time of the first run in a row that failed or was such a one
+        (`grey_since`; with no reason, as the card isn't grey), and the watch is silent once that is WATCHES' time ago. That
+        host alone, so that a list nobody can read is one push: what another host lacked is its card's and its note's."""
         unsure = _could_not_tell(r)    # an ok or incomplete run: incomplete, cut off, or ""
         parsed = parse(r.output)
         said, metrics = CUT_NOTE if r.truncated else "", dict(list(parsed.metrics.items())[:METRICS_MAX])
@@ -1060,12 +1075,18 @@ class Engine:
         if left:
             said += ("{{dim:findings: %d of this run not opened: at most %d plain and %d security findings are open at "
                      "once}}\n\n" % (left, FINDINGS_MAX, FINDINGS_MAX))
-        self.store.set_latest(tool.name, host.name, run_id, said + r.output, now, None, None, detail=r.detail, exit=r.exit)
+        unread, since = _unread(tool, parsed) if host.local else None, None
+        if unread is not None:
+            since = (self.store.latest(tool.name, host.name) or {}).get("grey_since") or now
+        self.store.set_latest(tool.name, host.name, run_id, said + r.output, now, since, None, detail=r.detail, exit=r.exit)
         self._unsure[(tool.name, host.name)] = unsure    # always the answer of the run latest.run_id names
         if r.rows is not None and tool.name == INVENTORY_TOOL:    # another tool's block can't close the host's rows
             self.store.inventory_apply(host.name, r.rows, r.rows_whole and not unsure, now)
-        if GREY in rows:
-            self._close(rows[GREY], now)
+        grey = rows.get(GREY)
+        if unread is not None and self._silent(tool, host, since, grey, now, True):
+            self._say_silent(tool, host, since, unread, grey, "fail", now)
+        elif grey is not None:
+            self._close(grey, now)
         fixes = {(tool.name, host.name): _by_finding(parsed.actions)}    # read once, however many findings it printed
         quick = tool.every is not None and tool.every >= NO_DEBOUNCE_EVERY_S
         for ident, f in current.items():
@@ -1192,29 +1213,33 @@ class Engine:
         """Keeps the last good output, marks the card grey and, after GREY_WARN_S, opens the grey warning
         (not while the host is unreachable: its one host finding says it all). A tool that cannot reach a host
         other tools still reach (its login's key refused) warns this way too. For one of WATCHES that is silent (_silent) it
-        is a fail: a rule case, which pushes once, and "Resolved" with its next good run."""
+        is a fail: a rule case, which pushes once, and "Resolved" with its next run that ends the silence."""
         latest = self.store.latest(tool.name, host.name) or {}
         since = latest.get("grey_since") or now
         self.store.set_latest(tool.name, host.name, latest.get("run_id"), latest.get("output"),
                               latest.get("updated"), since, reason, detail=latest.get("detail"), exit=latest.get("exit"))
         if now - since > GREY_WARN_S and self._find(HOSTS_TOOL, host.name, UNREACHABLE) is None:
-            text = "%s: no fresh data for %d min (%s)" % (self._label(tool), (now - since) // 60, reason)
             prev = self._find(tool.name, host.name, GREY)
-            silent = tool.name in WATCHES and self._silent(host, since, prev, now, answered)
-            self._observe(tool.name, host.name, GREY, prev, key=GREY, level="fail" if silent else "warn", text=text, now=now,
-                          debounce=not silent)    # an hour of failed runs is no blip
+            silent = tool.name in WATCHES and self._silent(tool, host, since, prev, now, answered)
+            self._say_silent(tool, host, since, reason, prev, "fail" if silent else "warn", now)
 
-    def _silent(self, host, since, prev, now, answered):
-        """True when a watch's runs have failed for SILENT_S on a host that answers: `since` its first failed run, or the end
-        of the host's last outage when that is later. A run that did not reach the host (`answered` false) makes no fail, as
-        the host may just have gone, before its own finding says so; one that alone misses a host that answers is
-        `answered` (_alone). `prev`, its open warning: a fail already said stays one."""
+    def _say_silent(self, tool, host, since, reason, prev, level, now):
+        self._observe(tool.name, host.name, GREY, prev, key=GREY, level=level, now=now,
+                      text="%s: no fresh data for %s (%s)" % (self._label(tool), _lasted(now - since), reason),
+                      debounce=level != "fail")    # an hour of failed runs is no blip
+
+    def _silent(self, tool, host, since, prev, now, answered):
+        """True when a watch's runs have failed, or could not ask what it is for (_unread), for its time in WATCHES on a host
+        that answers: `since` the first of them, or the end of the host's last outage when that is later. A run that did not
+        reach the host (`answered` false) makes no fail, as the host may just have gone, before its own finding says so; one
+        that alone misses a host that answers is `answered` (_alone). `prev`, its open warning: a fail already said stays
+        one."""
         if prev is not None and prev["level"] == "fail":
             return True
         if not answered:
             return False
         back = [f["closed"] for f in self.store.closed_findings(since) if f["host"] == host.name and f["ident"] == UNREACHABLE]
-        return now - max([since, *back]) >= SILENT_S
+        return now - max([since, *back]) >= WATCHES[tool.name]
 
     def _error(self, tool, host, exc, now):
         self._log("%s on %s" % (tool.name, host.name), exc)
@@ -1869,8 +1894,14 @@ class Engine:
                     if was_open:
                         stop.append(cid)
         for cid in stop:
-            self.agent.stop_turn(cid, "dismissed", now)
+            self._stop_turn(cid, "dismissed", now, by)
         return done
+
+    def _stop_turn(self, case_id, word, now, by):
+        """Stops the turn of a case that `by`'s word closed. Not when that turn gave it: it ends by itself, and tells how it
+        ended, as it would have. Called out of the locks: it writes to a process."""
+        if by != turn_name(case_id):
+            self.agent.stop_turn(case_id, word, now)
 
     def _fold_of(self, case):
         """What a fold of notes shares, (source, host, title), for a capture case; None for any other case. The title is
@@ -1931,7 +1962,7 @@ class Engine:
                 self.cases.resolve(case_id, now, reason, by)
                 self._close_note(case_id, now)
         if check is None:
-            self.agent.stop_turn(case_id, "resolved", now)    # out of the locks: it writes to a process
+            self._stop_turn(case_id, "resolved", now, by)
             return {"closed": self.cases.shown(self.store.case(case_id)["close_reason"])}
         tool, f = check
         host = find_host(self.hosts, f["host"])
@@ -1942,7 +1973,8 @@ class Engine:
             now = self.clock()
             self.apply(tool, host, run_id, r, now)    # as a scheduled run: the card and the findings follow
             if tool.name in WATCHES and not (r.ok or r.incomplete):    # it frees no run slot: the repeat _slot_free gives
-                self.next_due[tool.name, host.name] = min(self.next_due.get((tool.name, host.name), 0), now + SILENT_S)
+                self.next_due[tool.name, host.name] = min(self.next_due.get((tool.name, host.name), 0),
+                                                          now + WATCHES[tool.name])
             last = self.store.latest(tool.name, host.name)    # a scheduled run applied while the check ran is newer: it
             superseded = bool(last and last["run_id"] is not None and last["run_id"] > run_id)    # read the host later
             read = parse(last["output"] if superseded else r.output)
@@ -1996,7 +2028,7 @@ class Engine:
                 case = self.store.case(case_id)
             closed = self.cases.shown(case["close_reason"]) if case["closed"] is not None else None
         if word:
-            self.agent.stop_turn(case_id, "resolved", now)    # out of the locks, as with no check: it writes to it
+            self._stop_turn(case_id, "resolved", now, by)
         return {"check": state, "words": words, "closed": closed, "run": run_id}
 
     def accept_case(self, case_id, now, by=USER):
@@ -2004,8 +2036,10 @@ class Engine:
         first, with nothing changed: an accepted idea nobody works on would look taken care of. False on a repeat, which
         starts nothing; but an accepted idea whose turn failed takes the tap again (`cases.accept`). Where `look` starts
         no turn the words go as typed words go, with no `you` line: a live process is told, one closing holds them for its
-        `--resume`, and a limited case starts now. `by` a Claude turn (cases.turn_name), the conversation is told it in that
-        turn's name, as housekeepd's own message (`tell`), and what starts is a start nobody asked for at that moment."""
+        `--resume`, and a limited case starts now. The turn that takes a person's Accept pushes its end however soon it
+        comes (`push_result`, the user's pick, 2026-12-26: it is the tap after which they put the phone away). `by` a Claude
+        turn (cases.turn_name), the conversation is told it in that turn's name, as housekeepd's own message (`tell`), and
+        what starts is a start nobody asked for at that moment."""
         reason = self.agent.off_reason()
         if reason:
             raise AgentOff(reason)
@@ -2014,7 +2048,7 @@ class Engine:
         words = agentrules.accept_message(by)
         if by != USER:
             self.agent.tell(case_id, words, now)
-        elif not self.agent.look(case_id, now, words=words):
+        elif not self.agent.look(case_id, now, push_result=True, words=words):
             self.agent.ask(case_id, words, now, you=False)
         return True
 

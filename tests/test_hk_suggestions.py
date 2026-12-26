@@ -965,6 +965,85 @@ def test_accept_tells_the_person_who_tapped_it_how_it_ended(phone, tmp_path, cut
     assert phone.ends() == waits + ["hub: Claude finished: Set up the mirror"] * theirs
 
 
+@pytest.mark.parametrize("goes", ["starts a turn", "fails at once", "cannot start", "told to a turn at work",
+                                  "told to a turn that closes", "on a case that waits for the limit", "again after a failed turn"])
+@pytest.mark.parametrize("by", [USER, turn_name(7)], ids=["the user", "a Claude turn"])
+def test_an_accept_tells_how_it_ended_however_soon(phone, tmp_path, goes, by):
+    """Accept is the tap after which the phone is put away, so its turn's end pushes within the 2 minutes too, once. One that
+    a Claude turn gave says nothing."""
+    gate = tmp_path / "gate"
+    waits = [{"text": "It is set up."}, {"wait_file": str(gate)}] + GOOD
+    phone.play(*{"fails at once": [[{"exit": 1}]], "told to a turn that closes": [waits + [{"wait_file": str(tmp_path / "exit")}],
+                                                                                 GOOD],
+                 "told to a turn at work": [waits], "again after a failed turn": [[{"exit": 1}], GOOD]}.get(goes, [GOOD]))
+    agent, looked = phone.engine.agent, running_scout(phone.engine.cases)
+    cid = filed(phone.engine.cases, looked, title="Set up the mirror")
+    phone.engine.store.update_case(looked, agent_state="idle")
+    if goes.startswith("told to"):
+        agent.tell(cid, "a verdict came", phone.t)    # nobody asked for this one
+        phone.said(cid, "It is set up.")
+    if goes == "told to a turn that closes":
+        gate.write_text("")
+        phone.until(cid, "closing")
+    elif goes == "on a case that waits for the limit":
+        phone.engine.store.update_case(cid, agent_state="limited", agent_last="limited", agent_resume_at=phone.t + 99)
+    elif goes == "again after a failed turn":
+        assert phone.engine.accept_case(cid, phone.t, turn_name(7)) is True
+        assert phone.until(cid, "idle")["agent_last"] == "failed"
+        phone.got.calls.clear()
+    elif goes == "cannot start":
+        cannot_start(phone.engine)
+    assert phone.engine.accept_case(cid, phone.t, by) is True
+    if goes == "on a case that waits for the limit" and by != USER:
+        return    # it waits with the case
+    gate.write_text("")
+    (tmp_path / "exit").write_text("")
+    failed = goes in ("fails at once", "cannot start")
+    assert phone.until(cid, "idle")["agent_last"] == ("failed" if failed else "ok")
+    said = "hub: Claude %s: Set up the mirror" % ("failed" if failed else "finished")
+    # a failed turn that nobody asked for says once that Claude Code is failing; the user's Accept says its own end, only
+    assert [end for end in phone.ends() if by == USER or end != "hub: Claude Code is failing"] == [said] * (by == USER)
+    assert phone.engine.store.case(cid)["agent_push_result"] == 0    # a later turn of the case is a turn of its own
+
+
+def test_any_other_tap_or_word_on_a_suggestion_keeps_the_2_minutes(phone):
+    phone.play(GOOD, GOOD, GOOD)
+    cid = filed(phone.engine.cases, running_scout(phone.engine.cases))
+    phone.engine.store.update_case(int(phone.engine.store.case(cid)["sender"]), agent_state="idle")
+    for ask in (lambda: phone.engine.agent.look(cid, phone.t), lambda: phone.engine.agent.ask(cid, "is it safe?", phone.t),
+                lambda: phone.engine.agent.tell(cid, "a verdict", phone.t, tapped=True)):
+        ask()
+        assert phone.until(cid, "idle")["agent_last"] == "ok" and phone.ends() == []
+
+
+@pytest.mark.parametrize("whose", ["its own turn", "the user", "a turn of another case"])
+def test_only_a_turns_own_dismiss_leaves_it_at_work_to_say_how_it_ended(phone, tmp_path, whose):
+    """An accepted suggestion with nothing to do: its turn dismisses it, ends by itself and tells. Anybody else's Dismiss
+    stops the turn, which says nothing."""
+    gate = tmp_path / "gate"
+    phone.play([{"text": "it is done already"}, {"wait_file": str(gate)}] + GOOD)
+    cid = filed(phone.engine.cases, running_scout(phone.engine.cases))
+    phone.engine.store.update_case(int(phone.engine.store.case(cid)["sender"]), agent_state="idle")
+    phone.engine.accept_case(cid, phone.t)
+    phone.said(cid, "it is done already")
+    by = {"its own turn": turn_name(cid), "the user": USER, "a turn of another case": turn_name(cid + 100)}[whose]
+    assert phone.engine.dismiss_case(cid, phone.t, "nothing to do", by) is True
+    gate.write_text("")
+    own = whose == "its own turn"
+    assert phone.until(cid, "idle")["agent_last"] == ("ok" if own else "stopped")
+    assert phone.ends() == ["hub: Claude finished: A title"] * own
+
+
+def test_a_stop_on_an_accept_pushes_no_end(phone, tmp_path):
+    phone.play([{"text": "working"}, {"wait_file": str(tmp_path / "never")}])
+    cid = filed(phone.engine.cases, running_scout(phone.engine.cases))
+    phone.engine.store.update_case(int(phone.engine.store.case(cid)["sender"]), agent_state="idle")
+    phone.engine.accept_case(cid, phone.t)
+    phone.said(cid, "working")
+    phone.engine.agent.stop_turn(cid, "stopped", phone.t)
+    assert phone.until(cid, "idle")["agent_last"] == "stopped" and phone.ends() == []
+
+
 def test_a_second_accept_starts_no_second_turn(live):
     live.play(GOOD, GOOD)
     cid = idea_in(live)
