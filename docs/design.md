@@ -86,7 +86,7 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
   detail and a card's detail view shows it at once (The page and the API). The tool prints what only `--detail` adds
   as a `detail` block (`Report.detail`), which the card leaves out, so one run gives the card, its findings and the
   detail. It needs a schedule (`every`, or a card's default). A run of it applied as a scheduled run (the Resolve check,
-  and the scheduled run's twin below) passes `--detail` too. On: `cve` (3 to 42 s a run, nearly all of it the feeds),
+  and the scheduled run's twin below) passes `--detail` too. On: `cve` (8 to 79 s a run, nearly all of it the feeds),
   whose `--detail` was measured to cost nothing more (2026-11-11, every host). Off: `setuid` (1 to 64 s, the walk): it
   has no card, so only `hk read` and Claude would read a kept copy, and for a security list a fresh walk matters more
   than the wait; `inventory`, whose `--detail` prints a table instead of its `inventory` block (a scheduled detail run

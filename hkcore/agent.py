@@ -123,7 +123,7 @@ HOOK_REFUSAL = re.compile(r"PreToolUse:\S+ hook error: (?:\[(?:[^\[\]]|\[[^\[\]]
 NO_SESSION = "No conversation found with session ID"
 SCOUT_DAY_KEY = "scout_day"    # meta: the local day the schedule last looked, written first so a restart can't look twice
 SCOUT_BASH_TIMEOUT_MS = "600000"    # for a prompt that forgets its `timeout`: Bash backgrounds a call at 120 s by default
-# 10 minutes is Claude Code's own ceiling for a Bash call's timeout, and covers the longest `hk read cve` (57 s measured)
+# 10 minutes is Claude Code's own ceiling for a Bash call's timeout, and covers the longest `hk read cve` (281 s, once)
 
 
 class AgentOff(RuntimeError):
