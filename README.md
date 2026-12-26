@@ -1223,7 +1223,8 @@ safe-list rule, and triage never proposes one.
   - `note systemctl start <unit> exited 0, but <the read> gave no answer after it, so the run is not confirmed; the
     Updates card will judge it`: `systemctl show` or the new run's journal gave no answer after the start, so the
     tool reads nothing more and names no step (the unit's last lines may be an older run's). The start's own exit
-    decides: 0 this note, a start that ran out of time the 85 min note below, anything else the `fail` above;
+    decides: 0 this note; a start that ran out of time, the `has not ended` note below when `systemctl show` gave no
+    answer and the `is still running` note when only the journal gave none; anything else the `fail` above;
   - `fail <unit> did not run: systemd skipped the start (a condition is not met)`: the unit's invocation is the
     same after the start as before (`ConditionACPower=` on `apt-daily-upgrade.service` does this), so the previous
     run's result and journal are never read and no offer follows;
@@ -1235,6 +1236,9 @@ safe-list rule, and triage never proposes one.
   - `note could not tell whether the step hand-off was taken`, which is not a confirmation (no invocation id, a
     journalctl that fails, or a journal that holds not one line of the new run);
   - `note <unit> is still running after 85 min`, which is not a confirmation: the Updates card judges the run;
+  - `note <unit> has not ended after 85 min, and systemd gave no answer about it`: the start's time ran out and
+    `systemctl show` gave no answer after it, so whether the run goes on, waits or has ended can't be told. The Updates
+    card judges it;
   - `note <unit> has not started after 85 min: it waits behind another job`: the unit's invocation is still the one from
     before, so the previous run's result and journal are never read. It is no confirmation either: the run comes when
     that job ends, and the Updates card judges it;

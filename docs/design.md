@@ -994,10 +994,11 @@ stays as it is (without its button for that run), and every other finding opens 
 would keep them all from closing for as long as the check gives none, which on a dnf host without dnf-plugins-core is
 every run: a daily update that failed once would read as failed until the plugin is installed.
 After its start, `update-retry` gives a read with no answer (`systemctl show`, the new run's journal) one answer: the
-reading ends and the start's own exit decides (124 still running, 0 a note, anything else a fail with systemctl's
-words), with no step named. A unit that still has the invocation id from before the start began no new run (refused,
-skipped, or still waiting behind another job when the start's time ran out), so the last run's result and journal are
-never read.
+reading ends and the start's own exit decides (124 a note, 0 a note, anything else a fail with systemctl's words), with
+no step named. The note of a 124 says that the unit is still running only where `systemctl show` had named the new run,
+and, where it gave no answer, that the unit has not ended and systemd gave none about it. A unit that still has the
+invocation id from before the start began no new run (refused, skipped, or still waiting behind another job when the
+start's time ran out), so the last run's result and journal are never read.
 
 **The run's notes** (README "The update run's notes"). On every run the card also reads `update.service`'s last run
 (`NOTES_UNIT`: the site's own script; the distribution's own units are not read for notes), by the same `read_journal`

@@ -23,8 +23,9 @@ hktool.parse_steps); `steps` never reaches a shell.
    `note` (not confirmed).
 7. The new run's Result and failed steps, read as the Updates card reads them, make the status line.
 8. A read after the start that gives no answer (`systemctl show`, the new run's journal: hktool.NoAnswer) ends the
-   reading, and the start's own exit decides: 124 the "still running" note, 0 a `note` (the run is not confirmed),
-   anything else a `fail` with systemctl's words. No step is named from a read that didn't answer.
+   reading, and the start's own exit decides: 124 a `note` ("still running" when systemctl had named the new run,
+   "has not ended" when it gave no answer about it), 0 a `note` (the run is not confirmed), anything else a `fail`
+   with systemctl's words. No step is named from a read that didn't answer.
 
 `release` (the Updates card's Upgrade now on a held container, README "Holding a container back"): a container's
 exact name, or "" for none; only with unit=update.service (hktool.HOLD_UNIT, the one run that obeys holds: exit 2
@@ -76,6 +77,11 @@ def start_failed(unit, rc, err):
 
 def still_running(unit):
     return "%s is still running after %d min; the Updates card will judge it" % (unit, START_TIMEOUT // 60)
+
+
+def not_ended(unit):
+    return ("%s has not ended after %d min, and systemd gave no answer about it; the Updates card will judge it"
+            % (unit, START_TIMEOUT // 60))
 
 
 def not_started(unit):
@@ -175,11 +181,13 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
     finally:
         if handoff:
             remove(only_file)
+    st = None    # what systemctl says of the unit after the start; None when it gave no answer
     try:
-        return after_start(run, report, out, unit, steps, handoff, before, rc, err)
+        st = show(run, unit, ["Result", "InvocationID"])
+        return after_start(run, report, out, unit, steps, handoff, before, st, rc, err)
     except hktool.NoAnswer as e:    # the start's own exit decides (8. above): nothing read after it is in the report yet
         if rc == 124:
-            report.status("note", still_running(unit), "retry")
+            report.status("note", not_ended(unit) if st is None else still_running(unit), "retry")
         elif rc == 0:
             report.status("note", "systemctl start %s exited 0, but %s gave no answer after it, so the run is not "
                           "confirmed; the Updates card will judge it" % (unit, e), "retry")
@@ -189,10 +197,9 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
         return 0
 
 
-def after_start(run, report, out, unit, steps, handoff, before, rc, err):
-    """Reads the new run once `systemctl start` returned rc, and reports it. A read with no answer raises, before anything
-    is in the report."""
-    st = show(run, unit, ["Result", "InvocationID"])
+def after_start(run, report, out, unit, steps, handoff, before, st, rc, err):
+    """Reports the new run once `systemctl start` returned rc; `st` is the unit's state after it. A read of its journal
+    with no answer raises, before anything is in the report."""
     if st.get("InvocationID", "") == before:
         # No new run: the start still waits behind another job (its time ran out), or systemd refused it (a masked unit)
         # or skipped it (a Condition* not met, rc 0). Result and the journal are the previous run's, so neither is read.
