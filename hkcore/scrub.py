@@ -276,6 +276,9 @@ def key_shaped(v):
 _TOKENS = [re.compile(p) for _, p in TOKEN_RULES]
 _HASH = re.compile(dict(TOKEN_RULES)["password-hash"])
 _VALUES = [(re.compile(p), check) for _, p, check in VALUE_RULES]
+# Its options are optional and tried first, so its match can end at a later `-p` (another command's, in one string):
+# _spans looks again before that value
+_SHORT_FLAG = _VALUES[[name for name, _, _ in VALUE_RULES].index("short-flag")][0]
 # The shortest text any rule can change: a known value of KNOWN_MIN characters. Every pattern needs more (its shortest
 # match is 9, `url-password`'s `a://:xxx@`); a test computes that from the rules, so adding a shorter rule fails there.
 # A string shorter than this comes back from redact() as it is, which is exact and spares the door every rule on the
@@ -477,7 +480,11 @@ def _spans(text, known, left=0):
         found, still = key_spans(view, left)
         found += [m.span() for rx in _TOKENS for m in rx.finditer(view)] + _known_spans(view, known)
         for rx, check in _VALUES:
-            found += [m.span(1) for m in rx.finditer(view) if m.lastindex == 1 and check(m.group(1))]
+            for m in rx.finditer(view):
+                while m:
+                    if m.lastindex == 1 and check(m.group(1)):
+                        found.append(m.span(1))
+                    m = rx is _SHORT_FLAG and rx.search(view, m.start(), m.start(1))
         hits += [(place(x), place(y - 1) + 1) for x, y in found]
         reach = max(reach, still)
     spans = []

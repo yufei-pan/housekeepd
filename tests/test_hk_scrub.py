@@ -410,7 +410,11 @@ def test_mysql_p_as_the_first_argument_is_hidden():
              # nor a later word placeholder or run of `x` and `*`, in any case, quoted or not
              "mysql " + p + "{} app   # or mysql " + p + "PASSWORD app", "mysql " + p + "{} db; mysql " + p + "xxxx db",
              "mysql " + p + "{} -u root " + p + "'****' db", "mysqldump " + p + "{} db && mysql " + p + "Secret db",
-             "mysql " + p + "{} db  # mysql " + p + "pass123")
+             "mysql " + p + "{} db  # mysql " + p + "pass123",
+             # a later `-p` with a value, another command's in one JSON string, stands beside a first one
+             '{{"script": "mysql ' + p + '{} app\\nssh ' + p + '2222 web-01"}}',
+             "mysqldump " + p + "{} app > a.sql\\ndocker run " + p + "8080:80 web",
+             "mariadb " + p + "{} -h db " + p + "9999x")
     for shape in first:
         for value in (pw, short):
             out = redact(shape.format(value))
@@ -443,6 +447,12 @@ def test_mysql_p_as_the_first_argument_is_hidden():
         start = time.process_time()
         assert not any(True for _ in rx.finditer(unit * 100_000)), unit
         assert time.process_time() - start < 10, unit
+    # The look before a match's own value is within that match, so text full of them is linear too: 200 KB of each
+    for unit in ("mysql " + p + "abcd " + p + "efgh ", "mysql " * 30 + p + "abcd ", "mysql " + "a " * 90 + p + "abcd\n",
+                 "mysql " + p + "\\" * 190 + '"abcd ' + p + "efgh\n"):
+        start = time.process_time()
+        redact(unit * (200_000 // len(unit)))
+        assert time.process_time() - start < 10, unit[:30]
 
 
 # -- a known value as text holds it, and the pieces a cut leaves ----------------------------------------------------
