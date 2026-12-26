@@ -2375,54 +2375,28 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   | A case title, or a hog's job, quoted into the notes (Noise, Should have pushed) | one line, no colour spans, no double quotes, each `blocks.BIDI` character a space; a long one cut as the door shows it | as stored: the notes are stored as the door shows them | as served (it holds none) |
   | Everything else: a case's title and why, a finding's text, Claude's words, a tool's output and name, a suggestion, a session's name, a refusal's words, the host notes | as it came (the host notes as the door shows them) | as it came, `--json` and a piped `hk run` or `hk read` (with or without `--raw`) too | each client writes `blocks.BIDI` out where it draws it; an edit box, a button's data and a link's target keep the text |
 
-- *A prompt's other outside text, drawn alike.* Besides the reason line and the description (below), every text of a
-  prompt that came from outside has its bidi controls, line and paragraph separators and tag characters
-  (`blocks.BIDI`) written out as escapes such as `\u202e` (`bidi_escaped`) once, on the server, so each client that
-  draws one (the page, its markdown, the push, `hk` and the TUI; a subagent's label only the page) draws the same
-  words and none reads one reversed or hidden: the tool's name and a subagent's label where the row is stored (the
-  name is made one line after its escapes are written, so a newline in it is a space and a separator an escape, as in
-  the description); a plan's and a question's `shown`, and the prompt's case `title`, where every view is built
-  (`_prompts`), since a plan's `shown` in the row is what an Allow is checked against; and a question's or a
-  plan's first line on a push, after its redaction and before its cut (a plan's lines end at `\n`, `\r\n` and `\r`
-  alone, as the page's renderer ends them, so a separator in its first line is written out, not a line end). A
-  question is answered by its words, so they can't carry the escape: each question and option in a view keeps
-  `question` and `label` as the row has them (what an answer names, matched as before) and carries beside them `shown`,
-  the escaped form every client draws (`_questions_view`); a `header` and an option's `description`, which no answer
-  names, come escaped in place. The `asked` line on the case quotes a question's words, the answers and a typed deny
-  reason in that form too, and the tool's name in it is escaped where it is stored. Escapes come after the
-  redaction, never before.
-- *Outside text everywhere else, drawn alike.* Every other outside text (a case's title and why, a finding's text,
-  Claude's words, a tool's output and name, a suggestion, a session's name, a refusal's words) is served as stored, and
-  each client writes `blocks.BIDI` out as escapes where it draws it, with one function per language from that one list:
-  `blocks.bidi_escaped`, and on the page `md.js` `bidiEscaped`, from a class equal to `blocks.BIDI`, held to it by a
-  test over every code point but the surrogates (`tests/test_hk_web_page.py`: every member, the neighbours of each
-  range, and one text of all the rest). The server can't do it for every text: the markdown stream is parsed by each
-  client (a separator is a space to the status rule, and an action fence's JSON is read by the page), and a text that is
-  matched, parsed or sent back (a finding's key, the notes, an answer) must stay as stored; so the API, `--json` and a
-  piped `hk run` or `hk read` (with or without `--raw`) keep the characters. The page writes them out in `el()`'s string
-  children and its `title` (a tooltip; a `placeholder` is drawn too, and holds the page's own words today; an
-  `aria-label` is spoken, not drawn, and keeps the text; no other attribute: `data-*`, `value` and `href` are data), in
-  `setText()` and `ask()`, through which app.js makes every other text write and every confirm, and on the tab's title
-  through `bidiEscaped` (a test reads app.js for a write to `textContent`, `innerText`, `outerText` or `nodeValue`
-  outside `setText()`, a `confirm(` outside `ask()`, a `document.title` write without `bidiEscaped`, and a
-  `createTextNode`; it does not read `innerHTML`, which takes only the renderers' output), and in `md.js` `esc()` and
-  `inlineText()` (a paragraph's, a cell's and a link label's text: the emphasis and the colour spans read the text as it
-  came, and the escape is written last, as an escape's last hex digit would otherwise move where an emphasis can open or
-  close); a button's `data-action`, a chart's `data-spec` and a link's or an image's target get the markup escape alone,
-  and an edit box (`.value`: the notes, typed words) holds the text as stored, since a save writes it back.
-  `term.safe()` and `defuse()` write them out first, then make every other control character U+FFFD (`defuse()` keeps
-  `\n` and `\t`); `hk` and the TUI end a multi-line part's lines, and the server a proposed tool's diff's, at `\n`,
-  `\r\n` and `\r` only (`blocks.lines`, named `term.lines` in the terminal code), so a separator shows on its line.
-  Where the server or the TUI takes a line or a few out of a longer text (a case's title or why, a settled note's why, a
-  run's reason, a failure's last line, a verdict's lines), the cut still ends at any line break `str.splitlines()`
-  knows: only where the part ends moves, and its characters are written out where it is drawn. A one-line form makes a
-  control character or a separator a space first and each run of spaces one, then writes out the rest: a push's title
-  and button labels, the summary's and the digest's lines, and the fix confirm on the page (`confirmText`) and in the
-  TUI (`confirm_words`). The push sender writes them out after the redaction (`Notifier._attempt`, `shown_body`). A case
-  title quoted into the notes (`taught_words`: the line a Noise or Should have pushed tap writes into the notes and the
-  timeline) is not written out: each `blocks.BIDI` character becomes a space, as a control character does (`one_line`), the
-  line is made one line and its colour spans are stripped in one pass, and the notes are then redacted as they are stored.
-  Written out as an escape there, the last hex digit of the escape could join a token that its pattern then misses.
+- *Why the text is written out where it is.* A prompt's own texts are written out once, on the server (the table's first
+  rows). Everything else is served as stored, and each client writes `blocks.BIDI` out where it draws, because the
+  server can't: each client parses the markdown stream itself (a separator is a space to the status rule, an action
+  fence's JSON is read by the page), and what is matched, parsed or sent back (a finding's key, the notes, an answer)
+  must stay as stored.
+  - *One function per language:* `blocks.bidi_escaped`, and on the page `md.js`'s `bidiEscaped`, held to the same list
+    by a test over every code point but the surrogates. The page goes through it in `el()`'s string children and
+    `title`, in `setText()`, `ask()` and the tab's title, and in `md.js`'s `esc()` and `inlineText()`; a test finds a
+    text write in app.js that goes round them. `term.safe()`, `term.defuse()` and the push sender (`shown_body`) do it
+    for the terminal and the phone. What the page reads back as data, not drawn (`data-*`, a link's target, an edit
+    box), keeps the text.
+  - *What is drawn and what is sent are two fields.* A question is answered by its words, so a view keeps `question` and
+    `label` as stored, and carries `shown` beside each for the eye (`_questions_view`). A plan's `shown` is escaped in
+    the view alone, since an Allow is checked against the row.
+  - *The order.* The escape comes after the redaction, never before, and on the page after the emphasis and the colour
+    spans are read: an escape ends in a hex digit, which could join a token its pattern then misses, or move where an
+    emphasis opens. So a title quoted into the notes, which are redacted as they are stored, gets a space for each such
+    character and no escape (`quoted_title`).
+  - *Lines.* A text drawn whole ends its lines at `\n`, `\r\n` and `\r` alone (`blocks.lines`), so a separator shows on
+    its line. In a one-line form a control character or a separator is a space first, and only the rest is written out;
+    but a prompt's own one-line texts (its tool's name, its description, its case's title) have a separator written out
+    first, so it shows.
 - *Why a prompt asks.* The request's own reason fields become one line, `why`, once, where the request is read
   (`prompt_why`, in `_open_prompt`). It is outside text: it only ever shows, and nothing reads it for meaning.
   - In this order, each only when it is a text with something in it: `decision_reason`, `decision_reason_type` (`source:
