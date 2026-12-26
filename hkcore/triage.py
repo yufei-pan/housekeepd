@@ -724,9 +724,12 @@ TASKS = {
     # "a shorter one, or a service ... is not stuck" a service run hung for half an hour stayed quiet (3 of 3), and
     # a wording not limited to CPU notes pushed two render jobs holding memory, quiet before, as stuck (3 of 6). "For
     # days" is the model's judgement, not a number in code: a draft without it also pushed a script three hours at work.
+    # "Unless the user's notes call it noise": without it a one-shot job busy for days was still pushed now and then,
+    # though the notes had called it noise (1 replay in 3, in each of two such cases; 0 in 3 with it).
     "hog": "A CPU note says how long ago its process started and how much CPU it has used since. For a CPU note only: "
            "a test, a script or a one-shot job that has kept a core busy for days since it started is stuck, since it "
-           "never ends by itself and nothing else tells the user, so push it, however idle the host is.",
+           "never ends by itself and nothing else tells the user, so push it, however idle the host is, unless the "
+           "user's notes call it noise.",
     "look": "This is the daily look at %(host)s: check its processes, services and anything odd with the read-only "
             "tools, starting from its open findings, its open cases and its recent cases (the evidence). "
             "Write what the user should know into the digest; anything new that needs the user is an attention "

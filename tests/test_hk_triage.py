@@ -370,12 +370,13 @@ def test_a_look_is_told_to_close_only_what_its_check_found_gone():
 def test_a_hogs_triage_is_told_when_a_process_is_stuck():
     """With the note's age and CPU alone the local model called a test stuck for 12 days stuck, and still kept it quiet:
     the prompt says that one is pushed. The words are the ones replayed on real cases: about CPU notes only, or the
-    model pushed a job holding memory as stuck, and nothing on what not to push, or it kept a hung service run quiet."""
+    model pushed a job holding memory as stuck. Of what not to push it names only what the user's notes call noise: with a
+    sentence that a shorter run, or a service at its work, is not stuck, it kept a hung service run quiet."""
     user = messages_for(dict(RULE, kind="hog"), "", "", [], [], "m")[1]["content"]
     assert ("A CPU note says how long ago its process started and how much CPU it has used since. For a CPU note only: "
             "a test, a script or a one-shot job that has kept a core busy for days since it started is stuck, since it "
-            "never ends by itself and nothing else tells the user, so push it, however idle the host is.\nIts title "
-            "(quoted):") in user
+            "never ends by itself and nothing else tells the user, so push it, however idle the host is, unless the "
+            "user's notes call it noise.\nIts title (quoted):") in user
 
 
 REVIEW = {"kind": "review", "host": "hub"}
