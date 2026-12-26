@@ -4996,6 +4996,12 @@ test("a finding in a card is one cut line, and whole in the list above and in th
   assert.doesNotMatch(CSS, /\nul\.findings li \{[^}]*nowrap/);    // the panel's own list wraps
 });
 
+test("on a phone a case's title keeps four lines of the screen at most, and a desktop shows it whole", () => {
+  const at = CSS.indexOf("@media (max-width: 600px)");
+  assert.match(CSS.slice(at), /\.case-title \{ display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; \}/);
+  assert.doesNotMatch(CSS.slice(0, at), /line-clamp/);
+});
+
 // The last test of the file: the module it loads takes over the page's listeners from the first.
 test("a page opened at a card's address opens it once its first status is in", async () => {
   statuses.length = 0;

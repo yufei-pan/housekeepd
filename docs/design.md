@@ -3523,6 +3523,11 @@ else in it, ends the stream, as it ends the detail's own; the run itself goes on
 the home page. Why: each tap used to replace the detail with its run, so a card with a button per item (a list of
 questions, each with its options) had to be opened again for every next tap.
 
+On a phone the panel's title, which stays while a case scrolls, takes four lines at most (`.case-title`,
+`-webkit-line-clamp`): 28% of one fleet's cases have titles over 150 characters, and one of 270 left 531 of 844 px to read
+in. The whole text is the timeline's first line (`opened: warn <text>`); a suggestion's has none, and its 120 characters
+fit.
+
 The panel's body is its scroll box (`flex: 1 1 auto; min-height: 0`), and a scroll past its end stops there
 (`overscroll-behavior: contain`, Safari 16 on), so a drag inside a body with something to scroll stays in it. While
 the panel is open the page under it is locked (`html:has(dialog.panel[open]) { overflow: hidden }`), which covers a drag
