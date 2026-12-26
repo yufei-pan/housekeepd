@@ -1731,35 +1731,6 @@ def test_an_older_housekeepd_reads_and_writes_a_case_past_the_agent_asked_at_col
     s.close()
 
 
-def test_a_question_that_rang_unanswered(store):
-    cid = store.add_case(host="hub", source="ask", kind="ask", title="t")
-
-    def prompt(opened, state="void", push="sent", case_id=cid):
-        """One open from `opened` to 5 s later, its push row saying `push`; None: never pushed; "pruned": the row is gone."""
-        push_id = 999_999 if push == "pruned" else None
-        if push not in (None, "pruned"):
-            push_id = store.queue_push("prompt", "t", "b", 4, opened, case_id=case_id)
-            store.update_push(push_id, status=push)
-        store.add_prompt(case_id=case_id, kind="question", tool="AskUserQuestion", shown="", code=str(opened), opened=opened,
-                         state=state, push_id=push_id, answered=None if state == "open" else opened + 5)
-    prompt(NOW + 1, push=None)    # cut before it rang
-    prompt(NOW + 2, state="open")    # it waits
-    prompt(NOW + 3, case_id=cid + 1)    # another case's
-    for n, status in enumerate(("queued", "cancelled", "refused", "failed", "disabled")):    # none of these rang
-        prompt(NOW + 4 + n / 10, push=status)
-    assert store.rang_unanswered(cid, 0) is False
-    prompt(NOW + 10)
-    prompt(NOW + 11, state="allowed", case_id=cid + 1)    # an answer on another case says nothing of this one
-    assert store.rang_unanswered(cid, 0) is True
-    assert store.rang_unanswered(cid, NOW + 12) is True    # it ended in this turn, however long before it was asked
-    assert store.rang_unanswered(cid, NOW + 15) is True
-    assert store.rang_unanswered(cid, NOW + 16) is False    # it ended before: an earlier turn's
-    prompt(NOW + 20, state="denied")
-    assert store.rang_unanswered(cid, 0) is False    # they have answered since
-    prompt(NOW + 30, push="pruned")
-    assert store.rang_unanswered(cid, 0) is True
-
-
 # -- a group's members -----------------------------------------------------------------------------------------------
 
 def test_set_group_takes_and_clears_members(store):

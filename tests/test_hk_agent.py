@@ -5085,7 +5085,6 @@ class Booted:
         self.tmp_path, self.fake, self.clock = tmp_path, fake, clock
         self.runner = None
         self.agent = {}    # [agent] keys of every start from here on, as `mid_turn`'s and `crash`'s starts take them too
-        self.notify = None    # makes each start's notifier from its runner; None: the recording `Notes`
 
     def boot(self, command=None, **agent):
         self.down()
@@ -5093,8 +5092,6 @@ class Booted:
         self.runner = make_runner(self.tmp_path, self.fake.path if command is None else command, self.clock,
                                   **{**self.agent, **agent})
         self.runner.cases.agent = self.runner
-        if self.notify is not None:    # before `start`, which withdraws the pushes of the prompts the last one left
-            self.runner.notifier = self.notify(self.runner)
         self.runner.start(self.stop)
         return self.runner
 
@@ -7127,129 +7124,30 @@ def test_a_restart_before_a_question_is_asked_again_loses_it_no_more(tmp_path, f
     assert len(fake.spawns()) == 5 and result_pushes(runner) == []
 
 
-def test_a_question_that_rang_waits_for_the_digest_when_a_restart_at_night_has_it_asked_again(
-        tmp_path, fake, clock, daemon):
-    """It woke them once, or didn't: a restart is no reason to try again. One of the restarts here cuts the turn before it
-    has asked again. Their answer says that they are up, so the turn's next question rings."""
-    asks = [{"question": QUESTIONS}]
-    play(fake, asks, asks, WORKING, asks, asks + [{"ask": BASH}])
+@pytest.mark.parametrize("whose", ["typed", "urgent", "security"])
+@pytest.mark.parametrize("ends", ["a restart", "Claude Code withdraws it"])
+def test_a_night_question_rings_when_an_earlier_one_rang_and_ended_unanswered(
+        tmp_path, fake, clock, daemon, gate, ends, whose):
+    """The one that rang can't be answered any more."""
+    play(fake, [tool_use_event("t1", "Bash", "sleep 60"), prompt_event("r1", "t1", "sleep 60"), {"wait_file": str(gate)},
+                {"event": {"type": "control_cancel_request", "request_id": "r1"}}, {"ask": BASH}], [{"ask": BASH}])
     runner = daemon.boot()
-    clock.t = on_day_12(runner, "00:10")
-    cid = runner.ask(None, "go", clock.t)
-    waiting_prompt(runner, clock, cid)
-    assert [p[0] for p in pushes(runner)] == ["prompt"]
-    for at in ("01:50", "02:40", "02:41", "03:30"):
-        clock.t = on_day_12(runner, at)
+    clock.t = on_day_12(runner, "01:10")
+    if whose == "typed":
+        cid = runner.ask(None, "go", clock.t)
+    else:
+        cid = stuck_note(runner, clock, **{whose: True})
+        runner.tick(clock.t)
+    first = waiting_prompt(runner, clock, cid)
+    clock.t = on_day_12(runner, "01:50")
+    if ends == "a restart":
         runner = daemon.boot()
-        if at == "02:40":
-            wait_until(lambda: "working" in texts(runner, cid, "claude"))
-            continue
-        prompt = waiting_prompt(runner, clock, cid)
-        assert pushes(runner) == [] and runner.digest_parts() == {"prompt_lines": ["hub: Claude is waiting: Which color?"]}
-    runner.answer(prompt_id=prompt["id"], allow=True, answers=ANSWERS, who="page", now=clock.t)
-    waiting_prompt(runner, clock, cid)
-    assert [p[0] for p in pushes(runner)] == ["prompt"] and runner.digest_parts() == {"prompt_lines": []}
-
-
-@pytest.mark.parametrize("at, rang", [("00:30", True), ("12:00", True), ("01:50", False)],
-                         ids=["before 01:00", "by day", "at night, cut before it rang"])
-def test_a_question_that_a_restart_has_asked_again_rings_outside_the_night_and_when_it_never_rang(
-        tmp_path, fake, clock, daemon, at, rang):
-    asks = [{"question": QUESTIONS}]
-    play(fake, asks, asks)
-    runner = daemon.boot()
-    clock.t = on_day_12(runner, at)
-    cid = runner.ask(None, "go", clock.t)
-    if rang:
-        waiting_prompt(runner, clock, cid)
     else:
-        asked(runner, cid)
-    assert len(pushes(runner)) == rang
-    runner = daemon.boot()
-    waiting_prompt(runner, clock, cid)
-    assert [p[0] for p in pushes(runner)] == ["prompt"]
-
-
-def test_a_question_whose_push_never_left_rings_when_a_restart_at_night_has_it_asked_again(tmp_path, fake, clock, daemon):
-    """ntfy was out of reach, so the phone never rang, and the restart withdraws the push."""
-    asks = [{"question": QUESTIONS}]
-    play(fake, asks, asks)
-    out, sent = [True], []
-
-    def send(url, title, body, priority, click, actions=None):
-        if out[0]:
-            raise notify.PushError("ntfy is out of reach")
-        sent.append(title)
-
-    def through_ntfy(runner):
-        runner.config.ntfy_url = "https://ntfy/hk"
-        return Notifier(runner.store, runner.config, clock=clock, send=send)
-    daemon.notify = through_ntfy
-    runner = daemon.boot()
-    clock.t = on_day_12(runner, "00:10")
-    cid = runner.ask(None, "go", clock.t)
-    waiting_prompt(runner, clock, cid)
-    runner.notifier.pump(clock.t)
-    assert sent == []
-    out[0] = False
-    clock.t = on_day_12(runner, "01:50")
-    runner = daemon.boot()
-    waiting_prompt(runner, clock, cid)
-    runner.notifier.pump(clock.t)
-    assert sent == ["hub: Claude is waiting"] and runner.digest_parts() == {"prompt_lines": []}
-
-
-@pytest.mark.parametrize("does", ["types", "taps a look", "taps a push's Ask Claude"])
-def test_a_question_that_rang_before_the_turn_was_theirs_waits_for_the_digest_too(tmp_path, fake, clock, daemon, does):
-    """A pick-up's question rang. They came to the case and didn't answer it: a restart at night doesn't ring it again."""
-    asks = [{"question": QUESTIONS}]
-    play(fake, asks, asks)
-    runner = daemon.boot()
-    clock.t = on_day_12(runner, "00:30")
-    cid = stuck_note(runner, clock)
-    runner.tick(clock.t)
-    waiting_prompt(runner, clock, cid)
-    assert [p[0] for p in pushes(runner)] == ["prompt"]
-    clock.t = on_day_12(runner, "00:40")
-    if does == "types":
-        runner.ask(cid, "why that one?", clock.t)
-    else:
-        runner.look(cid, clock.t, push_result=does != "taps a look")
-    assert row(runner, cid)["agent_asked_at"] == clock.t
-    clock.t = on_day_12(runner, "01:50")
-    runner = daemon.boot()
-    waiting_prompt(runner, clock, cid)
-    assert pushes(runner) == [] and runner.digest_parts() == {"prompt_lines": ["hub: Claude is waiting: Which color?"]}
-
-
-@pytest.mark.parametrize("how", ["urgent", "security"])
-def test_an_urgent_or_security_notes_question_rings_once_a_night(tmp_path, fake, clock, daemon, how):
-    asks = [{"question": QUESTIONS}]
-    play(fake, asks, asks)
-    runner = daemon.boot()
-    clock.t = on_day_12(runner, "01:10")
-    cid = stuck_note(runner, clock, **{how: True})
-    runner.tick(clock.t)
-    waiting_prompt(runner, clock, cid)
-    assert [p[0] for p in pushes(runner)] == ["prompt"]
-    clock.t = on_day_12(runner, "02:00")
-    runner = daemon.boot()
-    waiting_prompt(runner, clock, cid)
-    assert pushes(runner) == [] and runner.digest_parts() == {"prompt_lines": ["hub: Claude is waiting: Which color?"]}
-
-
-def test_a_new_tap_at_night_rings_whatever_the_stopped_turn_before_it_left_unanswered(runner, fake, clock):
-    asks = [{"question": QUESTIONS}]
-    play(fake, asks, asks)
-    clock.t = on_day_12(runner, "01:10")
-    cid = runner.ask(None, "go", clock.t)
-    waiting_prompt(runner, clock, cid)
-    runner.stop_turn(cid, "", clock.t)
-    settle(runner, clock, cid)
-    clock.t = on_day_12(runner, "02:00")
-    runner.look(cid, clock.t)
-    waiting_prompt(runner, clock, cid)
-    assert [p[0] for p in pushes(runner)] == ["prompt", "prompt"]
+        gate.write_text("")
+    wait_until(lambda: [p for p in runner.store.open_prompts(cid) if p["id"] != first["id"]])
+    second = waiting_prompt(runner, clock, cid)
+    assert runner.store.prompt(first["id"])["state"] == "void"
+    assert first["push_id"] is not None and second["push_id"] is not None and runner.digest_parts() == {"prompt_lines": []}
 
 
 # -- a stop's words, its cut tool, and more edges ---------------------------------------------------------------------

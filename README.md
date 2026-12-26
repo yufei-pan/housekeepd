@@ -316,9 +316,9 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   digest are never held back.
 - A **prompt from Claude** still unanswered after 20 s pushes, and is never held back either. Its push carries the whole
   command through the ntfy topic, where anyone with the topic can read it (see Known limits). Between 01:00 and
-  `digest_at`, two kinds wait for the digest instead, and the page has them at once: a prompt from a turn you neither
-  typed nor tapped (an urgent or security note's pushes all the same), and one that Claude asks again after a restart,
-  when your phone already got it and you didn't answer.
+  `digest_at`, one from a turn you neither typed nor tapped waits for the digest instead (an urgent or security note's
+  pushes all the same); the page has it at once. A restart ends a question, and Claude asks it again: that is a new push, by the
+  same rule, since the first one can't be answered any more.
 - A push that ntfy didn't take is tried again until it goes out or its problem clears, at the latest every 16 minutes.
   While pushes fail, the housekeepd card says since when and why, and once that has lasted 10 minutes the watchdog
   (below) tells you from another host, until a push goes out again. When nothing else is left to send, a quiet push

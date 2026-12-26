@@ -2189,8 +2189,8 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   counts, and it stays until the turn's end or a Stop (`OVER`): nothing is written where a turn is cut, so a restart, the
   limit and a daemon killed outright leave it as it was for what carries the turn on. Four rules read it. A person's turn pushes its end
   when that comes `TYPED_PUSH_S` or more after they asked (`_wants_result`: a quicker one they see where they asked, and
-  one a push's button asked for always pushes). Its prompt pushes at night too, but not again when a restart has it asked
-  once more (*A prompt's push*, in *Pushes and the digest*). Its failure is no outage (`_note_failure`). It says that it
+  one a push's button asked for always pushes). Its prompt pushes at night too (*A prompt's push*, in *Pushes and the
+  digest*). Its failure is no outage (`_note_failure`). It says that it
   waits for the limit even when another case's push has named that reset (`_claim_push`). A row from before the column has
   NULL, so a turn that an upgrade cuts is nobody's, as it was then.
 - *Slots.* `max_running` is not set by default, and then nothing waits for a slot (2026-11-07, the user: "No cap").
@@ -2325,7 +2325,7 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   (their marks: *The typed mark*), which take no slot. If it is 1, the case goes `idle`/`failed` with a line and a push, and any
   held words stay for the next message; but a `waiting` case, cut while it waited for an answer and not at its work, is
   carried on whatever the count, which starts again at 0, so its question comes back after every restart (each costs
-  one more `--resume` and, outside the night, one more push while nobody answers). A `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a Stop that
+  one more `--resume`, and one more push while nobody answers). A `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a Stop that
   the exit never got to write (`stop_turn` writes that word early for this), or a good `result`, which the
   process's end writes at a daemon's stop. It is never continued and never told it was cut off, and it goes `idle`, or
   `queued` when words came after it; this comes before the no-command check, so a Stop is never reported as a failure.
@@ -3209,15 +3209,12 @@ it; the scout reviews it, through `listeners:<host>`.
   `PROMPT_PUSH_S`, so someone at the page isn't pinged. One asked between 01:00 (`NIGHT_FROM`) and `digest_at`, by a turn
   that is nobody's (*Whose turn it is*, in *Running Claude Code*; an Approve a restart finishes is no tap) and whose result nobody waits for (`agent_push_result`, below: an urgent or security note's
   prompt pushes at any hour), has no push: the digest carries it (`AgentRunner.digest_parts`), and the page has it at
-  once. Nor has one that any turn asks in those hours after an earlier prompt has rung and ended with no answer
-  (`Store.rang_unanswered`): a restart voids a question, and the turn it carries on asks again, which is no reason to wake
-  them a second time. It has rung when ntfy took its push (the push's row says `sent`, or has been pruned since): one that
-  never left, and that the restart withdrew, rings when it is asked again. Of the prompts asked since the case's last
-  answer, a person's turn counts those that ended at their first word or tap or later (by `answered`, on a voided one the
-  time it was voided, not by when it was asked: one still open when they came to the case counts, one an earlier turn left
-  doesn't), and a turn that is nobody's counts them all. The prompts' and pushes' rows say all of it, so it holds over
-  every restart of the night, and their answer ends it. The hour it was asked at decides, so it isn't pushed as well after
-  the digest. Its `push_id` goes on the prompt's row. It is `security` for the
+  once. The hour it was asked at decides, so it isn't pushed as well after the digest. Every other prompt pushes whenever
+  it is asked, also when an earlier one of the turn has pushed and ended with no answer (a restart voids it and Claude asks
+  again, or Claude Code withdraws it and asks something else): the earlier push can't be answered any more. So a restart in
+  those hours can push a person's question a second time. That stays, since they were up: in the 53 days to 2026-12-26 it
+  came to at most 7 such questions, each answered or replied to within 8 minutes. The push's id goes on the prompt's row (`push_id`).
+  The push is `security` for the
   notifier's purposes: never held by the cap. It never waits for the window, so it is never in a summary. Allow and Deny (`POST api/prompt/<code>/allow|deny`) need all of: kind `tool`, tool `Bash`, no
   `requires_user_interaction`, a page URL, a command of at most 240 characters with no run of three spaces (a
   collapsed notification could hide a tail), a tool input holding only `command`, `description`, `timeout` and
