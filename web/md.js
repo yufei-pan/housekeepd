@@ -299,6 +299,13 @@ function cells(line) {
   return s.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
 }
 
+// A last column of words, beside two columns or more, is marked: one with NOTE_MIN characters or more in some row, or with
+// no name (a column of notes). In a narrow place each of its cells gets a line of its own under its row, over the whole
+// width (style.css .noted), where it would break into three or four lines at the edge. `n4`: how many columns stand
+// beside it. A label and its value stay as they are.
+const NOTE_MIN = 21;    // a phone's last column has room for 12 to 20 beside four short ones
+const words = (c) => c.replace(/\{\{[^:{}]*:|\}\}|[`*]/g, "").length;
+
 function table(rows, ctx) {
   let head = null;
   let body = rows;
@@ -306,11 +313,16 @@ function table(rows, ctx) {
     head = cells(rows[0]);
     body = rows.slice(2);
   }
+  body = body.map(cells);
+  const last = (head || body[0] || []).length - 1;
+  const noted = last >= 2 && last <= 8
+    && ((head && !head[last]) || body.some((r) => r.length === last + 1 && words(r[last]) >= NOTE_MIN));
+  const note = (i) => (noted && i === last ? ' class="note"' : "");
   let h = "<table>";
-  if (head) h += "<thead><tr>" + head.map((c) => `<th>${inline(c, ctx)}</th>`).join("") + "</tr></thead>";
-  h += "<tbody>" + body.map((r) => "<tr>" + cells(r).map((c) => `<td>${inline(c, ctx)}</td>`).join("") + "</tr>")
+  if (head) h += "<thead><tr>" + head.map((c, i) => `<th${note(i)}>${inline(c, ctx)}</th>`).join("") + "</tr></thead>";
+  h += "<tbody>" + body.map((r) => "<tr>" + r.map((c, i) => `<td${note(i)}>${inline(c, ctx)}</td>`).join("") + "</tr>")
     .join("") + "</tbody></table>";
-  return `<div class="table">${h}</div>`;
+  return `<div class="table${noted ? ` noted n${last}` : ""}">${h}</div>`;
 }
 
 function markdown(body, ctx) {

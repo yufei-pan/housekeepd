@@ -3445,6 +3445,10 @@ again for a poll that brings nothing new, and not under a finger or the mouse, w
 drawn anew with what was asked before in it, a chart that loads holds its height, and a housekeepd that doesn't answer
 takes no drawing away.
 
+A table whose last column holds words (21 characters or more in some row, or a column with no name) gives each of those cells
+a line of its own under its row, muted, where the place is narrow (`md.js` `table`, `style.css` `.noted`): the Power
+card's three rows took eight lines on a phone, and take six.
+
 **One clock.** Every time the page draws is on the hub's clock, since the server's own words are ("since 14:05", a
 verdict's "the 03:00 run"), and the phone may be in another zone: a time in the timeline and a chart's axis are read by
 one function (`wall`, web/chart.js, `Intl` in the zone the server names), and nothing asks the device's own zone. The

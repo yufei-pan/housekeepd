@@ -294,6 +294,21 @@ button.action.reads { border-color: var(--line); font-weight: inherit; }    /* a
 .md table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .md th, .md td { text-align: left; padding: 1px 10px 1px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 .md thead th { color: var(--muted); font-weight: 600; }
+/* A last column of words (md.js table), in a card or a panel on a phone: each has a line of its own under its row, over the
+   whole width and muted, and the columns before it stay in line. 420 px: a phone's card is up to 404 wide inside, a
+   laptop's 434, where most of these words fit beside the rest. */
+.table.noted { container-type: inline-size; }
+.n2 { --beside: 2; } .n3 { --beside: 3; } .n4 { --beside: 4; } .n5 { --beside: 5; } .n6 { --beside: 6; } .n7 { --beside: 7; } .n8 { --beside: 8; }
+@supports (grid-template-columns: subgrid) {
+  @container (max-width: 420px) {
+    .noted table { display: grid; grid-template-columns: repeat(var(--beside), auto) 1fr; }
+    .noted thead, .noted tbody { display: contents; }
+    .noted tr { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; border-bottom: 1px solid var(--line); }
+    .noted th, .noted td { border-bottom: 0; }
+    .noted td.note { grid-column: 1 / -1; color: var(--muted); padding: 0 0 2px; }
+    .noted th.note, .noted td.note:empty { display: none; }
+  }
+}
 table.metrics th { font-family: var(--mono); font-weight: 400; color: var(--muted); }
 
 ul.findings { list-style: none; padding: 0; margin: 4px 0; }
