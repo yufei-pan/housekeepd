@@ -880,8 +880,11 @@ def test_a_resolve_check_that_fails_on_a_slow_watch_is_repeated_in_an_hour_too(w
 @pytest.mark.parametrize("tool, every", [("setuid", 86400)])
 def test_a_slow_watchs_failed_run_is_repeated_in_an_hour_and_its_second_failure_pushes(watches, tool, every):
     def ran(output=None):
-        """What the engine's own schedule does at this moment: the instance's run, once it is due."""
+        """What the engine's own schedule does at this moment: the instance's run, once it is due. The host has just answered
+        another card: with a day since its last answer, a run that misses it would open its unreachable finding, or not,
+        by which of the runs of this tick ends first."""
         watches.runner.script[(tool, "router")] = output or "all quiet\n"
+        feed(watches, "host", "router", [], step=0)
         for f in watches.tick(watches.clock.t):
             f.result(10)
         watches.cases.tick(watches.clock.t)
@@ -1495,6 +1498,11 @@ def judge(e, case, at, *why, push, **kw):
     return e.store.case(case["id"])
 
 
+def told_by(e, case):
+    """The cases by which the user knows of this capture already."""
+    return [c["id"] for c in e.cases.alerts_of(case)]
+
+
 def notes(e):
     """The notes one by one: the page folds those that read the same (fold_notes)."""
     return sorted((f["case_id"], f["text"]) for f in open_rows(e))
@@ -1510,7 +1518,7 @@ def told(judged):
 def test_a_finished_capture_with_nothing_new_leaves_the_alerts_note_alone(told):
     e, alert = told
     rest = event_case(e, NOW + 300, K1, always=False, ended=True)
-    assert e.cases.alert_of(rest)["id"] == alert["id"] and len(notes(e)) == 2    # until it is judged
+    assert told_by(e, rest) == [alert["id"]] and len(notes(e)) == 2    # until it is judged
     rest = judge(e, rest, NOW + 340, "the same kill", push=False)
     assert (rest["decided"], rest["close_reason"], len(calls(e))) == ("quiet", "settled", 1)
     assert notes(e) == [(alert["id"], "*Killed process* (pushed)")]
@@ -1520,10 +1528,10 @@ def test_a_finished_capture_that_another_report_joined_is_not_told(told):
     """What joined it is another capture, which no alert told of: the note the two share stands."""
     e, alert = told
     rest = event_case(e, NOW + 300, K1, always=False, ended=True, excerpt=captured_trace())
-    assert e.cases.alert_of(rest)["id"] == alert["id"]
+    assert told_by(e, rest) == [alert["id"]]
     e.on_event("vps-firewatcher", capture_event(K2, always=False, ended=True, path=OTHER, excerpt=captured_trace(pid=7)),
                NOW + 301)
-    assert e.cases.reports_joined(rest) == 1 and e.cases.alert_of(rest) is None
+    assert e.cases.reports_joined(rest) == 1 and told_by(e, rest) == []
     judge(e, rest, NOW + 340, "the same kill", push=False)
     assert notes(e) == [(alert["id"], "*Killed process* (pushed)"), (rest["id"], "*Killed process*")]
 
@@ -1554,9 +1562,10 @@ def test_two_alerts_and_their_capture_are_two_pushes_and_two_notes(told):
     e, first = told
     second = event_case(e, NOW + 60, K1, K2, always=True, says=[K2])
     e.cases.tick(NOW + 60 + WAIT_S)
-    assert [c[2].split("\n")[0] for c in calls(e)[1:]] == [K2] and e.cases.alert_of(second) is None
+    assert [c[2].split("\n")[0] for c in calls(e)[1:]] == [K2] and told_by(e, second) == []
     rest = event_case(e, NOW + 400, K1, K2, always=False, ended=True)
-    assert e.cases.alert_of(rest)["id"] == second["id"]    # the last one
+    assert told_by(e, rest) == [first["id"], second["id"]]
+    assert [said.split("\n")[0] for *_, said in e.cases.told(rest)] == [K1, K2]    # what each of them said
     judge(e, rest, NOW + 440, "two kills of one job", push=False)
     assert notes(e) == [(c["id"], "*Killed process* (pushed)") for c in (first, second)]
 
@@ -1578,9 +1587,8 @@ def test_an_event_that_tells_lines_of_two_captures(judged, paths, known):
     names no other; a sender that lists them all in `paths` is taken at its word."""
     e, line = judged, kill_line(9, "database")
     alert = event_case(e, NOW, K1, always=True, says=[K1, line], title="vps: *Killed process* and 1 more", paths=paths)
-    assert e.cases.alert_of(event_case(e, NOW + 300, K1, always=False, ended=True))["id"] == alert["id"]
-    second = e.cases.alert_of(event_case(e, NOW + 301, line, always=False, ended=True, path=OTHER))
-    assert (second and second["id"]) == (alert["id"] if known else None)
+    assert told_by(e, event_case(e, NOW + 300, K1, always=False, ended=True)) == [alert["id"]]
+    assert told_by(e, event_case(e, NOW + 301, line, always=False, ended=True, path=OTHER)) == [alert["id"]] * known
 
 
 @pytest.mark.parametrize("rest", [{"client": "vps"}, {"client": "web1-firewatcher"}, {"path": OTHER}, {"path": KILLED[:-1]},
@@ -1590,7 +1598,7 @@ def test_a_capture_nobody_told_the_user_of_keeps_its_note(told, rest):
     e, alert = told
     for at in (NOW + 300, NOW + 400):    # two that name none are no capture they share
         case = event_case(e, at, K1, always=False, ended=True, **rest)
-        assert e.cases.alert_of(case) is None
+        assert told_by(e, case) == []
         judge(e, case, at + 40, "a kill", push=False)
     assert len(notes(e)) == 3
 
@@ -1605,9 +1613,9 @@ def test_events_that_name_no_capture_have_none_in_common(judged, names):
 def test_an_earlier_event_that_told_the_user_nothing_is_no_alert(judged):
     e = judged
     judge(e, event_case(e, NOW, K1, always=False), NOW + 40, "a test's own kill", push=False)
-    assert e.cases.alert_of(event_case(e, NOW + 60, K1, IO, always=False)) is None
-    judge(e, e.store.cases()[0], NOW + 90, "the disk fails", push=True)    # this one did
-    assert e.cases.alert_of(event_case(e, NOW + 120, K1, IO, always=False))["decided"] == "push"
+    assert told_by(e, event_case(e, NOW + 60, K1, IO, always=False)) == []
+    did = judge(e, e.store.cases()[0], NOW + 90, "the disk fails", push=True)
+    assert told_by(e, event_case(e, NOW + 120, K1, IO, always=False)) == [did["id"]]
 
 
 def test_the_older_firewatcher_is_as_ever(judged):
@@ -1615,7 +1623,7 @@ def test_the_older_firewatcher_is_as_ever(judged):
     e = judged
     for n in range(2):
         case = event_case(e, NOW + n, K1, K2, always=True, says=[K1], ended=True, version="1.81", path=CAPTURE % n)
-        assert e.cases._same_capture(case) == [] and e.cases.alert_of(case) is None
+        assert e.cases._same_capture(case) == [] and told_by(e, case) == []
     e.cases.tick(NOW + 1 + WAIT_S)
     assert len(calls(e)) == 2 and len(notes(e)) == 2
 

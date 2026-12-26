@@ -1347,7 +1347,8 @@ def test_a_groups_joined_lines_are_no_reports(world):
 
 
 def test_the_model_is_told_that_the_user_knows_of_a_capture(world):
-    """In housekeepd's own words, outside the quotes, and only when it is so."""
+    """In housekeepd's own words, outside the quotes, and only when it is so; what each alert said is quoted, as it is text from
+    outside, and without it the model guesses what the user knows."""
     store, book, engine, llm, t, notifier = world
 
     def event(at, *lines, always):
@@ -1355,16 +1356,21 @@ def test_the_model_is_told_that_the_user_knows_of_a_capture(world):
         excerpt = ev.pop("excerpt")
         eid = store.add_event(at, "vps-firewatcher", "firewatcher", "vps", "*Killed process*", ev["body"], always, ev)
         return book.open_for_event(eid, "vps", "*Killed process*", ev["body"], excerpt, always, at)
-    alert = event(NOW - 600, kill_line(0), always=True)
-    llm.replies = ['{"why": "a kill", "push": true}', '{"why": "nothing new", "push": false}']
+    alerts = [event(NOW - 600, kill_line(0), always=True), event(NOW - 540, kill_line(1), always=True)]
+    llm.replies = ['{"why": "a kill", "push": true}', '{"why": "another", "push": true}',
+                   '{"why": "nothing new", "push": false}']
+    for _ in alerts:
+        t.run_one(book.next_triage())
+    event(NOW - 300, kill_line(0), kill_line(1), kill_line(2), always=False)
     t.run_one(book.next_triage())
-    event(NOW - 300, kill_line(0), kill_line(1), always=False)
-    t.run_one(book.next_triage())
-    first, rest = (b["messages"][1]["content"].split("Evidence:\n") for b in llm.bodies())
-    assert "already knows" not in "".join(first)
-    assert ("The user already knows of this capture: its last alert is case %d, of 2026-11-01 07:50 UTC." % alert) in rest[0]
-    assert kill_line(1) in rest[1] and "Earlier cases" not in rest[1]    # the whole of it, and no repeat of itself
-    assert len(notifier.calls) == 1
+    first, _, rest = (b["messages"][1]["content"].split("Evidence:\n") for b in llm.bodies())
+    assert "already buzzed" not in "".join(first)
+    ours, quoted = rest[0].split("Its title (quoted):")[0].split("<<DATA ", 1)
+    assert ours.endswith("The user's phone already buzzed for this capture (case %d, 2026-11-01 07:50 UTC; case %d, 2026-11-01 "
+                         "07:51 UTC). %s\n" % (*alerts, triage.TOLD.split("(%s). ")[1]))
+    assert kill_line(0) in quoted and kill_line(1) in quoted and kill_line(2) not in quoted    # what they said, no more
+    assert kill_line(2) in rest[1] and "Earlier cases" not in rest[1]    # the whole of it, and no repeat of itself
+    assert len(notifier.calls) == 2
 
 
 def test_a_capture_that_another_report_joined_is_not_said_to_be_known(world):
@@ -1382,7 +1388,7 @@ def test_a_capture_that_another_report_joined_is_not_said_to_be_known(world):
                            client="vps-firewatcher") == cid
     t.run_one(book.next_triage())
     user = llm.bodies()[1]["messages"][1]["content"]
-    assert "1 more report" in user and "already knows" not in user
+    assert "1 more report" in user and "already buzzed" not in user
 
 
 def test_a_capture_alone_is_asked_about_as_ever(world):

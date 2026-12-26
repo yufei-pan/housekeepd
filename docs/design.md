@@ -1807,10 +1807,11 @@ finished capture minutes later with `always_notify` false (1.81 posted the finis
 so no line loses its push to what became of another's. Every event names its capture's file in `path`, and an event that tells
 lines of several captures can list them in `paths` (`cases.captures_of`: text from outside, only compared with what the same
 client sent). `CaseBook._same_capture` finds the other cases of a capture from the stored events, at each ask, so nothing more
-is stored. `CaseBook.alert_of` is the last of them that tells the user by itself (it always pushes) or has pushed; for a
+is stored. `CaseBook.alerts_of` are those of them that tell the user by themselves (they always push) or have pushed; for a
 finished capture that has one:
-- the model is told so in one line of ours, with that case's number and time, and asked to say push only for something new in
-  the rest (`triage.TOLD`);
+- the model is told so in one line of ours, with those cases' numbers and times, then what each of their events said, quoted
+  (`CaseBook.told`), and asked to say push only for a different problem (`triage.TOLD`). Told only that there had been an
+  alert, the real model guessed what of the capture the user knew, and pushed the rest of it again;
 - kept quiet, its note goes from the page and the digest's list (`CaseBook._suffix`), and the alert's own note stands. One
   that pushed keeps its note, and so does one that nobody judged (`(no verdict)`, with triage off too): its note is all
   that says so.

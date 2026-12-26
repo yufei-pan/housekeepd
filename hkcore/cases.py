@@ -511,14 +511,19 @@ class CaseBook:
         return [self.store.case(cid) for cid, payload in self.store.client_captures(event["client"])
                 if cid != case["id"] and names & captures_of(payload)] if names else []
 
-    def alert_of(self, case):
-        """The last case by which the user knows of capture `case`'s capture already, or None: its sender told a line of it at
-        once, which always pushes, or an event of it has pushed. None for an event that always pushes itself: that is news.
-        None too once another report has joined the case (join_event): what joined it may be a capture nobody told of, and
-        the two share one question and one note."""
+    def alerts_of(self, case):
+        """The cases by which the user knows of capture `case`'s capture already, the oldest first: its sender told a line of
+        it at once, which always pushes, or an event of it has pushed. None for an event that always pushes itself: that is
+        news. None too once another report has joined the case (join_event): what joined it may be a capture nobody told of,
+        and the two share one question and one note."""
         if case["kind"] != "capture" or case["always_notify"] or self.reports_joined(case):
-            return None
-        return next((c for c in reversed(self._same_capture(case)) if c["always_notify"] or c["decided"] == "push"), None)
+            return []
+        return [c for c in self._same_capture(case) if c["always_notify"] or c["decided"] == "push"]
+
+    def told(self, case):
+        """What the user knows of capture `case`'s capture, for the triage model: (case id, when, what its event said) of
+        each of its alerts."""
+        return [(c["id"], c["opened"], self.store.event(c["event_id"])["body"] or c["title"]) for c in self.alerts_of(case)]
 
     def earlier_cases(self, case, now):
         """The cases a capture's verdict may name as the one it repeats, as text for the triage model: a line each with
@@ -1532,11 +1537,11 @@ class CaseBook:
 
     def _suffix(self, case, decision, now):
         """The event's note says what became of its push. A quiet one keeps the plain title: the suffix that names
-        the model is added where the text is shown (Engine.status). One of a capture the user knows of (alert_of) goes: the
+        the model is added where the text is shown (Engine.status). One of a capture the user knows of (alerts_of) goes: the
         alert's own note stands."""
         if case["source"] == "event" and decision in SUFFIX and case.get("finding_id") is not None:
             f = self.store.finding(case["finding_id"])
-            if f is not None and f["closed"] is None and decision == "quiet" and self.alert_of(case) is not None:
+            if f is not None and f["closed"] is None and decision == "quiet" and self.alerts_of(case):
                 self.store.close_finding(f["id"], now)
             elif f is not None and f["closed"] is None:
                 self.store.update_finding(f["id"], text=case["title"] + SUFFIX[decision])

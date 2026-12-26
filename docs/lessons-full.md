@@ -3263,6 +3263,8 @@ entries go last, in the same commit as the change:
   was judged: a part nobody judged keeps the sign that says so.
 - After its review: a finished capture that another capture's report had joined (one question, one note) still counted as
   told, so a quiet verdict closed the note they shared. What is said to be known must cover all that the question holds.
+  And tried on the real model, a line that named the alert's case and time alone left it to guess what the user knew: it
+  pushed the same failure again. Say what was told, in the words it was told in.
 
 ## 2026-12-25 A list that parts read as "the fixes" says which of its items is none
 - Changed: a button on a finding can be a look: one of a tool that changes nothing and takes no confirm

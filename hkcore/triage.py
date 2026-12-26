@@ -745,9 +745,12 @@ JOINED = ("While this case waited, %s with the same kernel trace joined it. The 
           "excerpt: its time, then only those of its lines that say something no report before it said. Give one verdict for "
           "all of them: push when any one of them needs the user, and when one is a different problem, name it in the why.")
 
-# The words for a finished capture whose alert went out while it grew (CaseBook.alert_of)
-TOLD = ("The user already knows of this capture: its last alert is case %d, of %s. Judge the whole capture, and say push only "
-        "when the rest of it shows something new that they need to know now.")
+# The words for a finished capture that was alerted to while it grew (CaseBook.told), before what those alerts said. With a
+# line that named only the last alert's case and time, the real model pushed a boot's failed service again (3 of 3), and an
+# I/O error that a second alert had told (3 of 3), since it had to guess what the user knew (2026-12-25).
+TOLD = ("The user's phone already buzzed for this capture (%s). What it was told is quoted next: never push for any of that "
+        "again, even if it still stands. Say push only when the capture also shows a different problem that they need to know "
+        "now.")
 
 
 def _local(ts, zone):
@@ -759,11 +762,12 @@ def _local(ts, zone):
     return t.strftime("%Y-%m-%d %H:%M %Z")
 
 
-def messages_for(case, evidence, host_note, tools, fix_tools, marker, *, now=None, zone=None, joined=0, told=None):
+def messages_for(case, evidence, host_note, tools, fix_tools, marker, *, now=None, zone=None, joined=0, told=()):
     """The system and user messages that open a triage. Only the case header and the user's host notes stand
     outside the markers; the title, the evidence and every tool output are quoted. The header says the time
     now and when the case opened (a note: when it was told), in `zone` (config.zone), so the model can place ages, how
-    many reports `joined` a capture's case (CaseBook.join_event), and by which case the user was `told` of the capture."""
+    many reports `joined` a capture's case (CaseBook.join_event), and what the user was `told` of the capture already
+    (CaseBook.told), quoted too."""
     fields = "\n".join("- " + _FIELDS[f] for f in _fields_for(case) if f != "fix" or fix_tools)
     host = case.get("host") or "?"
     system = SYSTEM % {"max_calls": MAX_CALLS, "kind": case.get("kind") or "?", "fields": fields, "host": host,
@@ -777,7 +781,8 @@ def messages_for(case, evidence, host_note, tools, fix_tools, marker, *, now=Non
                                          "told" if case.get("kind") == "note" else "opened", when),
         *([task % {"host": host}] if task else []),
         *([JOINED % ("1 more report" if joined == 1 else "%d more reports" % joined)] if joined else []),
-        *([TOLD % (told["id"], _local(told["opened"], zone))] if told else []),
+        *([TOLD % "; ".join("case %d, %s" % (cid, _local(at, zone)) for cid, at, _ in told),
+           quote(cap_output("\n".join(said for *_, said in told)), marker)] if told else []),
         "Its title (quoted):",
         quote(_line(case.get("title") or ""), marker),
         "",
@@ -953,7 +958,7 @@ class Triage:
                                 [] if case.get("kind") in NO_FIX_KINDS else
                                 fix_tools(tools, case["host"], self.engine.hosts), marker,
                                 now=self.clock(), zone=zone, joined=self.cases.reports_joined(case),
-                                told=self.cases.alert_of(case))
+                                told=self.cases.told(case))
         # One level for every case (EFFORT). Master ran `medium` for priority 3 and up (daily looks, reviews and
         # deferred notes: the least urgent kinds) and `low` for every alert, urgent note, capture and hog. In the
         # 2026-11-07 replay of real cases, blind judges graded (0-2, all kinds) low 1.73, xhigh 1.65 and medium
