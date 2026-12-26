@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import textwrap
 import time
 
@@ -57,6 +58,10 @@ def test_a_step_named_twice_is_one_step_in_order():
     assert mod.failed_steps(journal) == ["b", "a", "c"]
 
 
+def test_steps_that_clean_to_nothing_or_to_one_name_are_named_once():
+    assert mod.failed_steps("!! \x07 failed\n!! a failed\n!! a\x07 failed\n") == ["a"]
+
+
 def test_no_step_found_says_only_that_the_update_failed():
     f = mod.judge_updates([row("apt-daily-upgrade.service", "exit-code")], {"apt-daily-upgrade.service": "nothing useful\n"})
     assert tuples(f) == [("warn", "update:apt-daily-upgrade.service",
@@ -73,6 +78,12 @@ def test_many_failed_steps_are_cut_short():
     journal = "".join("  FAILED  s%d\n" % i for i in range(8))
     text = mod.judge_updates([row(result="exit-code")], {"update.service": journal})[0].text
     assert "at s0, s1, s2, s3, s4 +3 more (" in text
+
+
+def test_five_failed_steps_are_all_there_are():
+    journal = "".join("  FAILED  s%d\n" % i for i in range(5))
+    text = mod.judge_updates([row(result="exit-code")], {"update.service": journal})[0].text
+    assert "at s0, s1, s2, s3, s4 (" in text
 
 
 def test_journal_text_cannot_break_out_of_the_warn():
@@ -754,6 +765,12 @@ def test_whole_run_gpu1_reads_the_last_invocation_only(monkeypatch):
     assert journal_calls == [run_read("0123456789abcdef0123456789abcdef")]
 
 
+def test_a_time_in_an_unknown_shape_is_shown_as_it_is_and_not_judged(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "vps")
+    rc, text = go([], Systemd({"update.service": {"Result": "success", "ExecMainExitTimestamp": "soon"}}))
+    assert rc == 0 and strip_spans(text) == "update ok · soon\n"
+
+
 def test_empty_invocation_id_falls_back_to_the_last_400_lines(monkeypatch):
     monkeypatch.setenv("HK_HOST", "gpu1")
     units = {"update.service": dict(GPU1_UNITS["update.service"], InvocationID="")}
@@ -1109,6 +1126,20 @@ def test_whole_tool_on_python_39(tmp_path):
     assert "```log" in r.stdout
 
 
+def test_the_program_itself_reads_its_arguments_and_exits_as_main_says(tmp_path):
+    """Every other test calls main() with arguments of its own; here the file runs, with the host's commands from its PATH."""
+    for name, text in (("dnf", "exit 0"), ("journalctl", "echo '!! node failed'"),
+                       ("systemctl", "echo Result=exit-code; echo 'ExecMainExitTimestamp=%s'; echo LoadState=not-found; "
+                                     "echo InvocationID=%s" % (GPU1_WHEN, INVOCATION))):
+        (tmp_path / name).write_text("#!/bin/sh\n%s\n" % text)
+        (tmp_path / name).chmod(0o755)
+    env = {"PATH": str(tmp_path), "PYTHONPATH": str(HK / "tools" / "_lib"), "HK_HOST": "vps"}
+    r = subprocess.run([sys.executable, str(HK / "tools" / "updates" / "run"), "--detail"], capture_output=True, text=True,
+                       env=env, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert "daily update failed at node (dnf-automatic.service" in r.stdout and "```log" in r.stdout
+
+
 def test_state_words_are_coloured():
     lines = mod.card_lines([mod.Row("", "a.service", "success", "Sun 2026-11-01 04:01:34 PST", 60, "", False, ""),
                             mod.Row("apps", "b.service", "exit-code", "Sun 2026-11-01 04:01:34 PST", 60, "", False, ""),
@@ -1155,7 +1186,7 @@ def test_updates_button_carries_unit_and_exact_steps(monkeypatch):
 ])
 def test_updates_button_absent_when_steps_cannot_be_carried_exactly(journal, monkeypatch):    # Review Focus 5
     rc, text = failed_run(journal, monkeypatch)
-    assert rc == 0 and actions_of(text) == []
+    assert rc == 0 and "```action" not in text    # not even one the core's parser would drop
     assert blocks(text)["status"][0].startswith("warn [update:update.service] daily update failed at ")
 
 
@@ -1190,6 +1221,14 @@ def test_broken_retry_rules_give_no_button_and_say_so(monkeypatch, tmp_path):
     rc, text = failed_run(GPU1_JOURNAL, monkeypatch, retry_file=str(rules))
     assert rc == 0 and actions_of(text) == []
     assert any(line.startswith("warn [update-retry-rules] ") and "line 1" in line for line in blocks(text)["status"][0].split("\n"))
+
+
+def test_broken_retry_rules_say_nothing_while_nothing_failed(monkeypatch, tmp_path):
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    rules = tmp_path / "update-retry.txt"
+    rules.write_text("skip gpu1\n")
+    rc, text = go([], Systemd(HEALTHY), retry_file=str(rules))
+    assert rc == 0 and "status" not in blocks(text)
 
 
 # -- a read with no answer ---------------------------------------------------------------------------------------------
@@ -1407,6 +1446,17 @@ def test_a_journal_without_one_line_of_a_run_read_for_its_notes_is_no_answer(mon
     assert "notes of update.service not read" in capsys.readouterr().err
 
 
+def test_a_failed_distribution_units_journal_is_read_for_its_log_and_never_for_notes(monkeypatch, tmp_path):
+    """apt's own unit names no step and is never read for notes: its log is what its Details show, and a journal without one
+    line of it loses no note."""
+    monkeypatch.setenv("HK_HOST", "vps")
+    unit = {"apt-daily-upgrade.service": GPU1_UNITS["update.service"]}
+    rc, text = go(["--detail"], Systemd(unit, {GPU1_ID: "dpkg was interrupted\n"}), has=APT, tmp=tmp_path)
+    assert rc == 0 and blocks(text)["log"] == ["dpkg was interrupted"]
+    rc, text = go([], Systemd(unit, own={GPU1_ID: ""}), has=APT, tmp=tmp_path)
+    assert rc == 0 and "daily update failed (apt-daily-upgrade.service ended 'exit-code'" in text
+
+
 def test_a_stale_runs_detail_log_that_is_empty_keeps_the_cards_lines(monkeypatch):
     """--detail reads a stale run's journal for its log: one that has no line costs the log, not the stale warn. It says
     nothing of the run's notes either, so it exits 3 as the card's own run does."""
@@ -1546,6 +1596,13 @@ def test_a_held_container_whose_line_cant_be_read_still_shows_with_its_button(mo
     assert [a.label for a in actions_of(text)] == ["Upgrade now"]
 
 
+@pytest.mark.parametrize("night, first", [("2031-06-11", "soon"), ("2031-06-11", "2031-06-13")], ids=["no-date", "backwards"])
+def test_a_hold_whose_nights_make_no_sense_shows_without_them(monkeypatch, tmp_path, night, first):
+    """A person can edit the hold file: a date that is none must not cost the card."""
+    rc, text = held_run(monkeypatch, HELD_RUN, hold_file(tmp_path, (night, first, "bot-core", "why")))
+    assert rc == 0 and blocks(text)["status"] == ["warn [update-held:bot-core] bot-core not updated by the last run, held: why"]
+
+
 def test_a_hostile_reason_prints_cleaned_and_whole(monkeypatch, tmp_path):
     from hkcore import blocks as hkblocks
     long = "y" * 300
@@ -1573,7 +1630,7 @@ def test_upgrade_now_follows_the_retry_rules_and_needs_a_step_it_can_carry(monke
     assert rc == 0 and "warn [update-held:bot-core]" in text and actions_of(text) == []
     long = HELD_RUN.replace("(docker containers)", "(%s)" % ("s" * 121))
     rc, text = held_run(monkeypatch, long, holds)
-    assert rc == 0 and "warn [update-held:bot-core]" in text and actions_of(text) == []
+    assert rc == 0 and "warn [update-held:bot-core]" in text and "```action" not in text    # nor one the parser would drop
 
 
 def test_a_held_container_is_under_needs_you_pushes_nothing_and_closes_once_runs_hold_it_no_more(tmp_path, monkeypatch):

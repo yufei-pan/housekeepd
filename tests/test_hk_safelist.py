@@ -118,6 +118,15 @@ def test_offer_words_use_the_tool_label_and_the_findings_current_text(engine):
                           "Restart app.service, at most once a day.")
 
 
+def test_an_offer_made_after_its_finding_closed_still_says_what_was_found(engine):
+    """A retry runs for minutes, and the finding may clear before it ends."""
+    cid, code = new_case(engine)
+    row = engine.store.fix_code(code)
+    fix = engine._fix_of_code(row, engine.store.case(cid))
+    clear(engine)
+    assert engine.safe.offer_for_fix(fix, engine.clock.t)["words"] == WORDS
+
+
 def test_words_cut_the_finding_text_to_one_line_of_120():
     from hkcore.safelist import rule_words
     words = rule_words("vps", "host", "a\nb " + "x" * 200, "Restart it")
@@ -222,6 +231,24 @@ def test_second_fix_reuses_the_open_offer(engine):
     assert engine.cases.detail(cid2, engine.clock.t)["offer"]["id"] == offers(engine)[0]["id"]
 
 
+def test_two_problems_have_an_offer_each_and_a_case_shows_its_own(engine):
+    """The push after one fix never offers the other's rule, nor does one's case page show the other's offer."""
+    lines = [APP, "fail [unit:db.service] db.service failed"]
+    both = button("app.service") + button("db.service", "unit:db.service")
+    feed(engine, "host", "vps", lines, extra=both)
+    feed(engine, "host", "vps", lines, extra=both)
+    cases = {c["ident"].partition(":")[2]: c["id"] for c in engine.store.cases(open_only=True, limit=10)}
+    assert sorted(cases) == ["app.service", "db.service"]
+    for n, (unit, cid) in enumerate(sorted(cases.items())):
+        engine.cases._ensure_fix(engine.store.case(cid), None, engine.clock.t)
+        assert engine.cases.detail(cid, engine.clock.t)["offer"] is None and len(offers(engine)) == n
+        _, body = tap(engine, engine.store.case_fix_code(cid, engine.clock.t)["code"])
+        assert "Restart %s, at most" % unit in body.splitlines()[-1]
+    assert sorted(o["label"] for o in offers(engine)) == ["Restart app.service", "Restart db.service"]
+    for cid in cases.values():
+        assert engine.cases.detail(cid, engine.clock.t)["offer"]["case"] == cid
+
+
 def test_approve_stores_who_when_and_the_rule(engine):
     cid, code = new_case(engine)
     tap(engine, code)
@@ -304,6 +331,17 @@ def test_pause_resume_remove(engine):
                  lambda i: engine.safe.resume(i, "hk", "", engine.clock.t)):
         with pytest.raises(LookupError):
             verb(e["id"])
+
+
+def test_pausing_a_paused_entry_and_resuming_an_active_one_change_nothing(engine):
+    """Why an auto-fix failed outlives a second Pause, and a Resume of an active entry would hide the problem open now from
+    it: a rule starts with the next one."""
+    eid = add_entry(engine)
+    engine.safe.pause(eid, "auto-fix failed: x", 100)
+    again = engine.safe.pause(eid, "paused with hk", 200)
+    assert (again["pause_reason"], again["paused_at"]) == ("auto-fix failed: x", 100)
+    first = engine.safe.resume(eid, "hk", "", 300)["resumed"]
+    assert first["at"] == 300 and engine.safe.resume(eid, "case", "", 400)["resumed"] == first
 
 
 def test_cant_run_says_why_the_next_run_could_not_start(engine):
@@ -494,6 +532,21 @@ def test_resume_voids_the_entrys_open_resume_offers(engine):
         engine.safe.approve(code=o["code"], via="push", device="", now=engine.clock.t)
 
 
+def test_removing_an_entry_ends_its_open_resume_offer(engine):
+    """Else a tap on yesterday's push makes the removed rule again, active."""
+    from hkcore.safelist import OFFER_GONE
+    eid = add_entry(engine, state="paused")
+    _, code = new_case(engine)
+    tap(engine, code)
+    [o] = offers(engine)
+    assert o["entry"] == eid
+    engine.safe.remove(eid, engine.clock.t)
+    assert offers(engine) == []
+    with pytest.raises(PermissionError, match=OFFER_GONE):
+        engine.safe.approve(code=o["code"], via="push", device="", now=engine.clock.t)
+    assert engine.safe.entries() == []
+
+
 def test_home_run_that_did_not_work_gets_no_offer(engine):
     feed(engine, "host", "vps", [WARN], extra=button("app.service"))
     restart_script(engine, "```status\nfail [r] app.service is failed after restart\n```\n")
@@ -661,6 +714,24 @@ def test_same_unit_on_another_host_does_not_autorun(engine):
     assert restarts(engine) == [] and runs(engine) == []
 
 
+@pytest.mark.parametrize("entry", [{"key": "unit:other.service"}, {"tool": "updates"}], ids=["key", "card"])
+def test_an_entry_never_runs_for_another_finding_with_the_same_button(engine, entry):
+    """A rule is five values: the host, tool and arguments of the button are only three of them."""
+    add_entry(engine, **entry)
+    sight(engine, WARN, times=3)
+    assert restarts(engine) == [] and runs(engine) == []
+    [f] = [f for f in engine.status(engine.clock.t)["findings"] if f["key"] == KEY]
+    assert (f["autofix"], f["text"]) == ("", "app.service failed")
+
+
+def test_an_entry_whose_button_is_not_shown_does_not_stop_the_one_whose_is(engine):
+    add_entry(engine, args={"unit": "app2.service"})
+    add_entry(engine)
+    sight(engine, WARN)
+    settled(engine)
+    assert [c[2] for c in restarts(engine)] == [{"unit": "app.service"}]
+
+
 def first_run(e, line=APP):
     """An entry, then its finding twice: the auto-run happens and works (the finding clears)."""
     eid = add_entry(e)
@@ -744,6 +815,22 @@ def test_tool_failure_pushes_once_and_pauses_with_the_cards_button_on_the_case(e
     assert len(fail_pushes(engine)) == 1 and len(restarts(engine)) == 1
 
 
+@pytest.mark.parametrize("every, window", [(None, 300), (60, 300), (300, 900), (3600, 1800)])
+def test_a_fix_gets_three_runs_of_its_card_between_5_and_30_minutes(every, window):
+    from hkcore.safelist import check_window
+    assert check_window(every) == window
+
+
+def test_the_check_deadline_goes_by_the_entrys_own_card(engine):
+    """The updates card runs every 10 minutes: with the 5 minutes of a fast card its check would end before any run had
+    looked."""
+    add_entry(engine, tool="updates")
+    sight(engine, WARN, tool="updates")
+    settled(engine)
+    [run] = runs(engine)
+    assert run["deadline"] == run["ended"] + CHECK_MAX_S
+
+
 def test_tool_ok_but_finding_stays_fails_at_the_check_deadline(engine):
     eid = add_entry(engine)
     sight(engine)
@@ -824,6 +911,16 @@ def test_a_finding_that_clears_before_any_run_saw_it_again_was_fixed(engine, lin
     assert run["result"] == "worked" and engine.store.entry(eid)["state"] == "active"
     assert len(engine.safe.digest_parts(0, engine.clock.t + 1)["autofix_lines"]) == 1
     assert not [p for _, p in fail_pushes(engine) if "auto-fix" in p[2]]
+
+
+def test_another_cards_finding_closing_does_not_make_the_fix_worked(engine):
+    """The same host and key on another card, whose finding says nothing about this one."""
+    add_entry(engine)
+    sight(engine, WARN, tool="updates", extra="")
+    sight(engine, WARN)
+    settled(engine)
+    gone(engine, tool="updates")
+    assert [r["result"] for r in runs(engine)] == ["checking"]
 
 
 def test_a_card_turned_off_before_any_run_saw_the_finding_again_ends_the_check(engine):
@@ -910,6 +1007,18 @@ def test_fail_finding_held_while_fixing_closes_quietly_when_it_works(engine):
     assert case["closed"] is not None and case["decided"] == "none"
     assert [c[0] for c in engine.notifier.calls] == []    # no fail, no Resolved
     assert runs(engine)[0]["result"] == "worked"
+
+
+def test_a_problem_that_flaps_while_its_fix_still_runs_is_no_comeback(engine):
+    eid = add_entry(engine)
+    gate = gated(engine)
+    sight(engine, WARN)
+    assert wait_for(lambda: len(restarts(engine)) == 1)
+    gone(engine)
+    sight(engine, WARN)
+    assert engine.store.entry(eid)["state"] == "active" and len(runs(engine)) == 1
+    gate.set()
+    settled(engine)
 
 
 def test_fail_finding_held_pushes_once_from_its_own_case_when_it_fails(engine):
@@ -1001,6 +1110,25 @@ def test_warn_failure_opens_an_autofix_case_that_pushes(engine):
     assert engine.store.case(case["id"])["close_reason"] == "resolved"
 
 
+def test_an_autofix_case_shows_its_own_entry_not_the_one_with_the_findings_number(engine):
+    """Its Pause and Resume act on the entry it shows."""
+    add_entry(engine, key="unit:other.service", state="paused")
+    eid = add_entry(engine)
+    restart_script(engine, STILL)
+    sight(engine, WARN)
+    settled(engine)
+    [case] = [c for c in engine.store.cases(open_only=True, limit=10) if c["kind"] == "autofix"]
+    assert case["finding_id"] != eid and case["card"] == "vps"
+    assert engine.cases.detail(case["id"], engine.clock.t)["safe"]["entry"] == eid
+
+
+def test_a_case_shows_the_active_entry_before_a_newer_paused_one(engine):
+    active = add_entry(engine)
+    add_entry(engine, args={"unit": "app2.service"}, state="paused")
+    cid, _ = new_case(engine)
+    assert engine.cases.detail(cid, engine.clock.t)["safe"]["entry"] == active
+
+
 def test_host_down_is_not_a_run(engine):
     eid = add_entry(engine)
     engine.runner.script[("unit-restart", "vps")] = result("unit-restart", "vps", engine.clock.t, exit=None,
@@ -1037,6 +1165,20 @@ def test_a_second_host_down_in_one_episode_counts_as_a_failed_run(engine):
     sight(engine, WARN, times=2)
     ticks(engine, 1)
     assert len(restarts(engine)) == 2 and len(fail_pushes(engine)) == 1
+
+
+def test_a_host_down_in_an_earlier_episode_is_not_the_first_of_two(engine):
+    """Two unreachable moments weeks apart don't pause an entry."""
+    eid = add_entry(engine)
+    engine.runner.script[("unit-restart", "vps")] = result("unit-restart", "vps", engine.clock.t, exit=None,
+                                                           unreachable=True, reason="unreachable: no route")
+    for _ in range(2):
+        sight(engine, WARN)
+        settled(engine)
+        gone(engine)
+        engine.clock.t += 14 * DAY_S
+    assert [r["result"] for r in runs(engine)] == ["host down", "host down"]
+    assert engine.store.entry(eid)["state"] == "active" and fail_pushes(engine) == []
 
 
 def drop_findings(e):
@@ -1130,6 +1272,14 @@ def test_tool_losing_auto_pushes_cant_run_and_pauses(engine, change, why):
     assert push[1].startswith("vps: auto-fix can't run: Restart app.service (the tool unit-restart ")
     assert why in push[1]
     assert push[1].endswith("). Auto-fix paused.")
+
+
+def test_a_tool_for_some_hosts_runs_by_itself_on_one_of_them(engine):
+    eid = add_entry(engine)
+    engine.tools["unit-restart"] = dataclasses.replace(engine.tools["unit-restart"], hosts=("vps",))
+    sight(engine, WARN)
+    settled(engine)
+    assert len(restarts(engine)) == 1 and engine.store.entry(eid)["state"] == "active"
 
 
 def test_removed_entry_never_runs(engine):
@@ -1608,6 +1758,12 @@ def test_safe_digest_parts_only_counts_runs_since_the_last_digest(engine):
     assert engine.safe.digest_parts(since, engine.clock.t)["autofix_lines"] == []
 
 
+def test_the_digest_leaves_out_a_run_whose_finding_was_thinned(engine):
+    first_run(engine)
+    drop_findings(engine)
+    assert engine.safe.digest_parts(engine.clock.t - DAY_S, engine.clock.t)["autofix_lines"] == []
+
+
 def test_digest_lists_every_paused_entry_until_resumed(engine):
     eid = add_entry(engine)
     restart_script(engine, STILL)
@@ -1929,6 +2085,16 @@ def test_a_plain_worked_fix_has_no_words_added(engine):
     assert engine.safe.digest_parts(0, engine.clock.t + 60)["autofix_lines"] == [FIXED_LINE]
     assert timeline(engine, run)[-1] == "auto-fix worked: the finding cleared"
     assert engine.safe.entries()[0]["last_run"]["reason"] == ""    # nor do `hk safe` and the page
+
+
+def test_the_cases_timeline_says_what_ran_by_itself(engine):
+    add_entry(engine)
+    sight(engine)
+    settled(engine)
+    engine.set_tool_off("host", "noisy", "cli", engine.clock.t)
+    assert timeline(engine, runs(engine)[0]) == [
+        "auto-fix started: Restart app.service", "auto-fix ran: Restart app.service; the finding decides",
+        "auto-fix not checked: its card was turned off"]
 
 
 def test_a_run_is_fixed_in_the_digest_window_of_its_verdict_time(engine):
