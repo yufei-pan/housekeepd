@@ -599,7 +599,7 @@ it doesn't know:
   ids of `/proc/<pid>/status` are 0; anyone may give their own program a tunnel program's name, so the files it names
   are never opened), or a config not read (missing, refused or past the limit), or an include not read, or a file the
   reader doesn't fully read, whose why is the shape it found, a fixed phrase and never a word of the file
-  (`TUNNEL_SHAPES`). It also decides that a program is no tunnel: one whose network has no interface but loopback
+  (`hkinv.SHAPE_*`). It also decides that a program is no tunnel: one whose network has no interface but loopback
   (`hkinv.interfaces`, the kernel's list), a test's in a container started with `--network none`. That one reaches no
   server outside and nothing here, and nobody gets it wrong by accident: a tunnel meant to work has to be given a
   network, and is then `tunnel:unknown:<program>` in whatever container it runs. (On 2026-12-25 load tests with a real

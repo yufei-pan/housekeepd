@@ -1883,8 +1883,6 @@ SHAPE_NO_TARGET = "a service with no target"    # frp publishes a plugin with no
 SHAPE_TARGET = "a target we can't read"    # a value frp fills from its environment, a port that is no port
 SHAPE_INCLUDES = "includes in a form we don't read"
 SHAPE_EMPTY = "nothing in it we read"    # empty or only comments: the main config may not be frp's file
-TUNNEL_SHAPES = (SHAPE_TEMPLATE, SHAPE_INI, SHAPE_TOML, SHAPE_NAME, SHAPE_TWICE, SHAPE_PROXIES, SHAPE_NO_TARGET,
-                 SHAPE_TARGET, SHAPE_INCLUDES, SHAPE_EMPTY)
 
 
 def _ini_section(line):
@@ -1951,7 +1949,7 @@ def _config_targets(data, main=True):
     """({(ip, port)}, [`includes` entries], {shape, ...}) from a tunnel config's bytes, `main` for the file on frp's
     command line and false for one its `includes` names (frp follows only the main config's `includes`, so an included
     file's are checked for their shape and given as none); no shape means it was read whole. Those files hold tokens: the
-    file is read by frp 0.72.0's own steps or it is a shape (TUNNEL_SHAPES), and nothing of it is kept.
+    file is read by frp 0.72.0's own steps or it is a shape (SHAPE_*), and nothing of it is kept.
     - A template (`{{`) is one: frp fills it in before it reads the text. So is INI, in a main config: frp asks go-ini
       first, and a `[common]` section line makes the whole file INI to it (`_ini_section`), even one inside a TOML
       string. Neither is read on: what the text says is not what frp reads.
