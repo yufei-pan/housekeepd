@@ -3516,83 +3516,63 @@ the draw (`renderCards`), so a card just built does not stand in one row of 2 px
 the reader's own opens in place (the reason box, a fold, a run's box) is no such draw and is a tap at once. One thing it
 does not see: a card moved later, by a chart that fills in, is not held, a tap on a card only opening it.
 
-**The page** (`web/`) is static files under a strict CSP: no inline script or style. It polls `/api/status`, draws
-cards from the markdown with `md.js` and charts with `chart.js`, and streams a tool run's output from `/api/run`.
-A tap on a card opens its detail: per host, a live `--detail` run, except where the status's section says
-`detail_kept` (the tool keeps its detail, and the stored output is a whole `--detail` run's). There the panel shows
-`GET /api/detail?tool=&host=` at once: `{tool, host, kept}`, and with `kept` the stored output whole, its `run_id`,
-its `exit` (kept on the `latest` row, so it outlives the run's row), `at`, `said`, the server's words for when the run
-was ("From the run at 14:00", with the date when that isn't today), and while the card is grey `why`, why no run since
-has replaced it, in the card's own grey terms ("the host is unreachable now", or "runs since then failed: <reason>").
-The page draws `said`, the age from `at` (`ago`, moving as a card's does), `why`, and Run now, which runs it live in the
-same place and polls when it ends. That run (`--detail`, no arguments, of a tool that keeps its detail) is the
-scheduled run's twin, so `run_now` applies it as one: the card, its findings and the stored detail all follow it, and
-its run row stays `scheduled = 0`. It holds the instance's run slot as the scheduled run does (`_running`), so no
-scheduled run starts beside it, and frees it the same way (`_slot_free`): the next run is a whole `every` on, or at
-once when something marked it due meanwhile (`_rerun`). A Run now that finds the slot taken (the scheduled run is
-running) is a plain manual run: shown, applied to nothing. Any other manual run is applied to nothing, as before. An answer that isn't `kept`, a refusal, or
-no answer runs it live, so an older housekeepd, or a store not yet holding a detail run, still works. The route takes
-what a run takes for its tool and host (`Engine._instance`): 404 for one a run couldn't name (a tool on several hosts
-needs `host`), 409 for a tool that's off; it leaves through the door like every answer. The largest stored detail
-seen is 24 KB (the CVE watch on a big host), well under the runner's 1 MiB output cap; the poll carries only
-`detail_kept`, never the output.
+**The page** (`web/`) is static files under a strict CSP: no inline script or style. It polls `/api/status`, draws cards
+from the markdown with `md.js` and charts with `chart.js`, and streams a tool run's output from `/api/run`.
 
-A button in a card's detail (a `button.action` an action fence drew, `md.js` `actionBlock`) runs in place
-(`runAction`, while `detailShown`): after its one confirm, what ran and its streamed output go in a box
-(`div.run-in-place`) right after the button's row, the fence's own `div.actions`, so a card of several items puts each
-result under its item. A new tap in that row replaces that row's box, offer and all; a tap in another row gets a box of
-its own. An item that was answered keeps its buttons until the panel closes, and a second tap on one runs it again,
-behind its confirm. The panel, its title and the rest of the detail stay, and once the detail's own run has ended
-nothing draws it again (the poll after the run draws the cards; a kept detail's Run now draws it afresh), so the box
-says what happened. A tap before the detail's run has ended can lose its box, because that run's stream draws what it
-shows once more: `drawLive` redraws its tail at the next chunk, which replaces a button in an action fence that is still
-open (its JSON lines whole so far), and `drawFinal` redraws the whole output at the end, which replaces all of them; the
-run itself happens. For the shipped cards that is milliseconds, since each tool prints its whole detail as it exits,
-with its buttons last, and a tool that printed its buttons and then kept running would widen it. A button in an
-in-place run's output, with the detail still shown, runs in place too, in a box nested under its own row, with the same
-window: until that first run's own stream has ended. A safe-list offer goes under the output, in the box (`via:
-"home"`, as after a finding's run). The run streams under the panel's signal, so closing the panel, or opening anything
-else in it, ends the stream, as it ends the detail's own; the run itself goes on to its end on its engine worker, as any
-`/api/run` does when its client goes away. Every other button opens the panel for its run, as before: a finding's on
-the home page. Why: each tap used to replace the detail with its run, so a card with a button per item (a list of
-questions, each with its options) had to be opened again for every next tap.
+**A card's detail, kept or live.** A tap on a card opens its detail, per host: a live `--detail` run, except where the
+status's section says `detail_kept` (the tool keeps its detail, and the stored output is a whole `--detail` run's).
+There `GET /api/detail?tool=&host=` answers at once.
+- With `kept` it gives the stored output whole, its `run_id`, its `exit` (kept on the `latest` row, so it outlives the
+  run's), `at`, `said` (the server's words for when the run was) and, while the card is grey, `why` (why no run since
+  replaced it, in the card's own terms). The page draws `said`, a moving age from `at`, `why` and Run now. Anything
+  else, a refusal or no answer included, runs it live: the store may hold no detail run yet.
+- The route names its tool and host as a run does (`Engine._instance`): 404 for what a run couldn't name, 409 for a tool
+  that is off. The poll carries only `detail_kept`, never the output.
+- *Run now* (`--detail`, no arguments, of a tool that keeps its detail) is the scheduled run's twin: `run_now` applies
+  it as one, so the card, its findings and the stored detail follow it. It takes and frees the instance's run slot as
+  the scheduled run does (`_running`, `_slot_free`). One that finds the slot taken is a plain manual run, shown and
+  applied to nothing, as any other manual run is.
 
-On a phone the panel's title, which stays while a case scrolls, takes four lines at most (`.case-title`,
-`-webkit-line-clamp`; not one that counts repeats, whose count stands at its end): 28% of one fleet's cases have titles over 150 characters, and one of 270 left 531 of 844 px to read
-in. The whole text is the timeline's first line (`opened: warn <text>`); a suggestion's has none, and its 120 characters
-fit.
+**A detail's button runs in place** (`runAction`, while `detailShown`), so on a card with a button per item (a list of
+questions, say) the next one is a tap away.
+- After its one confirm, what ran and its output go in a box (`div.run-in-place`) right after the button's row, the
+  action fence's own `div.actions`. A new tap in that row replaces that row's box; a safe-list offer goes in it, under
+  the output. A button in the box's own output runs in place too, nested.
+- The rest of the detail stays, and once its own run has ended nothing draws it again. A tap before that can lose its
+  box, as the run's stream redraws what it shows (`drawLive`, `drawFinal`); the run itself happens. For a tool that
+  prints its whole detail as it exits that is milliseconds; one that prints its buttons and goes on running would widen
+  it.
+- The run streams under the panel's signal: closing the panel, or opening anything else in it, ends the stream, and the
+  run goes on to its end on the server.
+- Every other button (a finding's, on the home page) opens the panel for its run.
 
-On a phone a two-column table's names wrap (elsewhere they keep their line: a 55-character answer to a question pushed the
-question off the screen), and so do a log's lines.
+**A fix's button and its offer.** A finding's fix button sends `for` (the finding's tool, host and key) with `confirm`,
+and so does the same button in its card's detail: `md.js` makes `for` from the key the tool printed and the run's tool
+and host (`ctx`), so a detail's Reboot runs and a fix there earns its offer. A button for no finding sends none. A
+`done.offer` is shown under the run's output (`via: "home"`); a case page shows its `offer` under the fix's timeline
+line (`via: "case"`), Resume and Remove for a paused `safe` entry, and no fix button while `autofix_running`. A fix's
+confirm reads `<label> on <host>?` and the tool's description when the server sent a label (`fix_label`, or a case
+fix's), else the tool, the host and the arguments: the page never fills a label itself.
 
-The panel's body is its scroll box (`flex: 1 1 auto; min-height: 0`), and a scroll past its end stops there
-(`overscroll-behavior: contain`, Safari 16 on), so a drag inside a body with something to scroll stays in it. While
-the panel is open the page under it is locked (`html:has(dialog.panel[open]) { overflow: hidden }`), which covers a drag
-on the panel's head and one in a body with nothing to scroll; the page is where it was when the panel closes (Safari
-on a phone moved it, 2026-11-11). Checked in Playwright's WebKit (an iPhone 13 profile; wheel and touch events, not
-a real touch drag), Chromium and Firefox, at phone and desktop sizes: the page didn't move there. Playwright's WebKit
-is not iOS Safari, and whether iOS honours the root lock depends on its version: WebKit bug 240859 (a `<body>` lock,
-resolved; a comment there points to Safari 26.4's release notes) is fixed in recent iOS 26, while 236561 (the root
-element) and 317941 (a leak under one touch sequence) are still open. So the user's iPhone decides; on an older iOS,
-with the page scrolled down, a drag on the head or on a short body may still move it. The page keeps its scrollbar's room (`html { scrollbar-gutter: stable }`), so a
-desktop page with classic scrollbars doesn't shift sideways when the panel hides its scrollbar.
-`#case/<id>` opens a case and `#cases` lists them. `#card/<id>` opens a card's detail on all its hosts and
-`#card/<id>/<host>` on that one (`<id>` as the status sends it: a tool's name, `host@web1` for a card a host; a page opened
-there waits for its first status). A finding's text leads to its case, and with no case to its card's detail on its host
-(`cardHref`), where the thing itself is: a question for the person has its buttons there, and nowhere in the row. After a
-Look into it the case is the person's own look, a conversation about the thing (kind `finding`): the text goes on leading
-to the card, and Open case N stands on the row where Look into it did (`openCaseTap`); a row no card shows leads to that
-case. One with neither (its tool has no card, as a detector's, or no card shows its host) is text alone, with no `›`. A
-finding the status marks `look` has Look into it on its row, which
-posts `/api/ask {finding}` and sets `#case/<id>`. `#safe` opens the safe list (`GET /api/safe`): each entry with
-Pause or Resume and Remove (Remove asks once), then the open offers with Approve (`via: "list"`). A finding's fix
-button sends `for` (the finding's tool, host and key) with `confirm`, and a `done.offer` is shown under the run's
-output with its button (`via: "home"`). The same button in the card's detail sends the same `for`: `md.js` makes it from
-the key the tool printed and the tool and host of that run (`ctx`), so a detail's Reboot runs and a fix there earns its
-offer; a button for no finding sends none. The case page shows its `offer` under the fix's timeline line (`via:
-"case"`), Resume and Remove for a paused `safe` entry, and no fix button while `autofix_running`. A fix's confirm
-reads `<label> on <host>?` and the tool's description when the server sent a label (a finding button's `fix_label`,
-a case fix's label for a tool with one), else the tool, host and arguments. The page never fills a label itself.
+**The panel's scroll and its title.** The panel's body is its scroll box, and a scroll past its end stops there
+(`overscroll-behavior: contain`). While the panel is open the page under it is locked (`html:has(dialog.panel[open]) {
+overflow: hidden }`), for a drag on the panel's head or in a body with nothing to scroll; an iOS before 26 may not
+honour the lock (docs/lessons-full.md, 2026-11-12). The page keeps its scrollbar's room, so a desktop page doesn't shift
+sideways when the panel hides it. On a phone a case's title, which stays while the case scrolls, takes four lines at
+most (one of 270 characters had left 531 of 844 px to read in), as its whole text is the timeline's first line; not a
+title that counts repeats, whose count stands at its end. A two-column table's names and a log's lines wrap there.
+
+**The page's addresses.** `#case/<id>` opens a case, `#cases` goes to the list with the closed ones open, and `#safe`
+opens the safe list (`GET /api/safe`): each entry with Pause or Resume and Remove (which asks once), then the open
+offers with Approve (`via: "list"`). `#card/<id>` opens a card's detail on all its hosts and `#card/<id>/<host>` on that
+one, with `<id>` as the status sends it (a tool's name, or `host@web1` for a card a host); a page opened there waits for
+its first status.
+- A finding's text leads to its case, and with none to its card's detail on its host (`cardHref`), where the thing
+  itself is: a question for the person has its buttons there and nowhere in the row. With neither (a detector's tool has
+  no card, or no card shows the host) it is text alone, with no `›`.
+- A finding the status marks `look` has Look into it on its row, which posts `/api/ask {finding}` and goes to the case.
+  That case is the person's own look, a conversation about the thing, so the text goes on leading to the card, and Open
+  case N stands where Look into it did (`openCaseTap`); a row that no card shows leads to that case.
 
 **A conversation on the page.** `#ask` above what needs you is `hidden` only before the first status. `renderAsk` draws it
 from `status.agent`: with the agent off, only `why`; otherwise one box, made once so a poll never touches the draft, and

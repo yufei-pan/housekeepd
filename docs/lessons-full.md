@@ -1029,6 +1029,12 @@ entries go last, in the same commit as the change:
   bar's return when the keyboard closes, a tap on Send with the keyboard up, and Safari's collapsed or floating toolbar
   over the bar's bottom edge. The rest was measured in Playwright's Chromium and WebKit on Linux, where a shorter window
   stands in for the keyboard.
+- The page under the panel is locked by CSS (`html:has(dialog.panel[open]) { overflow: hidden }`, since Safari on a
+  phone had moved it, 2026-11-11). In Playwright's WebKit (an iPhone 13 profile, wheel and touch events, no real drag),
+  Chromium and Firefox the page didn't move, at phone and desktop sizes. Whether iOS honours a lock on the root element
+  depends on its version: of WebKit's bugs, 240859 (a `<body>` lock) is fixed in recent iOS 26, 236561 (the root
+  element) and 317941 (a leak under one touch sequence) were still open when read. So on an older iOS, with the page
+  scrolled down, a drag on the panel's head or on a short body may still move it.
 - Lesson: the band under iOS's glass shows the document, not fixed boxes: a fixed box stops at the visible edge, so no size
   or place given to a full-screen overlay covers it. Draw nothing behind the overlay on a phone and give what is behind it
   the overlay's colour. Put a button on its field's row, so the browser's scroll to the focused field takes it along, and
