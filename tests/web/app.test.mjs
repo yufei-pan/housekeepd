@@ -2144,13 +2144,17 @@ test("a card's chart is asked for once a minute, drawn once for each answer, and
 
 test("a card's detail has the row of ranges, a tool's run and a block with its own dates have none", () => withCharts(async ({ asked, at }) => {
   const block = CHART({ metrics: ["power.soc_pct", "power.pack_v"], names: ["Battery", "Pack voltage"], since: "24h" });
-  gets.keptAnswer = { ...KEPT, output: block + CHART({ metric: "load", from: "2026-11-01" }) + CHART({ metric: "load", since: "6h" }) + CHART({ series: { a: [1, 2] } }) };
+  gets.keptAnswer = { ...KEPT, output: block + CHART({ metric: "load", from: "2026-11-01" }) + CHART({ metric: "load", since: "6h" }) + CHART({ series: { a: [1, 2] } })
+    + CHART({ metric: "load", since: "7d", to: "2026-11-02" }) };
   await openCve(true);
   await settle();
+  // a block's own dates are asked for as they stand
+  assert.deepEqual(asked.filter((q) => q.from || q.to).map((q) => [q.from, q.since, q.to]).sort(),
+    [[undefined, "7d", "2026-11-02"], ["2026-11-01", undefined, undefined]]);
   const [fig, ...others] = at(panelBody());
   const pressed = () => fig.plot.html.match(/data-since="(\w+)" aria-pressed="true"/)[1];
   assert.equal(pressed(), "24h");
-  assert.ok(others.length === 3 && others.every((f) => f.plot.html && !f.plot.html.includes("ranges")));
+  assert.ok(others.length === 4 && others.every((f) => f.plot.html && !f.plot.html.includes("ranges")));
   assert.equal(said(others[2]), "a 2");
   // a tap: the row says it at once, the drawing changes when its answer is there
   asked.length = 0;
@@ -2245,6 +2249,117 @@ test("a tool's own numbers on a card are drawn once", async () => {
     Date.now = realNow;
   }
 });
+
+const tapRange = (fig, since) => fig.plot.on.click({ target: { closest: (sel) => (sel === ".range" ? { dataset: { since } } : null) } });
+
+test("a live detail's chart has the row of ranges, as the Power card's tap brings it", () => withCharts(async ({ at }) => {
+  runs.push({ lines: [{ out: CHART({ metric: "live.detail" }) }, DONE] });
+  posts.length = 0;
+  await openCve(undefined);    // a tool that keeps no detail: the tap runs it
+  await settle();
+  assert.deepEqual(posts.map((p) => p.detail), [true]);
+  assert.match(at(panelBody())[0].plot.html, /class="ranges"/);
+}));
+
+test("a finger reads the drawing it is on, where it is on it, one reading at a time, and a new range takes it away", () =>
+  withCharts(async ({ at }) => {
+    gets.keptAnswer = { ...KEPT, output: CHART({ metrics: ["read.one", "read.two"] }) };
+    await openCve(true);
+    await settle();
+    const [fig] = at(panelBody());
+    assert.match(fig.plot.html, /lowest 1 % \((yesterday )?\d\d:\d\d\)/);    // its day by the hub's clock, not the browser's
+    const marks = [];
+    const box = { parentNode: { dataset: { i: "1" } }, getBoundingClientRect: () => ({ left: 100 }),
+      append(...els) { for (const e of els) { e.remove = () => marks.splice(marks.indexOf(e), 1); marks.push(e); } } };
+    const read = (x) => fig.plot.on.pointermove({ target: { closest: (sel) => (sel === ".ch-p" ? box : null) }, pointerType: "touch",
+      clientX: 100 + x });
+    const shown = () => marks.filter((e) => e.className === "ch-tip").map((e) => e.textContent.split(" ").slice(0, 2).join(" "));
+    read(318);    // the second drawing's two rows stand at 317.5 and 330 of its 346 px
+    assert.deepEqual(shown(), ["1 %"]);
+    read(335);
+    assert.deepEqual([shown(), marks.length], [["2 %"], 3]);    // the line, the dot and the box, once
+    listeners.pointerdown({ target: fig.plot });    // not elsewhere
+    assert.equal(marks.length, 3);
+    fig.plot.on.pointercancel({ pointerType: "touch" });    // the finger scrolls after all
+    assert.equal(marks.length, 0);
+    read(318);
+    tapRange(fig, "7d");
+    await settle();
+    assert.equal(said(fig), "read.one 3 % read.two 4 %");    // drawn, though a reading stood on what was there before
+    // a range chosen with the keyboard keeps the focus through the redraw
+    const button = new FakeEl("button");
+    fig.plot.append(button);
+    document.activeElement = button;
+    let focused = 0;
+    fig.plot.querySelector = (sel) => (sel === '[aria-pressed="true"]' ? { focus: () => { focused += 1; } } : null);
+    tapRange(fig, "30d");
+    assert.equal(focused, 1);
+    await settle();
+    document.activeElement = null;
+  }));
+
+test("of two ranges tapped, the last one is what is drawn, whichever answers last", () => {
+  let release;
+  const month = new Promise((r) => { release = r; });
+  return withCharts(async ({ at }) => {
+    gets.keptAnswer = { ...KEPT, output: CHART({ metric: "last.tap" }) };
+    await openCve(true);
+    await settle();
+    const [fig] = at(panelBody());
+    tapRange(fig, "30d");
+    tapRange(fig, "24h");
+    await settle();
+    release();
+    await settle();
+    assert.deepEqual([said(fig), fig.plot.html.match(/data-since="(\w+)" aria-pressed="true"/)[1]], ["last.tap 1 %", "24h"]);
+  }, async (q) => (q.since === "30d" ? (await month, {}) : {}));
+});
+
+test("a chart holds its place's height while it loads, and lets it go once drawn", () => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  return withCharts(async ({ at }) => {
+    gets.keptAnswer = { ...KEPT, output: CHART({ metrics: ["holds.one", "holds.two"] }) };
+    await openCve(true);
+    const [fig] = at(panelBody());
+    assert.equal(fig.plot.style.minHeight, "372px");
+    release();
+    await settle();
+    assert.equal(fig.plot.style.minHeight, "");
+  }, async () => (await held, {}));
+});
+
+test("a chart asked for a while ago stands at once, while the new answer is on its way", () => {
+  const realNow = Date.now;
+  let ahead = 0;
+  let silent = null;
+  Date.now = () => realNow() + ahead;
+  return withCharts(async ({ at }) => {
+    const c = talk(4090, {}, { lines: [ln(1, "claude", CHART({ metric: "stands.here" }))] });
+    await showCase(c);
+    await settle();
+    assert.equal(said(at(panelBody())[0]), "stands.here 1 %");
+    ahead = 61000;
+    silent = new Promise(() => {});    // no answer comes
+    await showCase({ ...c, id: 4091 });
+    assert.equal(said(at(panelBody())[0]), "stands.here 1 %");
+    pollTimers.length = 0;
+  }, async () => (await silent, {})).finally(() => { Date.now = realNow; });
+});
+
+test("a history that is refused is not asked for again at each poll, as one that got no answer is", () =>
+  withCharts(async ({ asked, at }) => {
+    const c = talk(4092, { state: "running" }, { lines: [ln(1, "claude", CHART({ metric: "no.such", since: "30d" }))] });
+    pollTimers.length = 0;
+    await showCase(c);
+    await settle();
+    assert.equal(said(at(panelBody())[0]).split(")")[0], "no.such: no data (404 no history");
+    pollAnswers.push(answer(c, {}, []));
+    await fire();
+    await settle();
+    assert.equal(asked.length, 1);
+    pollTimers.length = 0;
+  }, () => ({ error: "no history" })));
 
 // a tap on a button that a renderer made: it opens the panel for its run
 function tapFixOf(action) {
@@ -5247,8 +5362,10 @@ test("the case panel never reads or listens to the visual viewport", async () =>
   }
   const code = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
   assert.doesNotMatch(code, /visualViewport|fitPanel|followViewport|releaseViewport|--vv-/);
-  // the card packing's, a loading chart's height and where a chart's box stands: no script sizes the panel
-  assert.deepEqual([...new Set(code.match(/\.style\.\w+/g))].sort(), [".style.gridRowEnd", ".style.left", ".style.minHeight", ".style.top"]);
+  // the card packing's, a loading chart's height and where a chart's box stands, each on its own element: no script sizes
+  // the panel
+  assert.deepEqual([...new Set(code.match(/[\w.$]+\.style\.\w+/g))].sort(), ["c.plot.style.minHeight", "c.style.gridRowEnd",
+    "dot.style.left", "dot.style.top", "line.style.left", "plot.style.minHeight", "tip.style.left"]);
 });
 
 // -- hkcore/blocks.py BIDI is drawn written out, and kept as it came in an edit box and in what the page sends ---------
@@ -6264,6 +6381,44 @@ test("a first open while housekeepd is down says No status, not Loading", async 
     assert.match(document.getElementById("banner").textContent, /Status unavailable/);
   } finally {
     globalThis.fetch = realFetch;
+  }
+});
+
+test("with a ResizeObserver a chart waits for a width before it asks, and is drawn again when its place changes", async () => {
+  const seen = [];    // [observer, element]
+  globalThis.ResizeObserver = class {
+    constructor(call) { this.call = call; }
+    observe(e) { seen.push([this, e]); }
+    unobserve() {}
+  };
+  globalThis.requestAnimationFrame = (f) => f();
+  globalThis.getComputedStyle = () => ({ gridTemplateColumns: "1fr" });
+  window.location.hash = "";
+  statuses.length = 0;
+  statuses.push({ ...status(T, []), cards: [{ id: "sized", tool: "sized", title: "Sized", order: 1, color: "green",
+    sections: [{ host: "hub", run_id: 1, updated: T, grey: null, color: "green", markdown: CHART({ metric: "sized" }) }] }] });
+  try {
+    await withCharts(async ({ asked, at }) => {
+      await import("../../web/app.js?sized");
+      await settle();
+      const [fig] = at(document.getElementById("cards"));
+      assert.deepEqual([asked.length, said(fig)], [0, "loading chart…"]);    // no width yet, as in a closed fold
+      const resized = async (width) => {
+        fig.plot.clientWidth = width;
+        for (const [observer, e] of seen) if (e === fig.plot) observer.call([{ target: e }]);
+        await settle();
+      };
+      await resized(400);
+      assert.deepEqual([asked.map((q) => q.points), said(fig)], [["200"], "sized 1 %"]);    // a slice every two pixels
+      assert.match(fig.plot.html, /<svg class="plot-svg" width="400"/);
+      await resized(600);
+      assert.match(fig.plot.html, /<svg class="plot-svg" width="600"/);
+      assert.equal(asked.length, 1);    // what it has is drawn anew, not asked for
+    });
+  } finally {
+    delete globalThis.ResizeObserver;
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.getComputedStyle;
   }
 });
 

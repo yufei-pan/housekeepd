@@ -96,10 +96,11 @@ def test_render_stream_action_and_chart():
             '```chart\n{"title": "Pack voltage", "metric": "power.pack_v", "since": "24h"}\n```\n'
             '```chart\n{"title": "Two", "metrics": ["a.x", "a.y"]}\n```\n')
     calls = []
+    noon = int(datetime.datetime.combine(datetime.date.today(), datetime.time(12)).timestamp())    # its lowest is today's
 
     def history(metric, spec):
         calls.append((metric, spec.get("host"), spec.get("since")))
-        return history_answer([0, 1, 2, 3, 4, 5, 6, 7.5], "power.soc") if metric != "a.y" else None
+        return history_answer([0, 1, 2, 3, 4, 5, 6, 7.5], "power.soc", end=noon) if metric != "a.y" else None
 
     out = render_stream(text, 80, False, history=history, host="hub")
     assert "[Restart smbd] hk run unit-restart --host hub unit=smbd" in out    # the host the run was on

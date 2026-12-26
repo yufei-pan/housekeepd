@@ -238,6 +238,9 @@ test("a chart says what it shows, now, and the lowest and the highest with their
   // the last value's dot stands at the last sample, where the line ends
   const [cx, cy] = [attr(h, "circle", "cx")[0], attr(h, "circle", "cy")[0]];
   assert.ok(attr(h, "path", "d").at(-1).endsWith(`${cx} ${cy}`) && cx === "324.0", h);
+  // a slice's row stands at the middle of its samples, and the line goes on to the last of them, where the dot is
+  const late = renderChart({ metric: "m" }, [answer(points, { to: NOON + 600, last: [NOON + 600, 60] })], { width: 340, now: NOON + 600 });
+  assert.ok(attr(late, "path", "d").at(-1).endsWith(`${attr(late, "circle", "cx")[0]} ${attr(late, "circle", "cy")[0]}`));
   // nothing measured moves: no two equal extremes with two times
   const flat = renderChart({ metric: "m" }, [answer(every(20, () => 0), { unit: "W", scale: [0, 0.5, 1] })], { now: NOON });
   assert.equal(texts(flat), "m 0 W no change");
@@ -309,6 +312,8 @@ test("what a slice ranges over is drawn where it shows, and a finger reads it", 
   const load = answer(points, { unit: "W", scale: [0, 1000, 2000], metric: "power.inv_load_w" });
   const h = renderChart({ metric: "m" }, [load], { width: 340, now: NOON });
   assert.equal((h.match(/class="band"/g) || []).length, 1);
+  const band = h.match(/<path class="band" d="([^"]*)"/)[1];
+  assert.ok(band.includes(" 10.6L") && band.includes(" 106.8L"), band);    // where 1950 W and 100 W stand
   const calm = renderChart({ metric: "m" }, [answer(every(100, () => 50).map(([t, , v]) => [t, v - 2, v, v + 2]))], { width: 340, now: NOON });
   assert.ok(!calm.includes('class="band"') && calm.includes('class="wash"'));    // the line's own slope within a slice says nothing
 
@@ -342,11 +347,29 @@ test("the wash under a line stands on zero, or on the scale's end where zero isn
   assert.equal(base([-20, -10, 0], "A"), "8.0Z");
 });
 
+test("an axis says its unit where the size of a number needs one", () => {
+  const axis = (unit, scale) => labels(renderChart({ metric: "m" }, [answer(every(3, () => scale[1]), { unit, scale })]), "ylabel");
+  assert.deepEqual(axis("B", [0, 5 * 2 ** 30, 10 * 2 ** 30]), ["0 B", "5 GiB", "10 GiB"]);
+  assert.deepEqual(axis("s", [0, 3600, 7200]), ["0 s", "1 h", "2 h"]);
+  assert.deepEqual(axis("$", [0, 5, 10]), ["$0.00", "$5.00", "$10.00"]);
+  assert.deepEqual(axis("V", [160, 170, 180]), ["160", "170", "180"]);    // the head says volts
+});
+
+test("a finger reads the drawing it is on, of the several of a block", () => {
+  const data = [answer(every(3, () => 5)), answer(every(3, () => 7), { unit: "V" })];
+  const spec = { metrics: ["a", "b"] };
+  assert.deepEqual([...renderChart(spec, data).matchAll(/<div class="ch" data-i="(\d)">/g)].map((m) => m[1]), ["0", "1"]);
+  assert.deepEqual([0, 1].map((i) => readChart(spec, data, i, 100, { width: 340, now: NOON }).value), ["5 %", "7 V"]);
+});
+
 test("numbers a tool computed itself are drawn on their own scale, with no times and no unit", () => {
   const h = renderChart({ title: "t", series: { load: [1, 2, 3, "x", 4], "<script>": [1, 1] } }, null, { width: 340 });
   onlyOwnTags(h);
   assert.equal(texts(h), "t load 4 lowest 1 · highest 4 &lt;script&gt; 1 no change");
   assert.deepEqual([labels(h, "ylabel"), labels(h, "tlabel")], [["1", "4", "0", "2"], []]);
+  // many of them: they count places in a list, which no time of day stands for
+  const long = renderChart({ series: { load: Array.from({ length: 4000 }, (_, i) => i % 7) } }, null, { width: 340 });
+  assert.deepEqual(labels(long, "tlabel"), []);
 });
 
 test("the row of ranges stands over the charts where one is asked for, and says which is shown", () => {
