@@ -379,6 +379,16 @@ class FakeAgent:
         return self.scout_result
 
 
+def as_streamed(text, size):
+    """What a run's stream sends for `text` when it is read `size` characters at a time: the pieces of the server's own door
+    (web._LineDoor), whole lines each, the last one's end aside. Every live view is fed so."""
+    from hkcore.web import _LineDoor
+    door = _LineDoor(lambda: ())
+    out = [piece for i in range(0, len(text), size) for piece in door.feed(text[i:i + size])] + door.end()
+    assert "".join(out) == text and all(piece.endswith("\n") for piece in out[:-1])
+    return out
+
+
 class FakeEngine:
     """Stands in for hkcore.engine.Engine behind hkcore.web.make_servers: scripted answers, recorded calls.
     Set status_result, inventory_result, self_result, metric_hosts_result {metric: [host]} (else who has a metric is read

@@ -844,8 +844,7 @@ async function streamRun(box, req, signal, { quietDone = false } = {}) {
       fresh = "";
       target = part;
     }
-    const held = settler.held.slice(0, settler.held.lastIndexOf("\n") + 1);    // whole lines only
-    tail.innerHTML = renderMarkdown(held, ctx());
+    tail.innerHTML = renderMarkdown(settler.held, ctx());
     target.querySelectorAll("details").forEach((d, i) => { if (open[i]) d.open = true; });
   };
   const schedule = () => {

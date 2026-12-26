@@ -118,53 +118,39 @@ export function segments(text) {
   return out;
 }
 
-// blocks.py Settler: feed() returns the part of the output so far that is whole lines outside any fence (it
-// renders the same alone as within the whole), and holds the rest -- a partial line, or a fence still open.
+// blocks.py Settler: fed the output as the server streams it, whole lines at a time, feed() returns what stands outside
+// any fence (it renders the same alone as within the whole), and `held` is the rest, from the line that opened a fence on.
 export class Settler {
   constructor() {
     this.held = "";
-    this.tail = "";    // its unfinished last line: with the piece that comes, all of it that is read again
     this.fence = null;
   }
 
   feed(piece) {
-    const data = this.tail + piece;
-    const base = this.held.length - this.tail.length;    // where data starts in held
-    this.held += piece;    // added unread: reading held at each piece would cost its whole length each time
-    const stop = data.endsWith("\r") ? data.length - 1 : data.length;    // "\r" may be half of "\r\n"
-    const re = /\r\n|\r|\n/g;
-    let start = 0;
-    let settled = 0;
-    let m;
-    while ((m = re.exec(data)) && m.index < stop) {
-      const line = data.slice(start, m.index);
+    let start = 0;    // of the line being read
+    let end = 0;    // of what is settled
+    for (const m of piece.matchAll(/\r\n|\r|\n/g)) {
+      const line = piece.slice(start, m.index);
       start = m.index + m[0].length;
       if (this.fence === null) {
         const o = OPEN.exec(line);
         if (o && !(o[1][0] === "`" && o[2].includes("`"))) this.fence = o[1];
-        else settled = base + start;
+        else end = start;
       } else {
         const c = CLOSE.exec(line);
         if (c && c[1][0] === this.fence[0] && c[1].length >= this.fence.length) {
           this.fence = null;
-          settled = base + start;
+          end = start;
         }
       }
     }
-    this.tail = data.slice(start);
-    if (!settled) return "";
-    const out = this.held.slice(0, settled);
-    this.held = this.held.slice(settled);
+    if (!end) {
+      this.held += piece;
+      return "";
+    }
+    const out = this.held + piece.slice(0, end);
+    this.held = piece.slice(end);
     return out;
-  }
-
-  // Everything still held (the stream ended).
-  rest() {
-    const h = this.held;
-    this.held = "";
-    this.tail = "";
-    this.fence = null;
-    return h;
   }
 }
 

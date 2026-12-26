@@ -175,54 +175,37 @@ def segments(text, *, keep_blank=False):
 
 
 class Settler:
-    """Feed it a run's output piece by piece: `feed()` returns the part that is whole lines outside any fence (what
-    a live view can draw now), and holds the rest (a partial line, or a fence still open) for more output. It scans
-    each byte once, so a long log fence costs no more than its length. Same fence rules as segments()."""
+    """Feed it a run's output as the server streams it, whole lines at a time (web._LineDoor; only the run's last line may
+    lack its end): `feed()` returns what stands outside any fence, which a live view can draw now, and holds the rest,
+    from the line that opened a fence on. It reads each line once, so a long log fence costs no more than its length.
+    Same fence rules as segments()."""
 
     def __init__(self):
-        self._parts = []    # the held text
-        self._len = 0
-        self._tail = ""    # its incomplete last line
+        self._held = []
         self._fence = None
-        self._end = 0    # how much of the held text is settled
 
     def feed(self, piece):
-        data = self._tail + piece
-        base = self._len - len(self._tail)    # where data starts in the held text
-        self._parts.append(piece)
-        self._len += len(piece)
-        stop = len(data) - 1 if data.endswith("\r") else len(data)    # a "\r" may be half of a "\r\n"
-        start = 0
-        for m in _LINES.finditer(data, 0, stop):
-            line = data[start:m.start()]
-            start = m.end()
+        start = end = 0    # of the line being read; of what is settled
+        for m in _LINES.finditer(piece):
+            line, start = piece[start:m.start()], m.end()
             if self._fence is None:
                 o = _opens(line)
                 if o:
                     self._fence = o[0]
                 else:
-                    self._end = base + start
+                    end = start
             elif _closes(self._fence, line):
-                self._fence = None
-                self._end = base + start
-        self._tail = data[start:]
-        if not self._end:
+                self._fence, end = None, start
+        if not end:
+            self._held.append(piece)
             return ""
-        held = "".join(self._parts)
-        out, rest = held[:self._end], held[self._end:]
-        self._parts, self._len, self._end = ([rest] if rest else []), len(rest), 0
+        out, self._held = "".join(self._held) + piece[:end], [piece[end:]]
         return out
 
     def rest(self):
         """Everything still held (the stream ended)."""
-        held = "".join(self._parts)
-        self._parts, self._len, self._end, self._tail, self._fence = [], 0, 0, "", None
-        return held
-
-
-def settled(text):
-    """How many characters at the start of `text` are whole lines outside any fence."""
-    return len(Settler().feed(text))
+        out, self._held, self._fence = "".join(self._held), [], None
+        return out
 
 
 LINE_MAX = 4096    # characters of a line that passes the walker; a longer one is cut

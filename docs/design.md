@@ -1253,7 +1253,8 @@ fence, a `log` or another block, is text, as `segments()` reads it. A stream tha
 ends inside a fence (a killed or timed-out tool, or one cut off at the output cap) ends each block as it stands: an
 open inventory block keeps the rows read so far and is not whole, an open action fence passes less its refused
 buttons, an open image is dropped. The bad-rows line comes last, on a line of its own. The fence rule is written once
-for Python, in `blocks._opens` and `blocks._closes`, which `segments()`, `Settler` and the walker call; the page has
+for Python, in `blocks._opens` and `blocks._closes`, which `segments()`, `Settler` (what a live view may draw of a run that
+goes on: the stream brings whole lines, `web._LineDoor`, so only an open fence is held) and the walker call; the page has
 its own copy in `web/md.js`, held to Python's by the parity test (`tests/test_hk_web_page.py`).
 
 `renderMarkdown` has two narrower readings, for text that must not look like the page's own:

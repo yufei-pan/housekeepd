@@ -527,8 +527,8 @@ def _table_tail(text):
 
 
 class LiveStream:
-    """render_stream for output that arrives in pieces: `feed(piece)` returns what can be drawn now (whole lines
-    outside a fence, and not a table that may still grow), `finish()` the rest. The pieces together draw exactly
+    """render_stream for output as the server streams it, whole lines at a time: `feed(piece)` returns what can be drawn
+    now (what is outside a fence, and not a table that may still grow), `finish()` the rest. The pieces together draw exactly
     what render_stream draws for the whole. `render` (text to what is drawn, empty for "") takes render_stream's place:
     `hk tui` keeps the (text, style) lines of stream_lines, to fit them to its screen."""
 

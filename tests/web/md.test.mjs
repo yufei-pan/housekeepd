@@ -276,13 +276,13 @@ test("Python whitespace decides kinds, findings and titles", () => {
     { findings: [{ level: "fail", key: "k", text: "text" }], bad: ["warn\ufeff[k] t"], unknown: {} });
 });
 
-test("the settler holds open fences and partial lines", () => {
+test("the settler holds an open fence, from the line that opened it on", () => {
   const st = new Settler();
-  assert.equal(st.feed("# a\npart"), "# a\n");
-  assert.equal(st.feed("ial\n```log\nx\n"), "partial\n");
-  assert.equal(st.feed("```\nmore\r"), "```log\nx\n```\n");
-  assert.equal(st.feed("\nend"), "more\r\n");
-  assert.equal(st.rest(), "end");
+  assert.equal(st.feed("# a\n```log\nx\n"), "# a\n");
+  assert.equal(st.held, "```log\nx\n");
+  assert.equal(st.feed("y\n"), "");
+  assert.equal(st.feed("```\nmore\r\n~~~\n"), "```log\nx\ny\n```\nmore\r\n");
+  assert.equal(st.held, "~~~\n");
 });
 
 test("long histories are drawn without throwing and stay small", () => {

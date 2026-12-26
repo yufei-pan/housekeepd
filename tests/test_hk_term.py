@@ -5,7 +5,7 @@ import unicodedata
 
 import pytest
 
-from hk_testlib import HK
+from hk_testlib import HK, as_streamed
 from hkcore import sessions, term
 from hkcore.blocks import BIDI
 from hkcore.cases import needs_you
@@ -620,7 +620,7 @@ def test_live_render_equals_the_whole_render(size, color):
     from hkcore.term import LiveStream
     for text in (LIVE_TEXT, LIVE_TEXT.replace("\n", "\r\n"), LIVE_TEXT.rstrip("\n")):
         live = LiveStream(80, color)
-        got = "".join(live.feed(text[i:i + size]) for i in range(0, len(text), size)) + live.finish()
+        got = "".join(live.feed(piece) for piece in as_streamed(text, size)) + live.finish()
         assert got == render_stream(text, 80, color)
     assert "First paragraph.\n\n\nSecond paragraph." in render_stream(LIVE_TEXT, 80, False)    # spacing is kept
 
