@@ -2176,7 +2176,7 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   exceptions: a word a scout's look takes is the look's (`_typed_to`; *What differs*, above), and words that a process
   may have read after its first `init`, when it ends with neither a good result nor a limit, go back untyped, behind a
   caution (`_unproved`). A turn a typed word starts begins at once and takes no
-  slot (`no_words`). `_Process.typed` says that one started the process or was written to it.
+  slot (`no_words`). `_Process.typed` says that one started the process.
   A look carried on by a restart or a limit's retry starts as the look's own, untyped, so it
   takes a slot; a session gone at a `--resume` is the exception: the look it starts over keeps a person's mark.
 - *Whose turn it is* stands in the row: `cases.agent_asked_at`, when a person's first word or tap reached the turn, NULL

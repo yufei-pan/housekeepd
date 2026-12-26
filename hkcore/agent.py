@@ -612,7 +612,7 @@ class _Process:
         self.answered = threading.Event()    # set when that answer has come
         self.cancelled = None    # the uuids the answer listed as cancelled; None when it listed none
         self.kept = False    # its row holds its copy of what it was told (`_hold_words`), to change as the CLI takes it
-        self.typed = bool(typed)    # a typed word started it, or was written to it since (`_flush`)
+        self.typed = bool(typed)    # a typed word started it
 
 
 class AgentRunner:
@@ -2045,7 +2045,6 @@ class AgentRunner:
                     return
                 proc.outbox.popleft()
                 proc.sent.append(text)
-                proc.typed = proc.typed or typed
 
     def _close_stdin(self, proc):
         """Write and then close loses nothing: the CLI still takes what was queued. Before the first `init` nothing is

@@ -103,10 +103,9 @@ def runner(tmp_path, fake, clock):
 @pytest.fixture
 def marks():
     """[typed] of each spawn claimed, in order: whether it starts with a person's mark (`typed` set at the claim, as
-    typed words set it: no slot), which its argv doesn't show, since every turn runs
-    in `turn_mode`. A typed word written later to a process that started untyped (`_flush` sets `typed` then) reads
-    False here, as the spawn started without it. Set on the class, so a runner a test builds anew (a restart) records
-    too, and by a patch of its own, which a test's `monkeypatch.undo()` leaves in place."""
+    typed words set it: no slot), which its argv doesn't show, since every turn runs in `turn_mode`. A typed word written
+    later to a process that started untyped doesn't change it. Set on the class, so a runner a test builds anew (a restart)
+    records too, and by a patch of its own, which a test's `monkeypatch.undo()` leaves in place."""
     seen = []
     claim = AgentRunner._claim
 
