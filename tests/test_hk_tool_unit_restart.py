@@ -1,6 +1,8 @@
 """The unit-restart fix tool (housekeepd/tools/unit-restart/run), with a fake systemctl."""
 import io
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -84,9 +86,10 @@ def test_unit_restart_adds_service_suffix_and_uses_double_dash():
 
 
 def test_other_unit_suffixes_are_kept_and_bare_argument_works():
-    fake = Fake()
-    go(["foo.timer"], fake)
-    assert fake.restarted() == ["foo.timer"]
+    for kind in "socket timer mount automount path slice scope swap device".split():    # no host has a `srv-data.mount.service`
+        fake = Fake()
+        go(["foo." + kind], fake)
+        assert fake.restarted() == ["foo." + kind]
     fake = Fake()
     go(["unit=my@inst.service"], fake)
     assert fake.restarted() == ["my@inst.service"]
@@ -146,6 +149,28 @@ def test_failed_restart_is_a_fail_finding():
     assert "Failed to restart" in out
 
 
+@pytest.mark.parametrize("state", [{"ActiveState": "active"}, {"ActiveState": "reloading"},
+                                   {"ActiveState": "inactive", "Type": "oneshot", "Result": "success"}],
+                         ids=["still up", "reloading", "oneshot"])
+def test_a_refused_restart_is_never_ok_whatever_state_the_unit_is_left_in(state):
+    """systemd refused it (a dependency failed, no manual start allowed) and the old process runs on: "is active" alone
+    would close the problem with nothing restarted."""
+    rc, out = go(["unit=x"], Fake(state, restart_rc=1))
+    assert rc == 0 and "ok [restart]" not in out
+    assert "fail [restart] x.service is %s after restart (restart failed)\n" % state["ActiveState"] in out
+
+
+def test_the_answer_shows_what_systemctl_said_and_says_so_when_it_said_nothing():
+    """A restart cut at its limit leaves no error text, and a unit that isn't there no status, which must not end the run
+    before its answer."""
+    out = go(["unit=x"], Fake())[1]
+    assert "Active: active (running)" in out and "no status output" not in out and "restart error" not in out
+    fake = Fake({"ActiveState": "failed"}, restart_rc=124)
+    rc, out = go(["unit=x"], lambda argv, timeout=10: (fake(argv)[0], fake(argv)[1] if argv[1] == "show" else "", ""))
+    assert rc == 0 and "(no status output)" in out and "systemctl restart exited 124" in out
+    assert "fail [restart] x.service is failed after restart" in out
+
+
 def test_inactive_after_restart_is_fail():
     rc, out = go(["unit=smbd"], Fake({"ActiveState": "inactive", "Type": "simple"}))
     assert re.search(r"^fail \[restart\] .*inactive", out, re.M)
@@ -191,3 +216,20 @@ def test_cut_restart_states():
     assert "fail [restart]" in out
     rc, out = go(["unit=slow"], Fake({"ActiveState": "inactive"}, restart_rc=124))
     assert "fail [restart]" in out
+
+
+def test_the_program_itself_reads_its_arguments_and_exits_as_main_says(tmp_path):
+    """The runner starts the file, it doesn't import it. PATH holds only a made-up systemctl."""
+    fake, log = tmp_path / "systemctl", tmp_path / "log"
+    fake.write_text('#!/bin/sh\necho "$@" >> %s\n[ "$1" = show ] && printf "ActiveState=active\\n"\nexit 0\n' % log)
+    fake.chmod(0o755)
+    env = {"PATH": str(tmp_path), "PYTHONPATH": str(HK / "tools" / "_lib"), "HK_HOST": "vps"}
+
+    def start(*args):
+        return subprocess.run([sys.executable, str(HK / "tools" / "unit-restart" / "run"), *args], env=env, capture_output=True,
+                              text=True, timeout=60)
+    r = start("unit=--now")
+    assert (r.returncode, r.stdout) == (2, "") and "need unit=<name>" in r.stderr and not log.exists()
+    r = start("unit=x")
+    assert r.returncode == 0 and "ok [restart] x.service is active" in r.stdout, r.stderr
+    assert "restart -- x.service" in log.read_text().splitlines()

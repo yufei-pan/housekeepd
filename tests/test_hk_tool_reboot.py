@@ -219,6 +219,11 @@ def test_no_pending_reboot_still_reboots_and_says_so(tmp_path):
     assert "Rebooting vps in 10 s: no reboot is pending (it runs 7.2.10-arch1-1)" in out
 
 
+def test_the_kernel_that_runs_is_asked_of_the_host_itself():
+    """No run on a host gives a `release`; the other tests here do."""
+    assert "(it runs %s)" % os.uname().release in go(Fake(units={}), release=None)[1]
+
+
 def test_the_reason_is_the_updates_cards_own(tmp_path):
     (tmp_path / "vmlinuz-6.14.11-2-pve").write_text("")
     rc, out = go(Fake(units={}), has=only("apt-get"), release="6.14.8-1-pve", tmp=str(tmp_path))
@@ -235,11 +240,13 @@ def test_systemd_run_failing_is_a_fail_with_its_words():
 
 def test_the_console_link_shows_for_a_listed_host_only(tmp_path):
     path = tmp_path / "consoles.txt"
-    path.write_text("# c\nVPS https://kvm.example.ts.net/\nhub https://hub-kvm.example/\n")
+    path.write_text("# c\nhub https://hub-kvm.example/\nVPS https://kvm.example.ts.net/\n")
     assert "If it doesn't come back: [open its console](https://kvm.example.ts.net/)" in go(Fake(units={}), consoles=path)[1]
     assert "open its console" not in go(Fake(units={}), consoles=tmp_path / "none.txt")[1]
     assert "open its console" not in go(Fake(units={}, run_rc=1), consoles=path)[1]    # nothing goes down
     assert "open its console" in go(Fake(units={}, scheduled=True), consoles=path)[1]    # the one scheduled will
+    path.write_text("hub https://hub-kvm.example/\n")    # another host's: its power button would be pressed there
+    assert "open its console" not in go(Fake(units={}), consoles=path)[1]
 
 
 @pytest.mark.parametrize("line", ["vps", "vps ftp://x/", "vps https://a b", "vps https://a/ extra",

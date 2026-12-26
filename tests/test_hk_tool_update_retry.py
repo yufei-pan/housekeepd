@@ -1,13 +1,17 @@
 """The update-retry fix tool (housekeepd/tools/update-retry/run), with a fake systemctl and journalctl: the step
 hand-off file is written just before the start, holds exactly the unit, the time and the steps, and is gone after."""
+import contextlib
 import io
 import json
 import os
+import signal
 import stat
+import subprocess
+import sys
 
 import pytest
 
-from hk_testlib import load_run
+from hk_testlib import HK, load_run, wait_until
 
 mod = load_run("update-retry")
 NOW = 1_800_000_000
@@ -94,6 +98,45 @@ def test_retry_writes_the_handoff_then_starts_then_removes_it(tmp_path):
     assert "ok [retry] update.service ended success" in out
 
 
+def test_the_questions_about_the_unit_and_its_new_run_name_them(tmp_path):
+    """The stand-in answers for any unit and any run. `systemctl show` with no unit answers for systemd itself, so a running
+    update would be started again; the hand-off's line asked for without the run's id would be found in an older run's
+    journal, and without `-o cat` journalctl prints "-- No entries --": an `ok` for a run that did every step."""
+    fake = Fake(str(tmp_path / "only"), reads=True)
+    assert "ok [retry]" in go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)[1]
+    asked, line = [a for a, _ in fake.calls], "MESSAGE=== retry of: app (all hosts), demo-cli (user)"
+    assert [a for a in asked if a[1] == "show"] == [
+        ["systemctl", "show", "-p", "ActiveState,InvocationID", "--", "update.service"],
+        ["systemctl", "show", "-p", "Result,InvocationID", "--", "update.service"]]
+    assert [a for a in asked if line in a] == [
+        ["journalctl", "_SYSTEMD_INVOCATION_ID=abc", line, "-o", "cat", "-n", "1", "--no-pager"]]
+
+
+@pytest.mark.parametrize("where", ["no folder", "disk full"])
+def test_a_hand_off_that_cant_be_written_starts_nothing_and_leaves_nothing(tmp_path, monkeypatch, where):
+    """Started without its file, the update would run every step, not the failed ones."""
+    folder = tmp_path / "run"
+    if where == "disk full":
+        def full(*a, **k):
+            raise OSError(28, "No space left on device")
+        monkeypatch.setattr(os, "replace", full)
+        folder.mkdir()
+    fake = Fake(str(folder / "only"))
+    rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
+    assert rc == 0 and fake.started() == [] and "fail [retry] could not write the step hand-off %s: " % fake.only in out
+    assert not folder.exists() or os.listdir(str(folder)) == []
+
+
+@pytest.mark.parametrize("start_rc, result, words", [
+    (1, "success", "systemctl start update.service exited 1: Job for update.service failed."),
+    (0, "exit-code", "update.service ended 'exit-code'")])
+def test_the_start_and_the_result_must_both_be_good(tmp_path, start_rc, result, words):
+    """Either one alone says the update failed."""
+    fake = Fake(str(tmp_path / "only"), start_rc=start_rc, result=result, reads=True)
+    rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
+    assert rc == 0 and "fail [retry] " + words in out and "ok [retry]" not in out
+
+
 def test_retry_fails_when_the_script_never_took_the_handoff(tmp_path):
     only = str(tmp_path / "update-only")
     # a script that never reads the file, or ignored a stale one, prints no `== retry of:` line: every step ran
@@ -111,6 +154,7 @@ def test_retry_fails_when_the_script_never_took_the_handoff(tmp_path):
     rc, out = go(["unit=update.service", steps_arg(STEPS)], Fake(only, journal=long, reads=True), tmp_path)
     assert "ok [retry] update.service ended success" in out    # taken, whatever the journal's length
     fake = Fake(only, invocation="")    # no invocation id: not confirmed, no ok
+    fake.older = "== app (all hosts)\nFinished Daily update.\n"    # the unit's last lines, which say nothing about this run
     rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
     assert "note [retry] could not tell whether the step hand-off was taken" in out and "ok [retry]" not in out
     fake = Fake(only, reads=True)
@@ -244,6 +288,29 @@ def test_retry_removes_the_handoff_when_the_start_raises(tmp_path):
     with pytest.raises(KeyboardInterrupt):
         go(["unit=update.service", steps_arg(STEPS)], Boom(only), tmp_path)
     assert not os.path.exists(only)
+
+
+def test_the_program_itself_removes_the_hand_off_when_it_is_stopped(tmp_path):
+    """The runner starts the file, and stops it with a SIGTERM at the tool's time limit. PATH holds only a made-up systemctl
+    whose start waits; the program is the tool's own but for where the hand-off goes."""
+    fake, only, waits = tmp_path / "systemctl", tmp_path / "only", tmp_path / "waits"
+    fake.write_text('#!%s\nimport sys, time\nif sys.argv[1] == "start":\n    open(%r, "w").close()\n    time.sleep(60)\n'
+                    'print("ActiveState=inactive\\nInvocationID=a")\n' % (sys.executable, str(waits)))
+    fake.chmod(0o755)
+    code = ("import runpy, sys, hktool\nhktool.ONLY_FILE = sys.argv.pop(1)\nsys.argv.pop(0)\n"
+            "runpy.run_path(sys.argv[0], run_name='__main__')")
+    p = subprocess.Popen([sys.executable, "-c", code, str(only), str(HK / "tools" / "update-retry" / "run"), "unit=update.service",
+                          steps_arg(STEPS)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+                         env={"PATH": str(tmp_path), "PYTHONPATH": str(HK / "tools" / "_lib"), "HK_HOST": "vps"})
+    try:
+        wait_until(lambda: waits.exists() or p.poll() is not None)
+        assert only.exists(), p.communicate()
+        p.terminate()
+        assert p.wait(30) == 143 and not only.exists()
+    finally:
+        with contextlib.suppress(ProcessLookupError):    # the made-up systemctl; the process group is this test's own
+            os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
 
 
 def test_retry_with_no_steps_writes_no_file(tmp_path):

@@ -7,6 +7,8 @@ import io
 import json
 import os
 import stat
+import subprocess
+import sys
 import time
 
 import pytest
@@ -105,8 +107,23 @@ def test_a_hold_writes_one_line_that_ends_24_hours_after_the_weigh_began(tmp_pat
     assert lines(tmp_path) == ["%d\t%s\t%s\tbot-core\tits settings live in the container: copy them out first"
                                % (START + DAY, NIGHT, NIGHT)]
     assert stat.S_IMODE(os.stat(str(tmp_path / "hold")).st_mode) == 0o600
-    assert "ok [hold] bot-core is held out of the update until" in out and "(night 1 of 7)" in out
+    until = time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(START + DAY))
+    assert "ok [hold] bot-core is held out of the update until %s (night 1 of 7)" % until in out
     assert sorted(os.listdir(str(tmp_path))) == ["hold", "hold.lock"]    # no temp file left
+
+
+def test_the_questions_to_docker_and_the_journal_are_exactly_these(tmp_path):
+    """The stand-in answers whatever it is asked, so only this holds the argv. Without `-q` docker prints a table and no
+    id; without `-o cat` and `-q` journalctl prints "-- No entries --", which reads as a run that started: either way no
+    hold would ever be written."""
+    fake = Fake({"bot-core": "example/bot:latest"}, project_only={}, bare={})
+    rc, out = hold(tmp_path, fake)
+    assert rc == 0 and "ok [hold]" in out
+    ps, inspect, journal = fake.calls
+    assert ps == ["docker", "ps", "-q", "--no-trunc"]
+    assert inspect[:3] == ["docker", "inspect", "--format"] and inspect[4:] == ["id-bot-core"]
+    assert journal == ["journalctl", "-q", "--no-pager", "-o", "cat", "-n", "1", "--since", "@%d" % START, "_PID=1",
+                       "UNIT=update.service", "MESSAGE_ID=7d4958e842da4a758f6c1cdc7b36dcc5"]
 
 
 def test_the_end_is_the_weighs_start_plus_24_hours_whenever_it_is_written(tmp_path):
@@ -127,6 +144,14 @@ def test_a_container_that_is_not_a_running_compose_one_is_refused_naming_those_t
     assert rc == 0 and lines(tmp_path) == []
     assert out.strip().endswith("fail [hold:not_compose] no running compose container here is named bot; those that "
                                 "are: bot-core, bot-db, web\n```")
+
+
+def test_a_host_where_no_container_runs_says_so_and_docker_is_asked_about_none(tmp_path):
+    """`docker inspect` with no id is an error, which would read as docker not answering."""
+    fake = Fake({}, project_only={}, bare={})
+    rc, out = hold(tmp_path, fake)
+    assert rc == 0 and lines(tmp_path) == [] and fake.calls == [["docker", "ps", "-q", "--no-trunc"]]
+    assert "fail [hold:not_compose] no running compose container here is named bot-core; those that are: none\n" in out
 
 
 @pytest.mark.parametrize("name", ["aio-db", "scratch"])
@@ -222,6 +247,13 @@ def test_a_night_with_no_hold_starts_the_count_again(tmp_path):
     assert lines(tmp_path) == [line("bot-core", reason="its settings live in the container: copy them out first")]
 
 
+def test_a_line_whose_first_night_is_no_date_starts_the_count_again(tmp_path):
+    """The file is one a person may edit, and the script never reads that field: the hold must still be renewed."""
+    write(tmp_path, line("bot-core", first="last week"))
+    rc, out = hold(tmp_path, Fake())
+    assert rc == 0 and "(night 1 of 7)" in out and [l.split("\t")[2] for l in lines(tmp_path)] == [NIGHT]
+
+
 def test_other_lines_stay_unless_they_ended_over_a_day_ago(tmp_path):
     kept = line("web", night(-1), end=START + 10)    # the previous night's: the next weigh may renew it
     gone = line("bot-db", night(-2), end=NOW - DAY - 1)
@@ -285,7 +317,7 @@ ENDED = "a hold lasts 24 hours from its start: one from it would already have en
 
 @pytest.mark.parametrize("start, words", [(NOW + 1, "is in the future"), (NOW + 0.001, "is in the future"),
                                           (NOW + 61, "is in the future"), (NOW - DAY, ENDED), (NOW - DAY + 0.5, ENDED),
-                                          (1e300, "is in the future"), (-1e300, ENDED)])
+                                          (1e300, "the weigh's start, 1e+300, is in the future"), (-1e300, ENDED)])
 def test_a_weigh_start_out_of_its_day_is_refused(tmp_path, start, words):
     """Any start after now (a weigh takes minutes, so none is allowed ahead of the clock), and any whose hold would
     already have ended: its end, its start's whole second plus a day, is not after now. A finite number too large for a
@@ -335,6 +367,21 @@ def test_bad_arguments_exit_2_and_write_nothing(tmp_path, argv):
     rc = mod.main(argv, run=fake, out=io.StringIO(), now=NOW, hold_file=str(tmp_path / "hold"),
                   lock_file=str(tmp_path / "hold.lock"))
     assert rc == 2 and fake.calls == [] and lines(tmp_path) == []
+
+
+def test_the_program_itself_reads_its_arguments_and_the_clock(tmp_path):
+    """The runner starts the file. Each of these ends before docker or the hold file is asked; PATH is an empty folder all
+    the same."""
+    def start(*args):
+        r = subprocess.run([sys.executable, str(HK / "tools" / "update-hold" / "run"), *args], capture_output=True, text=True,
+                           timeout=60, env={"PATH": str(tmp_path), "PYTHONPATH": str(HK / "tools" / "_lib"), "HK_HOST": "vps"})
+        return r.returncode, r.stdout, r.stderr
+    for args, words in (([], "container="), (["container=bot-core"], "reason= is required"),
+                        (["container=bot-core", "reason=r", "weigh_start=tonight"], "weigh_start= must be")):
+        rc, out, err = start(*args)
+        assert (rc, out) == (2, "") and err.startswith("update-hold: " + words), args
+    rc, out, err = start("container=bot-core", "reason=r", "weigh_start=%d" % (time.time() + DAY))
+    assert rc == 0 and "fail [hold:bad_start]" in out and "is in the future" in out, err
 
 
 def test_the_hold_files_read_and_rewrite_both_happen_under_one_hold_of_the_writers_lock(tmp_path, monkeypatch):
