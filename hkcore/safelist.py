@@ -312,10 +312,11 @@ class SafeList:
 
     def entry_of_case(self, case):
         """The entry (any state; an active one first, then the newest) for the case's finding (its host, card tool
-        and key), or the one an auto-fix case is about (`safe:<entry>:<finding>`), as entry_json, or None."""
+        and key), or the one an auto-fix case is about (`safe:<entry>:<finding>`), as entry_json, or None. One approved
+        after that case opened is another: sqlite gives a removed entry's number out again."""
         if case.get("source") == "safe":
             row = self.store.entry(int(case["ident"].split(":")[1]))
-            return None if row is None else self.entry_json(row)
+            return None if row is None or row["approved_at"] > case["opened"] else self.entry_json(row)
         if case.get("source") != "finding":
             return None
         tool, _, key = (case.get("ident") or "").partition("/")

@@ -1122,6 +1122,20 @@ def test_an_autofix_case_shows_its_own_entry_not_the_one_with_the_findings_numbe
     assert engine.cases.detail(case["id"], engine.clock.t)["safe"]["entry"] == eid
 
 
+def test_an_autofix_case_never_shows_a_rule_approved_after_it_under_the_same_number(engine):
+    """SQLite gives a removed entry's number out again: the old case's Pause would stop another rule."""
+    eid = add_entry(engine)
+    restart_script(engine, STILL)
+    sight(engine, WARN)
+    settled(engine)
+    [case] = [c for c in engine.store.cases(open_only=True, limit=10) if c["kind"] == "autofix"]
+    assert engine.cases.detail(case["id"], engine.clock.t)["safe"]["entry"] == eid
+    engine.safe.remove(eid, engine.clock.t)
+    engine.clock.t += 60
+    assert add_entry(engine, key="unit:other.service") == eid
+    assert engine.cases.detail(case["id"], engine.clock.t)["safe"] is None
+
+
 def test_a_case_shows_the_active_entry_before_a_newer_paused_one(engine):
     active = add_entry(engine)
     add_entry(engine, args={"unit": "app2.service"}, state="paused")
