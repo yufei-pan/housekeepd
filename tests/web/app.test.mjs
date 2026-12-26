@@ -5556,6 +5556,117 @@ test("an Undo's redraw holds the item that slid into its place, and says no null
   document.getElementById("panel").on.close();
 }));
 
+test("the banner of a poll that fails pushes the page down, and what it moved waits", () => withQueues(async () => {
+  laidOut(() => (document.getElementById("banner").textContent ? 30 : 0));    // it stands over every list
+  await shows([]);
+  calm();
+  await shows([note(1)]);
+  calm();
+  statuses.push(null);    // the server goes
+  await poll();
+  await settle();
+  assert.match(document.getElementById("banner").textContent, /Status unavailable/);
+  assert.deepEqual(heldNotes(), still(1));
+  calm();
+  globalThis.topOf = undefined;
+  await shows([]);
+  calm();
+}));
+
+test("a case page's Not updating line pushes what stands under it, and those taps wait", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  await showCase(talk(451, { state: "running", session: SID, resume_cmd: RESUME }));
+  calm();
+  laidOut();
+  pollAnswers.push("throw");
+  await fire();
+  assert.match(panelBody().textContent, /Not updating \(can't reach housekeepd\)/);
+  assert.ok(named(panelBody(), "Send").held && named(panelBody(), "Stop").held);
+  calm();
+  globalThis.topOf = undefined;
+  leave();
+});
+
+test("a second fix tapped on a case says Started, not how the first one went", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = { ...CASE, id: 452, offer: null, lines: [ln(1, "opened", "fail smbd"), ln(2, "fix", "fix started: Restart smbd"),
+    ln(3, "fix", "Restart smbd failed: exit 1"), ln(4, "fix", "fix offered: Restart smbd")] };
+  await showCase(c);
+  calm();
+  gets["/api/cases/452"] = { ...c, fix: null, lines: [...c.lines, ln(5, "fix", "fix started: Restart smbd")] };
+  answers.push({ status: 202, body: { case: 452 } });
+  nextStatus();
+  named(panelBody(), CASE.fix.label).click();
+  await settle();
+  await settle();
+  assert.match(barSays(), /^Started:/);
+  assert.equal(pollTimers.at(-1).ms, 1500);    // it goes on asking how this one goes
+  leave();
+});
+
+test("a case opened again says nothing of the fix tapped back then", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const now = await tapFixOn(453, [ln(3, "fix", "fix started: Restart smbd")]);
+  assert.match(barSays(), /^Started:/);
+  leave();
+  await showCase(now);
+  assert.equal(barSays(), "");
+  leave();
+});
+
+test("a fix tapped on a closed case keeps its words in the bar over the taps", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = { ...CASE, id: 454, closed: T - 5, close_reason: "resolved by itself", taps: [], offer: null,
+    lines: [ln(1, "opened", "fail smbd")] };
+  await showCase(c);
+  calm();
+  assert.equal(byClass(panelBody(), "taps-bar").length, 0);
+  gets["/api/cases/454"] = { ...c, fix: null, lines: [...c.lines, ln(2, "fix", "fix started: Restart smbd")] };
+  answers.push({ status: 202, body: { case: 454 } });
+  nextStatus();
+  named(panelBody(), CASE.fix.label).click();
+  await settle();
+  await settle();
+  assert.match(byClass(panelBody(), "taps-bar")[0]?.textContent ?? "", /^Started:/);
+  leave();
+});
+
+test("a reply still being written, with no new line, is followed to the end", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = talk(455, { state: "running", session: SID, resume_cmd: RESUME });
+  await showCase(c);
+  scrolls(panelBody(), 1500);    // at the end
+  pollAnswers.push(answer(c, { live: { text: "still writing", tool: null } }));
+  await fire();
+  assert.equal(panelBody().scrollTop, 2000);
+  leave();
+});
+
+test("a kept detail's button that only reads looks like one", () => withQueues(async () => {
+  await showTools({ ...TOOL, name: "journal", reads: true });
+  const output = "```action\n" + JSON.stringify({ label: "Log", tool: "journal", args: {} }) + "\n```\n";
+  gets["/api/detail?tool=updates&host=hub"] = { ...KEPT, tool: "updates", host: "hub", output };
+  const card = { ...WAITING, id: "updates", tool: "updates", sections: [{ ...WAITING.sections[0], detail_kept: true }] };
+  statuses.push({ ...status(T, []), run_code: "code-wait", cards: [card] });
+  poll();
+  await settle();
+  const art = document.getElementById("cards").children.find((c) => c.dataset.id === "updates");
+  listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art : null) }, preventDefault() {} });
+  await settle();
+  await settle();
+  assert.match(byClass(panelBody(), "md")[0].html, /class="action reads"/);
+  gets["/api/tools"] = [];
+  listeners.visibilitychange();
+  await settle();
+  document.getElementById("panel").close();
+  document.getElementById("panel").on.close();
+}));
+
 // The page loaded anew on a laptop's stand-in: more than one column, and a ResizeObserver, which calls after the draw.
 test("on a laptop a card that changes holds no other card, as none of them moved", async () => {
   const grid = () => document.getElementById("cards");
