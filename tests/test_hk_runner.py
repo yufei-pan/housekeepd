@@ -219,7 +219,9 @@ def test_straggler_outside_the_group_cannot_hold_run_tool(tmp_path, host):
 def test_a_silent_process_that_holds_the_pipes_keeps_no_reader(tmp_path):
     """Each such run would leave a thread and its pipe in the daemon for good."""
     n, pids = uniq(5), tmp_path / "pids"
-    t = tool_of(tmp_path, "#!/bin/sh\necho one\nsetsid sh -c 'echo $$ >> %s; exec sleep %d' &\nsleep 0.3\n" % (pids, n))
+    # the tool ends once the leftover has written its pid: by then it has a session of its own, out of the group kill's reach
+    t = tool_of(tmp_path, "#!/bin/sh\necho one\nsetsid sh -c 'echo $$ >> %s; exec sleep %d' &\n"
+                "until [ -s %s ]; do sleep 0.01; done\n" % (pids, n, pids))
     before = set(threading.enumerate())
     try:
         assert run_on(HUB, t, tmp_path).output == "one\n" and sleepers(n)
