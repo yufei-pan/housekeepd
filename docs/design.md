@@ -1623,8 +1623,8 @@ Should-have-pushed tap writes the job into the host's notes, not the run (`cases
 CPU: python3 /srv/backup/verify.py --all"`, or `using much memory`, without the pid, the share and the ages, which are
 another's at the job's next run. The model judges each later run by those notes, and is told what a Noise line covers:
 the same job when only a pid, a port, a date, a temporary folder or a session's id differs, and not another test file,
-project, subcommand or input of the program (two commands alike through all 160 characters are one job to it). Of
-several processes of one name at 90 % or more, the note describes the one that has used the most CPU since its start,
+project, subcommand or input of the program (two commands alike through all 160 characters are one job to it), and for
+the CPU or the memory the line names, not for both. Of several processes of one name at 90 % or more, the note describes the one that has used the most CPU since its start,
 with that one's share: a fresh burst reading higher for the half-second sample would else hide an old spin. A hog's
 triage is told (`triage.TASKS`) to push a test, a script or a one-shot job that a CPU note shows busy at a core for
 days, which never ends by itself and which nothing else reports, unless the user's notes call it noise; how long "days"

@@ -715,13 +715,15 @@ TASKS = {
     # though the notes had called it noise (1 replay in 3, in each of two such cases; 0 in 3 with it).
     # "Names a job, not one run of it": without it a line covered only the very same command, and a rerun with another
     # port, date or session folder was pushed (11 of 13 replays; 0 of 15 with it). "Another test file, project, subcommand
-    # or input is another job" keeps the rest apart: another job of the program was pushed in 25 of 25.
+    # or input is another job" keeps the rest apart: another job of the program was pushed in 25 of 25. The last sentence:
+    # without it a line about a job's memory kept the same job quiet when it was stuck on the CPU (4 of 4; 0 of 3 with it).
     "hog": "A CPU note says how long ago its process started and how much CPU it has used since. For a CPU note only: "
            "a test, a script or a one-shot job that has kept a core busy for days since it started is stuck, since it "
            "never ends by itself and nothing else tells the user, so push it, however idle the host is, unless the "
            "user's notes call it noise. A `noise:` line in the notes names a job, not one run of it: it covers a later "
            "run whose command differs only in a pid, a port, a date, a temporary folder or a session's id. Another test "
-           "file, project, subcommand or input is another job, which the line says nothing about.",
+           "file, project, subcommand or input is another job, which the line says nothing about. A line about a job's "
+           "memory says nothing about its CPU, and one about its CPU nothing about its memory.",
     "look": "This is the daily look at %(host)s: check its processes, services and anything odd with the read-only "
             "tools, starting from its open findings, its open cases and its recent cases (the evidence). "
             "Write what the user should know into the digest; anything new that needs the user, a security problem "
