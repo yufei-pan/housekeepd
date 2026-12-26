@@ -2004,8 +2004,10 @@ class Engine:
         first, with nothing changed: an accepted idea nobody works on would look taken care of. False on a repeat, which
         starts nothing; but an accepted idea whose turn failed takes the tap again (`cases.accept`). Where `look` starts
         no turn the words go as typed words go, with no `you` line: a live process is told, one closing holds them for its
-        `--resume`, and a limited case starts now. `by` a Claude turn (cases.turn_name), the conversation is told it in that
-        turn's name, as housekeepd's own message (`tell`), and what starts is a start nobody asked for at that moment."""
+        `--resume`, and a limited case starts now. The turn that takes a person's Accept pushes its end however soon it
+        comes (`push_result`, the user's pick, 2026-12-26: it is the tap after which they put the phone away). `by` a Claude
+        turn (cases.turn_name), the conversation is told it in that turn's name, as housekeepd's own message (`tell`), and
+        what starts is a start nobody asked for at that moment."""
         reason = self.agent.off_reason()
         if reason:
             raise AgentOff(reason)
@@ -2014,7 +2016,7 @@ class Engine:
         words = agentrules.accept_message(by)
         if by != USER:
             self.agent.tell(case_id, words, now)
-        elif not self.agent.look(case_id, now, words=words):
+        elif not self.agent.look(case_id, now, push_result=True, words=words):
             self.agent.ask(case_id, words, now, you=False)
         return True
 

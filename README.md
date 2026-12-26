@@ -763,10 +763,10 @@ character in the command, at most 240 characters with no run of three spaces, an
 Anything else is a link, "Claude is waiting", and the page shows what would run. Answering takes back a push still
 queued. Every case's push gains an Ask Claude button when the agent is on and there is room, and so does a fix's result
 that didn't work: its code is one look at that case, for 24 hours, even after the case closes. A look from a push pushes
-its result when the turn ends, and so does every turn of yours that ends 2 minutes or more after your first word or tap: one
-you typed or tapped for (Accept, Look into it, Look now, a tool's Approve or Reject), or one whose question you
-answered. A restart or the usage limit in between doesn't change this, and a Stop cancels it. With
-`fix_buttons = "view"` all of these buttons are links to the case.
+its result when the turn ends, and so does the turn of a suggestion you Accept, however soon it ends or fails. Every other
+turn of yours does when it ends 2 minutes or more after your first word or tap: one you typed or tapped for (Look into it,
+Look now, a tool's Approve or Reject), or one whose question you answered. A restart or the usage limit in between doesn't
+change this, and a Stop cancels it. With `fix_buttons = "view"` all of these buttons are links to the case.
 
 **Your Claude Code sessions.** The strip under the page's verdict lists the Claude Code sessions open on the hub, oldest
 first, so a chip never moves under your finger: its name (a link to its Remote Control page on claude.ai, when Remote
@@ -869,7 +869,7 @@ swap sets off, the diff against the version you approved last and every file in 
 **Suggestions.** A suggestion is a quiet case the daily scout files: an idea for you to take or leave, never a problem.
 `hk show --suggestions` lists them. On the page they are the Suggestions section under the notes, each with its
 hosts and age, the tasks folded under it, then the scout's last line and **Look now** (`hk scout`, which needs the agent and the scout's notes file, not an `at`).
-A suggestion never pushes (the turn you Accept it with tells you how it ended, as any turn of yours does), and it
+A suggestion never pushes (the turn you Accept it with does, once, when it ends or fails, however soon), and it
 doesn't count in "needs you" or in `hk status`'s exit, but for work you accepted that was cut off, and for one that
 counts a problem that comes back: that one is a row under Needs you, and is left out of the waiting ones and the tasks. The verdict only adds the count of those waiting, as in
 `All good · 3 suggestions`, and `hk`'s dashboard has one dim line pointing at them. Its taps are **Accept**, **Make it a
