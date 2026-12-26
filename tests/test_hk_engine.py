@@ -14,7 +14,7 @@ import pytest
 
 from hk_testlib import CAPTURE, HOSTS_TOML, STALLED, FakeNtfy, capture_event, captured_trace, kill_line, make_tool, wait_until
 from hkcore.blocks import segments, strip_spans
-from hkcore.cases import HOG_AGAIN_S, WAIT_S
+from hkcore.cases import HOG_AGAIN_S, WAIT_S, _ended_by_word, turn_name
 from hkcore.config import AgentConfig, Config, find_host, load_hosts
 from hkcore.notify import LINE_MAX
 from hkcore.engine import (CUT_NOTE, DEBOUNCE_RUNS, EVENT_KEEP_S, EXPECT_SETTLE_S, GREY_WARN_S, HEALTH_STALE_S,
@@ -7013,6 +7013,23 @@ def test_resolve_when_only_the_keys_own_line_is_in_the_way_closes_on_the_persons
     fail_twice(engine, "vps", DISK_FAIL)
     [again] = [c for c in engine.store.cases(limit=10) if c["closed"] is None]
     assert again["id"] != case["id"] and kinds(engine) == ["fail", "fail"]
+
+
+def test_a_turns_resolve_says_on_the_timeline_that_a_turn_did_it(engine):
+    by = turn_name(12)
+    fail_twice(engine, "vps", DISK_FAIL)
+    [case] = engine.store.cases(limit=10)
+    engine.runner.script[("host", "vps")] = status_block([UNREAD])
+    answer = engine.resolve_case(case["id"], engine.clock.t, "took it out", by)
+    assert answer["words"].endswith("; closed on its word")
+    assert answer["closed"] == "resolved by Claude Code, working on case 12: took it out"
+    assert _check_line(engine, case)["text"] == \
+        "a check by Claude Code, working on case 12: %s; it said: took it out" % answer["words"]
+    assert [ln["text"] for ln in engine.store.lines(case["id"]) if ln["kind"] == "resolved"] == ["by " + by]
+    eid = engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed"}, engine.clock.t)
+    note = next(c["id"] for c in engine.store.cases(limit=10) if c["event_id"] == eid)
+    assert engine.resolve_case(note, engine.clock.t, by=by) == {"closed": "resolved by Claude Code, working on case 12"}
+    assert _ended_by_word(engine.store.case(note))    # a word closed it, whoever's: what comes back is new
 
 
 def test_resolve_on_an_own_look_at_a_finding_the_check_could_not_look_at_ends_both(engine):

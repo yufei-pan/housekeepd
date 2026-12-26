@@ -923,9 +923,10 @@ class AgentRunner:
         return cid
 
     def tell(self, case_id, text, now, *, tapped=False):
-        """What a person decided, in housekeepd's words (a tool's verdict): delivered as `ask` is, but untyped, so a turn it
+        """What was decided, in housekeepd's words (a tool's verdict): delivered as `ask` is, but untyped, so a turn it
         starts goes through the slots unless a typed reply held for the case goes along, and with no `you` line. Claude
-        gets it as the person's (`_user_line`), so nothing else may come this way. `tapped`: a person's tap made these
+        gets it as the person's (`_user_line`), or as housekeepd's own message where a Claude turn decided
+        (`agentrules.turns_part` tells the two), so nothing else may come this way. `tapped`: a person's tap made these
         words, so the turn that takes them pushes its questions at night too."""
         self._require_on()
         self._deliver(self._case(case_id)["id"], str(text), False, now, tapped)
@@ -1786,9 +1787,10 @@ class AgentRunner:
 
     def _first_texts(self, proc, now):
         """(ours, words) a spawn starts on. `ours`: the quoted case or the scout's brief on a new session, then
-        housekeepd's own notes, or NO_WORDS where nothing else says what to do; "" when only words go. `words`: what a
-        person typed or tapped, "" for none. Every word a caller hands in is a person's (`ask`, Accept's `look`, the
-        verdict `tell` carries), and housekeepd's own notes only ever stand before them, so what `without_notes` leaves
+        housekeepd's own notes and what a Claude turn decided, or NO_WORDS where nothing else says what to do; "" when only
+        words go. `words`: what a person typed or tapped, "" for none. Every word a caller hands in is a person's (`ask`,
+        Accept's `look`, the verdict `tell` carries) but a Claude turn's decision, which says so (`turns_part`), and
+        housekeepd's own notes only ever stand before them, so what `without_notes` and `turns_part` leave
         is theirs, whatever the typed mark of the turn became. A tap with no words of its own (Look into it, Ask Claude)
         says NO_WORDS, as theirs: `no_words` tells it from a start nobody asked for."""
         told = _joined(*proc.sent)
@@ -1797,7 +1799,8 @@ class AgentRunner:
         # the person's words go through the door like every other text bound for Claude, which is online: the page
         # shows them redacted, so Claude reads what the page shows (rule 10)
         known = self.config.secrets()
-        words = scrub.redact(words, known).strip()
+        turns, words = agentrules.turns_part(scrub.redact(words, known).strip())
+        notes = _joined(notes, turns)
         if not (words or notes or proc.scout or proc.no_words):
             words = agentrules.NO_WORDS
         task = notes or ("" if words else agentrules.NO_WORDS)
@@ -2026,8 +2029,9 @@ class AgentRunner:
                 # (docs/limitations.md, "A reply can be lost if Claude Code is killed outright...", its last part)
                 proc.unseen.append(seen)
                 stamp = _stamp(proc, seen)    # a `started` finds its line through `stamps`, set before the write
-                if not self._write(proc, _user_line(scrub.redact(text, self.config.secrets()), proc.session, stamp,
-                                                    person=True)):    # as `_first_texts` says of every caller's words
+                shown = scrub.redact(text, self.config.secrets())
+                if not self._write(proc, _user_line(shown, proc.session, stamp,    # whose it is: as `_first_texts` says
+                                                    person=bool(agentrules.turns_part(shown)[1]))):
                     proc.stamps.pop(stamp)
                     try:    # it never got through; the reader, which takes no lock, may have cleared it
                         if proc.unseen[-1] is seen:

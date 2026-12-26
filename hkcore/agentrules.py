@@ -2,10 +2,11 @@
 messages the daemon sends it. Everything here is built fresh for a spawn; the rules are Claude Code's to enforce."""
 import json
 from pathlib import Path
+import re
 
 from hkcore import scrub, triage
 from hkcore.blocks import one_line
-from hkcore.cases import KEPT_WORDS
+from hkcore.cases import ACCEPT_WORDS, KEPT_WORDS, TURN, USER
 
 ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
          "Bash(hk history:*)", "Bash(hk hist:*)", "Bash(hk settle:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)",
@@ -108,7 +109,7 @@ STANDING_CHANGES = (
     "remove`); marking a security item Expected, which silences it for good (`hk expected`, `hk expect`, `hk case <id> "
     "expected`); rewriting the host notes housekeepd's own model trusts (`hk notes --set` or `--append`), or teaching "
     "triage from a case, which writes them too (`hk case <id> noise|quiet|should-push|missed|should-have-pushed`); "
-    "accepting a suggestion, which starts a turn that takes it as the user's approval (`hk case <id> accept`); turning "
+    "accepting a suggestion, which starts a turn that carries it out (`hk case <id> accept`); turning "
     "off or removing a tool (`hk tool disable|off|rm|remove|delete`), or turning back on one the user turned off "
     "(`hk tool enable|on`); approving or rejecting a proposed tool, its own or "
     "another's (`hk tool approve|reject`); closing or stopping a case other than the turn's own (`hk resolve`, `hk case "
@@ -356,8 +357,29 @@ def without_notes(words):
             return words
 
 
-def tool_verdict_message(name, approved, reason):
-    """What the agent is told when the user decides on a tool it proposed."""
+# What a Claude turn decided, as a conversation is told it (accept_message, tool_verdict_message): a paragraph of one line
+# that starts with the turn's name. It is housekeepd's own message, never a person's words.
+_TURN_SAID = re.compile(re.escape(TURN) + r"\d+, .*")
+
+
+def turns_part(words):
+    """(what Claude turns decided, the person's words) of what waits for a conversation, which may hold both, in any order."""
+    parts = words.split("\n\n")
+    turns = [bool(_TURN_SAID.fullmatch(part)) for part in parts]
+    return ("\n\n".join(part for part, its in zip(parts, turns) if its),
+            "\n\n".join(part for part, its in zip(parts, turns) if not its).strip())
+
+
+def accept_message(by):
+    """What starts the work on a suggestion `by` accepted: the user's word, or a Claude turn's in its own name."""
+    return ACCEPT_WORDS if by == USER else "%s, accepted this suggestion. Work out the steps and carry them out." % by
+
+
+def tool_verdict_message(name, approved, reason, by=USER):
+    """What the agent is told when the user decides on a tool it proposed, or a Claude turn (`by`) takes one back, whose
+    word is no user's No: the tool may come again."""
+    if by != USER:
+        return "%s, withdrew your tool %s.%s" % (by, name, " It said: %s." % reason.rstrip(". ") if reason else "")
     said = " They said: %s." % reason.rstrip(". ") if reason else ""
     if approved:
         return "The user approved your tool %s, and it is installed.%s" % (name, said)

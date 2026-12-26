@@ -771,16 +771,25 @@ def parse_run(argv, usage=RUN_USAGE, host_word=False):
 
 PARAM_HELP = "Write a value with an = in it as grep=a=b or --grep=a=b: --grep a=b reads as two, grep=true and a=b.\n"
 RUN_CUT = "housekeepd closed the connection before the run finished"    # a run's stream ended with no `done`
-# Why `hk run` won't run for Claude Code's own `hk` (HK_AGENT set) with no case in HK_CASE: the server takes a run that
-# names no case as the user's typed command, so it would reach the door as by hand
-NO_TURN_CASE = ("a Claude turn's run names its case, and HK_CASE here is not a case number: housekeepd would take a run "
-                "with no case as the user's own typed command. Leave HK_CASE as it was set")
+# Why Claude Code's own `hk` (HK_AGENT set) runs nothing and taps nothing with no case in HK_CASE: the case a run or a tap
+# names is what tells a turn's from the user's (a run that names none reaches the door as by hand)
+NO_TURN_CASE = ("a Claude turn's run or tap names its case, which tells it from the user's own, and HK_CASE here is not a "
+                "case number. Leave HK_CASE as it was set")
 
 
 def _turn_case():
     """The case number HK_CASE holds ("" for none, or for anything else: a case is digits)."""
     case = os.environ.get("HK_CASE", "").strip()
     return case if case.isascii() and case.isdigit() else ""
+
+
+def _tap_body(reason=""):
+    """The body of a tap on a case or a finding: its reason, and the turn's own case when a Claude turn types it, whose tap
+    it then is, by name."""
+    case = _turn_case()
+    if "HK_AGENT" in os.environ and not case:
+        raise Fail(2, NO_TURN_CASE)
+    return {**({"reason": reason} if reason else {}), **({"case": case} if case else {})}
 
 
 def cmd_run(client, argv):
@@ -1415,7 +1424,7 @@ def _tap_case(client, positional, as_json):
     cid = _case_id(ref)
     if verb == "resolve":
         return _resolve(client, cid, reason, as_json)
-    answer = client.post_json("/api/cases/%d/%s" % (cid, verb), {"reason": reason} if reason else {})
+    answer = client.post_json("/api/cases/%d/%s" % (cid, verb), _tap_body(reason))
     if reason and verb != "dismiss":
         say("hk: a reason is kept only with resolve and dismiss: this one wasn't\n", sys.stderr)
     say(json.dumps(answer) + "\n" if as_json else tap_text(verb, answer, cid, reason) + "\n")
@@ -1438,7 +1447,7 @@ def tap_text(verb, answer, cid, reason=""):
 def _dismiss_list(client, ids, reason, as_json):
     """hk case 12-13,15-21 dismiss: one Dismiss of a fold of notes (the server takes a list only when it is one fold:
     one source, host and title), said with the fold's host and title."""
-    answer = client.post_json("/api/cases/%s/dismiss" % ",".join(map(str, ids)), {"reason": reason} if reason else {})
+    answer = client.post_json("/api/cases/%s/dismiss" % ",".join(map(str, ids)), _tap_body(reason))
     say(json.dumps(answer) + "\n" if as_json else dismiss_text(answer, ids, reason) + "\n")
     return 0
 
@@ -1476,7 +1485,7 @@ def cmd_dismiss(client, argv):
                          "dismiss)", DISMISS_USAGE)
     fid = _finding_id(found["--finding"], DISMISS_USAGE)
     reason = _utf8(" ".join(words))
-    answer = client.post_json("/api/findings/%d/dismiss" % fid, {"reason": reason} if reason else {})
+    answer = client.post_json("/api/findings/%d/dismiss" % fid, _tap_body(reason))
     say(json.dumps(answer) + "\n" if "--json" in found else finding_dismiss_text(answer, fid, reason) + "\n")
     return 0
 
@@ -1498,7 +1507,7 @@ def _resolve(client, cid, reason, as_json):
     found the finding gone, or had closed before; 1 when its check found the finding still there or could not tell,
     also when the case closed on the person's word all the same (the line says so). A check runs the finding's tool, so
     the wait is the tool's: the server ends it at the tool's timeout, and hk waits for that answer as hk run does."""
-    answer = client.post_json("/api/cases/%d/resolve" % cid, {"reason": reason} if reason else {}, timeout=None)
+    answer = client.post_json("/api/cases/%d/resolve" % cid, _tap_body(reason), timeout=None)
     say(json.dumps(answer) + "\n" if as_json else resolve_text(answer, cid, reason) + "\n")
     return 0 if answer.get("already") or answer.get("check") in (None, "fixed") else 1
 
@@ -2576,8 +2585,8 @@ def agent_refusal(argv, env):
     (AGENT_REFUSED, and `hk tool approve|reject`), in any case, however wrapped or quoted. `argv` is the line as `main`
     dispatches it, `--socket` and `--token-file` already taken (`take_globals`), and a tool line is read as `cmd_tool`
     reads it (`_tool_words`: the verb and the name in either order), so no option or spelling hides a verb. Any other
-    spelling runs as it would without `HK_AGENT` (a verb in any case, an option before it); `cmd_run` itself refuses a
-    run with no case number in `HK_CASE`. This narrows an agent; it doesn't wall it in."""
+    spelling runs as it would without `HK_AGENT` (a verb in any case, an option before it); `cmd_run` and `_tap_body`
+    refuse a run and a tap with no case number in `HK_CASE`. This narrows an agent; it doesn't wall it in."""
     if "HK_AGENT" not in env or not argv:
         return None
     verb = argv[0].lower()

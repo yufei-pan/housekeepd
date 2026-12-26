@@ -109,10 +109,11 @@ IDEA_EXPIRE_S = 30 * 86400    # a waiting suggestion closes `expired` this long 
 #   (2026-12-25; the median is 2.8)
 DISMISS_REASON_MAX = 500    # characters of a Dismiss's (or a Resolve's) reason kept, a longer one cut and marked with `…`
 #   104 of the 111 kept by 2026-12-25 were shorter
-RESOLVED_BY_USER = "resolved by the user"    # a case the user's word closed as fixed: never `dismissed`
+USER = "the user"    # who a tap's lines name: a person, at the page or `hk`
+TURN = "Claude Code, working on case "    # or a Claude turn, whose `hk` sends its case: this and the case's number (turn_name)
+RESOLVED_BY = "resolved by "    # a case that word closed as fixed, and whose word it was: never `dismissed`
 RESOLVED_BY_LOOK = "resolved by the daily look"    # an item a look raised, which a later look's check found gone
 SILENT = "triage_silent"    # meta key: [when a chat question first got no answer, why], "" once one has an answer
-CHECK_LINE = "the user's check"    # the start of a Resolve check's timeline line
 NO_RESOLVE = {    # kinds that never take Resolve, and why: each has its own words for how it ends
     "tool": "a tool case is approved or rejected, not resolved",
     "scout": "a scout's look is not a problem to resolve: Stop or Dismiss it",
@@ -281,19 +282,30 @@ def parse_after(value, today):
         raise ValueError("expected a date like 2026-11-09, today or tomorrow, got %r" % (str(value)[:40],))
 
 
+def turn_name(case_id):
+    """The name a Claude turn's own taps carry (`by`), where a person's say USER."""
+    return TURN + str(case_id)
+
+
+def _closing(word, by, why):
+    """A close reason: `word`, then whose it is when a Claude turn's (a person's goes without saying), then the reason."""
+    return ": ".join(part for part in (word, "" if by == USER else by, why) if part)
+
+
 def _turned_down(case):
     """An idea a person closed with their own say: `dismissed`, or `done: <words>`. The scout is told of these whatever
-    their age."""
+    their age, as what the user wants, so one a Claude turn closed (`_closing`) is none."""
     word, _, words = (case["close_reason"] or "").partition(": ")
-    return word == "dismissed" or (word == "done" and bool(words) and case["close_reason"] != IDEA_DONE_IDLE)
+    return not words.startswith(TURN) and (
+        word == "dismissed" or (word == "done" and bool(words) and case["close_reason"] != IDEA_DONE_IDLE))
 
 
 def _ended_by_word(case):
-    """A word closed the case, and not housekeepd by itself: the user's Dismiss, Resolve or Done, or the scout taking its
-    suggestion back. A problem that comes back after that is a new one."""
+    """A word closed the case, and not housekeepd by itself: a Dismiss, a Resolve or a Done (the user's, or a Claude
+    turn's), or the scout taking its suggestion back. A problem that comes back after that is a new one."""
     reason = case["close_reason"] or ""
-    return (reason.partition(": ")[0] in ("dismissed", "done", RESOLVED_BY_USER) and reason != IDEA_DONE_IDLE
-            or reason.startswith(WITHDRAWN))
+    return (reason.partition(": ")[0] in ("dismissed", "done") and reason != IDEA_DONE_IDLE
+            or reason.startswith((RESOLVED_BY + USER, RESOLVED_BY + TURN, WITHDRAWN)))
 
 
 def captures_of(payload):
@@ -960,24 +972,24 @@ class CaseBook:
             raise SuggestRefused(400, "not_a_suggestion", "case %d is not an open suggestion" % case_id)
         return case
 
-    def accept(self, case_id, now):
-        """Accept: `idea` becomes `accepted`. True when it did; False on a repeat, which changes nothing, so the engine
-        starts a turn only on True. An accepted idea whose turn failed (read from the case's agent state, nothing
-        stored for it) takes the tap again: `agent_last` is cleared in the same step, so a second tap at once is a
-        repeat. ValueError unless it is an open suggestion. The turn is the engine's."""
+    def accept(self, case_id, now, by=USER):
+        """Accept, `by` a person or a Claude turn (turn_name): `idea` becomes `accepted`. True when it did; False on a
+        repeat, which changes nothing, so the engine starts a turn only on True. An accepted idea whose turn failed (read
+        from the case's agent state, nothing stored for it) takes the tap again: `agent_last` is cleared in the same step,
+        so a second tap at once is a repeat. ValueError unless it is an open suggestion. The turn is the engine's."""
         with self._locked():
             case = self._suggestion(case_id)
             if case["idea"] == "accepted":
                 if not _turn_failed(case):
                     return False
                 self.store.update_case(case_id, agent_last="")
-                self.store.add_line(case_id, now, "accepted", "accepted by the user again: the last turn failed")
+                self.store.add_line(case_id, now, "accepted", "accepted by %s again: the last turn failed" % by)
                 return True
             self.store.update_case(case_id, idea="accepted")
-            self.store.add_line(case_id, now, "accepted", "accepted by the user")
+            self.store.add_line(case_id, now, "accepted", "accepted by %s" % by)
             return True
 
-    def make_task(self, case_id, now):
+    def make_task(self, case_id, now, by=USER):
         """Make it a task: it leaves the suggestions and stays until Accept or Dismiss, with no expiry. ValueError
         unless it is an open suggestion not accepted yet."""
         with self._locked():
@@ -986,7 +998,7 @@ class CaseBook:
                 raise SuggestRefused(400, "accepted_already", "case %d is accepted already: Dismiss closes it" % case_id)
             if idea != "task":
                 self.store.update_case(case_id, idea="task")
-                self.store.add_line(case_id, now, "task", "kept as a task by the user")
+                self.store.add_line(case_id, now, "task", "kept as a task by %s" % by)
 
     def _age_suggestion(self, case, now):
         """A waiting suggestion expires, a task never does, and an accepted one is done once idle, unless it waits for the
@@ -1976,7 +1988,7 @@ class CaseBook:
             raise LookupError("no case %r" % (case_id,))
         return case
 
-    def dismiss(self, case_id, now, reason=""):
+    def dismiss(self, case_id, now, reason="", by=USER):
         """True when it closed the case, False when it had closed already (the reason is not kept: how it closed
         stands). Dismiss: an open case that is not a finding's closes (`dismissed`, or `dismissed: <reason>`), with no push;
         an accepted suggestion closes `done`, or `done: <reason>`, since it was wanted. Two kinds of finding's case
@@ -1984,7 +1996,8 @@ class CaseBook:
         it aside until it goes (note_dismissed), and a person's own look or a detector's case at a warn or a fail
         (own_look, _let_go), and the finding stays on its card. ValueError for any other finding's case (it closes
         when its finding clears) and for a security case not decided yet (it pushes first): a tap can never silence a
-        rule fail or a security push. The reason is redacted before the cut, so no part of a secret survives it.
+        rule fail or a security push. The reason is redacted before the cut, so no part of a secret survives it. `by`: whose
+        tap it is, which the line says, and the close reason too when it is a Claude turn's (turn_name).
         A capture that has closed (it settles by itself once triage has decided) while its event note is still on the
         page takes Dismiss for the note: a `dismissed` line, True, and Engine.dismiss_case closes the note; how the case
         closed stands."""
@@ -1995,17 +2008,17 @@ class CaseBook:
             if refused:
                 raise ValueError(refused)
             if case["closed"] is not None and self.event_note(case) is not None:
-                self.store.add_line(case_id, now, "dismissed", "its note dismissed by the user" + (": " + why if why else ""))
+                self.store.add_line(case_id, now, "dismissed", "its note dismissed by " + by + (": " + why if why else ""))
                 self.store.expire_fix_codes(case_id, now)    # not a problem: nothing left to fix (_close, `keep_fix`)
                 return True
             if case["closed"] is not None:
                 return False
             own = self.own_look(case)
-            self.store.add_line(case_id, now, "dismissed", "dismissed by the user" + (": " + why if why else ""))
+            self.store.add_line(case_id, now, "dismissed", "dismissed by " + by + (": " + why if why else ""))
             if case["decided"] is None:
                 self.store.update_case(case_id, decided="none", decided_at=now)
             word = "done" if case["idea"] == "accepted" else "dismissed"    # the reason is the key's memory either way
-            self._close(self.store.case(case_id), word + ": " + why if why else word, now)
+            self._close(self.store.case(case_id), _closing(word, by, why), now)
             self._let_go(own)
             return True
 
@@ -2089,11 +2102,11 @@ class CaseBook:
                 tool.name, ", or tap Expected" if self.expectable_items(case) else "")
         return "a %s case closes when its finding clears, and the finding can't be checked again now" % case["kind"]
 
-    def resolve(self, case_id, now, reason=""):
-        """Resolve by the user's word, for a case Resolve takes with no check, a person's own look its check left
-        open, or a case whose check could not look at its finding's key (Engine.resolve_case decides which, under its
-        lock): a `resolved` line, and the case closes `resolved by the user` (or `...: <reason>`), never `dismissed`,
-        with no push; an own look lets go of its finding (_let_go).
+    def resolve(self, case_id, now, reason="", by=USER):
+        """Resolve by a word, the user's or a Claude turn's (`by`, turn_name), for a case Resolve takes with no check, a
+        person's own look its check left open, or a case whose check could not look at its finding's key
+        (Engine.resolve_case decides which, under its lock): a `resolved` line, and the case closes `resolved by <by>` (or
+        `...: <reason>`), never `dismissed`, with no push; an own look lets go of its finding (_let_go).
         True when it closed, False when it had closed already. ValueError, with resolve_refused's reason, for a case
         that takes no Resolve."""
         why = _reason(reason, self.config.secrets())
@@ -2105,10 +2118,10 @@ class CaseBook:
             if refused:
                 raise ValueError(refused)
             own = self.own_look(case)
-            self.store.add_line(case_id, now, "resolved", "by the user" + (": " + why if why else ""))
+            self.store.add_line(case_id, now, "resolved", "by " + by + (": " + why if why else ""))
             if case["decided"] is None:
                 self.store.update_case(case_id, decided="none", decided_at=now)
-            self._close(self.store.case(case_id), RESOLVED_BY_USER + (": " + why if why else ""), now)
+            self._close(self.store.case(case_id), RESOLVED_BY + by + (": " + why if why else ""), now)
             self._let_go(own)
             return True
 

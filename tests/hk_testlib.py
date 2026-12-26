@@ -503,10 +503,10 @@ class FakeEngine:
             raise TooLong("host notes are at most %d bytes" % HOST_NOTES_MAX)
         self.notes_result["notes"][name] = whole
 
-    def dismiss_case(self, case_id, now, reason=""):
-        return self.cases.dismiss(case_id, now, reason)
+    def dismiss_case(self, case_id, now, reason="", by="the user"):
+        return self.cases.dismiss(case_id, now, reason, by)
 
-    def dismiss_cases(self, case_ids, now, reason=""):
+    def dismiss_cases(self, case_ids, now, reason="", by="the user"):
         """As the engine's: every case checked first (a list of several is one fold: captures of one source, host and
         title, the source being the note finding's tool, as Engine._fold_of reads it), then each dismissed."""
         self._call("dismiss_cases", list(case_ids), reason)
@@ -521,9 +521,9 @@ class FakeEngine:
             if any(c["kind"] != "capture" for c in (cases[0], case)) or fold_of(case) != fold_of(cases[0]):
                 raise ValueError("case %d (%s: %s) is not in the fold of case %d" % (case["id"], case["host"],
                                                                                   case["title"], ids[0]))
-        return [cid for cid in ids if self.cases.dismiss(cid, now, reason)]
+        return [cid for cid in ids if self.cases.dismiss(cid, now, reason, by)]
 
-    def resolve_case(self, case_id, now, reason=""):
+    def resolve_case(self, case_id, now, reason="", by="the user"):
         """A scripted check's answer for a case in `checks`; any other goes to the CaseBook's word, as the engine's does."""
         self._call("resolve_case", case_id, reason)
         if case_id in self.checks:
@@ -533,12 +533,12 @@ class FakeEngine:
             raise LookupError("no case %r" % (case_id,))
         if case["closed"] is not None:
             return {"already": True, "closed": case["close_reason"]}
-        self.cases.resolve(case_id, now, reason)
+        self.cases.resolve(case_id, now, reason, by)
         return {"closed": self.cases.store.case(case_id)["close_reason"]}
 
-    def accept_case(self, case_id, now):
+    def accept_case(self, case_id, now, by="the user"):
         self._call("accept_case", case_id)
-        return self.cases.accept(case_id, now)
+        return self.cases.accept(case_id, now, by)
 
     def mark_expected(self, case_id, now):
         self._call("mark_expected", case_id)

@@ -9,8 +9,9 @@ import pytest
 
 from hk_testlib import HOSTS_TOML, make_fake_claude, wait_until
 from hkcore.agent import AgentOff, AgentRunner
+from hkcore.agentrules import OURS_END
 from hkcore.cases import (ACCEPT_WORDS, ASK_IDLE_CLOSE_S, DISMISS_REASON_MAX, IDEA_EXPIRE_S,
-                          WAIT_S, CaseBook, SuggestRefused, needs_you)
+                          WAIT_S, CaseBook, SuggestRefused, needs_you, turn_name)
 from hkcore.config import AgentConfig, Config, ScoutConfig, load_hosts
 from hkcore.engine import Engine
 from hkcore.store import Store
@@ -750,6 +751,78 @@ def test_accept_starts_with_the_body_quoted(live):
     body, tap = [line for line in live.fake.stdin() if line.get("type") == "user"]
     assert PLANTED in body["message"]["content"] and body["isSynthetic"] is True and "origin" not in body
     assert tap["message"]["content"] == ACCEPT_WORDS and tap["origin"] == {"kind": "human"}    # the tap is a person's
+
+
+def lines_as_sent(engine, n):
+    """Each user line of spawn `n`: ("ours" or "person", its text)."""
+    return [("person" if "origin" in line else "ours", line["message"]["content"])
+            for line in engine.fake.stdin(n) if line.get("type") == "user"]
+
+
+TURN_ACCEPTS = "Claude Code, working on case 7, accepted this suggestion. Work out the steps and carry them out."
+
+
+def test_a_turns_own_accept_is_told_in_the_turns_name(live):
+    live.play(GOOD)
+    cid = idea_in(live)
+    assert live.accept_case(cid, time.time(), turn_name(7)) is True
+    turn_ended(live, cid)
+    [(whose, text)] = lines_as_sent(live, 0)    # housekeepd's own message, whole: the case, then what to do and who said it
+    assert whose == "ours" and text.endswith("\n" + TURN_ACCEPTS) and "The user accepted" not in text
+    assert [ln["text"] for ln in live.store.lines(cid) if ln["kind"] == "accepted"] == [
+        "accepted by Claude Code, working on case 7"]
+    assert live.store.case(cid)["idea"] == "accepted" and live.accept_case(cid, time.time(), turn_name(7)) is False
+
+
+def test_a_turns_accept_reaches_a_live_turn_in_the_turns_name(live):
+    live.play([{"wait_queued": True}] + GOOD + [{"wait_user": True}] + GOOD)    # the words wait for their own turn
+    cid = idea_in(live)
+    live.agent.ask(cid, "is this safe?", time.time())
+    wait_until(lambda: len(said(live)) == 1)
+    assert live.accept_case(cid, time.time(), turn_name(7)) is True
+    turn_ended(live, cid)
+    assert len(live.fake.spawns()) == 1
+    assert lines_as_sent(live, 0)[1:] == [("person", "is this safe?"), ("ours", TURN_ACCEPTS)]
+
+
+def test_a_turns_accept_held_among_a_persons_words_keeps_whose_each_is(live, tmp_path):
+    exit_gate = tmp_path / "exit"
+    live.play(GOOD + [{"wait_file": str(exit_gate)}], GOOD)
+    cid = idea_in(live)
+    live.agent.ask(cid, "is this safe?", time.time())
+    wait_until(lambda: (live.agent.tick(time.time()), live.store.case(cid)["agent_state"] == "closing")[1])
+    live.agent.ask(cid, "and on the other host?", time.time())
+    live.accept_case(cid, time.time(), turn_name(7))
+    live.agent.ask(cid, "tell me first", time.time())
+    exit_gate.write_text("")
+    wait_until(lambda: len(live.fake.spawns()) == 2)
+    turn_ended(live, cid)
+    assert lines_as_sent(live, 1) == [("ours", TURN_ACCEPTS + "\n\n" + OURS_END),
+                                      ("person", "and on the other host?\n\ntell me first")]
+
+
+def test_a_turns_word_on_an_idea_is_not_told_to_the_scout_as_the_users(store, book, scout):
+    """The scout learns the user's taste from what they dismissed or finished: a turn's own reason is none of theirs."""
+    theirs, turns, done = (filed(book, scout, key=key) for key in ("theirs", "turns", "done"))
+    book.accept(done, NOW)
+    book.dismiss(theirs, NOW, "never here")
+    book.dismiss(turns, NOW, "moot since the update", turn_name(7))
+    book.dismiss(done, NOW, "", turn_name(done))
+    brief = book.scout_brief(NOW)
+    assert [(row["key"], row["reason"]) for row in brief["dismissed"]] == [("theirs", "never here")]
+    assert {row["key"]: (row["state"], row["reason"]) for row in brief["closed_recent"]} == {
+        "turns": ("dismissed", "Claude Code, working on case 7: moot since the update"),
+        "done": ("done", "Claude Code, working on case %d" % done)}
+
+
+def test_every_tap_on_an_idea_says_on_its_timeline_whose_it_was(store, book, scout):
+    kept, gone = filed(book, scout, key="kept"), filed(book, scout, key="gone")
+    book.make_task(kept, NOW, turn_name(7))
+    book.dismiss(gone, NOW, "moot", turn_name(7))
+    texts = {ln["kind"]: ln["text"] for cid in (kept, gone) for ln in store.lines(cid)}
+    assert texts["task"] == "kept as a task by Claude Code, working on case 7"
+    assert texts["dismissed"] == "dismissed by Claude Code, working on case 7: moot"
+    assert store.case(gone)["close_reason"] == "dismissed: Claude Code, working on case 7: moot"
 
 
 def test_accept_takes_no_slot(live, tmp_path):

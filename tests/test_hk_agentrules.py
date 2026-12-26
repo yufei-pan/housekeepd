@@ -9,9 +9,9 @@ import pytest
 
 from hkcore import agentrules, cli
 from hkcore.agentrules import (ALLOW, NO_WORDS, SCOUT_ALLOW, SCOUT_FILE, SCOUT_TASK, SCOUT_TOOLS, STANDING_CHANGES,
-                               RulesError, deny_rules, first_message, limit_message, restart_message, scout_message,
-                               settings_for, system_prompt, tool_verdict_message)
-from hkcore.cases import CaseBook
+                               RulesError, accept_message, deny_rules, first_message, limit_message, restart_message,
+                               scout_message, settings_for, system_prompt, tool_verdict_message, turns_part)
+from hkcore.cases import ACCEPT_WORDS, CaseBook, turn_name
 from hkcore.config import AgentConfig, Config, Host, ScoutConfig, load_hosts
 from hkcore.store import Store
 from hk_testlib import HK, HOSTS_TOML
@@ -382,7 +382,8 @@ def test_system_file_says_what_is_the_users_what_is_refused_and_what_a_subagent_
     assert "takes a tap from the user" not in text and "each takes a tap" not in text
     for needle in ("the user's standing decisions", "only when the user's words ask for that change",
                    "`hk prompts`", "`hk tui`", "only while `HK_AGENT` is set, however the verb is quoted or escaped",
-                   "`hk run` refuses a run from you that names no case", "Never walk `/`",
+                   "`hk` refuses a run or a tap from you that names no case", "told as yours, never as the user's",
+                   "what a turn like you decided", "Never walk `/`",
                    "running a reboot (`hk run reboot`) or any tool marked person-only",
                    "or the notes below say the user has already allowed it",
                    "A subagent you start doesn't get this prompt", "Its brief carries the Off limits list",
@@ -523,6 +524,27 @@ def test_rejected_message_says_dont_propose_again():
     assert "disk-check" in text and "rejected" in text and "TOO-BROAD" in text
     assert "Don't propose it again unless asked" in text
     assert "None" not in tool_verdict_message("disk-check", False, None)
+
+
+def test_what_a_turn_decided_is_told_in_its_name_and_a_person_in_theirs():
+    by = turn_name(12)
+    assert by == "Claude Code, working on case 12"
+    assert accept_message(by) == by + ", accepted this suggestion. Work out the steps and carry them out."
+    assert accept_message("the user") == ACCEPT_WORDS
+    assert tool_verdict_message("disk-check", False, "a typo.", by) == \
+        by + ", withdrew your tool disk-check. It said: a typo."
+    assert tool_verdict_message("disk-check", False, "", by) == by + ", withdrew your tool disk-check."
+
+
+def test_a_turns_decision_is_told_from_a_persons_words_wherever_it_stands():
+    turns = [accept_message(turn_name(7)), tool_verdict_message("mine", False, "too broad", turn_name(12))]
+    for said in turns:
+        assert turns_part(said) == (said, "")
+        assert turns_part("a\n\nb\n\n%s\n\nc" % said) == (said, "a\n\nb\n\nc")
+    assert turns_part("\n\n".join(turns)) == ("\n\n".join(turns), "")
+    for theirs in ("", ACCEPT_WORDS, tool_verdict_message("mine", False, "no"), "did %s?" % turns[0], "a\n" + turns[0],
+                   "Claude Code, working on case x, accepted this"):
+        assert turns_part(theirs) == ("", theirs)    # a person's own, though it quotes one
 
 
 def test_agentrules_is_never_imported_by_cli():

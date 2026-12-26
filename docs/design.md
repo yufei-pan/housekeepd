@@ -1372,7 +1372,10 @@ reads it (the user's pick, 2026-11-14).
 decided by Approve and Reject. After either decision the parent conversation (`HK_CASE`, sent as `case`) gets a turn through
 `AgentRunner.tell` (untyped, unless a typed reply held for the case goes along), once the engine's and the CaseBook's locks are let go, so a full stdin pipe or a slow spawn can't stall
 `tick` or `status`. A parent case the user closed gets no turn (closing means done; the verdict shows on the tool's own
-case); an open one does. A decision stands whatever becomes of that turn.
+case); an open one does. A decision stands whatever becomes of that turn. A Claude turn that dismisses a `tool` case takes
+the tool back ("A turn's own tap", under "hk and hwstat"): the proposal is `rejected` with its reason, the case closes
+`withdrawn by Claude Code, working on case <n>[: <reason>]`, and the parent is told that, in the turn's name and with
+nothing against proposing it again.
 
 **Remove** is decided by the `agent_tools` row, never by the live tool, so a tool folded into the repo can still be removed:
 its folder and row go and the repo tool stays. `clear_replaced_by` turns on what it replaced, and they are due at once. A
@@ -1665,7 +1668,8 @@ Resolve that might be expected to have one says why: `detail`'s `resolve_why` is
 draws them dim where Resolve would be (not for the kinds that have their own words to end).
 
 By word (`CaseBook.resolve`): a `resolved` line `by the user[: <reason>]`, the case decided `none` if it wasn't, and the
-close reason `resolved by the user` or `resolved by the user: <reason>` (`RESOLVED_BY_USER`), never `dismissed`. The
+close reason `resolved by the user` or `resolved by the user: <reason>`, never `dismissed` (`RESOLVED_BY` and whose word it
+was: a Claude turn's names the turn, "A turn's own tap", under "hk and hwstat"). The
 reason is redacted and cut as Dismiss's (`_reason`, 500 characters, a cut ending in `…`). `Engine.resolve_case` then stops the case's turn,
 as `dismiss_case` does, so a closed case can't spawn later.
 
@@ -1862,13 +1866,13 @@ first host named, or the home host, and `card` holds them all when there are sev
 memory: `Store.suggestion_by_key` looks by ident alone, so a key is global, and `thin` keeps `idea:` rows past the year,
 dropping only their timelines. An open key is refused, naming its case; a closed one is refused with its date and reason,
 unless `again` says what changed, which goes on top of the body. A closed row's `close_reason` is `dismissed`, `dismissed:
-<reason>`, `expired`, `done`, `done: <reason>` (Dismiss on an accepted one), `done: idle for 7 days` or `withdrawn: <why>` (the scout's own). `[scout] max_new`, when set, counts what was filed on the local day, however it ended
+<reason>`, `expired`, `done`, `done: <reason>` (Dismiss on an accepted one), `done: idle for 7 days` or `withdrawn: <why>` (the scout's own). One a Claude turn dismissed names the turn before the reason, and the scout reads it among the closed ones, not among what the user dismissed or finished (`_turned_down`). `[scout] max_new`, when set, counts what was filed on the local day, however it ended
 and `again` included; `max_waiting`, when set, counts the waiting ones: open, with `idea` `new`, and counting no problem
 that comes back (below, `CaseBook._idea_waiting`). Neither is set by default, and nothing caps a filing (2026-11-07, the user: "no cap"): the push window folds a flood of pushes. A title is
 one line, and a body has no size of its own beyond the route's 64 KiB: a push cuts what is long.
 
 `idea` is `new`, `task` or `accepted`, and `taps` follow it: Accept, Make it a task and Dismiss; Accept and Dismiss; Dismiss.
-`CaseBook.accept` returns False on a repeat, so the engine starts a turn only on True. `Engine.accept_case` checks the agent is on first (`AgentOff`, a 503, nothing changed), then `accept`, then `look` with `cases.ACCEPT_WORDS`: a person's look, with no slot, the words where `NO_WORDS` would be, the title and body quoted as all evidence is. Where `look` starts no turn it returns False, and the words go as typed words go, with no `you` line (`ask(..., you=False)`), so they take no slot: a live process takes them on stdin, a process closing holds them for its `--resume`, and a limited case starts now. Its turns run in `turn_mode`, as every turn does. An accepted idea whose last turn failed (`agent_last` is `failed`, no turn at work) offers Accept again, which starts the turn again; nothing is stored for it, and `CaseBook.accept` clears `agent_last` in the same step so a double tap is a repeat. A repeat answers 200 with `already`, so a double tap starts nothing. `Engine.dismiss_case(case_id, now, reason="")` hands the reason to `dismiss`, or to a tool case's Reject, and returns False for a case closed already (the route answers `already`, with how it closed). `tick` closes a `new` one `expired` 30 days after its last line (its filing, when it has no other) and an `accepted` one after 7 days idle, as an ask (`done: idle for 7 days`), but leaves one
+`CaseBook.accept` returns False on a repeat, so the engine starts a turn only on True. `Engine.accept_case` checks the agent is on first (`AgentOff`, a 503, nothing changed), then `accept`, then `look` with `cases.ACCEPT_WORDS`: a person's look, with no slot, the words where `NO_WORDS` would be, the title and body quoted as all evidence is. Where `look` starts no turn it returns False, and the words go as typed words go, with no `you` line (`ask(..., you=False)`), so they take no slot: a live process takes them on stdin, a process closing holds them for its `--resume`, and a limited case starts now. An Accept a Claude turn typed is told in that turn's name (`agentrules.accept_message`) through `AgentRunner.tell`: housekeepd's own message, and a start nobody asked for at that moment, so it goes through the slots. Its turns run in `turn_mode`, as every turn does. An accepted idea whose last turn failed (`agent_last` is `failed`, no turn at work) offers Accept again, which starts the turn again; nothing is stored for it, and `CaseBook.accept` clears `agent_last` in the same step so a double tap is a repeat. A repeat answers 200 with `already`, so a double tap starts nothing. `Engine.dismiss_case(case_id, now, reason="")` hands the reason to `dismiss`, or to a tool case's Reject, and returns False for a case closed already (the route answers `already`, with how it closed). `tick` closes a `new` one `expired` 30 days after its last line (its filing, when it has no other) and an `accepted` one after 7 days idle, as an ask (`done: idle for 7 days`), but leaves one
 with a turn at work, and never touches a `task`. An accepted one whose last turn failed (`_cut_off`, the read that offers
 Accept again; it reads the last turn only, not Accept's own) is what the user approved and nobody did: it never closes by
 itself and counts as needing them (`CaseBook._yours`, the brief's `yours`, level `warn`) until Accept or Done, as does any
@@ -1931,7 +1935,7 @@ among the standing changes below, left to the classifier) and `Read` of `/var/lo
 `STANDING_CHANGES`, in the defaults' own tag form: the quiet writes the 2026-11-04 design kept taps for ("an agent can't
 quietly approve an auto-fix, write trusted notes, or mark a security item Expected") and their kin (turning off,
 removing or back on a tool, approving or rejecting a proposed one, closing or stopping another case, accepting a
-suggestion (`hk case <id> accept`: the turn it starts believes the user approved it), teaching triage from a case
+suggestion (`hk case <id> accept`: it starts a turn that carries it out), teaching triage from a case
 (`hk case <id> noise|quiet|should-push|missed|should-have-pushed`: it writes the host notes triage trusts), setting `HK_CASE` to another case's number, `HK_AGENT`, and running a reboot (`hk run reboot`, named first, since the classifier reads the command and
 not tool.toml) or any tool later marked person-only), each by the words a turn types, unless the user's own message
 asked for it; a user's words that ask for the change clear it (its auto mode page: "Explicit user intent overrides the
@@ -2089,8 +2093,8 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   A line is either a person's (`origin: {"kind": "human"}`): what they typed, and what their tap says
   (Accept's words, a verdict on a tool, and `NO_WORDS` for a tap with no words of its own: Look into it, Ask Claude,
   `hk ask --look`); or housekeepd's (`isSynthetic: true`): the quoted case (`first_message`), the scout's brief,
-  `NO_WORDS` where nobody asked (a pick-up), and the notes after a restart or a limit and before words that may have been
-  read. A new session, or a resume with a note, that also carries a person's words is two lines: housekeepd's first,
+  `NO_WORDS` where nobody asked (a pick-up), the notes after a restart or a limit and before words that may have been
+  read, and what a Claude turn decided by a tap of its own. A new session, or a resume with a note, that also carries a person's words is two lines: housekeepd's first,
   with `shouldQuery: false`, which starts no turn and is merged into the next, then theirs. The two are one place in
   `unseen`, the words'. Claude gets the two as one message, with a line of Claude Code's over ours that it is no user
   input (`[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]`) and none where that ends: a turn took what the person had
@@ -2098,7 +2102,8 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   `agent-system.md` says that the mark covers our part alone. What others wrote can't end our part for us: it stands
   between DATA markers, and `OURS_END` comes after the last of them. One with no words of a person's is one line, which
   starts the turn. The notes only ever stand at the start of what a process is given, so `without_notes` tells them from
-  the words, and nothing is stored for it. Not probed on the real CLI when built: that the merged line has no `init` or
+  the words; a turn's decision may wait among a person's words, so `turns_part` tells it by its form, a paragraph of one
+  line that starts with the turn's name; and nothing is stored for either. Not probed on the real CLI when built: that the merged line has no `init` or
   `result` of its own (one with `num_turns` 0 would be read as a `--resume`'s empty turn is). `client_composed` delivers
   a text as written, with no `@path` in it expanded and no leading `/` run as a command. It is on every line of
   housekeepd's, and on a person's only where their words hold one of the two (a pasted log line, `_ACTED_ON`): Claude
@@ -4073,11 +4078,11 @@ or could not tell, also when the case closed on the person's word all the same (
 `(closed: resolved by the user)`); 2
 when the case takes no Resolve. No rule allows it, so from a turn it goes to the mode, and the classifier
 is given (`STANDING_CHANGES`) that closing a case other than the turn's own is the user's.
-`hk case <id> accept|task|dismiss [reason...]` post to `/api/cases/<id>/<verb>` `{reason?}`, under the run code from a page;
+`hk case <id> accept|task|dismiss [reason...]` post to `/api/cases/<id>/<verb>` `{reason?, case?}`, under the run code from a page;
 from a turn they go to the mode. With the id first and one of these verbs second, every later word is the reason (`take_globals`
 and `split_options` both stop there), so `hk case 5 dismiss not since 2025` holds no second id. Only Resolve and Dismiss keep a
 reason: `hk` says so on stderr for Accept and Make it a task.
-`hk dismiss --finding N [reason...]` posts to `/api/findings/<N>/dismiss` `{reason?}` (Dismiss on a tool's note, above);
+`hk dismiss --finding N [reason...]` posts to `/api/findings/<N>/dismiss` `{reason?, case?}` (Dismiss on a tool's note, above);
 every word after the options is the reason (`FREE_TEXT_OPTIONS`), and a bare number is refused: a case's id and a
 finding's can be the same number, so the noun is typed (`hk case <id> dismiss` for a case). From a turn it goes to the
 mode.
@@ -4150,6 +4155,17 @@ docs/limitations.md says so (the approved "The agent runs as root" class). `hk r
 something are not refused: whether one asks is Claude Code's rule, not `hk`'s, except that `cmd_run` itself refuses
 (exit 2) a run with `HK_AGENT` set and no case number in `HK_CASE`, since the server takes a run that names no case as
 the user's own typed command.
+
+**A turn's own tap is told in the turn's name.** A tap on a case or a finding (`hk case <id> <verb>`, a fold's list, `hk
+resolve`, `hk dismiss --finding`, in every spelling: `cli._tap_body` writes the body of each) sends the turn's own case as
+`case`, from `HK_CASE`, as a run does, and one with no case number is refused in the same words (`NO_TURN_CASE`). The
+routes read it in one place (`_Handler._by`): `by` is `the user`, or `Claude Code, working on case <n>` (`cases.turn_name`),
+and it goes with the tap. The timeline says it: `accepted by ...`, `dismissed by ...`, `kept as a task by ...`, `resolved: by
+...`, and `a check by ...` for a Resolve's check. So does a close reason: `resolved by Claude Code, working on case 12: <reason>`,
+and `dismissed: Claude Code, working on case 12: <reason>`, where a person's says `dismissed: <reason>`. A conversation is
+told it as housekeepd's own message, in the turn's name ("Whose words"). A tap at the page, in `hk tui` or by `hk` in a
+person's terminal names no case, and its words are the user's. Noise, Should have pushed and Expected leave no name on the
+case, whoever taps.
 
 ### hk tui
 

@@ -3318,3 +3318,18 @@ entries go last, in the same commit as the change:
 - Lesson: compare measured places with a tolerance taken from the largest shift measured, in both directions, and measure
   once the layout the code itself owes is done. Count the held taps in a real browser while the page is at work: a stand-in
   layout puts everything on whole pixels.
+
+## 2026-12-25 A tap says whose it is
+- Changed: a tap on a case or a finding (`POST /api/cases/<id>/<verb>`, `/api/cases/<ids>/dismiss`,
+  `/api/findings/<id>/dismiss`) takes `case`, the case of the Claude turn that typed it. A turn's `hk` sends it from
+  `HK_CASE`, as with a run, and refuses the tap (exit 2) when that is no case number. What the tap leaves then names the
+  turn: the timeline (`dismissed by Claude Code, working on case 12: <reason>`), the close reason (`resolved by Claude
+  Code, working on case 12: <reason>`, `dismissed: Claude Code, working on case 12: <reason>`, `withdrawn by ...` for a
+  tool), and the message another conversation gets of it, which is housekeepd's own. A person's tap, at the page or in a
+  terminal, leaves the words it left before.
+- Why we had to change: turns resolve and dismiss cases as part of their work, and a case's timeline did not say whether a
+  person or a turn had ended it.
+- Original design was wrong because: the routes were made for a person's tap, so who tapped was in their words and not in
+  the request.
+- Lesson: an action that more than one kind of actor can take carries who took it as a field of the request from its first
+  version, and every text about it (a log line, a reason, a message to someone else) is filled from that field.

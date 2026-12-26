@@ -48,7 +48,8 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from hkcore import scrub
 from hkcore.agent import PROMPT_GONE, AgentOff, AllowRefused, PromptGone, ScoutBusy
-from hkcore.cases import TEXT_MAX, NotesStale, SuggestRefused, TooLong, parse_after, resolve_verb, teach_verb
+from hkcore.cases import (TEXT_MAX, USER, NotesStale, SuggestRefused, TooLong, parse_after, resolve_verb, teach_verb,
+                          turn_name)
 from hkcore.config import find_host, parse_bool, tailnet_address
 from hkcore.engine import BUSY, FIXING, HOLD_RUN_FAILED, HoldRefused, Stopping, TooManyEvents
 from hkcore.inventory import KINDS, OVERVIEW_KINDS, READ_LATE_S, WORDS_MAX
@@ -1066,11 +1067,17 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Reply(400, "expected a JSON object")
         return req
 
+    def _by(self, req):
+        """Whose tap a request is: the user's, or the Claude turn's whose case its `case` names (a turn's `hk` sends it, as
+        with a run)."""
+        case = self._case_of(req.get("case"))
+        return USER if case is None else turn_name(case)
+
     def _case_tap(self, cid, verb, req, now):
         """resolve or dismiss (`reason` is optional for both), noise or should-push (and their synonyms), expected, or a
         suggestion's accept and task, on case `cid`. A repeated accept, or a resolve or dismiss of a case closed already,
         is a success that says `already` (and, for those two, how it closed). Resolve answers Engine.resolve_case's
-        dict: a check's outcome is a success whatever it found (`check` says what)."""
+        dict: a check's outcome is a success whatever it found (`check` says what). `case` in the request: `_by`."""
         engine = self.server.engine
         word = verb.strip().lower()
         if word not in ("dismiss", "expected", "expect", "accept", "task") and teach_verb(verb) is None \
@@ -1082,12 +1089,13 @@ class _Handler(BaseHTTPRequestHandler):
         reason = req.get("reason")
         if reason is not None and not isinstance(reason, str):
             raise _Reply(400, "reason: expected text", code="bad_reason")
+        by = self._by(req)
         try:
             if resolve_verb(verb):    # a check runs its tool: on a worker, so a stop finishes its row (start_worker)
-                return {"ok": True, **engine.start_worker(engine.resolve_case, (cid, now, reason or ""),
+                return {"ok": True, **engine.start_worker(engine.resolve_case, (cid, now, reason or "", by),
                                                           "hk-resolve").result()}
             if word == "dismiss":
-                if engine.dismiss_case(cid, now, reason or ""):
+                if engine.dismiss_case(cid, now, reason or "", by):
                     return {"ok": True}
                 return {"ok": True, "already": True,
                         "closed": engine.cases.shown(engine.cases.store.case(cid)["close_reason"] or "")}
@@ -1095,9 +1103,9 @@ class _Handler(BaseHTTPRequestHandler):
                 engine.mark_expected(cid, now)
                 return {"ok": True}
             if word == "accept":
-                return {"ok": True} if engine.accept_case(cid, now) else {"ok": True, "already": True}
+                return {"ok": True} if engine.accept_case(cid, now, by) else {"ok": True, "already": True}
             if word == "task":
-                engine.cases.make_task(cid, now)
+                engine.cases.make_task(cid, now, by)
                 return {"ok": True}
             return {"ok": True, "note": engine.cases.teach(cid, verb, now)}
         except AgentOff as e:
@@ -1116,8 +1124,9 @@ class _Handler(BaseHTTPRequestHandler):
         reason = req.get("reason")
         if reason is not None and not isinstance(reason, str):
             raise _Reply(400, "reason: expected text", code="bad_reason")
+        by = self._by(req)
         try:
-            cid, done = engine.dismiss_finding(fid, now, reason or "")
+            cid, done = engine.dismiss_finding(fid, now, reason or "", by)
         except LookupError as e:
             raise _Reply(404, str(e))
         except ValueError as e:
@@ -1137,9 +1146,9 @@ class _Handler(BaseHTTPRequestHandler):
         reason = req.get("reason")
         if reason is not None and not isinstance(reason, str):
             raise _Reply(400, "reason: expected text", code="bad_reason")
-        ids = list(dict.fromkeys(ids))
+        ids, by = list(dict.fromkeys(ids)), self._by(req)
         try:
-            done = engine.dismiss_cases(ids, now, reason or "")
+            done = engine.dismiss_cases(ids, now, reason or "", by)
         except LookupError as e:
             raise _Reply(404, str(e))
         except ValueError as e:

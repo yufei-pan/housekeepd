@@ -1640,6 +1640,24 @@ def test_a_folds_dismiss_via_api_takes_every_note_in_one_request(tool_srv):
     assert post(tool_srv, "/api/cases/%d,%d/dismiss" % (first, ask), code=False)[0] == 403    # a page's tap needs the run code
 
 
+def test_a_tap_that_names_a_case_is_that_turns(tool_srv):
+    """A Claude turn's `hk` sends its own case with a tap, as with a run; the page and a person's `hk` send none."""
+    from test_hk_engine import REBOOT, feed
+    srv, by = tool_srv, "Claude Code, working on case 7"
+    note = lambda title: srv.engine.cases.open_note(title, host="vps", now=time.time())
+    last = lambda cid, kind: [ln["text"] for ln in srv.store.lines(cid) if ln["kind"] == kind][-1]
+    for case, whose in ((7, by), ("7", by), (None, "the user")):
+        one, two = note("one"), note("two")
+        assert post(srv, "/api/cases/%d/dismiss" % one, {"reason": "seen", "case": case})[0] == 200
+        assert last(one, "dismissed") == "dismissed by %s: seen" % whose
+        assert post(srv, "/api/cases/%d/resolve" % two, {"case": case})[1]["closed"] == "resolved by " + whose
+    assert post(srv, "/api/cases/%d/dismiss" % note("three"), {"case": "x"})[0] == 400    # no number: nobody's name is guessed
+    feed(srv.engine, "updates", "web1", [REBOOT])
+    [row] = [f for f in get(srv, "/api/status")[1]["findings"] if f["key"] == "reboot"]
+    status, said = post(srv, "/api/findings/%d/dismiss" % row["id"], {"case": 7})
+    assert status == 200 and last(said["case"], "dismissed") == "dismissed by " + by
+
+
 def test_resolve_via_api_checks_a_findings_case_and_closes_another_by_word(tool_srv):
     from test_hk_engine import FRPS, status_block
     rule = make_fix_case(tool_srv)

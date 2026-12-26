@@ -13,7 +13,7 @@ from hkcore.config import AgentConfig
 from hkcore.proposals import KEEP_S, PROPOSAL_GONE, ProposalRefused
 from hkcore.store import CASES_KEEP_S
 from hkcore.toolspec import ToolOff, folder_digest
-from hkcore.cases import WAIT_S
+from hkcore.cases import WAIT_S, turn_name
 from test_hk_engine import COCKPIT, HTTP, NC, NOW, RUN, SEC, feed, feed_kind, make_engine, sec_cases
 
 CARD = 'title = "Mine"\ncard = true\nevery = "5m"\nhost = "hub"\n'
@@ -627,6 +627,27 @@ def test_dismiss_with_a_reason_on_a_tool_case_is_a_reject_with_that_reason(engin
     assert text == tool_verdict_message("mine", False, "not for this host")
     assert engine.dismiss_case(made["case"], NOW + 4, "again") is False    # closed already: nothing changes
     assert engine.store.proposal(made["proposal"])["reason"] == "not for this host"
+
+
+def test_a_turns_own_dismiss_of_a_tool_is_told_in_the_turns_name(engine, fake):
+    cid = parent_case(engine, fake)
+    made = propose(engine, parent=cid)
+    assert engine.dismiss_case(made["case"], NOW + 3, "a typo in it", turn_name(12)) is True
+    row, case = engine.store.proposal(made["proposal"]), engine.store.case(made["case"])
+    assert (row["state"], row["reason"]) == ("rejected", "a typo in it")
+    assert case["close_reason"] == "withdrawn by Claude Code, working on case 12: a typo in it"
+    text, _ = told(engine, fake, cid)
+    assert text == "Claude Code, working on case 12, withdrew your tool mine. It said: a typo in it."
+    [line] = [line for line in fake.stdin(1) if line.get("type") == "user"]
+    assert line["isSynthetic"] is True and "origin" not in line    # housekeepd's own message, not the user's No
+
+
+def test_a_turns_dismiss_of_a_tool_with_no_reason_makes_none_up(engine, fake):
+    cid = parent_case(engine, fake)
+    made = propose(engine, parent=cid)
+    assert engine.dismiss_case(made["case"], NOW + 3, "", turn_name(12)) is True
+    assert engine.store.case(made["case"])["close_reason"] == "withdrawn by Claude Code, working on case 12"
+    assert told(engine, fake, cid)[0] == "Claude Code, working on case 12, withdrew your tool mine."
 
 
 def test_failed_reload_says_so_and_it_is_live_next_start(engine, monkeypatch):

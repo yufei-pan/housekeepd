@@ -15,6 +15,7 @@ import unicodedata
 
 from hkcore import agentrules, blocks, durable, scrub, toolspec, triage
 from hkcore.blocks import one_line
+from hkcore.cases import USER
 from hkcore.store import CASES_KEEP_S
 from hkcore.toolspec import HOSTS_TOOL, PROPOSAL_BYTES_MAX
 
@@ -657,36 +658,38 @@ class Proposals:
             shutil.rmtree(fresh, ignore_errors=True)
         shutil.rmtree(old, ignore_errors=True)
 
-    def reject(self, proposal_id, reason, who, now) -> dict:
-        """Closes the case with the reason and tells the parent not to propose it again. The errors are `approve`'s
-        first two."""
+    def reject(self, proposal_id, reason, who, now, by=USER) -> dict:
+        """Closes the case with the reason and tells the parent not to propose it again; `by` a Claude turn (cases.turn_name),
+        who took it back. The errors are `approve`'s first two."""
         reason = one_line(reason or "")[:REASON_MAX]
         with self.engine._lock:
             row = self._open(proposal_id)
             self.store.update_proposal(row["id"], state="rejected", decided=now, who=who, reason=reason)
-            self.engine.cases.close_tool_case(row["case_id"], "rejected: %s" % reason if reason else "rejected", now)
-        self._tell(row, False, reason, now, tapped=True)
+            how = "rejected" if by == USER else "withdrawn by " + by
+            self.engine.cases.close_tool_case(row["case_id"], "%s: %s" % (how, reason) if reason else how, now)
+        self._tell(row, False, reason, now, tapped=by == USER, by=by)
         return {"proposal": row["id"], "tool": row["name"]}
 
-    def reject_case(self, case_id, reason, now) -> bool:
-        """Dismiss on a tool case: a Reject of its open proposal. False when the case has none."""
+    def reject_case(self, case_id, reason, now, by=USER) -> bool:
+        """Dismiss on a tool case: a Reject of its open proposal, `dismissed` where a person gives no reason. False when the
+        case has none."""
         open_row = next((p for p in self.store.proposals(state="open") if p["case_id"] == case_id), None)
         if open_row is None:
             return False
         try:
-            self.reject(open_row["id"], reason, "dismiss", now)
+            self.reject(open_row["id"], reason or ("dismissed" if by == USER else ""), "dismiss", now, by)
         except PermissionError:    # decided in between: the case is closed, and that's what was asked
             pass
         return True
 
-    def _tell(self, row, approved, reason, now, *, tapped=False):
+    def _tell(self, row, approved, reason, now, *, tapped=False, by=USER):
         """The parent conversation hears the verdict in a turn it starts or joins (`tell`: untyped, unless a typed reply
         held for the case goes along), if its case is still open: closing a case means it is done, so none is started for one the
         user closed. The decision stands whatever becomes of that."""
         parent = None if row["parent_case"] is None else self.store.case(row["parent_case"])
         if parent is None or parent["closed"] is not None:
             return
-        text = agentrules.tool_verdict_message(row["name"], approved, reason)
+        text = agentrules.tool_verdict_message(row["name"], approved, reason, by)
         try:
             self.engine.agent.tell(row["parent_case"], text, now, tapped=tapped)
         except Exception as e:    # Claude Code can't be run now, say

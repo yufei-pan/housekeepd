@@ -22,14 +22,13 @@ import time
 import traceback
 import urllib.parse
 
-from hkcore import scrub, sessions, subagents, toolspec
+from hkcore import agentrules, scrub, sessions, subagents, toolspec
 from hkcore.agent import AgentOff, AgentRunner
 from hkcore.blocks import (LEVEL_ORDER, LINE_CUT, LINE_MAX, Walker, buttons_for, drop_detail, drop_status_lines,
                            group_face, one_line, parse, verdict_text)
 from hkcore.buttons import ButtonFilter
-from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S,
-                          UNREACHABLE, CaseBook, _dismiss_refused, _reason, needs_you, note_refused, scout_turn_on,
-                          weigh_due)
+from hkcore.cases import (EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S, UNREACHABLE, USER, CaseBook,
+                          _dismiss_refused, _reason, needs_you, note_refused, scout_turn_on, weigh_due)
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.inventory import InventoryFilter
@@ -1779,11 +1778,11 @@ class Engine:
             return self.cases.open_for_finding(row, FINDING_CASE, now, card=self._card_title(row["tool"], row["host"]),
                                                actions=self._actions(row, latest, {}))
 
-    def dismiss_case(self, case_id, now, reason=""):
+    def dismiss_case(self, case_id, now, reason="", by=USER):
         """Dismiss on one case: dismiss_cases([case_id]) is True when this tap closed something, the case or its note."""
-        return bool(self.dismiss_cases([case_id], now, reason))
+        return bool(self.dismiss_cases([case_id], now, reason, by))
 
-    def dismiss_finding(self, finding_id, now, reason=""):
+    def dismiss_finding(self, finding_id, now, reason="", by=USER):
         """Dismiss on a note's own row, which needs no case to name: (the case id, True when this tap closed something).
         A finding whose case is open goes through that case, whose own rule answers (dismiss_cases: a refusal comes back as
         its ValueError), as does one whose closed case still stands for the note (a second tap: `already`). A finding with
@@ -1811,10 +1810,11 @@ class Engine:
                 latest = {(row["tool"], row["host"]): self.store.latest(row["tool"], row["host"]) or {}}
                 cid = self.cases.open_for_finding(row, FINDING_CASE, now, card=self._card_title(row["tool"], row["host"]),
                                                   actions=self._actions(row, latest, {}))
-        return cid, bool(self.dismiss_cases([cid], now, reason))
+        return cid, bool(self.dismiss_cases([cid], now, reason, by))
 
-    def dismiss_cases(self, case_ids, now, reason=""):
-        """Dismiss: each case closes, and whatever it is doing or waiting to do stops, so a closed case can't spawn later.
+    def dismiss_cases(self, case_ids, now, reason="", by=USER):
+        """Dismiss, `by` a person or a Claude turn (cases.turn_name): each case closes, and whatever it is doing or waiting to
+        do stops, so a closed case can't spawn later.
         A tool case with an open proposal is a Reject, and its parent is told, with the reason when there is one. A
         capture's event note goes with it, silently (_close_note), also when the case had closed by itself before: the
         note's own Dismiss, and a fold's (several notes on one row), is this one. Returns the ids this tap closed
@@ -1847,13 +1847,13 @@ class Engine:
                     raise ValueError(refused if len(ids) == 1 else "case %d: %s" % (cid, refused))
         done, stop = [], []
         for cid in ids:
-            if self.proposals.reject_case(cid, reason.strip() or "dismissed", now):
+            if self.proposals.reject_case(cid, reason.strip(), now, by):
                 done.append(cid)
                 stop.append(cid)
                 continue
             with self._lock:
                 was_open = self.store.case(cid)["closed"] is None
-                if self.cases.dismiss(cid, now, reason):
+                if self.cases.dismiss(cid, now, reason, by):
                     done.append(cid)
                     self._close_note(cid, now)
                     if was_open:
@@ -1879,10 +1879,11 @@ class Engine:
         if row is not None:
             self._close(row, now, resolve=False)
 
-    def resolve_case(self, case_id, now, reason=""):
-        """Resolve, the user's "I fixed it": the answer, {"closed": how} or {"already": True, "closed": how}, and for a
-        check {"check": "fixed" | "still" | "unknown", "words", "closed": how or None, "run"}. ValueError with the
-        reason for a case that takes no Resolve (CaseBook.resolve_refused), LookupError for no such case.
+    def resolve_case(self, case_id, now, reason="", by=USER):
+        """Resolve, the user's "I fixed it", or a Claude turn's (`by`, cases.turn_name): the answer, {"closed": how} or
+        {"already": True, "closed": how}, and for a check {"check": "fixed" | "still" | "unknown", "words", "closed": how or
+        None, "run"}. ValueError with the reason for a case that takes no Resolve (CaseBook.resolve_refused), LookupError
+        for no such case.
 
         With no check behind the case the user's word closes it (CaseBook.resolve), and its turn stops, as on a Dismiss.
         With one (CaseBook.check_of) the finding's tool runs now on its host, as the user's run with its normal limits,
@@ -1917,7 +1918,7 @@ class Engine:
                 raise ValueError(refused)
             check = self.cases.check_of(case)
             if check is None:
-                self.cases.resolve(case_id, now, reason)
+                self.cases.resolve(case_id, now, reason, by)
                 self._close_note(case_id, now)
         if check is None:
             self.agent.stop_turn(case_id, "resolved", now)    # out of the locks: it writes to a process
@@ -1957,7 +1958,7 @@ class Engine:
                 held = (run_told and row["closed"] is None
                         and _dismiss_refused(self.store.case(case_id), own=True) is None)
                 if held:
-                    words += "; closed on your word"
+                    words += "; closed on %s word" % ("your" if by == USER else "its")
             elif live is not None and ident in printed:    # whatever became of the case (a rule case that closed as its
                 state, words = "still", "%s still shows it: %s %s" % (    # fail dropped to warn)
                     where, live["level"], one_line(live["text"]))
@@ -1965,16 +1966,16 @@ class Engine:
                 state, words = "fixed", "%s no longer shows it" % where
             else:
                 state, words, gone = "fixed", "%s no longer shows it" % where, True
+            whose, says = ("the user's check", "the user") if by == USER else ("a check by " + by, "it")
             self.store.add_line(case_id, now, "check", "%s: %s%s" % (
-                CHECK_LINE, words, "; the user said: " + why if why else ""),
-                detail=r.output or None, run_id=run_id)
+                whose, words, "; %s said: %s" % (says, why) if why else ""), detail=r.output or None, run_id=run_id)
             if gone and not self._close(row, now):    # its Resolved push could not be queued: the next run tries again
                 words += "; the case closes at its next run (its Resolved push could not be queued)"
             case = self.store.case(case_id)
             own = not held and state != "fixed" and case["closed"] is None and self.cases.own_look(case) is not None
             word = held or own    # closes by the person's word
             if word:
-                self.cases.resolve(case_id, now)    # its reason is on the check line, and joins the close reason below
+                self.cases.resolve(case_id, now, by=by)    # its reason is on the check line, and joins the close reason below
                 if held:    # after its case, which so reads `resolved by the user`: no run would ever end the finding
                     self._close(row, now, resolve=False)
                 else:    # a person's own look the check left open: its finding stays on its card
@@ -1988,19 +1989,23 @@ class Engine:
             self.agent.stop_turn(case_id, "resolved", now)    # out of the locks, as with no check: it writes to it
         return {"check": state, "words": words, "closed": closed, "run": run_id}
 
-    def accept_case(self, case_id, now):
+    def accept_case(self, case_id, now, by=USER):
         """Accept: the idea is accepted and a person's turn carries it out, quoting its title and body as data. AgentOff
         first, with nothing changed: an accepted idea nobody works on would look taken care of. False on a repeat, which
         starts nothing; but an accepted idea whose turn failed takes the tap again (`cases.accept`). Where `look` starts
         no turn the words go as typed words go, with no `you` line: a live process is told, one closing holds them for its
-        `--resume`, and a limited case starts now."""
+        `--resume`, and a limited case starts now. `by` a Claude turn (cases.turn_name), the conversation is told it in that
+        turn's name, as housekeepd's own message (`tell`), and what starts is a start nobody asked for at that moment."""
         reason = self.agent.off_reason()
         if reason:
             raise AgentOff(reason)
-        if not self.cases.accept(case_id, now):
+        if not self.cases.accept(case_id, now, by):
             return False
-        if not self.agent.look(case_id, now, words=ACCEPT_WORDS):
-            self.agent.ask(case_id, ACCEPT_WORDS, now, you=False)
+        words = agentrules.accept_message(by)
+        if by != USER:
+            self.agent.tell(case_id, words, now)
+        elif not self.agent.look(case_id, now, words=words):
+            self.agent.ask(case_id, words, now, you=False)
         return True
 
     def _shown(self, opened, now):

@@ -1632,6 +1632,41 @@ def test_run_under_hk_agent_with_its_case_is_not_refused(srv):    # the tap is C
     assert srv.engine.run_cases[-1] == 7 and srv.engine.by_hand[-1] is True    # as any `hk run` sends it, with its case
 
 
+_TAPS = {"accept": ("accept {idea}", "ACCEPTED {idea}", "{idea} accept"), "task": ("{idea} task",),
+         "dismiss": ("{idea} dismiss not now", "{note} close not now", "dismiss {note}", "{fold} dismiss not now"),
+         "resolve": ("{note} resolve it is done", "{note} fixed it is done")}
+
+
+@pytest.mark.parametrize("line", [line for lines in _TAPS.values() for line in lines] + ["resolve {note} it is done"])
+def test_a_tap_typed_by_a_turn_carries_the_turns_name_in_every_spelling(srv, book, line):
+    """The one rule: a turn's `hk` sends its own case with a tap, and what the tap leaves names the turn. Typed by a person,
+    the same line leaves the user's name."""
+    for env, whose in ((_as_agent(srv, {"HK_CASE": "7"}), "Claude Code, working on case 7"),
+                       ({"HK_SOCKET": srv.sock, "HK_TOKEN_FILE": srv.token_file}, "the user")):
+        idea = _rule_case(book, source="scout", kind="suggestion", title="an idea", ident="idea:x")
+        book.update_case(idea, idea="new")
+        note = srv.engine.cases.open_note("the fan is loud", now=time.time(), host="hub")
+        fold = [_rule_case(book, source="event", kind="capture", title="boom", ident="") for _ in range(2)]
+        words = line.format(idea=idea, note=note, fold="%d-%d" % tuple(fold)).split()
+        code, _, err = run_hk(words if words[0] == "resolve" else ["case", *words], srv, head=False, env=env)
+        assert (code, err) == (0, ""), line
+        said = [ln["text"] for cid in (idea, note, *fold) for ln in book.lines(cid)
+                if ln["kind"] in ("accepted", "task", "dismissed", "resolved")]
+        assert said and all("by " + whose in text for text in said), (line, said)
+
+
+def test_a_turns_tap_with_no_case_number_is_refused_in_words_and_changes_nothing(srv, book):
+    """As a run is: the case it names is what says whose it is."""
+    note = srv.engine.cases.open_note("the fan is loud", now=time.time(), host="hub")
+    for env in ({}, {"HK_CASE": ""}, {"HK_CASE": "x"}):
+        for argv in (["case", str(note), "dismiss"], ["resolve", str(note)], ["dismiss", "--finding", "5"],
+                     ["case", "%d,%d" % (note, note), "dismiss"]):
+            code, out, err = run_hk(argv, head=False, env=_as_agent(srv, env))
+            assert (code, out, err) == (2, "", "hk: %s\n" % cli.NO_TURN_CASE), argv
+    assert book.case(note)["closed"] is None and srv.engine.calls == []
+    assert run_hk(["show", str(note)], head=False, env=_as_agent(srv))[0] == 0    # a read needs no name
+
+
 @pytest.mark.parametrize("env", [{}, {"HK_CASE": ""}, {"HK_CASE": "  "}, {"HK_CASE": "x"}, {"HK_CASE": "-1"},
                                  {"HK_CASE": "1.5"}, {"HK_CASE": "7 8"}, {"HK_CASE": "\u0667"}],
                          ids=["unset", "empty", "blank", "text", "negative", "decimal", "two", "an Arabic digit"])

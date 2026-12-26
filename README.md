@@ -654,7 +654,8 @@ text holds the path only to search for it or to say it is refused too, and the t
 a path without naming it (`find /`, `du /`, `ls /srv/*`) is stopped by no rule of ours: the turn's mode decides, and the
 agent's instructions tell the turn not to. What is yours alone,
 `hk` itself refuses a turn (its `HK_AGENT` is set), however the command writes it: `hk ask`,
-`prompt`, `prompts`, `tui`, `tool approve` and `tool reject`, and a `hk run` with no case number in `HK_CASE`; a command
+`prompt`, `prompts`, `tui`, `tool approve` and `tool reject`, and a `hk run` or a tap on a case with no case number in
+`HK_CASE`; a command
 that clears the whole environment is the approved "runs as root" limit. Everything else goes to the mode, the other `hk`
 commands among it; only the read verbs (`hk status`, `show`, `read`, `list` or `ls`, `history` or `hist`, `inventory` or `inv`), `hk settle` and
 Read on `/var/log`, `/etc`, `/proc`, `/sys` and `/usr` run by an allow rule. The classifier is given (`autoMode`) the
@@ -981,7 +982,10 @@ Claude Code's own `hk` has `HK_AGENT` set, and there `hk` refuses `ask`, `prompt
 `tool reject` (the verb as `hk tool` reads it, so `hk tool 7 approve` too): exit 2, with the reason, however the
 command writes them (in any case, quoted, after `--socket` or `--token-file`). Every other line runs as it does without
 `HK_AGENT` (a verb in any case, `--socket` before it, `hk tool <name> off`, `approve` as a reason or a `--replaces`
-value), but its `hk run` refuses a run with no case number in `HK_CASE`. On a note it works on,
+value), but it refuses a run, and a tap on a case, with no case number in `HK_CASE`: the number says whose it is. What
+Claude Code taps itself (`hk case <id> accept|task|dismiss|resolve`, `hk resolve`, `hk dismiss --finding`) is told in its own
+name: the case's timeline says `dismissed by Claude Code, working on case 12: ...`, and a conversation that hears of it
+gets it as housekeepd's message, not as your words. On a note it works on,
 `hk settle <answer>` (with `HK_CASE`; `-` reads stdin, `--` goes before an answer that starts with a dash) closes the
 note with its answer: one Inbox line in the digest and no push. In a conversation the reply itself is the answer, so
 `settle` is only for a note.
