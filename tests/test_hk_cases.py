@@ -1886,7 +1886,7 @@ def test_a_morning_as_full_as_a_real_one_still_brings_the_phone_what_the_looks_r
                          "Closed by the daily look: 1 (vps: Reboot pending on vps)"]
     assert sum(l.startswith(("fail hub: open finding", "warn hub: open finding")) for l in lines) == 8
     notes = sum(l.startswith("note hub: open finding") for l in lines)
-    assert 0 < notes < 16 and lines[10 + notes] == "... and %d more on the page" % (16 - notes)
+    assert 0 < notes < 16 and lines[10 + notes] == "... and %d more notes on the page" % (16 - notes)
     at = lines.index("Daily look:")
     assert lines[at + 9] == "… %d more on the page" % (3 * len(HOSTS) - 8)    # its own eight lines are all there
     assert sum(l.startswith(("a note: ", "an idea ", "web1: unit new")) for l in lines) == 8

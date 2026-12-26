@@ -769,10 +769,10 @@ change takes it. Reviewers read this first and don't raise these again.
 - Why: a miss comes from a burst of alerts, or from an alert that arrives while a capture is mid-triage: rule,
   security and urgent cases already go first in the queue (`P_ALERT`, `P_URGENT`). A second triage lane doesn't help:
   the model server's throughput is fixed (two requests decode at about half speed each), so an alert run beside a
-  look finishes about when it would have after waiting. Measured from 2026-11-03 to 12-26, 455 of 644 security pushes
-  went without a why, all but two of them on seven days when one cause gave dozens of items at once: most often a
+  look finishes about when it would have after waiting. Measured from 2026-11-03 to 12-26, 453 of 644 security pushes
+  went without a why, all but two of them on eight days when one cause gave dozens of items at once: most often a
   program's random UDP ports (one finding a program since 2026-12-12), and 145 set-uid files of one container store (one
-  finding a store since 2026-12-25). A flood of captures waits too: of 138 in one evening (2026-12-23) 116 had their
+  finding a store since 2026-12-25). A flood of captures waits too: of 138 in one day (2026-12-23) 116 had their
   verdict after 180 s, and 11 after 30 min, too late for a push verdict to push (none was one; since 2026-12-25 captures
   with one kernel trace are one question).
 - Revisit when: a security or rule push goes without its why more than once a month.

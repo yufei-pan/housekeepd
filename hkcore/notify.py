@@ -303,7 +303,8 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     shown_beside = {}    # the cleared lines beside `fk` fixed lines, read through `gone` once each, not once a try
 
     def build(n, lk, ik, fk, k, hk, sk):
-        more = ["... and %d more on the page" % (len(lines) - n)] if n < len(lines) else []
+        left = len(lines) - n    # the notes are the last of `lines`: where only they were cut, the line says notes
+        more = ["... and %s on the page" % (_plural(left, "more note") if n >= urgent else "%d more" % left)] if left else []
         if fk not in shown_beside:
             hidden = set(ids[:fk])
             shown_beside[fk] = [text for cid, text in gone if cid is None or cid not in hidden]

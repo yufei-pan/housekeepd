@@ -622,7 +622,7 @@ def test_digest_text_lists_warns_then_notes_and_cuts(ntfy):
     assert len(body.encode()) <= BODY_MAX and body.endswith(PAGE)
     lines = body.splitlines()
     shown = sum(l.startswith("note ") for l in lines)
-    assert lines[shown] == "... and %d more on the page" % (100 - shown) and 0 < shown < 100
+    assert lines[shown] == "... and %d more notes on the page" % (100 - shown) and 0 < shown < 100
 
 
 def cleared_row(store, host, text, opened, closed, level="warn", tool="host"):
@@ -999,10 +999,21 @@ def test_digest_trims_plain_notes_before_what_a_person_can_act_on(wide):
     lines = body.splitlines()
     assert lines[:3] == ["fail web1: u1 failed", "warn web1: u0 failed", "warn web1: u2 failed"]
     kept = sum(l.startswith("note hub: ") for l in lines)
-    assert lines[3 + kept] == "... and %d more on the page" % (13 - kept)    # still true: each hidden one is counted
+    assert lines[3 + kept] == "... and %d more notes on the page" % (13 - kept)    # still true: each hidden one is counted
     look = sum(l.startswith("vps: ") for l in lines)
     assert (0 < kept < 13 and look == 8) if wide == 80 else (kept == 0 and 0 < look < 8), (kept, look)
     assert sum(l.startswith("asked: ") for l in lines) == sum(l.startswith("idea: ") for l in lines) == 3
+
+
+@pytest.mark.parametrize("level,words", [("note", "more notes"), ("warn", "more")])
+def test_digest_says_when_only_notes_were_cut(level, words):
+    """Under the warnings, "14 more on the page" read as 14 more warnings when only notes were left out."""
+    findings = [{"tool": "t", "host": "h", "key": "w", "level": "warn", "text": "first"}]
+    findings += [{"tool": "t", "host": "h", "key": "k%d" % i, "level": level, "text": "x" * 300} for i in range(30)]
+    _, body = digest_text(dict(STATUS, findings=findings), {}, 0, PAGE)
+    lines = body.splitlines()
+    shown = sum(l.startswith(("warn h: ", "note h: ")) for l in lines)
+    assert 1 < shown < 31 and lines[shown] == "... and %d %s on the page" % (31 - shown, words)
 
 
 def test_digest_counts_quiet_captures_and_hogs_with_link(ntfy, store):

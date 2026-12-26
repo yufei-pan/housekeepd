@@ -504,7 +504,7 @@ stays.
 **Expected.** On a security case, **Expected** (or `hk case <id> expected`) marks its item fine from then on, and takes
 back an alert of its case that has not gone out yet. On a group it marks all of them, and a later new one still alerts. The
 item's card runs again 10 seconds after your last such tap, so many in a row run it once. The mark lives in housekeepd's
-database, not in your expected lists: add a listener to its host's list to keep it for good.
+database, not in your expected lists: add a listener, or a tunnel's target, to its host's list to keep it for good.
 
 **Resolve.** When you or Claude fixed what a case is about, tap **Resolve** (or `hk resolve <id> [reason]`). On a case
 about a finding (a failing check, a security item, a hog) it runs that finding's check on its host now, and the case
