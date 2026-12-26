@@ -271,6 +271,11 @@ gets no line, so its fail closes.
 docker has no container of is not running; no answer (a dead daemon, a timeout) is unknown, and the run exits 3.
 While `update.service` runs, a container that is not up is not judged: the run says `unknown [container:<name>]`, so a
 fail from before the update holds through it and none opens for one the update is recreating.
+A container that is down has a Log button, as a failed unit has: `journal unit=docker:<name>`. Docker's default keeps a
+container's log in a file of its own, not in the journal, so `journal` reads it with `docker logs --timestamps --since
+--tail` (`container_lines`): both streams as one log by docker's time for each line, shown in the host's own time, with the
+journal's own search, counts and cuts, through the one door every tool's output passes. The name is checked by
+`hktool.container_name`. An update makes a container anew with an empty log, so the answer says that nothing older is in it.
 
 **An NVMe drive's lifetime writes.** The host card writes `nvme_written_bytes.<name>` for each NVMe controller whose
 SMART log (`nvme smart-log`, read every run for the health columns) holds a Data Units Written count that reads as a
@@ -2892,7 +2897,7 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   confirm reads it. And each has `reads` (`toolspec.only_reads`: a known tool that loaded, with neither `changes` nor
   `needs_confirm`; `/api/tools` gives each tool the same `reads`, and the page draws a button in a card's detail by it,
   whatever the run's own text claims),
-  true for a look such as the Log of a failed or stopped unit (`journal`, from the host card): the page and `hk tui` run it at one tap,
+  true for a look such as the Log of a failed or stopped unit or container (`journal`, from the host card): the page and `hk tui` run it at one tap,
   with no confirm and no `for`, and it is never a case's fix (`CaseBook.fix_of`) nor a button of the problem to the safe
   list (`SafeList.consider`), where it would stand for a different fix. A case's fix likewise ships `confirm_label` (uncut), which the case page's fix confirm reads, beside its
   `label`: the button's own when the fix is its card's button, so "Upgrade now" on the finding's row is "Upgrade now" on

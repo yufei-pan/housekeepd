@@ -309,3 +309,84 @@ def test_only_a_journal_that_starts_later_says_so_on_either_systemd(old):
     for since, later in (("50m", False), ("40m", False), ("60m", True)):
         rc, out = go(["since=" + since], Journald(HOUR, old))
         assert rc == 0 and out.splitlines()[0].endswith("; the journal here starts later than that") is later, since
+
+
+# -- a container's log: `docker logs` in place of journalctl ----------------------------------------------------------
+
+class Docker:
+    """`docker logs` over entries (epoch, stream, message), as docker 29 answers it: the last `--tail` lines of the log and
+    of those the ones from `--since` on (a bare epoch; `@epoch` is refused), each behind its time in UTC to the
+    nanosecond, the program's stderr on docker's own."""
+
+    def __init__(self, entries):
+        self.entries, self.calls = entries, []
+
+    def __call__(self, argv, timeout=10):
+        self.calls.append(list(argv))
+        assert argv[:3] == ["docker", "logs", "--timestamps"]    # and never journalctl beside it
+        if argv[-1] != "web-db":
+            return 1, "", "Error response from daemon: No such container: %s\n" % argv[-1]
+        since, tail = int(argv[argv.index("--since") + 1]), int(argv[argv.index("--tail") + 1])
+        got = {"out": "", "err": ""}
+        for t, stream, message in self.entries[-tail:]:
+            if t >= since:
+                at = datetime.datetime.fromtimestamp(int(t), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+                got[stream] += "%s.%09dZ %s\n" % (at, round(t % 1 * 1e9), message)
+        return 0, got["out"], got["err"]
+
+
+def local(t):
+    return datetime.datetime.fromtimestamp(t).astimezone().isoformat()
+
+
+STARTUP = [(NOW - 90000, "out", "an old start"), (NOW - 50, "out", "starting"), (NOW - 40.5, "err", "cannot open the store"),
+           (NOW - 40.25, "out", "half\nway"), (NOW - 40, "err", "exiting"), (NOW - 39, "out", "")]
+
+
+@pytest.mark.parametrize("word", ["docker:web-db", "Docker: web-db ", "container:web-db"])
+def test_a_containers_log_is_read_with_docker(word):
+    """Both of its streams as one log in the order they were written, in the host's own time as a journal's lines are."""
+    docker = Docker(STARTUP)
+    rc, out = go(["unit=" + word, "since=1h"], docker)
+    assert rc == 0
+    assert docker.calls == [["docker", "logs", "--timestamps", "--since", "%d" % (NOW - 3600), "--tail", "400", "web-db"]]
+    assert log_body(out) == [local(NOW - 50) + " starting", local(NOW - 41) + " cannot open the store",
+                             local(NOW - 41) + " half", "way", local(NOW - 40) + " exiting", local(NOW - 39) + " "]
+    assert re.search(r"^`{3,}log docker:web-db$", out, re.M)
+    head = out.splitlines()[0]
+    assert head.startswith("6 lines from `docker:web-db` since ")
+    assert head.endswith("; a container's log holds nothing from before the container was made")    # an update makes it anew
+
+
+def test_a_containers_log_is_searched_and_bounded_as_the_journal_is():
+    many = [(NOW - 3000 + i, "err" if i % 2 else "out", "line %d" % i) for i in range(1000)]
+    rc, out = go(["unit=docker:web-db", "lines=5000"], Docker(many))
+    assert rc == 0 and len(log_body(out)) == 400 and log_body(out)[-1].endswith(" line 999")
+    assert "; searched only the last 400 lines, back to %s;" % local(NOW - 2400) in out.splitlines()[0]
+    docker = Docker(many)
+    rc, out = go(["unit=docker:web-db", "grep=line 7|line 99", "lines=3"], docker)
+    assert rc == 0 and docker.calls[0][5:7] == ["--tail", "20000"]
+    assert [l.split(" ", 1)[1] for l in log_body(out)] == ["line 997", "line 998", "line 999"]
+    rc, out = go(["unit=docker:web-db"], Docker([(NOW - 5, "err", "y" * 5000)]))
+    assert rc == 0 and len(log_body(out)[0]) == 1000 and log_body(out)[0].endswith("…")
+
+
+@pytest.mark.parametrize("name", ["", "-f", "--follow", "a b", "a/b", "$(x)", "_x", "x"])
+def test_a_containers_name_is_checked_by_dockers_own_rule(name, capsys):
+    docker = Docker(STARTUP)
+    rc, out = go(["unit=docker:" + name], docker)
+    assert rc == 2 and docker.calls == [] and out == "" and "container" in capsys.readouterr().err
+
+
+def test_a_container_docker_cannot_read_is_exit_1(capsys):
+    rc, out = go(["unit=docker:gone"], Docker(STARTUP))
+    assert rc == 1 and out == ""
+    assert capsys.readouterr().err == "journal: docker logs Error response from daemon: No such container: gone\n"
+    rc, out = go(["unit=docker:web-db"], lambda argv, timeout: (124, "", ""))
+    assert rc == 1 and "docker logs timed out" in capsys.readouterr().err
+
+
+def test_a_time_that_no_calendar_has_is_left_as_it_stands():
+    """A carriage return in a program's output starts a line of its own here, which can begin with anything."""
+    rc, out = go(["unit=docker:web-db"], Docker([(NOW - 5, "out", "a\n2026-02-31T00:00:00.000000000Z b")]))
+    assert rc == 0 and sorted(log_body(out)) == ["2026-02-31T00:00:00.000000000Z b", local(NOW - 5) + " a"]

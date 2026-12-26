@@ -96,7 +96,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (no feed covers a pacman host's packages, so its card says they are not asked; the running kernel of a pacman host is judged by the known-exploited list's kernel entries, and that of a RHEL-family host by Red Hat's record of each for its main product, which Rocky and Alma follow, an entry Red Hat doesn't judge for its release counted as not judged; a RHEL host on extended support may see a kernel flaw it already fixed shown as open, naming the main release's newer build or, where the main product says the flaw stands, no build ("no fix yet" with Red Hat's word, or "no fix" for Will not fix and Out of support scope), until it runs the main release's fix, once Red Hat lists one there); pushes only what is known to be exploited and runs (a flaw nobody is known to exploit comes with the nightly update, and the scout reads for the rare one that can't wait); its card is one summary line (counting what it could not tell), the findings, and two lines where they apply (a source that didn't answer; a known-exploited push Debian rates unimportant), and its detail names the rest |
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
 | `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files (a container store in a folder of its own is one finding, with its count; a walk that was cut short warns), new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
-| `journal`, `unit-status` | read-only evidence the triage model may ask for |
+| `journal`, `unit-status` | read-only evidence the triage model may ask for; `journal` reads a container's log too (`unit=docker:web-db`) |
 | `unit-restart` | restarts one unit that is meant to run (it runs, failed, is enabled or generated, or has run since boot), on your tap or by a rule you approved; any other unit only by hand, and a target never |
 | `update-retry` | reruns a failed daily update, only its failed steps, on your tap or by a rule you approved |
 | `container-updates` | on demand (`hk read container-updates <host>`), no card: the compose containers that have a newer image than the one they run, by `dockcheck.sh -n`, each with both images' created time and version, revision and source labels and its mount points inside the container; it updates nothing (see Container updates) |
@@ -110,8 +110,8 @@ A tap on a card opens its detail, each host's tool run live with `--detail`. A t
 its card is grey, why no run since replaced it), with Run now for a fresh one; `hk read <tool> <host> --detail` prints
 it the same way. A button in a detail runs right there, after its one confirm: what ran and what it said show under the
 button's row, and the detail stays open, so the next button is one tap away; a new tap in the same row replaces that
-row's result. A button of a tool that only reads (the **Log** of a failed or stopped unit, which is `hk run journal unit=...`) runs with no
-confirm, on the home page too. An item you answered keeps its buttons until the panel closes, and a second tap runs it again, behind its
+row's result. A button of a tool that only reads (the **Log** of a failed or stopped unit, which is `hk run journal unit=...`,
+or of a container that is down, `unit=docker:<name>`) runs with no confirm, on the home page too. An item you answered keeps its buttons until the panel closes, and a second tap runs it again, behind its
 confirm. A tap before the detail has finished printing (a moment, for the shipped cards) can lose what it shows, though
 the run happens. Closing the panel stops showing a run that is still going, not the run.
 

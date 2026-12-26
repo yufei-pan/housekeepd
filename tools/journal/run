@@ -3,8 +3,9 @@
 parameter is untrusted and checked before journalctl sees it: the unit as unit-restart checks it (never a leading
 dash), `since` becomes an @epoch the tool computes itself, `grep` is plain text matched here (a `|` between texts keeps
 lines holding either) and never reaches journalctl, and `lines` is at most 400. The unit `kernel` (or `k`, `dmesg`)
-reads the kernel's own lines, which belong to no unit. The lines go in one log block; the tool prints no status
-block."""
+reads the kernel's own lines, which belong to no unit; `docker:<name>` reads a container's log with `docker logs`, since
+Docker's default keeps it in a file of its own and not in the journal. The lines go in one log block; the tool prints no
+status block."""
 import datetime
 import re
 import sys
@@ -35,6 +36,8 @@ KERNEL_WORDS = ("kernel", "k", "dmesg")
 KERNEL_MATCH = "_TRANSPORT=kernel"
 #   what journalctl's -k adds, without the -b it also implies, so `since` reaches back past a reboot; no unit
 #   name holds "=", so it can't be mistaken for one
+CONTAINER = "docker:"    # how a container's unit is written: `docker:web`; `container:web`, its finding's key, is taken too
+DOCKER_STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}Z ")    # `docker logs --timestamps`' time for a line, in UTC
 
 
 class BadParam(ValueError):
@@ -77,13 +80,19 @@ def grep_texts(grep):
 
 
 def parse(argv, now):
-    """(the unit, KERNEL_MATCH for the kernel or None for all; since epoch; the texts to keep lines for, none for all
-    lines; lines) from key=value arguments; BadParam when one is wrong."""
+    """(the unit, KERNEL_MATCH for the kernel, `docker:<name>` for a container or None for all; since epoch; the texts to
+    keep lines for, none for all lines; lines) from key=value arguments; BadParam when one is wrong."""
     p = hktool.args(argv)
     raw_unit = p.get("unit", "").strip()
     unit = None
+    kind, colon, name = raw_unit.partition(":")
     if raw_unit.lower() in KERNEL_WORDS:
         unit = KERNEL_MATCH
+    elif colon and kind.strip().lower() in ("docker", "container"):
+        name = hktool.container_name(name)
+        if name is None:
+            raise BadParam("unit: docker: takes a container's name (letters, digits, _ . and -, a letter or digit first)")
+        unit = CONTAINER + name
     elif raw_unit and raw_unit.lower() != "all":
         unit = hktool.unit_name(raw_unit)
         if unit is None:
@@ -125,6 +134,26 @@ def oldest_first(text):
     return [line for entry in reversed(entries) for line in entry]
 
 
+def container_lines(out, err):
+    """The two streams of `docker logs`, the program's stdout and stderr, as one log: by docker's time for each line, which
+    is then written as the journal's are, in the host's own time to the second. A line with no time (the program wrote a
+    carriage return) stays behind the one before it."""
+    entries = []
+    for line in out.splitlines() + err.splitlines():
+        if not entries or DOCKER_STAMP.match(line):
+            entries.append([line])
+        else:
+            entries[-1].append(line)
+    entries.sort(key=lambda entry: entry[0][:30])    # 30: the time's own length, so equal times keep each stream's order
+    for entry in entries:
+        try:
+            at = datetime.datetime.fromisoformat(entry[0][:19] + "+00:00").astimezone()
+            entry[0] = at.isoformat() + entry[0][30:]
+        except (ValueError, OverflowError):    # no such day: words of the program's own that look like a time
+            pass
+    return [line for entry in entries for line in entry]
+
+
 def clip(line):
     return line if len(line) <= LINE_MAX else line[:LINE_MAX - 1] + "…"
 
@@ -138,23 +167,23 @@ def main(argv=None, run=run_cmd, out=None, now=None):
         sys.stderr.write("journal: %s\n" % e)
         return 2
     kernel = unit == KERNEL_MATCH
+    container = bool(unit) and unit.startswith(CONTAINER)
+    asked = GREP_READ if grep else lines
     # -r, from the newest back: without it, systemd 252 gives `--since` with `-n` the first lines after it, not the last
     cmd = ["journalctl", "--no-pager", "-r", "-o", "short-iso", "--since", "@%d" % since]
-    if unit and not kernel:
-        cmd += ["-u", unit]
-    cmd += ["-n", str(GREP_READ if grep else lines)]
-    if kernel:
-        cmd += [KERNEL_MATCH]
+    if container:    # docker takes the bare epoch, no "@"
+        cmd = ["docker", "logs", "--timestamps", "--since", "%d" % since, "--tail", str(asked), unit[len(CONTAINER):]]
+    else:
+        cmd += (["-u", unit] if unit and not kernel else []) + ["-n", str(asked)] + ([KERNEL_MATCH] if kernel else [])
     ends = time.monotonic() + TIMEOUT_S
     rc, text, err = run(cmd, timeout=TIMEOUT_S)
     if rc != 0:
         why = "timed out after %d s" % TIMEOUT_S if rc == 124 else (err.strip() or "exited %d" % rc)
-        sys.stderr.write("journal: journalctl %s\n" % why)
+        sys.stderr.write("journal: %s %s\n" % ("docker logs" if container else "journalctl", why))
         return 1
-    kept = [l for l in oldest_first(text) if l != "-- No entries --"]
+    kept = container_lines(text, err) if container else [l for l in oldest_first(text) if l != "-- No entries --"]
     stamps = [m.group(0) for m in (STAMP.match(l) for l in kept) if m]
-    asked = GREP_READ if grep else lines
-    cut = len(stamps) >= asked    # journalctl gave all it was asked for: older lines may be there too
+    cut = len(stamps) >= asked    # journalctl (or docker) gave all it was asked for: older lines may be there too
     if grep:
         needles = [t.casefold() for t in grep]
         kept = [l for l in kept if any(n in l.casefold() for n in needles)]
@@ -169,6 +198,8 @@ def main(argv=None, run=run_cmd, out=None, now=None):
     if cut:    # a read cut by the cap says so, so "0 lines" never reads as "none since then"
         head += ("; searched only the last %d lines, back to %s; name a unit or a shorter since to reach further"
                  % (asked, stamps[0]))
+    elif container:    # an update makes it anew, with an empty log
+        head += "; a container's log holds nothing from before the container was made"
     elif starts_later(run, since, max(1, ends - time.monotonic())):
         head += "; the journal here starts later than that"
     report.md(head)

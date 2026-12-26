@@ -2375,6 +2375,14 @@ def test_a_failed_units_row_has_its_log_one_tap_away():
     assert (unit, since, lines) == ("app.service", 1_800_000_000 - 7 * 86400, 400)
 
 
+def test_a_container_that_is_down_has_its_log_one_tap_away():
+    r = host.judge_units({}, {}, [], {"web-db": False, "web": True, "asked": None})
+    assert keys(r) == [("fail", "container:web-db")]
+    assert r.actions == [("Log", "journal", {"unit": "docker:web-db", "since": "7d"}, "container:web-db")]
+    unit, since, texts, lines = load_run("journal").parse(["unit=docker:web-db", "since=7d"], 1_800_000_000)    # what it takes
+    assert (unit, since, lines) == ("docker:web-db", 1_800_000_000 - 7 * 86400, 400)
+
+
 def test_a_core_units_red_row_has_its_log_one_tap_away_too():
     # these push to the phone and have no Restart: why it is down is what the row can offer
     st = {"a.service": ("loaded", "inactive"), "d.service": ("not-found", "inactive"),
