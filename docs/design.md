@@ -1622,9 +1622,10 @@ does `/proc/uptime`. The note holds the first 160 characters of the command (`HO
 Should-have-pushed tap writes the job into the host's notes, not the run (`cases.taught_words`): `noise: "python3 busy on the
 CPU: python3 /srv/backup/verify.py --all"`, or `using much memory`, without the pid, the share and the ages, which are
 another's at the job's next run. The line so covers every later run of that command, and says nothing of another command
-of the same program, unless the two are alike through all 160 characters. Of several processes of one name at 90 % or more, the note describes the one that has used
-the most CPU since its start, with that one's share: a fresh burst reading higher for the half-second sample would
-else hide an old spin. A hog's triage is told (`triage.TASKS`) to push a test, a script or a one-shot job that a CPU
+of the same program, unless the two are alike through all 160 characters. Of several processes of one name at 90 % or
+more, the note describes the one that has used the most CPU since its start, with that one's share: a fresh burst reading
+higher for the half-second sample would else hide an old spin. A hog's triage is told (`triage.TASKS`) to push a test, a
+script or a one-shot job that a CPU
 note shows busy at a core for days, which never ends by itself and which nothing else reports, unless the user's notes
 call it noise; how long "days" is, is the model's judgement. Beyond the notes' word it is told nothing about what not to
 push (a sentence saying that a shorter one, or a service at its work, is not stuck kept a hung service run quiet), and
@@ -2100,21 +2101,25 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   (Accept's words, a verdict on a tool, and `NO_WORDS` for a tap with no words of its own: Look into it, Ask Claude,
   `hk ask --look`); or housekeepd's (`isSynthetic: true`): the quoted case (`first_message`), the scout's brief,
   `NO_WORDS` where nobody asked (a pick-up), the notes after a restart or a limit and before words that may have been
-  read, and what a Claude turn decided by a tap of its own. A new session, or a resume with a note, that also carries a person's words is two lines: housekeepd's first,
-  with `shouldQuery: false`, which starts no turn and is merged into the next, then theirs. The two are one place in
-  `unseen`, the words'. Claude gets the two as one message, with a line of Claude Code's over ours that it is no user
+  read, and what a Claude turn decided by a tap of its own. A new session, or a resume with a note, that also carries a
+  person's words is two lines: housekeepd's first, with `shouldQuery: false`, which starts no turn and is merged into the
+  next, then theirs. The two are one place in `unseen`, the words'. Claude gets the two as one message, with a line of
+  Claude Code's over ours that it is no user
   input (`[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]`) and none where that ends: a turn took what the person had
   typed for part of ours and asked for a yes before it did it. So ours then ends with `agentrules.OURS_END`, and
   `agent-system.md` says that the mark covers our part alone. What others wrote can't end our part for us: it stands
   between DATA markers, and `OURS_END` comes after the last of them. One with no words of a person's is one line, which
   starts the turn. The notes only ever stand at the start of what a process is given, so `without_notes` tells them from
   the words; a turn's decision may wait among a person's words, so `turns_part` tells it by its form, a paragraph of one
-  line that starts with the turn's name; and nothing is stored for either. Not probed on the real CLI when built: that the merged line has no `init` or
-  `result` of its own (one with `num_turns` 0 would be read as a `--resume`'s empty turn is). `client_composed` delivers
-  a text as written, with no `@path` in it expanded and no leading `/` run as a command. It is on every line of
-  housekeepd's, and on a person's only where their words hold one of the two (a pasted log line, `_ACTED_ON`): Claude
-  Code's own description of the field calls such a message content the user did not type, which contradicts `origin`
-  human beside it.
+  line that starts with the turn's name; and nothing is stored for either. Not probed on the real CLI when built: that the
+  merged line has no `init` or `result` of its own (one with `num_turns` 0 would be read as a `--resume`'s empty turn is).
+  `client_composed` delivers
+  a text as written, with no `@path` in it expanded and no leading `/` run as a command. By Claude Code's own text (read in
+  its binary, not probed) it also leaves out what Claude Code adds at a turn's start, the lists of skills and tools, which
+  then come with the first tool result: so on a turn that starts on a line of ours alone, a pick-up's or the scout's. It is
+  on every line of housekeepd's, and on a person's only where their words hold one of the two (a pasted log line,
+  `_ACTED_ON`): Claude Code's own description of the field calls such a message content the user did not type, which
+  contradicts `origin` human beside it.
 - *The lock* is a leaf: under it only memory and the store. Upcalls to the CaseBook, pipe writes and `Popen` come after
   its release, since `status` and `detail` read through it. A spawn marks the case `running` and registers the process
   under the lock first, so a message that arrives during `Popen` waits in that process's outbox. Each process has its
@@ -2904,8 +2909,9 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
 
 **Host notes.** Each host has notes, at most 8 KB, that the user writes: on the page, with `hk notes`, or by a
 Noise or Should-have-pushed tap, which appends one line quoting the case title (for a hog, its job: "Hogs"). The model
-reads them as trusted text in every triage. A Claude turn's `hk notes --set` or `--append` matches no rule of ours: in `auto` only the classifier,
-given the standing change (`STANDING_CHANGES`), stands between a turn and them; in `default` a tap does.
+reads them as trusted text in every triage. A Claude turn's `hk notes --set` or `--append` matches no rule of ours: in
+`auto` only the classifier, given the standing change (`STANDING_CHANGES`), stands between a turn and them; in `default` a
+tap does.
 
 **The inbox.** `POST /api/tell` (`hk tell`) stores a note of at most 4 KB as a case. An urgent note is triaged
 now; a deferred one waits for the first daily look on or after its date, and until then its case is a `note` (blue, not
@@ -3776,8 +3782,9 @@ desktop page with classic scrollbars doesn't shift sideways when the panel hides
 there waits for its first status). A finding's text leads to its case, and with no case to its card's detail on its host
 (`cardHref`), where the thing itself is: a question for the person has its buttons there, and nowhere in the row. After a
 Look into it the case is the person's own look, a conversation about the thing (kind `finding`): the text goes on leading
-to the card, and Open case N stands on the row where Look into it did (`openCaseTap`); a row no card shows leads to that case. One
-with neither (its tool has no card, as a detector's, or no card shows its host) is text alone, with no `›`. A finding the status marks `look` has Look into it on its row, which
+to the card, and Open case N stands on the row where Look into it did (`openCaseTap`); a row no card shows leads to that
+case. One with neither (its tool has no card, as a detector's, or no card shows its host) is text alone, with no `›`. A
+finding the status marks `look` has Look into it on its row, which
 posts `/api/ask {finding}` and sets `#case/<id>`. `#safe` opens the safe list (`GET /api/safe`): each entry with
 Pause or Resume and Remove (Remove asks once), then the open offers with Approve (`via: "list"`). A finding's fix
 button sends `for` (the finding's tool, host and key) with `confirm`, and a `done.offer` is shown under the run's
@@ -3969,8 +3976,8 @@ they run something on a host.
 A log line that names another case in our own code's words links to it, so a case that counts a problem leads to each
 repeat, and one a daily look raised or closed to that look. In the kinds `again`, `repeats`, `withdrew` and `opened case`
 that is the first number (`NAMES_CASE`); in the others (`opened: from case 12`, `resolved: by the daily look, case 12`,
-`attention: still open as case 12`, `resolved case 12` and `not resolved: case 12`, and a tap `by Claude Code, working on case 12`)
-only where the line starts with those very words (`OUR_WORDS`). A number in anyone else's words is text.
+`attention: still open as case 12`, `resolved case 12` and `not resolved: case 12`, and a tap `by Claude Code, working on
+case 12`) only where the line starts with those very words (`OUR_WORDS`). A number in anyone else's words is text.
 
 `lineEl` keeps a conversation's lines away from the data blocks: `you`, `asked` and `agent` are text, `claude` is
 `{textOnly: true}`, and a `claude-tool` (and a capture's excerpt) is a fold with a `<pre>` set as text, never

@@ -344,8 +344,9 @@ finding with no case of its own (a failed unit, a pending reboot) leads to its c
 question waiting for you has its buttons there; a detector's finding has no card, and no link), and has **Look into it**
 too, on its row: one tap opens a
 case about it and takes you there, with a turn that finds out why and changes nothing without asking. The row then still
-leads to the card, and **Open case 12** beside it to the case. That case doesn't push, closes when the finding clears, and steps aside if the finding later opens its own rule, security or hog case,
-which pushes as ever. On a warn or a fail it is your own look, so you can also close it
+leads to the card, and **Open case 12** beside it to the case. That case doesn't push, closes when the finding clears, and
+steps aside if the finding later opens its own rule, security or hog case, which pushes as ever. On a warn or a fail it is
+your own look, so you can also close it
 yourself, with **Dismiss** or **Resolve** (see Resolve): the finding stays on its card and in the count until its tool
 stops reporting it, and a later Look into it opens a new case. A detector's warn (disk-trend, say) differs: the case
 on it, your look or the one the detector opens by itself, closes on your word the same way and stays the warn's own, so
@@ -657,9 +658,9 @@ a path without naming it (`find /`, `du /`, `ls /srv/*`) is stopped by no rule o
 agent's instructions tell the turn not to. What is yours alone,
 `hk` itself refuses a turn (its `HK_AGENT` is set), however the command writes it: `hk ask`,
 `prompt`, `prompts`, `tui`, `tool approve` and `tool reject`, and a `hk run` or a tap on a case with no case number in
-`HK_CASE`; a command
-that clears the whole environment is the approved "runs as root" limit. Everything else goes to the mode, the other `hk`
-commands among it; only the read verbs (`hk status`, `show`, `read`, `list` or `ls`, `history` or `hist`, `inventory` or `inv`), `hk settle` and
+`HK_CASE`; a command that clears the whole environment is the approved "runs as root" limit. Everything else goes to the
+mode, the other `hk` commands among it; only the read verbs (`hk status`, `show`, `read`, `list` or `ls`, `history` or
+`hist`, `inventory` or `inv`), `hk settle` and
 Read on `/var/log`, `/etc`, `/proc`, `/sys` and `/usr` run by an allow rule. The classifier is given (`autoMode`) the
 instruction to block a change to housekeepd's standing decisions that your message didn't ask for (approving, pausing,
 resuming or removing a safe-list entry, Expected, accepting a suggestion (`hk case <id> accept`), teaching triage from a

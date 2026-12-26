@@ -488,6 +488,15 @@ def test_both_prompts_say_housekeepds_own_message_is_the_task_and_never_the_user
         assert "marked as not the user's" in text and "is your task" in text, text[:60]
 
 
+def test_the_scouts_prompt_says_where_its_task_stands_and_what_may_follow_it():
+    """Words the user types to a look that waits go with it, after the line that ends ours: the task is not the last line."""
+    text = " ".join(SCOUT_FILE.read_text().split())
+    assert "last line is your task" not in text and "what it asks for after its last quote is your task" in text
+    assert "says \"%s.\", what follows is the user's own" % agentrules.OURS_END.split(".")[0] in text
+    message = scout_message(_brief(), now=NOW, zone=UTC, known=())
+    assert message.rindex("<<END ") < message.index(SCOUT_TASK)
+
+
 def test_the_prompt_says_the_mark_over_housekeepds_message_does_not_reach_the_users_words():
     """Claude gets both as one message: without this a turn took what the user had typed for part of ours, which is never
     the user asking, and asked for a yes first."""
