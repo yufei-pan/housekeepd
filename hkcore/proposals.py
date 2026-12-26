@@ -67,7 +67,7 @@ def _check_path(path):
         raise ValueError("%r: a path can't hold .." % path)
     if any(part.startswith(".") for part in parts):
         raise ValueError("%r: no dot names" % path)
-    if not all("!" <= c <= "~" for c in path) or any(len(part) > 255 for part in parts):
+    if not all("!" <= c <= "~" for c in path):
         raise ValueError("%r: a path is printable ASCII (no space), so it reads as it is" % path)
 
 
@@ -221,7 +221,7 @@ def _trimmed(a, b):
 def _hunk_at(line, n):
     """A hunk header with its line numbers `n` higher."""
     m = _HUNK.fullmatch(line)
-    return line if m is None or not n else "@@ -%d%s +%d%s @@" % (int(m[1]) + n, m[2] or "", int(m[3]) + n, m[4] or "")
+    return line if m is None else "@@ -%d%s +%d%s @@" % (int(m[1]) + n, m[2] or "", int(m[3]) + n, m[4] or "")
 
 
 def _diff(old, new):
@@ -250,8 +250,7 @@ def _interpreter(text):
     """The program a `#!` line names (`env python3` is python3), or None."""
     words = text.split("\n", 1)[0][2:].split() if text.startswith("#!") else []
     if words and os.path.basename(words[0]) == "env":
-        words = [w for w in words[1:] if not w.startswith("-") and "=" not in w][:1]    # env's options and NAME=value
-        return words[0] if words else None
+        words = [w for w in words[1:] if not w.startswith("-") and "=" not in w]    # env's options and NAME=value
     return os.path.basename(words[0]) if words else None
 
 
@@ -457,7 +456,7 @@ class Proposals:
         replaces = json.loads(row["replaces"] or "[]")
         current = self.store.agent_tool(name)
         base = self._base(row, current)
-        new = base is None and (current is None or current["proposal_id"] == row["id"])
+        new = base is None
         words = ["Turns off the repo tool %s and runs this instead" % x for x in replaces]
         for x in replaces:
             state = self.store.tool_state(x)
@@ -644,8 +643,7 @@ class Proposals:
             root.mkdir(mode=0o700, parents=True, exist_ok=True)
             _remove(fresh)
             _remove(old)
-            shutil.copytree(self._frozen(row["id"]), fresh, symlinks=True)
-            _set_modes(fresh)
+            shutil.copytree(self._frozen(row["id"]), fresh, symlinks=True)    # the modes too
             if not toolspec.digest_matches(fresh, row["digest"]):
                 raise ProposalRefused(EDITED)
             had = os.path.lexists(live)

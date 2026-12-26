@@ -990,12 +990,11 @@ def test_a_new_version_with_the_same_files_says_so(engine):
 
 def test_a_decided_proposals_page_still_says_what_was_decided(engine):
     """Its case is read after the decision too."""
-    approved(engine)
-    changed, new = approved(engine, files={**FILES, "extra": "more\n"}), approved(engine, "other")
+    first, changed = approved(engine), approved(engine, files={**FILES, "extra": "more\n"})
     review = review_of(engine, changed)
     assert review["words"] == ["A new version of this tool"] and "+more" in review["diff"]
-    review = review_of(engine, new)
-    assert (review["words"], review["diff"]) == (["A new tool"], "")
+    for new in (first, approved(engine, "other")):    # the first version's page too, once there is a second
+        assert (review_of(engine, new)["words"], review_of(engine, new)["diff"]) == (["A new tool"], "")
     made = propose(engine, "third")
     engine.proposals.reject(made["proposal"], "not for this host", "page", NOW)
     assert review_of(engine, made)["reason"] == "not for this host"
@@ -1149,10 +1148,11 @@ def test_a_helper_that_looks_executable_is_noted_in_the_answer_and_the_review(en
 
 def test_a_helper_is_told_its_own_interpreter(engine):
     files = {**FILES, "a": "#!/usr/bin/env python3\n", "b": "#!/bin/bash -e\n", "c": "#!\n", "d": "x\n",
-             "e": "#!/usr/bin/env -S python3 -u\n", "f": "#!/usr/bin/env FOO=1 -i sh\n", "g": "#!/usr/bin/env\n"}
+             "e": "#!/usr/bin/env -S python3 -u\n", "f": "#!/usr/bin/env FOO=1 -i sh\n", "g": "#!/usr/bin/env\n",
+             "h": "#!/usr/bin/env /usr/bin/python3\n"}
     notes = engine.proposals.propose("mine", files, [], None, "cli", NOW, ["d"])["notes"]
     assert [n.rsplit("interpreter", 1)[1] for n in notes] == [" (python3 a)", " (bash b)", "", "", " (python3 e)",
-                                                              " (sh f)", ""]
+                                                              " (sh f)", "", " (python3 h)"]
 
 
 def test_a_file_that_runs_by_name_is_noted(engine):
@@ -1417,6 +1417,12 @@ def test_a_propose_with_no_place_for_the_copy_says_so(engine):
     engine.config.proposals_dir.write_text("a file where the folder should be\n")
     with pytest.raises(ProposalRefused, match="can't freeze mine: "):
         propose(engine)
+
+
+def test_a_name_too_long_for_a_file_is_refused_in_the_file_systems_own_words(engine):
+    with pytest.raises(ProposalRefused, match="can't freeze mine: .*File name too long"):
+        propose(engine, files={**FILES, "x" * 256: "x\n"})
+    assert engine.store.proposals() == [] and copies(engine) == []
 
 
 def test_an_old_copy_under_a_number_given_again_is_replaced(engine):
