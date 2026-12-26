@@ -2778,7 +2778,7 @@ def test_runs_ended_by_shutdown_are_not_applied(engine):
     engine.begin_stop()
     assert engine.stopping
     run_id = feed(engine, "power", "hub", [], exit=143, reason="exit 143")    # killed by the shutdown
-    feed(engine, "power", "hub", [], unreachable=True, reason="unreachable: ssh exit 255", step=600)
+    feed(engine, "power", "hub", [], exit=255, unreachable=True, reason="unreachable: ssh exit 255", step=600)
     assert engine.store.latest("power", "hub") == before_latest    # not grey, output kept
     assert [(r["ident"], r["level"], r["missing_streak"], r["pushed"]) for r in open_rows(engine)] == before
     assert calls(engine) == pushes
@@ -3763,7 +3763,7 @@ def test_run_on_local_runs_once_per_host_locally_and_never_marks_reachability(tm
         assert names == sorted(h.name for h in HOSTS)
         assert all(env.get("HK_SOCKET") == "/run/x/w.sock" for _, env in e.runner.envs)
         assert e._last_ok == {}
-        e.runner.script[("trend", "vps")] = result("trend", "vps", NOW, unreachable=True, reason=NO_ROUTE)
+        e.runner.script[("trend", "vps")] = result("trend", "vps", NOW, exit=255, unreachable=True, reason=NO_ROUTE)
         for _ in range(10):
             e.clock.t += 300
             e.next_due.clear()

@@ -144,12 +144,12 @@ class RunResult:
 
     @property
     def ok(self):
-        return self.exit == 0 and not self.timed_out and not self.unreachable
+        return self.exit == 0    # a run cut at its time has 124 or none, an unreachable host 255
 
     @property
     def incomplete(self):
         """The tool ran and printed what it could, but one of its sources did not answer (exit 3)."""
-        return self.exit == INCOMPLETE and not self.timed_out and not self.unreachable
+        return self.exit == INCOMPLETE
 
     @property
     def wall_s(self):
