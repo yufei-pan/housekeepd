@@ -164,7 +164,7 @@ globalThis.document = {
   querySelectorAll: (sel) => [...byId.values()].flatMap((e) => e.querySelectorAll(sel)),
 };
 globalThis.setInterval = (fn, ms) => intervals.push({ fn, ms });
-const pollTimers = [];    // the case poll's timers, fired by hand; any other timer but a fix's below is a real one
+const pollTimers = [];    // the case poll's timers, fired by hand; any other timer is a real one
 const inertTimers = [];    // a prompt's 600 ms of taking no tap, ended by hand (`calm`)
 const realSetTimeout = globalThis.setTimeout;
 globalThis.setTimeout = (fn, ms, ...rest) => {
@@ -174,10 +174,6 @@ globalThis.setTimeout = (fn, ms, ...rest) => {
     inertTimers.push(handle);
     return handle;
   }
-  // A case fix's redraw 3 s after its Started never runs: no test waits for it, and a real one redrew the page of
-  // the same case id that a test about 3 s later showed (R72: the fix tapped on case 87 blanked a later test's
-  // Stopping. on case 87, when load had put that test 3 s after it).
-  if (ms === 3000) return 0;
   return realSetTimeout(fn, ms, ...rest);
 };
 const realClearTimeout = globalThis.clearTimeout;
@@ -1326,7 +1322,7 @@ test("the poll keeps the draft, the focus and the scroll through redraws", async
   await fire();
   await settle();
   assert.equal(caseGets["/api/cases/212"], whole + 1);
-  assert.equal(pollTimers.length, 0);    // and the poll is over
+  assert.deepEqual(pollTimers.map((t) => t.ms), [15000]);    // and the poll goes on at the home page's pace
   assert.equal(named(panelBody(), "Stop"), undefined);
   assert.equal(area(panelBody()), box);
   assert.equal(box.isConnected, true);
@@ -1359,12 +1355,12 @@ test("a redraw that can't load keeps the page and tries again", async () => {
   await fire();
   assert.equal(area(panelBody()), box);
   assert.equal(byClass(panelBody(), "error").length, 0);
+  assert.ok(named(panelBody(), "Stop"));    // still the old draw
   assert.equal(pollTimers.length, 1);
   gets["/api/cases/213"] = answer(c, { state: "idle" }, []);
   pollAnswers.push(answer(c, { state: "idle" }, []));
   await fire();
   await settle();
-  assert.equal(pollTimers.length, 0);
   assert.equal(named(panelBody(), "Stop"), undefined);
 });
 
@@ -1430,37 +1426,101 @@ test("a queued case gains its resume line when its session starts", async () => 
   pollTimers.length = 0;
 });
 
-test("a turn started elsewhere starts the poll", async () => {
+test("a turn started elsewhere, on an open case or a closed one, shows at the next poll", async () => {
   await pollWith({});
-  pollTimers.length = 0;
-  const idle = talk(219, { state: "idle", session: SID, resume_cmd: RESUME });
-  await showCase(idle);
-  assert.equal(pollTimers.length, 0);
-  const running = answer(idle, { state: "running" });
-  gets["/api/cases/219"] = running;
-  statuses.push({ ...status(T, []), run_code: "code-9", open_cases: [{ ...idle, needs_you: false, agent_state: "running" }] });
-  poll();
-  await settle();
-  await settle();
-  assert.equal(pollTimers.length, 1);
-  assert.ok(named(panelBody(), "Stop"));
+  for (const c of [talk(219, { state: "idle", session: SID, resume_cmd: RESUME }),
+    talk(431, { state: "idle", session: SID, resume_cmd: RESUME }, { closed: T - 100, close_reason: "done" })]) {
+    pollTimers.length = 0;
+    await showCase(c);
+    assert.ok(area(panelBody()) && named(panelBody(), "Send"));    // a closed case takes words too
+    assert.deepEqual(pollTimers.map((t) => t.ms), [15000]);
+    const running = answer(c, { state: "running" });
+    gets[`/api/cases/${c.id}`] = running;
+    pollAnswers.push(running);
+    await fire();
+    await settle();
+    assert.ok(named(panelBody(), "Stop"));
+    assert.deepEqual(pollTimers.map((t) => t.ms), [1500]);
+  }
   document.getElementById("panel-close").click();
   pollTimers.length = 0;
 });
 
-test("a turn the runner lists, though the case list was read a moment before it, starts the poll", async () => {
+// what the server answers a poll with: no evidence, no review, only the lines since
+const polledOf = (c, lines, extra = {}) => {
+  const { evidence, proposal, ...rest } = { ...c, ...extra };
+  return { ...rest, lines };
+};
+
+test("an open case on the page is no snapshot: its verdict, a fix, its close land with no turn going and no tap", async () => {
   await pollWith({});
   pollTimers.length = 0;
-  const idle = talk(218, { state: "idle", session: SID, resume_cmd: RESUME });
-  await showCase(idle);
-  gets["/api/cases/218"] = answer(idle, { state: "running" });
-  statuses.push({ ...status(T, []), run_code: "code-9", agent: { ...VIEW, running: [218] },
-    open_cases: [{ ...idle, needs_you: false, agent_state: "idle" }] });    // the snapshot of the case is older than the runner's
-  poll();
+  const c = { ...CASE, id: 440, kind: "security", security: 1, verdict: null, fix: null, no_verdict: "triage is at it", taps: ["expected"],
+    proposal: null, lines: [ln(1, "opened", "fail nc listens")] };
+  await showCase(c);
+  assert.match(panelBody().textContent, /No verdict yet: triage is at it/);
+  const whole = caseGets["/api/cases/440"];
+  const steps = [
+    [{ verdict: { why: ["nc is a planted shell"], suggestions: [] }, no_verdict: null }, ln(2, "verdict", "nc is a planted shell"),
+      /Why \(owl\): nc is a planted shell/],
+    [{ fix: { label: "Stop nc", tool: "unit-restart", host: "hub", args: { unit: "nc" }, code: "fix-440" } }, ln(3, "fix", "fix offered: Stop nc"),
+      /Stop nc/],
+    [{ autofix_running: true }, ln(4, "auto-fix", "started"), /An auto-fix is running/],
+    [{ closed: T - 5, close_reason: "resolved by itself", autofix_running: false, fix: null }, ln(5, "closed", "resolved by itself"),
+      /closed: resolved by itself/]];
+  let now = c;
+  for (const [i, [more, line, words]] of steps.entries()) {
+    now = { ...now, ...more, lines: [...now.lines, line] };
+    gets["/api/cases/440"] = now;
+    pollAnswers.push(polledOf(now, [line]));
+    await fire();
+    await settle();
+    assert.match(panelBody().textContent, words);
+    assert.equal(caseGets["/api/cases/440"], whole + 1 + i);    // drawn once for each
+    assert.deepEqual(pollTimers.map((t) => t.ms), [15000]);
+  }
+  pollAnswers.push(polledOf(now, []), polledOf(now, [ln(6, "agent", "a word")], { why: "Claude's last words", agent_why: "Claude's last words" }));
+  await fire();
+  await fire();
+  assert.equal(caseGets["/api/cases/440"], whole + steps.length);    // nothing new, and what a turn writes as it goes: no draw
+  assert.match(byClass(panelBody(), "timeline")[0].textContent, /a word/);
+  document.getElementById("panel-close").click();
+  pollTimers.length = 0;
+});
+
+test("a tapped fix says Started until its result lands, asked for as often as a turn", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = { ...CASE, id: 441, lines: [ln(1, "opened", "fail smbd")], offer: null };
+  await showCase(c);
+  calm();
+  const started = { ...c, fix: null, lines: [...c.lines, ln(2, "fix", "fix started: Restart smbd")] };
+  gets["/api/cases/441"] = started;
+  answers.push({ status: 202, body: { case: 441 } });
+  nextStatus();
+  named(panelBody(), "Run: unit-restart restic").click();
   await settle();
   await settle();
-  assert.equal(pollTimers.length, 1);
-  assert.ok(named(panelBody(), "Stop"));
+  assert.equal(named(panelBody(), "Run: unit-restart restic"), undefined);    // its code is used
+  assert.match(panelBody().textContent, /Started: the result lands here and in a push\./);
+  assert.equal(pollTimers.at(-1).ms, 1500);
+  pollTimers.splice(0, pollTimers.length - 1);    // the first draw's, which asks nothing any more
+  pollAnswers.push(polledOf(started, []));
+  await fire();    // still at it
+  assert.match(panelBody().textContent, /Started:/);
+  assert.equal(pollTimers[0].ms, 1500);
+  const result = ln(3, "fix", "Restart smbd worked");
+  pollAnswers.push(polledOf(started, [result]));
+  await fire();
+  assert.match(byClass(panelBody(), "timeline")[0].textContent, /Restart smbd worked/);
+  assert.equal(pollTimers[0].ms, 1500);    // once more: its offer is made a moment after the result
+  const offered = { ...started, lines: [...started.lines, result], offer: { ...OFFER, words: "restart smbd by itself" } };
+  gets["/api/cases/441"] = offered;
+  pollAnswers.push(polledOf(offered, []));
+  await fire();
+  await settle();
+  assert.match(panelBody().textContent, /restart smbd by itself/);
+  assert.deepEqual(pollTimers.map((t) => t.ms), [15000]);
   document.getElementById("panel-close").click();
   pollTimers.length = 0;
 });
@@ -1688,20 +1748,6 @@ test("coming back to a case page asks for it again", async () => {
   await settle();
   assert.equal(caseGets["/api/cases/430"], before + 1);
   assert.match(panelBody().textContent, /the answer/);
-});
-
-test("a turn started on a closed case elsewhere starts the poll, which the open cases can't show", async () => {
-  await pollWith({});
-  const closed = talk(431, { state: "idle", session: SID, resume_cmd: RESUME }, { closed: T - 100, close_reason: "done" });
-  pollTimers.length = 0;
-  await showCase(closed);
-  assert.ok(area(panelBody()) && named(panelBody(), "Send"));    // a closed case takes words (spec 4)
-  assert.equal(pollTimers.length, 0);
-  gets["/api/cases/431"] = answer(closed, { state: "running", session: SID, resume_cmd: RESUME });
-  await pollWith({ running: [431] });    // hk ask --case 431: not in open_cases, but the runner lists its process
-  await settle();
-  assert.ok(named(panelBody(), "Stop"));
-  assert.equal(pollTimers.length, 1);
 });
 
 test("with the agent off in the middle of a turn the page keeps Stop and the live text, and offers nothing new", async () => {

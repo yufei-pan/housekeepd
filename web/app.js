@@ -19,8 +19,8 @@ const CHART_CACHE_MS = 60000;
 const TOOLS_EVERY_MS = 600000;    // the tool list is fetched again at most this often (and when the tab shows)
 const DRAW_EVERY_MS = 250;    // a streaming run is redrawn at most this often
 const CLOSED_EVERY_MS = 60000;    // the last 24 h of closed cases is fetched again at most this often
-const CASE_POLL_MS = 1500;    // a case with a turn going is asked for what is new this often
-const CASE_LIMITED_MS = 15000;    // and one waiting out a limit this often
+const CASE_POLL_MS = 1500;    // a case with a turn going, or a fix just tapped, is asked for what is new this often
+const CASE_IDLE_MS = POLL_MS;    // and any other case on the page as often as the home page: a verdict, a fix, a close lands
 const DAY_S = 86400;
 const $ = (id) => document.getElementById(id);
 
@@ -1365,7 +1365,7 @@ function viewOf(cid) {
   let v = caseViews.get(cid);
   if (!v) {
     v = { cid, live: el("div", { class: "agent-live" }), prompts: el("div", { class: "agent-prompts" }), reply: null,
-      whole: new Map(), review: null, timeline: null, after: 0, key: "", agent: null, liveSig: "", every: 0, run: 0,
+      whole: new Map(), review: null, timeline: null, after: 0, key: "", agent: null, liveSig: "", run: 0, fixing: false,
       checking: false };
     caseViews.set(cid, v);
   }
@@ -1399,15 +1399,16 @@ async function drawCase(cid, signal, message = "") {
   const view = viewOf(cid);
   const body = $("panel-body");
   const top = body.scrollTop;
+  if (caseView !== view) view.fixing = false;    // opened again: a fix tapped back then has long told how it went
   const follow = caseView === view && atBottom(body);
   const open = caseView === view ? foldsOpen() : new Set();
   syncChildren(body, caseEls(c, now, message, view));
   for (const d of body.querySelectorAll(".tl-fold[data-fold]")) if (open.has(d.dataset.fold)) d.open = true;
-  const busy = pollEvery(c.agent.state) > 0 || c.agent.prompts.length > 0;
+  const busy = turnOn(c.agent.state) || c.agent.prompts.length > 0;
   const toBottom = follow || (caseView !== view && busy);
   caseView = view;
   view.after = highestLine(c.lines, 0);
-  view.key = pollKey(c.agent);
+  view.key = pollKey(c);
   drawLive(view, c.agent, now);
   takePrompts(view, c.agent);
   // A case opened with a turn going or a prompt waiting starts at the bottom, where the reply and the answer are, so
@@ -1422,13 +1423,23 @@ async function drawCase(cid, signal, message = "") {
 
 const TURN_STATES = new Set(["queued", "running", "waiting", "closing"]);
 
-function pollEvery(state) {
-  return TURN_STATES.has(state) ? CASE_POLL_MS : state === "limited" ? CASE_LIMITED_MS : 0;
+// A turn on the case: at work, or waiting out a limit.
+function turnOn(state) {
+  return TURN_STATES.has(state) || state === "limited";
 }
 
-// What a poll can't just append: when it changes, the case is drawn again.
-function pollKey(agent) {
-  return JSON.stringify([TURN_STATES.has(agent.state) ? "turn" : agent.state, agent.enabled, agent.session, agent.limit_text]);
+function pollEvery(view) {
+  return TURN_STATES.has(view.agent.state) || view.fixing ? CASE_POLL_MS : CASE_IDLE_MS;
+}
+
+// What a poll can't just append: when it changes, the case is drawn again. Of the conversation, its state's kind; of the
+// case itself every field (the verdict, the fix, an offer, the taps, how it closed), but its lines, what a turn writes as
+// it goes (`why`, `agent_*`) and what a poll leaves out. hk tui reads a case whole again by the same rule.
+const POLLED_APART = /^(lines|why|agent.*|evidence|proposal)$/;
+function pollKey(c) {
+  const { state, enabled, session, limit_text } = c.agent;
+  return JSON.stringify([TURN_STATES.has(state) ? "turn" : state, enabled, session, limit_text,
+    Object.entries(c).filter(([k]) => !POLLED_APART.test(k))]);
 }
 
 // `after` is the highest id seen, never the last line's: a clock stepping back reorders a whole case's lines.
@@ -1730,19 +1741,17 @@ async function pollPrompts(view, listed, signal) {
   takePrompts(view, agent, ids);
 }
 
-// While a turn is going: asks for what is new after the highest line seen, appends the lines and replaces the live and
-// prompt regions, nothing else. When the state's kind changes (the turn is over, it hit a limit, it got a session) the
-// case is drawn once, which starts the next poll if one is due. Ends when the panel's signal aborts, or a newer draw
-// has started its own.
+// While the case is on the page: asks for what is new after the highest line seen, appends the lines and replaces the live
+// and prompt regions, nothing else. When what else it shows changes (pollKey: its verdict is in, it closed, a turn began
+// or ended) the case is drawn once, which starts the next poll. Ends when the panel's signal aborts, or a newer draw has
+// started its own.
 function pollCase(cid, signal) {
   const view = viewOf(cid);
   const run = ++view.run;
-  const every = pollEvery(view.agent.state);
-  view.every = every;
-  if (!every) return;
   const alive = () => !signal.aborted && view.run === run && caseView === view;
   const tick = async () => {
     if (!alive()) return;
+    const every = pollEvery(view);    // before the answer: a fix's offer may come a moment after its result
     let c = null;
     let lost = "";
     try {
@@ -1771,13 +1780,14 @@ function pollCase(cid, signal) {
         const cut = [...view.whole].find(([id, w]) => !known.has(id) && w.el.getBoundingClientRect().top < top);
         if (cut) cut[1].el.scrollIntoView?.({ block: "start" });
       }
-      if (pollKey(c.agent) !== view.key && await drawCase(cid, signal)) return;
+      if (c.lines.some((ln) => ln.kind === "fix")) view.fixing = false;    // "fix started" came with the tap's own draw
+      if (pollKey(c) !== view.key && await drawCase(cid, signal)) return;
     } else {
       drawLive(view, view.agent, serverNow(), lost);
     }
     if (alive()) setTimeout(tick, every);
   };
-  setTimeout(tick, every);
+  setTimeout(tick, pollEvery(view));
 }
 
 // A draft is kept per box in sessionStorage (this tab only), and goes when its words are sent. Storage can be missing
@@ -1867,7 +1877,7 @@ function agentEls(c, now, say, view) {
     if (idea) view.agentMsg = text;
     refreshCase(c.id, idea ? "" : text);
   };
-  const going = pollEvery(a.state) > 0;
+  const going = turnOn(a.state);
   const started = Boolean(a.session) || going;
   // With the agent off nothing new starts (no reply box, no Look), but a turn still going can be watched and stopped.
   if (!a.enabled && !going) return [el("p", { class: "dim agent-off" }, String(a.why ?? ""))];
@@ -1961,7 +1971,8 @@ function caseEls(c, now, message, view) {
         const r = await postJSON(`/api/fix/${encodeURIComponent(c.fix.code)}`);
         if (r.ok) {
           setText(say, "Started: the result lands here and in a push.");
-          setTimeout(() => refreshCase(c.id, say.textContent), 3000);
+          view.fixing = true;    // until the poll brings it
+          refreshCase(c.id, say.textContent);
           poll();
         }
         return r;
@@ -2559,11 +2570,6 @@ async function poll() {
     renderAsk(s);
     renderSummary(s, now);
     renderCards(s);
-    const shown = caseView && (s.open_cases || []).find((c) => c && c.id === caseView.cid);
-    // a turn started elsewhere. The case list is read a moment before the runner's, so a turn claimed in between shows in
-    // `running` only; and a closed case isn't in open_cases at all
-    const going = caseView && ((shown && pollEvery(shown.agent_state) > 0) || s.agent.running.includes(caseView.cid));
-    if (going && !caseView.every) refreshCase(caseView.cid);
     if (safeShown && $("panel").open && panelAbort) drawSafe(panelAbort.signal, safeSay ? safeSay.textContent : "", true);
     const shell = $("shell");
     const href = s.links && safeHref(s.links.zellij);

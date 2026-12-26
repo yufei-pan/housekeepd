@@ -3719,16 +3719,19 @@ is more than a Stop button. A case
 with no `no_verdict` from the server draws no "No verdict yet", and `claude_label` is the only source of `for Claude
 Code` and `Claude looked`.
 
-`pollCase` runs by `setTimeout` every 1.5 s in `queued`, `running`, `waiting` and `closing`, and every 15 s in
-`limited`, with `after` set to the highest line id seen; a detail with `after` carries no `evidence` (up to 64 KB,
+`pollCase` runs by `setTimeout` for whatever case is on the page, open or closed: every 1.5 s in `queued`, `running`,
+`waiting` and `closing` and after a tapped fix until its result is in, and every 15 s otherwise (`CASE_IDLE_MS`, the home
+page's own pace), with `after` set to the highest line id seen; a detail with `after` carries no `evidence` (up to 64 KB,
 read by nobody polling) and cut prompts. It appends new lines and replaces the live and prompt regions only. Each new
 prompt id, cut or not, is shown from one fetch of the case without `after`, kept by id until the poll stops listing
 it: a poll's own copy is never drawn as a command, and a fetch that fails is tried at the next poll with nothing drawn
-till then. When the state's kind, the session, `enabled` or `limit_text` changes, it draws the case once, which starts
-the next poll if one is due, and a draw that fails leaves the page as it is and the poll goes on. A status poll that
-finds a turn on the shown case with no case poll running (a push's tap, `hk ask`) draws it too, so the poll starts:
-the case is in `open_cases` with a turn state, or, for a closed case, listed in `agent.running`. Coming back to the
-page (`visibilitychange`) draws the shown case again, since a turn may have run and ended while it was away. With the
+till then. When the state's kind, the session, `enabled`, `limit_text` or any field of the case itself changes (`pollKey`: the
+verdict, the fix, an offer, the taps, how it closed; not its lines, nor what a turn writes as it goes, `why` and `agent_*`,
+nor the evidence and the review, which a poll leaves out: `hk tui`'s rule too), it draws the case once, which starts the
+next poll, and a draw that fails leaves the page as it is and the poll goes on. So a verdict that comes after the push that
+opened the page (306 of 586 pushed cases in one store, the median 6 minutes later), a fix's result, an auto-fix, a close
+and a turn started elsewhere all land on a page that is only being read. Coming back to the
+page (`visibilitychange`) draws the shown case again at once. With the
 agent off in the middle of a turn the case page keeps Stop, the live text and the prompts (`stop_turn` doesn't need
 the agent on) and offers no reply box or Look. A case opens at the bottom when a turn is going or a prompt waits:
 `drawCase` sets the scroll after `drawLive` and `takePrompts` have filled the live line and the prompts, which on a first
