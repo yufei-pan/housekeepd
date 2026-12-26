@@ -684,6 +684,60 @@ def test_a_flaw_only_a_stopped_container_might_run_is_counted_not_judged(tool, h
     assert set(r.findings) == {kev_key("container/web")} and r.parsed.unknown == STOPPED
 
 
+def test_the_hosts_unrun_copy_does_not_say_that_nothing_runs_a_stopped_containers(tool, host, fake, monkeypatch):
+    """One CVE in two packages, two subjects: the host's, which nothing runs, and `db`'s, which stopped."""
+    docker(host, [ctr("db", pid=70)])
+    kept(host, "c", 70)
+    openssl_on_kev(host, fake)
+    libc_on_kev(fake)    # the same CVE in the container's release
+    once_asked(tool, monkeypatch, lambda: shutil.rmtree(str(host.root / "proc/70")))
+    r = go(tool, host, fake, ["--detail"])
+    assert "; 1 known exploited, 1 not judged; " in r.card[0] and "no service runs" not in r.text
+
+
+def test_a_container_that_stops_while_it_is_judged_is_not_judged(tool, host, fake, monkeypatch):
+    """Gone while its packages are read: whether it was still there is looked at after the read, not before it."""
+    docker(host, [ctr("db", pid=70)])
+    kept(host, "c", 70)
+    libc_on_kev(fake)
+    real = hkinv.container_package_files
+
+    def during(*args):
+        shutil.rmtree(str(host.root / "proc/70"))
+        return real(*args)
+    monkeypatch.setattr(hkinv, "container_package_files", during)
+    r = go(tool, host, fake)
+    assert not r.findings and r.parsed.unknown == STOPPED
+
+
+def test_not_judged_counts_flaws_not_containers(tool, host, fake, monkeypatch):
+    docker(host, [ctr("db", pid=70)])
+    kept(host, "c", 70)
+    libc_on_kev(fake)
+    app_on_kev(fake, B)
+    once_asked(tool, monkeypatch, lambda: shutil.rmtree(str(host.root / "proc/70")))
+    r = go(tool, host, fake)
+    assert "; 2 known exploited, 2 not judged; " in r.card[0]
+
+
+def test_processes_that_dont_read_when_the_containers_are_judged_are_not_answered(tool, host, fake, monkeypatch):
+    """The run reads the processes twice, the second time to judge the containers: that one failing is said too."""
+    docker(host, [ctr("db", pid=70)])
+    kept(host, "c", 70)
+    libc_on_kev(fake)
+    real, reads = hkinv.processes, []
+
+    def processes(proc):
+        reads.append(proc)
+        if len(reads) == 2:
+            raise OSError("gone")
+        return real(proc)
+    monkeypatch.setattr(hkinv, "processes", processes)
+    r = go(tool, host, fake)
+    assert len(reads) == 2 and r.rc == 3 and r.card[0] == "Not answered: processes"
+    assert r.findings[kev_key("container/db")].text.endswith(" in container db" + UNREAD)
+
+
 def test_a_restarted_container_keeps_its_open_finding(tool, host, fake, watch, monkeypatch):
     """Through the real Engine: the CVE is live in `db`, whose main process goes while the watch runs, run after run. Its
     finding neither closes nor pushes again."""
