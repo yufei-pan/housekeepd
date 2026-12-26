@@ -1621,19 +1621,18 @@ sample's own read of `/proc/<pid>/stat`, and the age from the kernel's boot cloc
 does `/proc/uptime`. The note holds the first 160 characters of the command (`HOG_COMMAND_MAX`). A Noise or
 Should-have-pushed tap writes the job into the host's notes, not the run (`cases.taught_words`): `noise: "python3 busy on the
 CPU: python3 /srv/backup/verify.py --all"`, or `using much memory`, without the pid, the share and the ages, which are
-another's at the job's next run. The model judges each later run by that line, and is told what it covers: the same
-job when only a pid, a port, a date, a temporary folder or a session's id differs, and not another test file, project,
-subcommand or input of the program (two commands alike through all 160 characters are one job to it). Of several
-processes of one name at 90 % or more, the note describes the one that has used the most CPU since its start, with
-that one's share: a fresh burst reading higher for the half-second sample would else hide an old spin. A hog's triage
-is told (`triage.TASKS`) to push a test, a
-script or a one-shot job that a CPU
-note shows busy at a core for days, which never ends by itself and which nothing else reports, unless the user's notes
-call it noise; how long "days" is, is the model's judgement. Beyond the notes' word it is told nothing about what not to
-push (a sentence saying that a shorter one, or a service at its work, is not stuck kept a hung service run quiet), and
-nothing about memory hogs (with a task not limited to CPU notes it pushed render jobs holding memory). A VM's QEMU is no
-memory hog: its RAM is what the VM's config gives it. It is told by its binary (`/proc/<pid>/exe` a QEMU in `/usr/bin` or
-`/usr/libexec`), never by its name, and its CPU still counts.
+another's at the job's next run. The model judges each later run by those notes, and is told what a Noise line covers:
+the same job when only a pid, a port, a date, a temporary folder or a session's id differs, and not another test file,
+project, subcommand or input of the program (two commands alike through all 160 characters are one job to it). Of
+several processes of one name at 90 % or more, the note describes the one that has used the most CPU since its start,
+with that one's share: a fresh burst reading higher for the half-second sample would else hide an old spin. A hog's
+triage is told (`triage.TASKS`) to push a test, a script or a one-shot job that a CPU note shows busy at a core for
+days, which never ends by itself and which nothing else reports, unless the user's notes call it noise; how long "days"
+is, is the model's judgement. Beyond the notes' word it is told nothing about what not to push (a sentence saying that a
+shorter one, or a service at its work, is not stuck kept a hung service run quiet), and nothing about memory hogs (with
+a task not limited to CPU notes it pushed render jobs holding memory). A VM's QEMU is no memory hog: its RAM is what the
+VM's config gives it. It is told by its binary (`/proc/<pid>/exe` a QEMU in `/usr/bin` or `/usr/libexec`), never by its
+name, and its CPU still counts.
 
 ## Cases
 
@@ -3977,12 +3976,13 @@ set, so a redraw (a poll, coming back to the page) draws the button at work (`Ch
 starts nothing; the answer redraws the case with its words. The fix button, Allow and Approve keep their amber edge:
 they run something on a host.
 
-A log line that names another case in our own code's words links to it, so a case that counts a problem leads to each
-repeat, and one a daily look raised or closed to that look. In the kinds `again`, `repeats`, `withdrew` and `opened case`
+A log line in which our own code names another case links to it, in the forms below, so a case that counts a problem leads
+to each repeat, and one a daily look raised or closed to that look. In the kinds `again`, `repeats`, `withdrew` and `opened case`
 that is the first number (`NAMES_CASE`); in the others (`opened: from case 12`, `opened: from the scout, case 12`,
 `resolved: by the daily look, case 12`, `attention: still open as case 12`, `resolved case 12` and `not resolved: case 12`,
 a tap `by Claude Code, working on case 12`, and `closed: withdrawn by Claude Code, working on case 12`) only where the line
-starts with those very words (`OUR_WORDS`). A number in anyone else's words is text.
+starts with those very words (`OUR_WORDS`). A number in anyone else's words is text, and so is the one in a `closed` line
+that gives a turn's reason: the turn's tap has its own line above it.
 
 `lineEl` keeps a conversation's lines away from the data blocks: `you`, `asked` and `agent` are text, `claude` is
 `{textOnly: true}`, and a `claude-tool` (and a capture's excerpt) is a fold with a `<pre>` set as text, never

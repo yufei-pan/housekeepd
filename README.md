@@ -466,9 +466,9 @@ auto-fix is running for this problem"). The home page marks a covered finding "(
 **Teaching the model.** Cases where the model decides get **Noise** and **Should have pushed** taps. A tap adds one
 line to that host's notes, which the model reads in every triage. On a process that kept the CPU or the memory busy the
 line names the job, its name and the first 160 characters of its command (`noise: "python3 busy on the CPU: python3
-/srv/backup/verify.py --all"`), with no pid, share or age. It covers the job's later runs too, also where a port, a date
-or a temporary folder in the command differs, and no other job of the same program. The model decides that each time, and
-two commands that differ only past those characters are one job to it. You can also edit the notes on the page or with
+/srv/backup/verify.py --all"`), with no pid, share or age. A Noise line covers the job's later runs too, also where a port, a
+date or a temporary folder in the command differs, and no other job of the same program. The model decides that each time,
+and two commands that differ only past those characters are one job to it. You can also edit the notes on the page or with
 `hk notes`.
 
 **Dismissing a note.** An event (a firewatcher capture) shows as a note for a day, beside its capture case, which closes
