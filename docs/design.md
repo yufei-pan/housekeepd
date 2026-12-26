@@ -1524,8 +1524,8 @@ note shows busy at a core for days, which never ends by itself and which nothing
 call it noise; how long "days" is, is the model's judgement. Beyond the notes' word it is told nothing about what not to
 push (a sentence saying that a shorter one, or a service at its work, is not stuck kept a hung service run quiet), and
 nothing about memory hogs (with a task not limited to CPU notes it pushed render jobs holding memory). A VM's QEMU is no
-memory hog: its RAM is what the VM's config gives it. It is told by its binary (`/proc/<pid>/exe` a QEMU in `/usr/bin` or `/usr/libexec`), never by its name, and its CPU still
-counts.
+memory hog: its RAM is what the VM's config gives it. It is told by its binary (`/proc/<pid>/exe` a QEMU in `/usr/bin` or
+`/usr/libexec`), never by its name, and its CPU still counts.
 
 ## Cases
 
