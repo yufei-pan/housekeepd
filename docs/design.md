@@ -4111,9 +4111,10 @@ A send cut short (a body past what the route reads) is still read for the answer
 no answer is "not answering".
 Its exit codes are part of its interface: 0 ok, 1 something needs you or an error answer, 2 a wrong command line,
 3 housekeepd not answering, and for `hk run` the tool's own exit. A line with no command word is the dashboard, its one
-word a host; with anything behind that word that the dashboard doesn't take (a second word, another option) it is told
-`no command named X`, and a command typed behind an option is told that options go after it. Started as `hwstat`, it is
-`hk dashboard` with that name's options. `term.py` draws the dashboard; it replaces every control character in tool
+word a host (`-h` behind it is the dashboard's help). With a second word it is told `no command named X`; with only an
+option behind the word that the dashboard doesn't take, `no command named X, and a host's dashboard takes no --json`,
+which is true for a host and for a slip. A command typed behind an option is told that it comes first. Started as
+`hwstat`, it is `hk dashboard` with that name's options. `term.py` draws the dashboard; it replaces every control character in tool
 output before drawing, so planted escape sequences never reach the terminal. A table costs the cells its rows have: no
 more of them are read than the terminal has columns (the last one read holds the rest of its row), and a column that
 would start past the terminal's width isn't lined up, so one wide cell widens no other row. A finding's line starts
