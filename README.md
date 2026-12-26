@@ -960,8 +960,9 @@ marked seeded and not reviewed.
     hk prompt <id> allow|deny [reason...]   answer one (a reason goes with deny)
     hk prompt <id> answer [<label>...] [--other TEXT]...   answer a question, by its labels or in free text
     hk tui                   a full-screen view for a terminal: what needs you as a list kept up to date, the
-                             dashboard, an item with its taps (a number marks one, Enter sends it; a fix asks once:
-                             y, Enter), a command prompt's Allow and Deny, the tools, and a case's conversation
+                             dashboard, an item with its taps (a number marks one, Enter sends it; a fix, an Allow
+                             and an Accept ask once, naming what they are about to do: y, Enter), a command prompt's
+                             Allow and Deny, the tools, and a case's conversation
                              opened in a new zellij tab. Made for zellij's web client, and checked only there:
                              another terminal works if it happens to (docs/limitations.md)
     hk -h                    the rest

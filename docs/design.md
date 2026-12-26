@@ -4288,16 +4288,21 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   "[label] (only on the page)", and is no tap. Look into it posts `/api/ask` `{finding}` and opens the case; a note's
   Dismiss posts `/api/cases/<ids>/dismiss` `{}`, or `/api/findings/<id>/dismiss` `{}` for a note with no case (said with
   `cli.finding_dismiss_text`); a case's taps are its `taps`, in the server's order and the page's
-  labels, posting `/api/cases/<id>/<verb>` `{}` (Expected after one confirm in `expected_words`; a Dismiss of what the
+  labels, posting `/api/cases/<id>/<verb>` `{}` (Expected after one confirm in `expected_words`, Accept after one that names
+  the suggestion's title; a Dismiss of what the
   scout filed with an optional `reason`; Resolve with no timeout, as `hk resolve`), and the server's answer is said in
   `hk`'s own words (`cli.tap_text`, `resolve_text`, `dismiss_text`, `run_end`: the text `hk case`, `hk resolve` and `hk
   run` print), not a third copy of the page's. A command prompt that waits on the case has its taps, "Allow prompt N"
-  and "Deny prompt N", posting `/api/prompts/<id>` `{allow: true}` or `{allow: false, message?}` (Deny takes a reason on
-  a typed line). Allow is left out where the server marks the prompt `cut` or gives an `allow_why` (what would run
+  and "Deny prompt N", posting `/api/prompts/<id>` `{allow: true}` (after one confirm that shows the command whole) or
+  `{allow: false, message?}` (Deny takes a reason on
+  a typed line). Allow and Accept ask, and no other tap of a case but Expected does: a number is typed for the screen that
+  was read, and a refresh in between can put another prompt, or another suggestion, under it, so "1, Enter" could let a
+  command run that nobody had read. The confirm follows no refresh, and names what the yes is for. Allow is left out where the server marks the prompt `cut` or gives an `allow_why` (what would run
   differs). Allow does not wait until the whole command was shown, and that is a ruling, not a bug: the server alone
   decides whether a prompt may be allowed, the case view shows the command whole (from the detail), a window too short
   for it says so in its "… N more lines" row, and the command sits right above its taps, so marking Allow scrolls the
-  window to the command's last lines before Enter sends; the page's Allow does not wait for a scroll either. A question
+  window to the command's last lines, as the confirm's window stands on them; the page's Allow does not wait for a scroll
+  either. A question
   is not answered here: it shows its text and `hk prompt <id> answer`. The Tools list says which tools only the page
   runs ("page only") and opens no form for one; a form with no field to fill (no parameters, and one host) has no typed
   line (`q` quits there, and the arrows scroll its description); the form posts `{tool, host, args, detail: true,

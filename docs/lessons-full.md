@@ -3407,3 +3407,13 @@ entries go last, in the same commit as the change:
 - Original design was wrong because: `via` answered which client asked, and there was one kind of actor behind each.
 - Lesson: when a field that says who acted gets its first new actor, look for every other route that keeps the same fact:
   the day before, only the cases' and the findings' got it.
+
+## 2026-12-26 A yes names what it is for, where the screen can have moved
+- Changed: in `hk tui` an Allow and an Accept ask once more, and the question holds the command whole, or the suggestion's
+  title; they were posted at the Enter that sent the marked tap. No other tap got a question.
+- Why we had to change: a refresh every 2 s can put another prompt under a number between the reading and the "1, Enter",
+  and the pair would then let a command run as root that nobody had read. Found by reading the code, not seen to happen.
+- Original design was wrong because: a mark holds the tap's identity through a refresh, but a number is turned into a mark
+  only when it is typed, from the frame drawn last, and that frame can be newer than the one the person read.
+- Lesson: on a screen that redraws itself, a short key stands for what was read, not for what is there now. Where the act
+  can't be taken back, ask on a screen that no longer moves, and put what it acts on into the question.
