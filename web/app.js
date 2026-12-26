@@ -1193,7 +1193,7 @@ function metaEls(parts) {
 
 function whoWhen(verb, w, now) {
   if (!w || typeof w !== "object") return [];
-  const where = VIA[w.via] ?? String(w.via ?? "");    // an unknown via is shown as it is
+  const where = VIA[w.via] ?? String(w.via ?? "");    // any other as it is: a turn's is "by Claude Code, working on case 12"
   const text = `${verb} ${where}`.trimEnd();
   return typeof w.at === "number" ? [text + " ", ageEl(w.at, now)] : [text];
 }

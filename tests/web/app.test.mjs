@@ -926,6 +926,14 @@ test("safe view keeps its ages moving and redraws on a poll while open", async (
   assert.equal(safeGets, before);
 });
 
+test("safe list names the Claude turn that approved or resumed an entry", async () => {
+  const turn = "by Claude Code, working on case 12";
+  await showSafe({ entries: [{ ...ENTRY, approved: { via: turn, device: "", at: T - 7200 },
+    resumed: { via: turn, device: "", at: T - 3600 } }], offers: [] });
+  assert.match(rowsOf("safe-entry")[0].textContent,
+    /approved by Claude Code, working on case 12 \S+ \S+ ago · resumed by Claude Code, working on case 12 \S+ \S+ ago/);
+});
+
 test("safe list shows an unknown via as the server sent it", async () => {
   await showSafe({ entries: [{ ...ENTRY, approved: { via: "carrier-pigeon", device: "", at: T - 7200 } }], offers: [] });
   assert.match(rowsOf("safe-entry")[0].textContent, /approved carrier-pigeon /);

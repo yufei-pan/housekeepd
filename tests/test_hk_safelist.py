@@ -1230,6 +1230,14 @@ def test_status_says_auto_fix_on_or_paused(engine):
     assert mine()["autofix"] == "" and mine()["text"] == "app.service failed"
 
 
+def test_an_approval_is_kept_with_a_known_channel_or_a_turns_name(engine):
+    eid = add_entry(engine)
+    for via, kept in (("hk", "hk"), ("by Claude Code, working on case 12", "by Claude Code, working on case 12"),
+                      ("by somebody", "push"), ("Claude Code", "push"), (None, "push")):
+        engine.safe.pause(eid, "paused with hk", engine.clock.t)
+        assert engine.safe.resume(eid, via, "", engine.clock.t)["resumed"]["via"] == kept
+
+
 def test_status_says_auto_fix_on_only_where_the_rule_will_act(engine):
     """A finding open since before the approval or the resume is not the rule's: "(auto-fix on)" had its reader wait for a
     fix that never came."""

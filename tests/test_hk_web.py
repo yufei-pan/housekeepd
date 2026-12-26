@@ -2094,6 +2094,21 @@ def test_offer_approve_by_id_records_hk_for_cli(safe_srv):
     assert post(safe_srv, "/api/safe/offer/%d/frob" % o["id"], headers=cli, code=False)[0] == 400
 
 
+def test_a_turns_tap_on_the_safe_list_is_told_in_its_name(safe_srv):
+    """An approve, a resume or a pause that a Claude turn typed read "with hk", as the user's own."""
+    turn = "by Claude Code, working on case 12"
+    cli = {**user(safe_srv), **JSON}
+    o = offered(safe_srv)
+    status, body = post(safe_srv, "/api/safe/offer/%d/approve" % o["id"], {"case": "12"}, headers=cli, code=False)
+    assert status == 201 and body["entry"]["approved"] == {"via": turn, "device": "", "at": ANY}
+    path = "/api/safe/entry/%d/" % body["entry"]["id"]
+    assert post(safe_srv, path + "pause", {"case": 12}, headers=cli, code=False)[1]["entry"]["pause_reason"] == "paused " + turn
+    assert post(safe_srv, path + "resume", {"case": 12}, headers=cli, code=False)[1]["entry"]["resumed"]["via"] == turn
+    assert post(safe_srv, path + "pause", {"case": "x"}, headers=cli, code=False)[0] == 400    # no case's number
+    status, body = post(safe_srv, path + "pause", {"case": 12})    # a page is a person's, whatever its body says
+    assert status == 200 and body["entry"]["pause_reason"] == "paused on the page"
+
+
 def test_offer_approve_by_id_from_the_page_is_list(safe_srv):
     o = offered(safe_srv)
     status, body = post(safe_srv, "/api/safe/offer/%d/approve" % o["id"])

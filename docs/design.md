@@ -2830,13 +2830,14 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   while an active entry has the rule, and an open one for the rule is shown again instead of a new one.
 - **Approving** makes an entry in `safe_entries` (its runs go in `safe_runs`, kept a year). It records the
   rule, its words, who proposed it (the case or run, and when) and who approved it: the channel (`push`, `case`,
-  `home`, `list` or `hk`, a label only), the device's tailnet address and the time. An entry is active or paused;
+  `home`, `list` or `hk`, a label only; for a Claude turn's `hk`, "by " and its name), the device's tailnet address and
+  the time. An entry is active or paused;
   a paused one records when and why, and a resume records who and when.
 - **The endpoints.** `POST /api/safe/<code>` approves (201 `{"entry"}`; 404 unknown, 410 used or expired; a page
   may say `{"via": "case" | "home" | "list"}`). `GET /api/safe` lists the entries and the open offers (codes only to
   page callers). `POST /api/safe/entry/<id>/<verb>` pauses, resumes (`unpause`) or removes (`rm`, `delete`) an
   entry, and `POST /api/safe/offer/<id>/approve` approves an offer by id; both take the run code from a page
-  caller and record the channel `hk` for the CLI token. For a page caller, the entry route records the `via` its
+  caller and record the channel `hk` for the CLI token, or the turn whose `case` the body names (`_safe_via`). For a page caller, the entry route records the `via` its
   body says when it is one of the page channels above (the case page's paused box sends `case`), else `list`; the
   offer-by-id route always records `list`. `/api/run`'s `for` never implies `confirm`: a
   `changes` tool needs it either way; with `for`, a run answers 409 "an auto-fix is running for this problem" while
@@ -4198,7 +4199,9 @@ routes read it in one place (`_Handler._by`): `by` is `the user`, or `Claude Cod
 and it goes with the tap. The timeline says it: `accepted by ...`, `dismissed by ...`, `kept as a task by ...`, `resolved: by
 ...`, and `a check by ...` for a Resolve's check. So does a close reason: `resolved by Claude Code, working on case 12: <reason>`,
 and `dismissed: Claude Code, working on case 12: <reason>`, where a person's says `dismissed: <reason>`. A conversation is
-told it as housekeepd's own message, in the turn's name ("Whose words"). A tap at the page, in `hk tui` or by `hk` in a
+told it as housekeepd's own message, in the turn's name ("Whose words"). `hk safe approve|resume|pause` sends the same
+`case`: the entry keeps `by Claude Code, working on case 12` where a person's keeps the channel ("The safe list"), and the
+safe list says so on the page and in `hk`. A tap at the page, in `hk tui` or by `hk` in a
 person's terminal names no case, and its words are the user's. Noise, Should have pushed and Expected leave no name on the
 case, whoever taps.
 

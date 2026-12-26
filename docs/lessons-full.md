@@ -3397,3 +3397,13 @@ entries go last, in the same commit as the change:
 - Original design was wrong because: the alias was kept without asking who still reads it, so nothing would ever end it.
 - Lesson: an accepted form stays accepted where someone may still send or read it (a config key, a stored text). Between
   two programs that are installed as one there is no such someone: rename both ends in one change.
+
+## 2026-12-26 A tap on the safe list says whose it is
+- Changed: `POST /api/safe/offer/<id>/approve`, `/api/safe/entry/<id>/<verb>` and `/api/safe/<code>` take `case` from the
+  CLI token, as the taps on a case and a finding do ("A tap says whose it is", 2026-12-25). The entry's `approved.via` and
+  `resumed.via` are then `by Claude Code, working on case 12`, where they were `hk`, and its `pause_reason` says `paused
+  by ...`. `hk safe approve|resume|pause|remove` typed by a turn with no case number in `HK_CASE` is refused (exit 2).
+- Why we had to change: an approval a turn typed read "approved with hk", as the user's own.
+- Original design was wrong because: `via` answered which client asked, and there was one kind of actor behind each.
+- Lesson: when a field that says who acted gets its first new actor, look for every other route that keeps the same fact:
+  the day before, only the cases' and the findings' got it.

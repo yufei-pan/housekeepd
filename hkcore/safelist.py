@@ -24,7 +24,7 @@ import time
 
 from hkcore import scrub, toolspec
 from hkcore.blocks import buttons_for, one_line, parse
-from hkcore.cases import EXCERPT_MAX
+from hkcore.cases import EXCERPT_MAX, TURN
 from hkcore.triage import refused_restart
 
 OFFER_TTL_S = 86400    # an offer lasts this long, whatever becomes of its case
@@ -38,7 +38,8 @@ FINDING_TEXT_MAX = 120    # characters of the finding's text in the rule's words
 #   and a longer text (half of all findings, up to 412) would hide the fix, which the line names after it
 SAFE_VERBS = {"pause": "pause", "resume": "resume", "unpause": "resume", "remove": "remove", "rm": "remove",
               "delete": "remove"}    # the words for an entry's action, in the page's routes and in `hk safe`
-VIAS = ("push", "case", "home", "list", "hk")    # approval channels: a label only, it never decides anything
+VIAS = ("push", "case", "home", "list", "hk")    # approval channels: a label only, it never decides anything. A Claude
+#   turn's `hk` has none: what is kept there is "by " and the turn's name (cases.turn_name), which reads the same way
 
 AGAIN_S = 26 * 3600    # a finding first seen within this of the entry's last run start "came back" (a day, plus slack)
 #   the user's pick "Once a day, then push" makes the day; 2 h of slack for a nightly job's start drifting
@@ -65,6 +66,11 @@ def rule_words(host, card_label, finding_text, label, known=()):
     if len(text) > FINDING_TEXT_MAX:
         text = scrub.head(text, FINDING_TEXT_MAX - 1, known) + "…"
     return "From now on, on %s: when the %s card finds `%s`, %s, at most once a day." % (host, card_label, text, label)
+
+
+def _via(via):
+    """The channel an approval or a resume is kept with: a word of VIAS, or a Claude turn's name behind "by "."""
+    return via if via in VIAS or str(via).startswith("by " + TURN) else "push"
 
 
 def _args_of(row):
@@ -210,8 +216,7 @@ class SafeList:
     def approve(self, *, code=None, offer_id=None, via, device, now):
         """Approves an offer, by its code (a button) or its id (`hk`, the list): the entry it makes, or the paused
         entry it resumes. LookupError for no such offer, PermissionError(OFFER_GONE) for one used or expired."""
-        via = via if via in VIAS else "push"
-        device = str(device or "")
+        via, device = _via(via), str(device or "")
         with self._lock():
             if code is not None:
                 row = self.store.fix_code(str(code))
@@ -304,7 +309,7 @@ class SafeList:
     def _set_active(self, entry_id, via, device, now):
         """Active again, with who and when; its open "Resume auto-fix" offers have nothing left to do."""
         self.store.update_entry(entry_id, state="active", paused_at=None, pause_reason=None, resumed_at=now,
-                                resumed_via=via if via in VIAS else "push", resumed_device=str(device or ""))
+                                resumed_via=_via(via), resumed_device=str(device or ""))
         self.store.void_entry_offers(entry_id, "resumed", now)
 
     def resume(self, entry_id, via, device, now):

@@ -1734,6 +1734,20 @@ def test_a_turns_tap_with_no_case_number_is_refused_in_words_and_changes_nothing
     assert run_hk(["show", str(note)], head=False, env=_as_agent(srv))[0] == 0    # a read needs no name
 
 
+def test_a_turns_hk_safe_is_told_in_the_turns_name(safe_srv):
+    agent = lambda case: {"HK_AGENT": "1", "HK_SOCKET": str(safe_srv.sock), "HK_TOKEN_FILE": str(safe_srv.config.cli_token),
+                          **({"HK_CASE": case} if case else {})}
+    offer = _offer(safe_srv)
+    code, out, err = run_hk(["safe", "approve", str(offer["id"])], head=False, env=agent(""))
+    assert (code, out, err) == (2, "", "hk: %s\n" % cli.NO_TURN_CASE) and safe_srv.store.entries() == []
+    code, out, err = run_hk(["safe", "approve", str(offer["id"])], head=False, env=agent("12"))
+    assert (code, err) == (0, "")
+    assert re.search(r"approved \S+ \S+ by Claude Code, working on case 12 · not run yet$", out.strip()), out
+    code, out, _ = run_hk(["safe", "pause", "1"], head=False, env=agent("12"))
+    assert code == 0 and out.rstrip().endswith(": paused by Claude Code, working on case 12")
+    assert run_hk(["safe"], head=False, env=agent(""))[0] == 0    # a read needs no name
+
+
 @pytest.mark.parametrize("env", [{}, {"HK_CASE": ""}, {"HK_CASE": "  "}, {"HK_CASE": "x"}, {"HK_CASE": "-1"},
                                  {"HK_CASE": "1.5"}, {"HK_CASE": "7 8"}, {"HK_CASE": "\u0667"}],
                          ids=["unset", "empty", "blank", "text", "negative", "decimal", "two", "an Arabic digit"])

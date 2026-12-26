@@ -702,6 +702,15 @@ class _Handler(BaseHTTPRequestHandler):
             return True
         return None
 
+    def _safe_via(self, page, req, default=""):
+        """Where a tap on the safe list was made: on a page, where its body says (PAGE_VIAS), else `default`; with `hk`,
+        "hk", or by the Claude turn that typed it (`_by`)."""
+        if page:
+            via = str(req.get("via") or "").strip().lower()
+            return via if via in PAGE_VIAS else default
+        by = self._by(req)
+        return "hk" if by == USER else "by " + by
+
     def _safe_routes(self, method, path, who):
         """The safe list: its entries and open offers, approving an offer, and an entry's pause, resume and remove;
         None when `path` is none of them."""
@@ -723,11 +732,10 @@ class _Handler(BaseHTTPRequestHandler):
             verb = SAFE_VERBS.get(parts[1]) if parts else None
             if verb is None:
                 raise _Reply(400, "unknown action: use pause, resume or remove with an entry's id")
-            via = str(req.get("via") or "").strip().lower()    # a page says where it was tapped, as the code route's
-            via = (via if via in PAGE_VIAS else "list") if page else "hk"
+            via = self._safe_via(page, req, "list")
             try:
                 if verb == "pause":
-                    entry = safe.pause(parts[0], "paused on the page" if page else "paused with hk", now)
+                    entry = safe.pause(parts[0], "paused " + ("on the page" if page else "with hk" if via == "hk" else via), now)
                 elif verb == "resume":
                     entry = safe.resume(parts[0], via, device, now)
                 else:
@@ -740,13 +748,14 @@ class _Handler(BaseHTTPRequestHandler):
             return True
         if m := _SAFE_OFFER.fullmatch(path):
             self._method(method, "POST")
-            self._run_code(who, self._object())
+            req = self._object()
+            self._run_code(who, req)
             parts = _id_and_word(m.group(1), m.group(2))
             if parts is None:
                 raise _Reply(404, "no such offer")
             if parts[1] != "approve":
                 raise _Reply(400, "unknown action: use approve with an offer's id")
-            return self._approve(offer_id=parts[0], via="list" if page else "hk", device=device, now=now)
+            return self._approve(offer_id=parts[0], via="list" if page else self._safe_via(page, req), device=device, now=now)
         if m := _SAFE_CODE.fullmatch(path):
             self._method(method, "POST")
             raw = self._body()    # a body too big or badly framed answers as everywhere, and closes
@@ -755,9 +764,7 @@ class _Handler(BaseHTTPRequestHandler):
             except (ValueError, RecursionError):
                 req = {}
             req = req if isinstance(req, dict) else {}
-            via = str(req.get("via") or "").strip().lower()
-            via = (via if via in PAGE_VIAS else "push") if page else "hk"
-            return self._approve(code=unquote(m.group(1)), via=via, device=device, now=now)
+            return self._approve(code=unquote(m.group(1)), via=self._safe_via(page, req, "push"), device=device, now=now)
         return None
 
     def _agent_routes(self, method, path, who):

@@ -43,7 +43,7 @@ from hkcore import term
 from hkcore.cases import HOST_NOTES_MAX, NOTE_MAX, RESOLVE_WORDS, TEXT_MAX, teach_verb
 from hkcore.config import parse_bool
 from hkcore.inventory import KINDS
-from hkcore.safelist import SAFE_VERBS
+from hkcore.safelist import SAFE_VERBS, VIAS
 from hkcore.toolspec import CONFIRM_REQUIRED, PROPOSAL_BYTES_MAX
 
 DEFAULT_SOCKET = "/run/housekeepd/web.sock"
@@ -796,8 +796,8 @@ def _turn_case():
 
 
 def _tap_body(reason=""):
-    """The body of a tap on a case or a finding: its reason, and the turn's own case when a Claude turn types it, whose tap
-    it then is, by name."""
+    """The body of a tap on a case, a finding or the safe list: its reason, and the turn's own case when a Claude turn types
+    it, whose tap it then is, by name."""
     case = _turn_case()
     if "HK_AGENT" in os.environ and not case:
         raise Fail(2, NO_TURN_CASE)
@@ -1979,9 +1979,10 @@ def _left(ts):
 
 
 def _safe_entry_line(e):
-    line = "#%s %s · %s · approved %s via %s" % (    # the rule's words, as the page shows them
-        e.get("id"), e.get("state"), e.get("words"),
-        _stamp((e.get("approved") or {}).get("at")), (e.get("approved") or {}).get("via"))
+    approved = e.get("approved") or {}
+    via = str(approved.get("via"))
+    line = "#%s %s · %s · approved %s %s" % (    # the rule's words, as the page shows them
+        e.get("id"), e.get("state"), e.get("words"), _stamp(approved.get("at")), "via " + via if via in VIAS else via)
     last = e.get("last_run")
     if isinstance(last, dict):
         runs = e.get("runs") or 0
@@ -2016,9 +2017,9 @@ def cmd_safe(client, argv):
     if action:
         verb, num = action
         if verb == "approve":
-            answer = client.post_json("/api/safe/offer/%d/approve" % num, {})
+            answer = client.post_json("/api/safe/offer/%d/approve" % num, _tap_body())
         else:
-            answer = client.post_json("/api/safe/entry/%d/%s" % (num, verb), {})
+            answer = client.post_json("/api/safe/entry/%d/%s" % (num, verb), _tap_body())
         if "--json" in found:
             say(json.dumps(answer) + "\n")
         elif isinstance(answer.get("entry"), dict):
