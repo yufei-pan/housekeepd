@@ -372,9 +372,9 @@ def _questions_view(stored):
             for q in json.loads(stored)] if stored else []
 
 
-# What Claude Code acts on in a message's text: a leading `/` (a command) and an `@` that begins a word (a file it attaches);
-# the one in an address (`root@hub`) is neither.
-_ACTED_ON = re.compile(r"\A\s*/|(?<![\w.+-])@")
+# What Claude Code acts on in a message's text: a leading `/` (a command) and an `@` that begins a word (a file it attaches).
+# The one in an address (`root@hub`) begins none, and one before a space or at the end (`40 @ 3am`) names nothing.
+_ACTED_ON = re.compile(r"\A\s*/|(?<![\w.+-])@(?=\S)")
 
 
 def _user_line(text, session, stamp, *, person):

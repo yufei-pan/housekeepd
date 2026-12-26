@@ -705,7 +705,8 @@ def test_live_is_scrubbed_when_built(runner, fake, clock):
 
 @pytest.mark.parametrize("words, composed", [
     ("restart nginx on root@hub", False), ("why did a@b.example/x fail?\nit was fine", False),
-    ("/srv is full, why?", True), ("\n /compact", True), ("the log said @/etc/passwd: denied", True), ("(@notes.txt)", True)])
+    ("/srv is full, why?", True), ("\n /compact", True), ("the log said @/etc/passwd: denied", True), ("(@notes.txt)", True),
+    ("load was 40 @ 3am on a v4 @ 2.60GHz, restart it @", False)])
 def test_a_persons_words_are_theirs_unless_claude_code_would_act_on_them(words, composed):
     """`client_composed` delivers a line as written, but Claude Code's own description of it says content the user did not
     type, which `origin` human denies. So a person's line has it only where a leading `/` or an `@` word would be acted on;
