@@ -1092,6 +1092,15 @@ def test_a_file_that_runs_by_name_is_noted(engine):
     assert review_of(engine, made)["notes"] == made["notes"]
 
 
+def test_a_package_python_runs_at_every_start_is_noted_as_the_file_is(engine):
+    """Python runs its `__init__.py`; a folder without one runs nothing."""
+    files = {**FILES, "sitecustomize/__init__.py": "x = 1\n", "sitecustomize/more.py": "x = 1\n",
+             "usercustomize/__init__.py": "x = 1\n"}
+    assert propose(engine, files=files)["notes"] == [
+        "%s runs when any Python in this tool starts, though `run` never names it" % name for name in ("sitecustomize", "usercustomize")]
+    assert propose(engine, files={**FILES, "sitecustomize/notes.txt": "some text\n"})["notes"] == []
+
+
 # -- removal
 
 def test_the_inventory_names_what_a_tool_replaced(engine):

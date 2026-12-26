@@ -257,11 +257,12 @@ def _interpreter(text):
 
 def _runs_by_name(files):
     """Notes for files Python runs by name, with the work folder on its path (as `run` has it): a top-level
-    `sitecustomize.py` runs at every start, and one named like a standard-library module is imported in its place."""
+    `sitecustomize.py`, or a folder of that name with an `__init__.py`, runs at every start, and one named like a
+    standard-library module is imported in its place."""
     out = []
     for top in sorted({path.split("/")[0] for path in files}):
         stem = top[:-3] if top.endswith(".py") else top
-        if top.endswith(".py") and stem in ("sitecustomize", "usercustomize"):
+        if stem in ("sitecustomize", "usercustomize") and (top.endswith(".py") or top + "/__init__.py" in files):
             out.append("%s runs when any Python in this tool starts, though `run` never names it" % top)
         elif (top.endswith(".py") or any(path.startswith(top + "/") for path in files)) \
                 and (stem in sys.stdlib_module_names or stem in _STDLIB_GONE):

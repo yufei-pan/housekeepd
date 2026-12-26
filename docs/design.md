@@ -1348,9 +1348,9 @@ goes in the `proposals` row, and a `tool` case opens and pushes. An open proposa
 and its case closes. The name `hosts` is refused: it is the core's own findings key for a whole host, so a tool's findings under it could never be
 closed. `hk tool propose` also sends which files were executable where they were; the answer, and the review, note
 each file other than `run` that was, or starts with `#!`, because only `run` is installed executable and a helper
-called directly from it exits 126 after the approval, and each top-level file that Python runs by name: a
-`sitecustomize.py`, or one named like a standard-library module (`json.py`, a `string/` package), since `run` has the
-folder first on its path.
+called directly from it exits 126 after the approval, and each top-level file or package that Python runs by name: a
+`sitecustomize.py` or a `sitecustomize/` package, or one named like a standard-library module (`json.py`, a `string/`
+package), since `run` has the folder first on its path.
 
 **The review** is `CaseBook.detail`'s `proposal` (a poll leaves it out), read from the frozen copy each time: plain
 words at the top (first `It doesn't load any more: <why>` when it did as it was proposed and no longer does, a host its
