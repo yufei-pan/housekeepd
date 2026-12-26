@@ -593,7 +593,7 @@ class _Process:
         self.tasks = []    # background tasks, from the last background_tasks_changed
         self.tools = {}    # tool_use id -> {"text", "started"[, "output" kept back]}: no line yet, in order
         self.live_text = ""
-        self.subagents = {}    # task id -> its description
+        self.subagents = {}    # task id -> its description, a Bash call's task too
         self.prompted = set()    # tool_use ids that had a prompt: a denial of one is ours, not a block
         self.blocked = set()    # tool_use ids with a block's line
         self.stop_at = None    # when this process began to be stopped
@@ -630,6 +630,7 @@ class AgentRunner:
         self.store, self.config, self.hosts, self.cases = store, config, list(hosts), cases
         self._here = next((h.name for h in self.hosts if h.local), None) or "housekeepd"    # where a command runs
         self.notifier, self.clock = notifier, clock
+        self.at_work = lambda session: ()    # the ids of the subagents a turn's session has at work: the engine sets it
         self._lock = threading.RLock()
         self._procs = {}    # case id -> its _Process, from the moment a spawn claims the case; in claim order
         self._differs_memo = {}    # prompt id -> (known set, text, does the door change it): see _differs
@@ -2566,6 +2567,25 @@ class AgentRunner:
             turn = proc is not None and proc.result is None and proc.stop_at is None
         return turn and case.get("agent_state") == "running" and not self.store.open_prompts(case["id"])
 
+    def _helpers(self, case_id):
+        """The subagents the case's turn has at work, in the words every client shows as they come: `2 subagents at work:
+        Check the DNS records · Read the web log`, "" with none. Who is at work is the hook's word (`at_work`), the one the
+        turn's chip counts by: the stream doesn't tell one that waits on its own background command from one that is done.
+        What each does is Claude's own description of its task, in the order they began. It is a field of its own, as they
+        run on after the main turn's words are out, and beside a command of its own. Nothing is kept: a process that ended
+        has none, and neither has a restarted daemon's new one."""
+        with self._lock:
+            proc = self._procs.get(case_id)
+            if proc is None:
+                return ""
+            session, tasks = proc.session, dict(proc.subagents)
+        ids = self.at_work(session)
+        if not ids:
+            return ""
+        doing = [one_line(bidi_escaped(self._seen(words)))[:LABEL_MAX] for id, words in tasks.items() if id in ids]
+        return "%d subagent%s at work" % (len(ids), "" if len(ids) == 1 else "s") + (
+            ": " + " · ".join(filter(None, doing)) if any(doing) else "")
+
     def view(self, case, cut=False):
         """The `agent` part of a case's detail. `resume_cmd` is built here and nowhere else, and is empty while a turn's
         process has the session: run then, it would be a second writer of one conversation, and a later resume could miss
@@ -2581,6 +2601,7 @@ class AgentRunner:
         return {"enabled": not why, "why": why, "state": case.get("agent_state") or "", "session": session,
                 "resume_cmd": resume, "prompts": self._prompts(case["id"], cut),
                 "live": live, "working": WORKING if live is None and self._working(case) else "",
+                "helpers": self._helpers(case["id"]),
                 "limit": limit, "limit_text": limit_text, "resume_at": case.get("agent_resume_at"),
                 "last": case.get("agent_last") or ""}
 

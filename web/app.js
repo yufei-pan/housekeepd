@@ -1620,14 +1620,14 @@ function runAge(started, now) {
   return age === "just now" ? "(just started)" : `(${age.replace(" ago", "")})`;
 }
 
-// What is happening right now: the block Claude is writing, and the tool it is running. The tool line's text comes
-// from the server; both are shown as Claude's words, never as the page's own.
+// What is happening right now: the block Claude is writing, the tool it is running, and its subagents at work (`helpers`,
+// which run on when the main turn has said its words). The texts come from the server; Claude's are shown as Claude's
+// words, never as the page's own.
 function liveEl(agent, now) {
-  const live = agent.live;
-  if (!live) {    // a turn with nothing to show yet: the server says so in its own words, so a silence isn't only a Stop button
-    return agent.working ? el("div", { class: "live" }, el("p", { class: "running working" }, String(agent.working))) : null;
-  }
+  const live = agent.live || {};
   const box = el("div", { class: "live" });
+  // a turn with nothing to show yet: the server says so in its own words, so a silence isn't only a Stop button
+  if (agent.working) box.append(el("p", { class: "running working" }, String(agent.working)));
   if (live.text) {
     const words = el("div", { class: "md tl-claude" });
     words.innerHTML = renderMarkdown(String(live.text), { textOnly: true });
@@ -1638,13 +1638,14 @@ function liveEl(agent, now) {
     box.append(el("p", { class: "running" }, "Running: ", el("code", {}, String(live.tool.text ?? "")), " ",
       el("span", { class: "run-age", "data-started": t }, runAge(t, now))));
   }
-  return box;
+  if (agent.helpers) box.append(el("p", { class: "running helpers" }, String(agent.helpers)));
+  return box.children.length ? box : null;
 }
 
 // Replaces the live region, only when what it says changed (true then). `lost`: why the last poll got no answer.
 function drawLive(view, agent, now, lost = "") {
   view.agent = agent;
-  const sig = JSON.stringify([agent && agent.live, agent && agent.working, lost]);
+  const sig = JSON.stringify([agent && agent.live, agent && agent.working, agent && agent.helpers, lost]);
   if (sig === view.liveSig) return false;
   view.liveSig = sig;
   const box = liveEl(agent, now);

@@ -310,6 +310,8 @@ def agent_lines(c):
     tool = (a.get("live") or {}).get("tool") if isinstance(a.get("live"), dict) else None
     if isinstance(tool, dict):
         out.append((term.safe("running: %s" % (term.lines(str(tool.get("text") or "")) or [""])[0]), "dim"))
+    if a.get("helpers"):
+        out.append((term.safe(a["helpers"]), "dim"))
     if a.get("limit_text"):
         out.append((term.safe(a["limit_text"]), "dim"))
     if not a.get("enabled") and a.get("why"):

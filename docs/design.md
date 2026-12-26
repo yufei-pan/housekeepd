@@ -2302,7 +2302,8 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   blocked on the answer. A tool's `started`, from which the page counts its age, is when it began to run: its
   `tool_use` block, or the end of the prompt that held it (the answer, or Claude Code withdrawing it). A `task_started`
   doesn't move it, as Claude Code sends a foreground Bash call's 3 s into its run (the event-order probe, 2026-11-21);
-  it only records the task's description, where a subagent's prompt finds its name. A tool with no result by the turn's
+  it only records the task's description (a subagent's, and a Bash call's too), where a subagent's prompt and the turn's
+  `helpers` find its name. A tool with no result by the turn's
   end gets its line, with `(no output: the turn ended)`.
 - *A turn's end.* A `result` with no background task and no open prompt starts a 1 s grace, timed by the clock and acted
   on by `tick`. A `system/init`, an `assistant` event or a message written in it cancels the close; this covers a message
@@ -3630,6 +3631,14 @@ each event.
   its own agent's alone, as its list names no foreground agent.
 - With no folder nothing was recorded since the boot: each count is null and `agents_note` says so, never 0. A turn
   whose process isn't found says `agents not tracked`.
+- A case's view says what its turn's subagents do: `agent.helpers`, `2 subagents at work: Check the DNS records · Read the
+  web log`, "" with none (`AgentRunner._helpers`), on the case page, in `hk ask` and in `hk tui`. Which are at work is the
+  hook's word, by the same records and the same process as the turn's chip (`sessions.turn_agents`), so the two never
+  differ; the stream's own background list leaves out a foreground one, and one that waits on its own background command.
+  Each one's words are Claude's description of its task (`_Process.subagents`), whose id the hook's record holds too. It
+  is a field of its own, not part of `live`: helpers run on after the main turn's result, when nothing else shows. An
+  agent's end takes it out (its record goes), and so does the turn's (its process, whose records say nothing any more) and
+  a restart (a new process). Where the hook isn't set up the field is "": the chip and the strip's note say what isn't known.
 
 **Suggestions on the page.** `renderSummary` picks them from `open_cases`, and `hk` does the same: `idea` `new` goes in
 `#suggestion-list` under the notes, `task` in the folded `#tasks`, and neither reaches `renderCases`; an `accepted` one is a
@@ -3713,7 +3722,7 @@ that gives a turn's reason: the turn's tap has its own line above it.
 `{textOnly: true}`, and a `claude-tool` (and a capture's excerpt) is a fold with a `<pre>` set as text, never
 `foldEl`. `liveEl` draws `live.text` text-only and `Running: <tool text> (age)`, the age moved by `updateAges`; with
 neither, a turn that is running with no prompt waiting shows `agent.working` (`Claude is working…`), so a silent stretch
-is more than a Stop button. A case
+is more than a Stop button. Under either stand the turn's subagents, `agent.helpers`, in the server's words. A case
 with no `no_verdict` from the server draws no "No verdict yet", and `claude_label` is the only source of `for Claude
 Code` and `Claude looked`.
 
@@ -3852,7 +3861,8 @@ start, which is how a prompt `hk status` cut is read whole. A prompt the poll br
 case without `after`, once per prompt id (`cli.case_news`, `hk tui`'s poll too). While a command runs, one `running: <tool line>` line names it (`agent.live`,
 already redacted), once per run. A turn that has shown nothing for 3 polls (`ASK_QUIET_POLLS`: Claude is thinking, before its first
 text and between events) gets one `Claude is working…` line (`agent.working`, the server's words, said once per silence).
-`--json` is one object per line: `{"case"}`, `{"line"}`, `{"prompt"}`, `{"running"}`, `{"working"}`, `{"done"}`.
+The subagents at work (`agent.helpers`) are one line each time they change, and none when the last has ended.
+`--json` is one object per line: `{"case"}`, `{"line"}`, `{"prompt"}`, `{"running"}`, `{"helpers"}`, `{"working"}`, `{"done"}`.
 
 `term.prompt_block` draws one prompt (`_head` puts them under the verdict; there, and in `hk prompts`, an indented line
 names its case, `named`, and a case with a prompt is not listed again below; the dashboard puts the same words, clipped, under each

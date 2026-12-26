@@ -2707,6 +2707,23 @@ def test_the_working_line_has_a_json_form(no_sleep, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out.splitlines()[0]) == {"working": "Claude is working\u2026"}
 
 
+def helped_poll(helpers, state="running"):
+    answer = poll(state)
+    answer["agent"]["helpers"] = helpers
+    return answer
+
+
+@pytest.mark.parametrize("as_json", [False, True])
+def test_a_turns_subagents_are_said_when_they_change(no_sleep, capsys, as_json):
+    two, one = "2 subagents at work: Check the DNS records · Read the web log", "1 subagent at work: Read the web log"
+    client = ScriptedClient(helped_poll(""), helped_poll(two), helped_poll(two), helped_poll(one), helped_poll(""), helped_poll(one),
+                            helped_poll("", "idle"), helped_poll("", "idle"))
+    cli._follow(client, 3, 0, True, as_json, True)
+    out = capsys.readouterr().out.splitlines()
+    assert out[:3] == ([json.dumps({"helpers": w}) for w in (two, one, one)] if as_json else [two, one, one])
+    assert len(out) == 3 + as_json    # none left is no line; the last is `done`
+
+
 def test_a_tool_that_starts_running_is_named_once(no_sleep, capsys):
     def running(text, started):
         answer = poll("running")

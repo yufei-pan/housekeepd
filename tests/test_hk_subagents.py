@@ -622,6 +622,82 @@ def test_a_terminal_resume_of_a_running_turn_is_the_users_session_and_the_turn_k
     assert part["agents_words"] == "1 subagent"
 
 
+def task(kind, id, call, description, **more):
+    """A `task_started` as Claude Code 2.1.330 sent it (the R57 probe's logs, p11 and p12), less its `prompt`."""
+    return {"event": {"type": "system", "subtype": "task_started", "task_id": id, "run_id": "0mwr0pt9o-6f0dfac2", "tool_use_id": call,
+                      "description": description, "is_backgrounded": False, "task_type": kind, **more}}
+
+
+def ended(id, call):
+    """The frames of a subagent's end, in the order they came there."""
+    more = {"task_id": id, "run_id": "0mwr0pt9o-6f0dfac2"}
+    return [{"event": {"type": "system", "subtype": "task_updated", **more, "patch": {"status": "completed", "end_time": 1795302444196}}},
+            {"event": {"type": "system", "subtype": "task_notification", **more, "tool_use_id": call, "status": "completed",
+                       "output_file": "", "summary": "DONE", "usage": {"total_tokens": 23925, "tool_uses": 1, "duration_ms": 8253}}}]
+
+
+def test_a_case_says_which_subagents_its_turn_has_at_work_until_they_end_or_the_turn_does(tmp_path):
+    """A real Engine and AgentRunner over the fake claude, which sends the real CLI's frames of two subagents, one of them
+    in the background, and of a Bash call of one's own; the hook runs as Claude Code runs it. Who is at work is the hook's
+    word, so the case and the turn's chip never differ; the stream gives each its description. The background one is still
+    there when the main turn has said its words; a turn that is over has none, whatever records it left."""
+    from hkcore.config import AgentConfig, Config, load_hosts
+    from hkcore.engine import Engine
+    from hkcore.store import Store
+    from hk_testlib import make_fake_claude, wait_until
+    said, done = tmp_path / "said", tmp_path / "done"
+    listed = {"task_id": A1, "run_id": "0mwr0pt9o-6f0dfac2", "task_type": "local_agent", "subagent_type": "general-purpose",
+              "description": "Read the \u202eweb log\n"}
+    changed = lambda *tasks: {"event": {"type": "system", "subtype": "background_tasks_changed", "tasks": list(tasks)}}
+    fake = make_fake_claude(tmp_path / "fake", [[
+        changed(listed),    # a background one's list comes just before its task_started
+        task("local_agent", A1, "toolu_01A", listed["description"], is_backgrounded=True, spawn_depth=1, subagent_type="general-purpose"),
+        task("local_agent", A2, "toolu_01B", "Check the DNS records", spawn_depth=1, subagent_type="general-purpose"),
+        task("local_bash", T1, "toolu_01C", "Sleep for six seconds", owned_by_subagent=True, parent_task_id=A2),
+        {"text": "Two are at it."}, {"wait_file": str(said)}, *ended(A2, "toolu_01B"), {"result": "success", "text": "I'll wait for the log."},
+        {"wait_file": str(done)}, *ended(A1, "toolu_01A"), changed()]])
+    config = Config(timezone="UTC", db=tmp_path / "db" / "h.sqlite", socket=tmp_path / "web.sock", cli_token=tmp_path / "cli.token",
+                    tools_dirs=(tmp_path / "tools",), agent=AgentConfig(command=fake.path))
+    config.db.parent.mkdir()
+    (tmp_path / "tools").mkdir()
+    store = Store(config.db)
+    claude, proc, root = tmp_path / "claude", tmp_path / "proc", tmp_path / "agents"
+    engine = Engine(store, config, load_hosts(HOSTS_TOML), {}, claude_dir=claude, proc_root=proc, agents_dir=root)
+    try:
+        cid = engine.agent.ask(None, "why is the site slow?", time.time())
+        agent = lambda: engine.cases.detail(cid, time.time())["agent"]
+        chip = lambda: engine.status(time.time())["claude"]["agent"]["turns"][0]["agents"]
+        wait_until(lambda: any(ln["text"] == "Two are at it." for ln in store.lines(cid)), timeout=30)
+        assert (agent()["helpers"], chip()) == ("", None)    # no record of the process yet: not known, and nothing made up
+        turn = engine.agent.turn_sessions()[cid]
+        proc_entry(proc, 702)
+        proc_entry(proc, 703, ppid=702, argv=("/bin/sh", "-c", "hk-subagents"), comm="sh")
+        record(claude, 702, "agent-de", status="busy", sessionId=turn, entrypoint="sdk-cli")
+        hook = lambda name, **more: subagents.hook(event(name, turn, **more), root, pid=703, proc=proc, claude=claude)
+        for agent_id in (A2, A1):
+            hook("SubagentStart", agent_id=agent_id, agent_type="general-purpose")
+        # in the order they began; the Bash call is no subagent; Claude's words are one line, with nothing drawn reversed
+        assert (agent()["helpers"], chip()) == ("2 subagents at work: Read the \\u202eweb log · Check the DNS records", 2)
+        (root / rec("a0000000000000000", 702, "5000")).write_text("")    # one the stream never named
+        assert agent()["helpers"].startswith("3 subagents at work: Read the") and chip() == 3
+        (root / rec("a0000000000000000", 702, "5000")).unlink()
+        hook("SubagentStop", agent_id=A2, background_tasks=running(A1))
+        said.write_text("")
+        wait_until(lambda: agent()["live"] is None and not agent()["working"], timeout=30)    # the main turn's result is in
+        assert (agent()["helpers"], chip()) == ("1 subagent at work: Read the \\u202eweb log", 1)
+        hook("SubagentStop", agent_id=A1, background_tasks=[])
+        assert (agent()["helpers"], chip()) == ("", 0)
+        hook("SubagentStart", agent_id=A1, agent_type="general-purpose")    # resumed: its words are still known
+        assert agent()["helpers"] == "1 subagent at work: Read the \\u202eweb log"
+        done.write_text("")
+        wait_until(lambda: engine.agent.tick(time.time()) or not engine.agent.turn_sessions(), timeout=30)    # tick ends its stdin
+        assert agent()["helpers"] == "" and rec(A1, 702, "5000") in os.listdir(root)    # the turn is over: a record left says nothing
+    finally:
+        engine.agent.close()
+        engine.close()
+        store.close()
+
+
 def test_the_engines_status_counts_from_the_folder_it_was_given(tmp_path):
     from hkcore.config import Config, load_hosts
     from hkcore.engine import Engine

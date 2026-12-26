@@ -3569,3 +3569,16 @@ entries go last, in the same commit as the change:
   findings; a value people look for has none, nor has a thing nobody looked at. Let the one who wrote the text say it, per
   run, in a word whose absence shows everything, and send the whole beside the list of what may be left out, so that every
   other view (one host's own, the detail, an older client) keeps it.
+
+## 2026-12-26 A second view of a count reads the first one's record
+- Changed: a case's `agent` has a new field, `helpers`: the subagents its turn has at work and what each does, in one line
+  of the server's words ("" with none), which the case page, `hk tui` and `hk ask` show (`hk ask --json`: `{"helpers":
+  "..."}` when it changes). `subagents.at_work` gives the ids that `subagents.counts` counts.
+- Why we had to change: the user saw nothing on a case that said its turn had subagents working, least of all after the
+  main turn's words, when nothing at all showed until the last of them had ended.
+- Original design was wrong because: it counted them from the turn's stream, by their start and end events. The turn's chip
+  on the home page counts by the hook's records, which also know an agent that waits on its own background command; the
+  stream's starts cover Bash calls as well. The two would have disagreed, and each event missed would have left one at
+  work for ever. A fresh reader of the design found that before anything was built.
+- Lesson: before a view counts what another view counts already, take who is counted from the source the first one reads,
+  and only what is missing there (what each does) from the new one, joined by an id both hold.

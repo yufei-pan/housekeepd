@@ -2078,9 +2078,10 @@ Prints the case's number, then every new line until the turn ends: `you:`, `clau
 --detail unfolds it), `asked:`, `agent:`. Only the first line of each starts at the left edge. Each prompt that opens prints
 once, with how to answer it from another shell. What Claude wrote is shown as text, whatever it looks like, and a prompt
 shows the redacted command, saying so when that isn't all of it: the page has the rest. While a command runs, one
-`running:` line names it; a turn that shows nothing for a few seconds prints one `Claude is working…` line.
+`running:` line names it; a turn that shows nothing for a few seconds prints one `Claude is working…` line. When the
+subagents it has at work change, one line says how many there are and what each does.
 --no-wait     Return once housekeepd has it.
---json        One JSON object per line: {"case"}, {"line"}, {"prompt"}, {"running"}, {"working"}, and last {"done":
+--json        One JSON object per line: {"case"}, {"line"}, {"prompt"}, {"running"}, {"helpers"}, {"working"}, and last {"done":
               {"case", "state", "last", "limit_text"}}. With --no-wait, housekeepd's answer; with no words as well (--case N), nothing is
               posted, so it prints the case's lines, then done.
 
@@ -2179,7 +2180,7 @@ def _ask_exit(agent, asked):
 def _follow(client, cid, after, wait, as_json, asked):
     """Prints what is new on the case (case_news), and with `wait` goes on until its turn ends; the exit code. One more
     poll once the turn has ended: a line can land between the lines and the state of one answer."""
-    printed, whole, ended, running, said, quiet = set(), {}, False, None, False, 0
+    printed, whole, ended, running, helped, said, quiet = set(), {}, False, None, "", False, 0
     while True:
         case = case_news(lambda path: _poll_case(client, path), cid, after, whole)
         agent, lines = case["agent"], case.get("lines") or []
@@ -2200,6 +2201,12 @@ def _follow(client, cid, after, wait, as_json, asked):
             said, quiet = False, 0
             first = (term.lines(str(tool.get("text") or "")) or [""])[0]
             say(json.dumps({"running": first}) + "\n" if as_json else term.safe("running: %s" % first) + "\n")
+        helpers = agent.get("helpers") or ""    # the server's words for the turn's subagents: said when they change
+        if helpers != helped:
+            helped = helpers
+            if helpers:
+                said, quiet = False, 0
+                say(json.dumps({"helpers": helpers}) + "\n" if as_json else term.safe(helpers) + "\n")
         working = agent.get("working")    # the server's words for a turn that shows nothing: said once per silence
         quiet += 1
         if isinstance(working, str) and working and not said and quiet > ASK_QUIET_POLLS:

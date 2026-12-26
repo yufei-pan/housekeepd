@@ -73,8 +73,8 @@ UP = 8
 FOLDER = Path("/run/housekeepd-subagents")    # root's: the daemon and the sessions it lists run as root
 
 
-def counts(root, now=None):
-    """{(pid, start time): how many subagents that Claude Code process has at work}, from the records in `root`: an
+def at_work(root, now=None):
+    """{(pid, start time): the ids of the subagents that Claude Code process has at work}, from the records in `root`: an
     agent counts while it runs a turn (its own record) or waits on a task of its own that still runs (the task's, until
     its deadline when it has one). None when there is no folder: the hook has recorded nothing since the boot, so
     nothing is known. (The hook makes it, as root and 0700, so it is never there and unreadable.)"""
@@ -88,7 +88,13 @@ def counts(root, now=None):
         m = RECORD.fullmatch(name) or TASK.fullmatch(name)
         if m and not (m.re is TASK and m.group(5) and int(m.group(5)) <= now):
             agents.setdefault((int(m.group(1)), m.group(2)), set()).add(m.group(3))
-    return {key: len(ids) for key, ids in agents.items()}
+    return agents
+
+
+def counts(root, now=None):
+    """`at_work`, with how many in place of which; None when nothing is known."""
+    agents = at_work(root, now)
+    return None if agents is None else {key: len(ids) for key, ids in agents.items()}
 
 
 def session_process(pid, proc=PROC, claude=None):

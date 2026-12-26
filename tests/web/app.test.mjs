@@ -1506,6 +1506,30 @@ test("a turn with nothing to show yet says the server's working words, and they 
   leave();
 });
 
+test("a turn's subagents are one line in the server's words, beside what the turn does itself and after its last words", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const TWO = "2 subagents at work: Check the DNS records \u00b7 Read the web log";
+  const c = talk(214, { state: "running", session: SID, resume_cmd: RESUME, working: "", helpers: TWO,
+    live: { text: "", tool: { id: "t1", text: "Bash: make", started: T - 5 } } });
+  await showCase(c);
+  const live = byClass(panelBody(), "agent-live")[0];
+  const says = () => byClass(live, "running").map((e) => e.className);
+  assert.deepEqual(says(), ["running", "running helpers"]);
+  assert.equal(byClass(live, "helpers")[0].textContent, TWO);
+  pollAnswers.push(answer(c, { live: null, working: "Claude is working\u2026", helpers: TWO }, []));
+  await fire();
+  assert.deepEqual(says(), ["running working", "running helpers"]);
+  pollAnswers.push(answer(c, { live: null, working: "", helpers: `1 subagent at work: x\u202ey` }, []));    // the main turn is done
+  await fire();
+  assert.deepEqual(says(), ["running helpers"]);
+  assert.equal(byClass(live, "helpers")[0].textContent, "1 subagent at work: x\\u202ey");
+  pollAnswers.push(answer(c, { live: null, working: "", helpers: "" }, []));
+  await fire();
+  assert.equal(live.children.length, 0);    // gone with the last of them
+  leave();
+});
+
 test("running shows the command and its age", async () => {
   await pollWith({});
   await showCase(talk(210, { state: "running", session: SID, resume_cmd: RESUME,

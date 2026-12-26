@@ -378,6 +378,8 @@ class Engine:
                              fixing=self._fixing)    # offers, approved entries and their auto-runs
         self.cases.safe = self.safe
         self.agent = AgentRunner(store, config, hosts, self.cases, notifier, clock=clock)    # no side effect yet
+        self.agent.at_work = lambda session: sessions.turn_agents(self.claude_dir, session, subagents.at_work(self.agents_dir),
+                                                                  self.proc_root)
         self.cases.agent = self.agent
         self.proposals = self.cases.proposals = Proposals(self)    # no side effect yet
         # The fast pool defaults to the core count, as the slow one does: at a fixed 8 it was full in many spans of a

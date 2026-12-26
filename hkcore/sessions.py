@@ -192,6 +192,13 @@ def _open(folder, skip, zellij_url, proc, agents):
     return out, skipped
 
 
+def turn_agents(folder, session, agents, proc=PROC):
+    """The ids of the subagents that housekeepd's turn on `session` has at work, from `agents` (subagents.at_work): those
+    its chip counts (status_part), as the turn's process is found the same way. Empty when they aren't tracked, or when
+    that process isn't found."""
+    return (agents or {}).get(_open(folder, (session,), "", proc, None)[1].get(session), frozenset())
+
+
 def _count(agents, key):
     """The process's working subagents from subagents.counts' `agents`: None when they aren't tracked."""
     return None if agents is None else agents.get(key, 0)

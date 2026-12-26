@@ -1001,7 +1001,9 @@ dashboard shows that line under the case's own, and `hk tui` in a case's view. `
 of it, and shows a long command cut in `hk status` with no way to allow it there: `hk ask --case N` shows it whole. A
 command whose redacted form differs from what would run offers only deny, with the server's reason; ask Claude to read
 the secret from its file in the command instead. Options go before the words (`hk ask why does rsync -a fail`). While a
-command runs, one `running:` line names it. `hk status` and the dashboard list what waits under the verdict.
+command runs, one `running:` line names it, and when the subagents the turn has at work change, one line says how many
+there are and what each does (`2 subagents at work: Check the DNS records · Read the web log`; the case page and `hk tui`
+show the same line; it needs the subagents hook, above). `hk status` and the dashboard list what waits under the verdict.
 
 Claude Code's own `hk` has `HK_AGENT` set, and there `hk` refuses `ask`, `prompt`, `prompts`, `tui`, `tool approve` and
 `tool reject` (the verb as `hk tool` reads it, so `hk tool 7 approve` too): exit 2, with the reason, however the

@@ -566,9 +566,9 @@ def test_the_conversation_lines_show_a_waiting_prompt_whole():
 def test_the_conversation_lines_say_what_runs_the_limit_and_why_the_agent_is_off():
     running = case_detail(24, agent={"state": "running", "session": "s", "working": "reading the journal",
                                      "live": {"tool": {"text": "journalctl -u smbd\nsecond line"}},
-                                     "limit_text": "near the limit"})
-    assert texts(tui.agent_lines(running)) == ["Claude Code: running", "reading the journal",
-                                               "running: journalctl -u smbd", "near the limit"]
+                                     "helpers": "1 subagent at work: Read the \x1b[31mlog", "limit_text": "near the limit"})
+    assert texts(tui.agent_lines(running)) == ["Claude Code: running", "reading the journal", "running: journalctl -u smbd",
+                                               "1 subagent at work: Read the \ufffd[31mlog", "near the limit"]
     off = case_detail(24, agent={"enabled": False, "why": "switched off in the config", "state": "", "session": "s"})
     assert texts(tui.agent_lines(off)) == ["Claude Code: idle", "switched off in the config"]
     assert tui.agent_lines(case_detail(23, agent={"state": "", "session": ""})) == []    # nothing to say: no lines
