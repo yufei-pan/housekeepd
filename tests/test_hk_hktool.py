@@ -12,6 +12,7 @@ import time
 
 import pytest
 
+from hkcore import term
 from hkcore.blocks import Action, Walker, parse, segments, strip_spans
 import hktool
 from hk_testlib import HK
@@ -731,9 +732,19 @@ def test_quiet_is_an_empty_block_the_parser_reads_and_no_bad_line():
     r.quiet()
     r.metric("m", 1)
     text = emit(r)
-    assert text == "{{ok:update ok}}\n\n```status quiet\n```\n\n```metrics\nm 1\n```\n"
+    assert text == "{{ok:update ok}}\n```status quiet\n```\n\n```metrics\nm 1\n```\n"
     p = parse(text)
     assert p.quiet is True and p.findings == [] and p.bad_lines == []
+    for metric in (True, False):    # `hk run` and `hk read` print the same lines with the mark and without it
+        said = []
+        for quiet in (True, False):
+            r.md("{{ok:update ok}}")
+            if quiet:
+                r.quiet()
+            if metric:
+                r.metric("m", 1)
+            said.append(term.render_stream(emit(r), 80, False))
+        assert said[0] == said[1], metric
     r.md("more")    # a second emit of the same report says only what it was told since
     assert parse(emit(r)).quiet is False and parse("```status\nok fine\n```\n").quiet is False
 

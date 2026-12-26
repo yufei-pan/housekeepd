@@ -394,8 +394,8 @@ class Report:
             lines, gk = self._findings[attrs], attrs[4]
             head = ["%s [%s] %s" % (lines[0].split(None, 1)[0], gk, self._heads[gk])] if gk else []
             blocks.append("```%s\n%s\n```" % (_status_info(*attrs), "\n".join(head + lines)))
-        if self._quiet:
-            blocks.append("```status quiet\n```")
+        if self._quiet:    # on the line after the block before it: a terminal prints each blank line around a block
+            blocks.append((blocks.pop() + "\n" if blocks else "") + "```status quiet\n```")    # that draws nothing
         if self._metrics:
             blocks.append("```metrics\n%s\n```" % "\n".join(self._metrics))
         for a in self._actions:
