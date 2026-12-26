@@ -595,14 +595,28 @@ function cardEl(card) {
   return art;
 }
 
+// What a card draws, as a signature. Not when its tool last ran (`updated`: the ages move by themselves), nor which run it
+// was, but for an image, whose address names the run: a tool runs every minute and mostly says the same.
+function cardSig(card) {
+  return JSON.stringify(card, function (key, value) {
+    return key === "updated" || (key === "run_id" && !String(this.markdown).includes("![")) ? undefined : value;
+  });
+}
+
 function renderCards(s) {
   const cards = (s.cards || []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   const seen = new Set();
   const els = cards.map((card) => {
     seen.add(card.id);
-    const sig = JSON.stringify(card);
+    const sig = cardSig(card);
     const hit = cardCache.get(card.id);
-    if (hit && hit.sig === sig) return hit.el;    // unchanged: keep its DOM (open folds stay open)
+    if (hit && hit.sig === sig) {    // unchanged: keep its DOM (open folds, a selection, the focus)
+      hit.card = card;
+      const ran = card.sections || [];
+      hit.el.querySelectorAll(".age[data-updated]").forEach((span, i) => { span.dataset.updated = (ran[i] && ran[i].updated) || ""; });
+      fillCharts(hit.el);    // its charts' history grows with each run (chartData asks once a minute at most)
+      return hit.el;
+    }
     let e;
     try {
       e = cardEl(card);

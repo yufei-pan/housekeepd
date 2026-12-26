@@ -5069,6 +5069,26 @@ test("on a phone a table's long names wrap, and so do a log's lines", () => {
   assert.match(CSS.slice(0, at), /\.table th, \.table td \{[^}]*white-space: nowrap; \}/);    // elsewhere short cells keep their line
 });
 
+test("a card whose tool ran again and says the same keeps its element, and its age follows the run", async () => {
+  const shows = async (more = {}, sec = {}) => {
+    statuses.length = 0;
+    statuses.push({ ...status(T, []), run_code: "code-9",
+      cards: [{ ...TWO_HOSTS, ...more, sections: TWO_HOSTS.sections.map((x) => ({ ...x, ...sec })) }] });
+    await poll();
+    await settle();
+    return document.getElementById("cards").children[0];
+  };
+  const first = await shows({}, { updated: T - 600, run_id: 1 });
+  const ages = (e) => byClass(e, "age").map((a) => a.textContent);
+  assert.deepEqual(ages(first), ["10 min ago", "10 min ago"]);
+  const again = await shows({}, { updated: T - 120, run_id: 2 });
+  assert.equal(again, first);    // a selection in it, a table scrolled sideways, the focus: all as they were
+  assert.deepEqual(ages(first), ["2 min ago", "2 min ago"]);
+  assert.notEqual(await shows({ color: "red" }, { updated: T - 120, run_id: 3 }), first);
+  const drawn = await shows({}, { markdown: "![load](load.png)", run_id: 4 });
+  assert.notEqual(await shows({}, { markdown: "![load](load.png)", run_id: 5 }), drawn);    // an image's address names its run
+});
+
 // The last test of the file: the module it loads takes over the page's listeners from the first.
 test("a page opened at a card's address opens it once its first status is in", async () => {
   statuses.length = 0;

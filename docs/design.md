@@ -3485,7 +3485,9 @@ down), the why, and its buttons: under the text, and from 900 px at the row's ri
 own. On a phone the whole row but its buttons is the tap that opens its
 case or card (the link's `::after` covers it) and a `›` after the age says so in place of underlines, as every control
 there is at least 44 px (the calls inside an open run of a turn's timeline aside); on a wide page the link is the text,
-underlined, so a mouse can still select the row. In a card a finding is one line, cut with an ellipsis, as in the terminal's box
+underlined, so a mouse can still select the row. A card keeps its element while it says the same, whichever
+run said it (`cardSig`: only its age moves), so a selection, the focus or a table scrolled sideways outlives the tool's
+next run. In a card a finding is one line, cut with an ellipsis, as in the terminal's box
 (`.card ul.findings li`): the same text stands whole in the list above, or in the card's detail. The cases closed in the last 24 h are one folded line with their count (`#closed`; 37 of them took 6.6 phone screens
 between the cards and the Tools); `#cases`, the digest's link for what was kept quiet, opens it. A finding's row that is
 new, or has moved (the one above it was dismissed and it slid up under the
