@@ -6820,6 +6820,21 @@ def test_whose_a_turn_was_goes_with_its_end_and_with_a_stop(tmp_path, fake, cloc
     assert [p for p in result_pushes(runner) if "out of limit" not in p[1]] == []
 
 
+def test_typed_words_that_a_claude_turns_decision_takes_along_keep_the_turn_theirs(runner, fake, clock, monkeypatch):
+    """Claude Code couldn't start, so what they typed stayed held. The turn that takes it is theirs again."""
+    play(fake, [{"text": "fixing"}] + GOOD)
+    with monkeypatch.context() as patch:
+        patch.setattr(agent_module.subprocess, "Popen", mock.Mock(side_effect=OSError("no")))
+        cid = runner.ask(None, "fix the disk", clock.t)
+    assert state(runner, cid) == "idle" and json.loads(row(runner, cid)["agent_held"])["typed"]
+    runner.tell(cid, "The tool hk-x was approved.", clock.t)    # untapped: a Claude turn decided
+    assert row(runner, cid)["agent_asked_at"] == clock.t
+    wait_until(lambda: "fixing" in texts(runner, cid, "claude"))
+    clock.t += runner.TYPED_PUSH_S
+    settle(runner, clock, cid)
+    assert [p[1] for p in result_pushes(runner)] == ["hub: Claude finished: %s" % row(runner, cid)["title"]]
+
+
 @THEIRS
 def test_a_start_that_a_stop_crossed_and_that_fails_is_no_outage(runner, fake, clock, monkeypatch, how):
     """The Stop has taken whose turn it was out of the row, and whoever tapped it was there."""

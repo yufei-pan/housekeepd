@@ -2153,10 +2153,11 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   for a turn that is nobody's. `_reached` writes it once, at the moment they ask, at the three doors that words and taps
   come through: `look` (Look into it, Accept, a push's Ask Claude, a look started now), `_deliver` (typed words, an
   Approve or a Reject) and `answer` (to its prompt). So it holds whether the turn runs, closes, or waits for the limit or a
-  slot. Nobody's are a pick-up, the daily look and what a Claude turn's decision starts, but for the look that a turn
-  starts with `hk scout`: that counts as a person's, since the route doesn't say who called. The first one counts, and it
-  stays until the turn's end or a Stop (`OVER`): nothing is written where a turn is cut, so a restart, the limit and a
-  daemon killed outright leave it as it was for what carries the turn on. Four rules read it. A person's turn pushes its end
+  slot. Nobody's are a pick-up, the daily look and what a Claude turn's decision starts, with two exceptions that count as a
+  person's: a decision that takes along typed words which a start that failed left held (`_deliver`; the time is then the
+  decision's), and the look that a turn starts with `hk scout`, since the route doesn't say who called. The first one
+  counts, and it stays until the turn's end or a Stop (`OVER`): nothing is written where a turn is cut, so a restart, the
+  limit and a daemon killed outright leave it as it was for what carries the turn on. Four rules read it. A person's turn pushes its end
   when that comes `TYPED_PUSH_S` or more after they asked (`_wants_result`: a quicker one they see where they asked, and
   one a push's button asked for always pushes). Its prompt pushes at night too, but not again when a restart has it asked
   once more (*A prompt's push*, in *Pushes and the digest*). Its failure is no outage (`_note_failure`). It says that it

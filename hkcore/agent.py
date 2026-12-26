@@ -993,6 +993,8 @@ class AgentRunner:
                 self.store.update_case(case_id, agent_held=json.dumps(held))
             else:
                 words, typed = _words_for(case, text, typed)    # what a failed spawn left waiting goes along
+                if typed:    # held words it takes along make it their turn
+                    self._reached(case, now)
                 spawn = self._admit(case, words, typed, now)
         if send is not None:
             self._flush(send)
