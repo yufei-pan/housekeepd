@@ -1838,8 +1838,8 @@ PLAN = "# The plan\n\n1. Do the thing."
 
 
 def asked(runner, cid, n=1):
-    """The newest of the case's prompts, once `n` are open."""
-    wait_until(lambda: len(runner.store.open_prompts(cid)) == n)
+    """The newest of the case's prompts, once `n` are open and the case says so (`_open_prompt` writes the prompt first)."""
+    wait_until(lambda: len(runner.store.open_prompts(cid)) == n and state(runner, cid) == "waiting")
     return runner.store.open_prompts(cid)[-1]
 
 
