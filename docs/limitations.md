@@ -776,8 +776,9 @@ change takes it. Reviewers read this first and don't raise these again.
   finding a store since 2026-12-25). A flood of captures waits too: of 138 in one day (2026-12-23) 116 had their
   verdict after 180 s, and 11 after 30 min, too late for a push verdict to push (none was one; since 2026-12-25 captures
   with one kernel trace are one question).
-- Revisit when: a security or rule push goes without its why more than once a month.
-- Approved: 2026-11-08, the maintainer picked "Keep 180 s (Recommended)".
+- Revisit when: a security or rule push goes without its why more than once a month outside a burst from one cause.
+- Approved: 2026-11-08, the maintainer picked "Keep 180 s (Recommended)". Looked at again 2026-12-26 on the numbers above:
+  the 180 s stay, decided on the user's behalf (not their words; they may reverse it).
 
 ### A secret in a rare shape can show
 - Kind: known limitation.
