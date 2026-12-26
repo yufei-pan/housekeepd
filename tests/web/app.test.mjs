@@ -845,6 +845,8 @@ test("a case's times are the hub's, which its texts are in, before the first sta
   statuses.push({ ...status(T, []), zone: "America/New_York" });
   poll();
   await settle();
+  const { hourLabel, wall } = await import("../../web/chart.js");
+  assert.equal(hourLabel(wall(T - 60)), "02:59");    // the poll alone set it, for a chart drawn before any case
   await showCase({ ...CASE, id: 744, zone: "America/New_York", lines });
   assert.deepEqual(times(), ["01-12 03:00", "02:59"]);
   statuses.push(status(T, []));
