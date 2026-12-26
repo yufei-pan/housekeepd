@@ -262,11 +262,7 @@ def _plain_line(line):
 def why_line(kind, why):
     """The line every client shows under a prompt for its row's `why`, built here and nowhere else. A command or a
     tool's call with none says so, so the absence shows; a question or a plan, which asks the person by its nature,
-    shows one only when Claude Code gave a reason. A row from before the column (NULL) has no record of one, so it
-    shows nothing and can't claim there was none (the start voids such a row's open prompt; one it could not void shows
-    no line)."""
-    if why is None:
-        return ""
+    shows one only when Claude Code gave a reason."""
     if why:
         return WHY_LEAD + why
     return NO_REASON if kind == "tool" else ""

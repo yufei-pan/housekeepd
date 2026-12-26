@@ -2001,15 +2001,6 @@ def test_a_long_path_is_what_the_push_cuts_and_the_page_keeps_it_whole(runner, f
     assert len(line) <= 300 and line.endswith("…") and "dddd" not in line
 
 
-def test_a_row_from_before_the_why_column_says_nothing_not_that_there_was_no_reason(runner, fake, clock):
-    play(fake, [{"ask": BASH}])
-    cid = runner.ask(None, "go", clock.t)
-    p = asked(runner, cid)
-    runner.store.update_prompt(p["id"], why=None)    # NULL, as a row the column was added to
-    assert runner.view(row(runner, cid))["prompts"][0]["why"] == ""
-    assert runner.status_part()["prompts"][0]["why"] == ""
-
-
 @pytest.mark.parametrize("step, asks", [({"question": QUESTIONS}, "Which color?"), ({"plan": PLAN}, "The plan")],
                          ids=["question", "plan"])
 def test_a_question_or_a_plan_shows_the_reason_it_came_with_and_no_line_without_one(runner, fake, clock, step, asks):

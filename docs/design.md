@@ -2522,10 +2522,9 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   which a test holds to it). Not `visible` on the whole line, which would escape every accent and dash in Claude
   Code's own sentences, and not inside `_seen`,
   whose result is what an Allow compares. The row keeps the why in `agent_prompts.why`: `''` when
-  Claude Code gave nothing, NULL in a row from before the column (the start voids that row's open prompt; one it could
-  not void shows no line). Every view's `why` is `why_line`'s, built here and nowhere else: "Why Claude Code asked: "
+  Claude Code gave nothing. Every view's `why` is `why_line`'s, built here and nowhere else: "Why Claude Code asked: "
   and the row's line, or "Claude Code gave no reason" for a tool's call with none, so the absence shows; a question or a
-  plan, which asks the person by its nature, has `""` there unless Claude Code gave a reason, and so has a NULL row. The
+  plan, which asks the person by its nature, has `""` there unless Claude Code gave a reason. The
   page shows it under the description (the case page and Needs you); `hk prompts`, `hk ask` and `hk status` print it
   under the description; the dashboard, which has no description, has it under the case's own line; `hk tui` has it in
   a case's view and on its dashboard, not in a Needs-you list row, which points at the opened prompt; a push ends with
