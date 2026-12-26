@@ -326,7 +326,7 @@ def test_ordinary_text_beside_the_names_stays():
     placeholders."""
     for text in ("to" "ken: https://auth.example.com/oauth/v2", "sec" "ret: /run/secrets/db1_pw", "--- PASS: TestParse2 (0.00s)",
                  "compass=north-bearing42", "docker login registry.example && docker run -p 8080:80 web",
-                 "pass" "word: ${DB_PASS_2}", "sshpass -p $PASSWORD ssh host", "pass" "word: *default_pw1"):
+                 "pass" "word: $DB_PASS_2", "sshpass -p $PASSWORD ssh host", "pass" "word: *default_pw1"):
         assert redact(text) == text, text
 
 
@@ -703,6 +703,24 @@ def test_a_key_is_followed_from_its_begin_line_from_its_first_line_and_back_from
                 out = redact(text)
                 assert _shows(body, out) == [], (kind, name)
                 assert out.startswith("before the key\n") and out.endswith("\nafter the key\n"), (kind, name)
+
+
+def test_each_armour_line_alone_carries_the_walk_over_a_long_key_and_no_fingerprint_does():
+    """An RSA-8192 key folded at 48 columns in journal lines, past the reach from either armour line: with no BEGIN line
+    and no first line of a key the END line's walk goes back over all of it, as the BEGIN line's goes on. Behind an END
+    line, a run shorter than KEY_LINE (a fingerprint's 43) carries it no further than the reach."""
+    body = _runs(136, 81, 48)
+    for lines in ([*body, PK_TAIL], [PK_HEAD, *body]):
+        assert _shows(body, redact(PREFIXED_SHAPES["journal-host64"]("\n".join(lines) + "\n"))) == [], lines[0][:11]
+    filler = "".join("2026-11-08T10:00:00+0000 host-01 sshd[7]: Accepted publickey for root: ED25519 SHA256:%s\n" % run
+                     for run in _runs(2 * scrub.KEY_REACH // 110 + 1, 33, 43))
+    assert redact(filler + PK_TAIL).startswith(filler[:-(scrub.KEY_REACH + 200)])    # 200: past a line cut by the reach
+
+
+def test_a_keys_first_line_starts_the_walk_whatever_its_width():
+    """No BEGIN line and no END line, folded at 40 columns: the first line marks the key, and its reach holds the rest."""
+    body = ["MIIEvQ" + "IBADANBgkqhkiG9w0BAQEFAASC" + _runs(1, 37, 8)[0]] + _runs(20, 38, 40)
+    assert _shows(body, redact("\n".join(body))) == []
 
 
 def test_a_key_ends_at_its_end_line_at_any_other_armour_and_past_its_reach():
@@ -1224,7 +1242,8 @@ def test_a_colour_splits_no_value_and_hides_no_start_of_one():
 
 # Codes of every kind the views take out: colour, cursor move, `tput sgr0`, save-cursor, reverse index, keypad mode,
 # JSON's, a title, a link, the 8-bit CSI, and a colour spelled out
-_EVERY_CODE = ("\x1b[0m", "\x1b[20G", "\x1b(B\x1b[m", "\x1b7", "\x1bM", "\x1b[?1h\x1b=", "\\u001b[0m", "\x1b]0;title\x07", "\x1b]8;;https://h.example\x1b\\",
+_EVERY_CODE = ("\x1b[0m", "\x1b[20G", "\x1b(B\x1b[m", "\x1b7", "\x1b8", "\x1bM", "\x1b[?1h\x1b=", "\\u001b[0m", "\x1b]0;title\x07",
+               "\\u001b]0;title\\u0007", "\x1b]8;;https://h.example\x1b\\",
                "\x9b0m", "^[[0m", "\\x1b[33m", "\\e[31m", "\\033[1;33m")
 
 
@@ -1263,6 +1282,7 @@ def test_a_code_inside_a_stored_value_or_a_link_hides_no_part_of_it():
     link = "see \x1b]8;;https://h.example/?token=" + tok + "\x1b\\the log\x1b]8;;\x1b\\ now"
     out = redact(link)
     assert tok not in out and out.endswith("the log\x1b]8;;\x1b\\ now")
+    assert tok not in redact(json.dumps(link))    # as a program's JSON writes the link
 
 
 def test_terminal_codes_cost_linear_time():
