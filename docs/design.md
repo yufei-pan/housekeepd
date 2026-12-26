@@ -473,11 +473,11 @@ it doesn't know:
   (`hkinv.read_exposure` gives it `EVERY_LISTENER`; the user's pick of 2026-11-11, "Every listener exposed
   (Recommended)"), and the real flags come back when the config reads again; nothing is stored for it. The run stays
   whole: a state that can last is a finding, not exit 3 (the core's 2026-11-01 lesson). The card's count leaves out
-  throwaway containers, which come and go. They have rows like any other, flagged `throwaway` (no unit runs it, a
-  `PODMAN_SYSTEMD_UNIT` label, and it is removed with `--rm` or not started again once it stops), and
-  `Store.inventory_changes` leaves out what is flagged so: its coming and going is no change (2026-12-25: half of a
-  week's changes were a test suite's containers, each with a new name, which the scout read every night). When the
-  package list didn't answer, the processes it would have given rows to aren't named: the card already says `Not
+  throwaway containers. They have rows like any other, flagged `throwaway`: no unit runs them (no
+  `PODMAN_SYSTEMD_UNIT` label), and they are removed (`--rm`) or not started again once they stop.
+  `Store.inventory_changes` leaves out what is flagged so, since it is no change (2026-12-25: half of a week's changes
+  were a test suite's containers, each with a new name, which the scout read every night). When the package list didn't
+  answer, the processes it would have given rows to aren't named: the card already says `Not
   answered: packages`.
 - `_lib/tunnel-programs.txt`: the core ships it with one line, `frpc` (the one program the reader understands; the user's
   pick of 2026-11-12, "Core ships frpc; missing = unknown (Recommended)"), and a site may replace it with its own list. A
