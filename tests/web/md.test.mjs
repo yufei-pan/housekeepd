@@ -455,6 +455,29 @@ test("text-only draws ** alone: a single * or _, and __, stay as written", () =>
   assert.equal(renderMarkdown("*a* _b_ __c__ **d**", {}), "<p><em>a</em> <em>b</em> <strong>c</strong> <strong>d</strong></p>");
 });
 
+test("bold words hold a code span and a link, in every drawing", () => {
+  // Claude writes "**Restart `smbd`**": read only between the code spans, it was drawn with its **.
+  const a = `<a href="https://x.example/" target="_blank" rel="noopener noreferrer">`;
+  for (const ctx of [{}, { textOnly: true }]) {
+    const h = (t) => renderMarkdown(t, ctx);
+    assert.equal(h("**Restart `smbd`** now"), "<p><strong>Restart <code>smbd</code></strong> now</p>");
+    assert.equal(h("**`a` and `b`**, `c`"), "<p><strong><code>a</code> and <code>b</code></strong>, <code>c</code></p>");
+    assert.equal(h("**see [the *notes*](https://x.example/), `x`**"),
+      `<p><strong>see ${a}the ${ctx.textOnly ? "*notes*" : "<em>notes</em>"}</a>, <code>x</code></strong></p>`);
+    assert.equal(h("| **`a`** |"), `<div class="table"><table><tbody><tr><td><strong><code>a</code></strong></td></tr></tbody></table></div>`);
+    // what stands inside a code span is never a mark, and what closes nowhere stays as written
+    assert.equal(h("`**` a `b**` **c"), "<p><code>**</code> a <code>b**</code> **c</p>");
+    assert.equal(h("**a `b**` c"), "<p>**a <code>b**</code> c</p>");
+    assert.equal(h("[`a`](https://x.example/)"), "<p>[<code>a</code>](https://x.example/)</p>");    // as it was
+    // the mark that holds a part's place is no text's own: one in a text shows, and takes no part's place
+    assert.equal(h("\ufdd0 `a` **b\ufdd0**"), "<p>\ufffd <code>a</code> <strong>b\ufffd</strong></p>");
+  }
+  assert.equal(renderMarkdown("_a `b_c` d_ {{warn:disk `x`}}", {}),
+    '<p><em>a <code>b_c</code> d</em> <span class="c-warn">disk <code>x</code></span></p>');
+  assert.equal(renderMarkdown("**a [note](javascript:x) b**", { textOnly: true }),
+    "<p><strong>a [note](javascript:x) b</strong></p>");
+});
+
 test("noButtons shows an action fence as text", () => {
   const h = renderMarkdown("```action\n" + ACTION_JSON + "\n```", { runId: 3, noButtons: true });
   assert.equal(h, `<pre class="code"><code>${esc(ACTION_JSON)}</code></pre>`);

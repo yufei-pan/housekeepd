@@ -225,27 +225,16 @@ function showsWhole(written, bang, label, target) {
     written.slice(written.indexOf("](") + 2).replace(/\s+/g, "") === `${target})`;
 }
 
-function linksAndText(s, ctx) {
-  let out = "";
-  let last = 0;
-  for (const m of s.matchAll(LINK)) {
-    out += inlineText(s.slice(last, m.index), ctx);
-    last = m.index + m[0].length;
-    const [, bang, label, target] = m;
-    if (ctx.textOnly && !showsWhole(m[0], bang, label, target)) {    // Claude gets all of it, so the person reads all of it
-      out += esc(m[0]);
-      continue;
-    }
-    if (bang) {
-      const src = imageSrc(target, ctx);
-      out += src ? `<img src="${escMarkup(src)}" alt="${esc(label)}" loading="lazy">` : inlineText(label, ctx);
-    } else {
-      const href = safeHref(target);
-      out += href ? `<a href="${escMarkup(href)}" target="_blank" rel="noopener noreferrer">${inlineText(label, ctx)}</a>`
-        : inlineText(label, ctx);
-    }
+// A link or an image, drawn.
+function linkHtml(written, bang, label, target, ctx) {
+  if (ctx.textOnly && !showsWhole(written, bang, label, target)) return esc(written);    // Claude gets all of it, so the person reads all of it
+  if (bang) {
+    const src = imageSrc(target, ctx);
+    return src ? `<img src="${escMarkup(src)}" alt="${esc(label)}" loading="lazy">` : inlineText(label, ctx);
   }
-  return out + inlineText(s.slice(last), ctx);
+  const href = safeHref(target);
+  return href ? `<a href="${escMarkup(href)}" target="_blank" rel="noopener noreferrer">${inlineText(label, ctx)}</a>`
+    : inlineText(label, ctx);
 }
 
 // Where the code spans of `s` are, as [start, text start, text end, end]: a run of backticks closes on the next run as
@@ -267,17 +256,28 @@ function codeSpans(s) {
   return out;
 }
 
-// Code spans first (their text is never parsed further), then links, images and emphasis around them.
+const HELD = "\ufdd0";    // stands for a part drawn already: a noncharacter, no text's own
+
+// Code spans first (their text is never parsed further), then the links and images between them. Each is drawn and held
+// aside while the emphasis is read, so bold words may hold one ("**Restart `smbd`**"), as agent._plain_line reads them.
 export function inline(s, ctx = {}) {
+  const held = [];
+  const hold = (html) => {
+    held.push(html);
+    return HELD;
+  };
+  const links = (t) => t.replace(LINK, (m, bang, label, target) => hold(linkHtml(m, bang, label, target, ctx)));
+  const text = s.replaceAll(HELD, "\ufffd");
   let out = "";
   let last = 0;
-  for (const [start, from, to, end] of codeSpans(s)) {
-    let code = s.slice(from, to);
+  for (const [start, from, to, end] of codeSpans(text)) {
+    let code = text.slice(from, to);
     if (code.startsWith(" ") && code.endsWith(" ") && /[^ ]/.test(code)) code = code.slice(1, -1);
-    out += linksAndText(s.slice(last, start), ctx) + `<code>${esc(code)}</code>`;
+    out += links(text.slice(last, start)) + hold(`<code>${esc(code)}</code>`);
     last = end;
   }
-  return out + linksAndText(s.slice(last), ctx);
+  let n = 0;
+  return inlineText(out + links(text.slice(last)), ctx).replaceAll(HELD, () => held[n++]);
 }
 
 // -- block markdown ---------------------------------------------------------------------------------------

@@ -1263,7 +1263,8 @@ its own copy in `web/md.js`, held to Python's by the parity test (`tests/test_hk
   (`status`, `metrics`, `chart`, `log` and `action` alike), and `{{level:text}}` stays as written. A person answers,
   allows or accepts these words and Claude gets all of them, so none goes unseen: the words on a fence's first line stand
   over its code, an image, or a link with a title, no label or a target that isn't http(s), is drawn as it is written,
-  and `**` is the only emphasis drawn, since a glob or a name holds a single `*` or `_`, or `__`. An http(s) link stays a
+  and `**` is the only emphasis drawn, since a glob or a name holds a single `*` or `_`, or `__`. (In every reading the
+  bold words may hold a code span or a link: `inline()` draws those first and holds them aside.) An http(s) link stays a
   link (`safeHref`), whose address shows on a hover, and on a phone only on a long press. In every reading a numbered
   item keeps the number it was written with (`<li value>`); a number a browser would not draw as written, over two digits
   (the box's edge cuts a long one) or with a leading zero, starts no list.
