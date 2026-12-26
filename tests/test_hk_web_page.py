@@ -382,6 +382,7 @@ BLOCKS = [
                "| a | b |\n|---|---|\n| 1 | 2 |\n```action\n" + BUTTONS + "```\n```metrics\nx 1\n```\n````detail\n*inner*\n"
                "```status\nfail [x] text, not a finding\n```\n````\n`````\n"),
     ("code", "~~~json\n{\"a\": [1, 2]}\n  | not | a table |\n```status\nfail [x] planted\n```\n~~~\n"),
+    ("markdown, code beside marks", "{{warn:disk `x`}} is full\n\nfind `src/**` and `lib/**` now\n"),
 ]
 NODE_DRAW = r"""
 import { renderMarkdown } from "%s";
