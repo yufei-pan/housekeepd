@@ -2971,7 +2971,8 @@ it; the scout reviews it, through `listeners:<host>`.
   code is minted per push and is no fix code: `case_fix_code` and `expire_fix_codes` don't see it, so it never reaches
   `detail` and outlives its case, for `ASK_CODE_TTL_S`.
 - **A turn's result** pushes (kind `agent`, body `agent_why` or "open the case", title `Claude finished: <the case's
-  title>` or `Claude failed: <...>`, `security` for a security note) at the turn's end when the case's `agent_push_result` says to. A failed
+  title>` or `Claude failed: <...>`, `security` for a security note; `agent_why` is the first line of Claude's last words, as
+  plain text: no marks of bold or code, cut at a word, `_why_of`) at the turn's end when the case's `agent_push_result` says to. A failed
   turn's body is always "open the case", since `agent_why` may still hold an older turn's. The column is 1 when someone
   asked (`look(push_result=True)`, also on a turn already running or waiting; the tick sets it for a process whose
   typed words are `TYPED_PUSH_S` old) and 2 for a pick-up of an urgent or security note, which pushes only while the

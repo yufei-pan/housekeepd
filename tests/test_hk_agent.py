@@ -496,6 +496,16 @@ def test_tool_with_no_result_gets_its_line_when_the_turn_ends(runner, fake, cloc
 SECRET = "sk-ant-api03-" + "a1B2c3D4" * 4
 
 
+def test_a_turns_last_words_are_plain_where_they_are_one_line(runner, fake, clock):
+    """Every client shows them as text under the finding: a mark of bold or code there is noise."""
+    said = "**Don't upgrade `app` yet, even with a backup:** 1.5.0 would hide `2 * 3` of it, and __more__."
+    play(fake, [{"text": said}] + GOOD)
+    cid = runner.ask(None, "is it safe", clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_why"] == "Don't upgrade app yet, even with a backup: 1.5.0 would hide 2 * 3 of it, and more."
+    assert texts(runner, cid, "claude") == [said]    # the conversation keeps them as written
+
+
 def test_lines_are_scrubbed_before_they_are_stored(runner, fake, clock):
     play(fake, [{"text": "key is %s and known-event-token-1" % SECRET},
                 {"tool": "Bash", "input": {"command": "curl -H 'x: %s' host" % SECRET},
