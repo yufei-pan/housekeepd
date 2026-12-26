@@ -81,7 +81,7 @@ def image_key(ref):
         registry = "docker.io"
     if registry == "docker.io" and "/" not in path:
         path = "library/" + path
-    if "@" not in path and ":" not in path.rsplit("/", 1)[-1]:
+    if ":" not in path.rsplit("/", 1)[-1]:    # a digest holds one too
         path += ":latest"
     return registry + "/" + path
 

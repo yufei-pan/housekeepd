@@ -161,10 +161,7 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
                           "retry")
             report.emit(out)
             return 0
-        said = ("released the hold on %s" if released else "%s had no hold to release") % release
-        report.md(said)
-    else:
-        said = ""
+        report.md(("released the hold on %s" if released else "%s had no hold to release") % release)
     handoff = bool(steps) and unit not in hktool.WHOLE_UNITS
     try:
         if handoff:
@@ -180,10 +177,7 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
             remove(only_file)
     try:
         return after_start(run, report, out, unit, steps, handoff, before, rc, err)
-    except hktool.NoAnswer as e:    # the start's own exit decides, and nothing read after it is shown (8. above)
-        report = Report()
-        if said:
-            report.md(said)
+    except hktool.NoAnswer as e:    # the start's own exit decides (8. above): nothing read after it is in the report yet
         if rc == 124:
             report.status("note", still_running(unit), "retry")
         elif rc == 0:
@@ -196,7 +190,8 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
 
 
 def after_start(run, report, out, unit, steps, handoff, before, rc, err):
-    """Reads the new run once `systemctl start` returned rc, and reports it. A read with no answer raises."""
+    """Reads the new run once `systemctl start` returned rc, and reports it. A read with no answer raises, before anything
+    is in the report."""
     st = show(run, unit, ["Result", "InvocationID"])
     if st.get("InvocationID", "") == before:
         # No new run: the start still waits behind another job (its time ran out), or systemd refused it (a masked unit)
@@ -231,7 +226,7 @@ def after_start(run, report, out, unit, steps, handoff, before, rc, err):
         text = "%s ended '%s'" % (unit, hktool.cell(result, 30))
         if again:
             text += ": failed again at " + hktool.cell(", ".join(again), 300)
-        elif rc != 0 and result == "success":
+        elif result == "success":    # so the start itself failed
             text = start_failed(unit, rc, err)
         if took is False:
             text += "; the step hand-off was not taken"
