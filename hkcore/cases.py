@@ -76,7 +76,6 @@ TEACH_LINE = {"noise": "noise", "should-push": "should have pushed"}
 RESOLVE_WORDS = ("resolve", "resolved", "fixed")    # the route's and hk's, one list
 
 FINDING_CASE = "finding"    # a finding's case that only a tap opened: no rule behind it, no triage, it never pushes
-FINDING_KINDS = ("rule", "security", "hog", "detector", FINDING_CASE)
 OWN_KINDS = (FINDING_CASE, "detector")    # a finding's cases that never push: the user's word closes them (own_look)
 # the notifier kind a case pushes with; others push as themselves
 PUSH_KIND = {"rule": "fail", "autofix": "fail", "tool": "proposal"}
@@ -189,14 +188,11 @@ def weigh_due(opened, at, zone):
     return due.timestamp()
 
 
-def priority_of(kind, urgent=False):
+def priority_of(kind):
+    """The place in the queue of a finding's case, or an auto-fix's; the others say theirs where they open."""
     if kind in ("rule", "security", "autofix"):
         return P_ALERT
-    if kind == "note":
-        return P_URGENT if urgent else P_LOOK
-    if kind in ("capture", "hog"):
-        return P_JUDGE
-    return P_LOOK
+    return P_JUDGE if kind == "hog" else P_LOOK
 
 
 def _verdict_of(case):
@@ -294,8 +290,6 @@ def idea_key(key):
 def parse_after(value, today):
     """The local date a deferred note waits for: YYYY-MM-DD, `today` or `tomorrow` (any case, spaces around).
     ValueError otherwise."""
-    if isinstance(value, datetime.date):
-        return value
     text = value.strip().lower() if isinstance(value, str) else ""
     if text in AFTER_WORDS:
         return today + datetime.timedelta(days=AFTER_WORDS[text])
@@ -352,8 +346,7 @@ def _attention(case):
 
 def _resolved_by_look(case):
     """An attention item a daily look closed (its close reason is RESOLVED_BY_LOOK and the why)."""
-    return (_attention(case) and case["closed"] is not None
-            and (case["close_reason"] or "").startswith(RESOLVED_BY_LOOK + ": "))
+    return (case["close_reason"] or "").startswith(RESOLVED_BY_LOOK + ": ")
 
 
 IN_QUEUE = ("queued", "running")    # triage states of a case being triaged or about to be
@@ -471,7 +464,7 @@ def _as_dict(verdict):
 
 class CaseBook:
     def __init__(self, store, config, hosts, *, notifier=None, clock=time.time, tools=None):
-        """`hosts` is the engine's own list (the daily look's hosts, in order); `clock` stamps the restart lines;
+        """`hosts` is the engine's own list (the daily look's hosts, in order); `clock` stamps the restart's lines, no other;
         `tools` (name -> Tool) gives the fix buttons their labels."""
         self.store, self.config, self.notifier, self.hosts = store, config, notifier, list(hosts)
         self.tools = tools if tools is not None else {}
@@ -484,10 +477,9 @@ class CaseBook:
         self.fixable = None
         self.agent = None    # the engine's AgentRunner (it sets this): detail() shows a case's conversation
         self.proposals = None    # the engine's Proposals (it sets this): detail() shows a tool case's review
-        self.clock = clock
         self._lock = threading.RLock()
-        self.triage_on = bool(getattr(config, "triage_on", False))
-        self.triage_name = getattr(config, "triage_name", "") or "the model"
+        self.triage_on = config.triage_on
+        self.triage_name = config.triage_name or "the model"
         now = clock()
         with self._lock:
             if not self.triage_on:    # nothing asks now: what was kept would read as news once triage is on again
@@ -614,8 +606,6 @@ class CaseBook:
         findings are unique per tool, cases per (source, host, ident). A `finding` case (Engine.finding_case: a tap on
         a finding with no case) is decided from the start, so it never pushes, and gets no triage. It gives way to the
         case that would have opened without it, which then pushes as ever; a detector case wouldn't push, so it stays."""
-        if kind not in FINDING_KINDS:
-            raise ValueError("open_for_finding: kind %r" % (kind,))
         ident = "%s/%s" % (finding["tool"], finding["ident"])
         with self._locked():
             case = self.store.open_case_for("finding", finding["host"], ident)
@@ -717,7 +707,7 @@ class CaseBook:
         if size > NOTE_MAX:
             raise TooLong("a note is at most 4 KB (this one is %d bytes)" % size)
         if host is None or not str(host).strip():
-            name = next((h.name for h in self.hosts if getattr(h, "local", False)), None)
+            name = next((h.name for h in self.hosts if h.local), None)
             if name is None:
                 raise ValueError("no host given, and no host is local")
         else:
@@ -747,7 +737,7 @@ class CaseBook:
     def _home_host(self):
         """The host a conversation that is about no host sits on: the local one, else the first."""
         names = self._host_names()
-        local = next((h.name for h in self.hosts if getattr(h, "local", False)), None)
+        local = next((h.name for h in self.hosts if h.local), None)
         return local or (names[0] if names else "")
 
     def open_ask(self, text, now):
@@ -1096,7 +1086,6 @@ class CaseBook:
         cid = self.store.add_case(host=host, source="look", kind=kind, title=title, ident=ident, evidence=evidence,
                                   opened=now, priority=P_LOOK, deadline=now + WAIT_S, triage="queued")
         self.store.add_line(cid, now, "opened", title)
-        return cid
 
     def _seeded_list(self, host):
         """The entries of the host's repo list still marked `seeded …, not reviewed`. OSError for a list it can't read."""
@@ -1259,7 +1248,7 @@ class CaseBook:
 
     # -- the safe list's auto-fixes ---------------------------------------------------------------------
 
-    def held(self, case, now=None, running=False):
+    def held(self, case, now, running=False):
         """An auto-fix for this rule case's host and key is running or being checked, or has just worked and its
         slower cards are still being given their runs (Store.safe_hold): the case waits instead of deciding by its
         own deadline. `running`: only a fix still at work counts (Store.safe_busy; what the page shows). A restart
@@ -1267,7 +1256,6 @@ class CaseBook:
         if case.get("kind") != "rule" or case.get("source") != "finding" or case.get("closed") is not None:
             return False
         key = (case.get("ident") or "").partition("/")[2]
-        now = self.clock() if now is None else now
         return (self.store.safe_busy if running else self.store.safe_hold)(case["host"], key, now) is not None
 
     def autofix_alert(self, finding, text, now, *, card, actions, entry_id, output=None):
@@ -1352,8 +1340,7 @@ class CaseBook:
                 return "push"
             if case.get("urgent"):
                 return "quiet" if say is False else "push"    # triage off: an urgent note still pushes
-            return "digest"
-        return "digest"    # detector, look and review cases never push
+        return "digest"    # a deferred note; detector, look and review cases never push
 
     def _push(self, case, verdict, now):
         """Queues the case's push; (True, push id or None) when queued, (False, None) when the notifier failed
@@ -1442,14 +1429,11 @@ class CaseBook:
         model's checked fix (source `model`).
         What the case's stored state says, whatever the site's list says today: `offered` asks that."""
         for a in _json_of(case.get("actions"), []):
-            if isinstance(a, dict) and isinstance(a.get("tool"), str) and a["tool"].strip() and not only_reads(
-                    find_tool(self.tools, a["tool"])):
-                return a["tool"].strip(), a.get("host") or case["host"], dict(a.get("args") or {}), "card"
+            if not only_reads(find_tool(self.tools, a["tool"])):
+                return a["tool"], a["host"], a["args"], "card"
         v = _as_dict(verdict)
-        fx = v.get("fix") if v else None
-        if isinstance(fx, dict) and isinstance(fx.get("tool"), str) and fx["tool"].strip():
-            return fx["tool"].strip(), fx.get("host") or case["host"], dict(fx.get("args") or {}), "model"
-        return None
+        fx = v.get("fix") if v else None    # as triage.check_verdict wrote it, or None
+        return (fx["tool"], fx["host"], fx["args"], "model") if fx else None
 
     def offered(self, tool, host, args):
         """Whether a fix may be shown or sent as a button now: not a `person_only` tool (no automatic path starts it)
@@ -1490,7 +1474,6 @@ class CaseBook:
         if fix is None or not self.offered(*fix[:3]):
             return None
         tool, host, args, source = fix
-        args = {str(k): v if isinstance(v, (str, int, float, bool)) or v is None else str(v) for k, v in args.items()}
         label = fix_label(self.tools.get(tool), tool, args, known=self.config.secrets())
         finding = {}
         if source == "card" and case.get("source") == "finding":
@@ -1539,14 +1522,14 @@ class CaseBook:
 
     def _apply(self, case, verdict, now, no_verdict=None):
         """Decides an undecided case and acts on it: the push, the note's suffix, the timeline lines (first the
-        `no_verdict` reason, when given). False when its push could not be queued: it stays undecided, with no
-        line, and the next tick tries again."""
+        `no_verdict` reason, when given). When its push could not be queued it stays undecided, with no line, and the next
+        tick tries again."""
         decision = self.decide(case, verdict, now)
         push_id = None
         if decision == "push":
             ok, push_id = self._push(case, verdict, now)
             if not ok:
-                return False
+                return
         if no_verdict:
             self.store.add_line(case["id"], now, "no verdict", no_verdict)
         if decision == "push":
@@ -1568,7 +1551,6 @@ class CaseBook:
         else:
             self._settle(case, now)
             self._ensure_fix(self.store.case(case["id"]), verdict, now)    # the case page offers it too
-        return True
 
     def _suffix(self, case, decision, now):
         """The event's note says what became of its push. A quiet one keeps the plain title: the suffix that names
@@ -2049,11 +2031,9 @@ class CaseBook:
         rule, so Engine.dismiss_cases can check every case of a list before it closes any. A tap's `finding` case or a
         detector's that has closed answers that it had, however it closed: neither ever pushes, and own_look reads open
         cases only."""
-        note = self.tool_note(case) is not None
-        if case["closed"] is not None and (case["source"] != "finding" or case["kind"] in OWN_KINDS
-                                           or self.event_note(case) is not None or note):
+        if case["closed"] is not None and (case["source"] != "finding" or case["kind"] in OWN_KINDS):
             return None
-        own = self.own_look(case) is not None
+        note, own = self.tool_note(case) is not None, self.own_look(case) is not None
         return _dismiss_refused(case, self._off_orphan(case), self.zone, note=note, own=own)
 
     def own_look(self, case):
@@ -2253,10 +2233,11 @@ class CaseBook:
         whether an auto-fix holds it (`autofix_running`: the page hides the fix button then), and its conversation
         (`agent`: AgentRunner.view, or None with no runner) and a tool case's review (`proposal`: Proposals.review,
         left out of a poll, which is not where it is read). `no_verdict` says why
-        there is no why yet (None when there is one, or for a kind triage never sees). A line whose output has been
-        dropped says so in `gone`, in the words every client shows. `after` (a line id): `lines`
-        are only those added since, the prompts are cut like the status's, and there is no `evidence`: a poll
-        is not where a command or the evidence is read (it is up to 64 KB, every 1.5 s). LookupError for no such case."""
+        there is no why yet (None when there is one, for a kind triage never sees, or for a case that closed with its
+        triage still to come). A line whose output has been dropped says so in `gone`, in the words every client shows.
+        `after` (a line id): `lines` are only those added since, the prompts are cut like the status's, and there is no
+        `evidence`: a poll is not where a command or the evidence is read (it is up to 64 KB, every 1.5 s). LookupError
+        for no such case."""
         case = self._case(case_id)
         code = self._shown(self.store.case_fix_code(case_id, now))
         fix = None
@@ -2264,8 +2245,8 @@ class CaseBook:
             args = _json_of(code["args"], {})
             tool = self.tools.get(code["tool"])    # the confirm's words: the whole argument, never cut like a push's
             this = _fix_key(code["tool"], code["host"], args)
-            own = next((a["label"] for a in _json_of(case.get("actions"), []) if isinstance(a, dict) and a.get("label")
-                        and _fix_key(a.get("tool"), a.get("host") or case["host"], a.get("args") or {}) == this), None)
+            own = next((a["label"] for a in _json_of(case.get("actions"), [])
+                        if _fix_key(a["tool"], a["host"], a["args"]) == this), None)
             fix = {"label": own or code["label"], "tool": code["tool"], "host": code["host"], "args": args,
                    "confirm_label": fix_label(tool, code["tool"], args, cut=False) if tool and tool.label else None,
                    **({"code": code["code"]} if with_code else {})}
@@ -2419,6 +2400,8 @@ class CaseBook:
 
     def _why_missing(self, case):
         """Why the case has no why from the triage model, in a few words, for the case page (MODEL for its name)."""
+        if case["closed"] is not None and case["triage"] in PENDING_TRIAGE:
+            return None    # never asked again: where its model failed or a restart cut in, the state stays for good
         if case["triage"] == "waiting":
             return "waits for the daily look on or after %s" % case["after"] if case.get("after") else "waiting"
         if case["triage"] in ("done", None):

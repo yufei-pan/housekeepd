@@ -216,6 +216,13 @@ def test_closed_key_needs_again_and_files_with_the_line_on_top(store, book, scou
     assert store.suggestion_by_key("same")["id"] == cid
 
 
+def test_what_changed_since_is_one_redacted_line(store, book, scout):
+    """`--again` goes on top of the text that everybody reads."""
+    book.dismiss(filed(book, scout, key="same"), NOW + 1)
+    said = store.case(filed(book, scout, key="same", body="The body", again="it is\n%s now" % SECRET))["evidence"]
+    assert said.startswith("Again: it is ") and said.endswith(" now\n\nThe body") and SECRET not in said
+
+
 def test_expired_key_can_return_with_again(store, book, notifier):
     first = running_scout(book)
     cid = filed(book, first, key="same")
@@ -308,6 +315,17 @@ def test_tasks_do_not_count_as_waiting(book, scout):
     full_list(book, scout)
     book.make_task(book.store.suggestion_by_key("wait-0")["id"], NOW)
     assert filed(book, scout, key="another")
+
+
+def test_only_what_is_open_is_counted_as_waiting_or_kept(book, scout):
+    waiting, kept, taken = [filed(book, scout, key="k-%d" % n) for n in range(3)]
+    book.make_task(kept, NOW)
+    book.accept(taken, NOW)
+    assert book.suggestion_counts(NOW) == {"waiting": 1, "today": 3, "tasks": 1}
+    book.dismiss(kept, NOW)
+    assert book.suggestion_counts(NOW) == {"waiting": 1, "today": 3, "tasks": 0}
+    book.dismiss(waiting, NOW)
+    assert book.suggestion_counts(NOW) == {"waiting": 0, "today": 3, "tasks": 0}
 
 
 def test_no_cap_by_default_files_past_the_old_ones(store, notifier):
@@ -618,6 +636,14 @@ def test_a_scout_with_no_words_closes_with_no_why(store, book, scout):
     book.close_scout(scout, NOW)
     assert store.case(scout)["close_reason"] == "looked" and book.brief(store.case(scout))["why"] == ""
     assert book.scout_summaries(7) == []
+
+
+def test_a_scouts_case_the_user_dismissed_keeps_how_it_closed(store, book, scout):
+    book.add_agent_line(scout, NOW, "claude", "Read the release notes")
+    book.dismiss(scout, NOW + 1, "not today")
+    before = store.case(scout)
+    book.close_scout(scout, NOW + 2)
+    assert store.case(scout) == before and (before["close_reason"], before["verdict"]) == ("dismissed: not today", None)
 
 
 def test_accepted_closes_done_after_7_days_idle(store, book, scout):

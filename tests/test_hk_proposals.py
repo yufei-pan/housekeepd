@@ -649,6 +649,18 @@ def test_a_newer_proposal_replaces_an_open_one(engine):
     assert (installed(engine) / "extra").exists()
 
 
+@pytest.mark.parametrize("then", ["approved", "replaced"])
+def test_a_proposal_whose_case_never_opened_is_decided_as_any_other(engine, then):
+    """housekeepd ended between a proposal's row and its case: there is no case to close."""
+    made = propose(engine)
+    engine.store.update_proposal(made["proposal"], case_id=None)
+    if then == "approved":
+        assert engine.proposals.approve(made["proposal"], "cli", NOW + 1)["loaded"] is True
+    else:
+        assert propose(engine)["case"] is not None
+    assert engine.store.proposal(made["proposal"])["state"] == then
+
+
 def test_dismiss_on_a_tool_case_means_reject(engine, fake):
     cid = parent_case(engine, fake)
     made = propose(engine, parent=cid)
@@ -663,8 +675,11 @@ def test_dismiss_on_a_tool_case_means_reject(engine, fake):
 
 def test_dismiss_rejects_its_own_cases_proposal_and_no_other(engine):
     first, second = propose(engine, "first"), propose(engine, "second")
-    engine.dismiss_case(second["case"], NOW + 3)
+    stopped = []
+    engine.agent.stop_turn = lambda cid, why, now: stopped.append(cid)
+    assert engine.dismiss_cases([second["case"]], NOW + 3) == [second["case"]]
     assert [engine.store.proposal(p["proposal"])["state"] for p in (first, second)] == ["open", "rejected"]
+    assert stopped == [second["case"]]    # and a turn on it stops, as on any case a person closes
 
 
 def test_dismiss_with_a_reason_on_a_tool_case_is_a_reject_with_that_reason(engine, fake):

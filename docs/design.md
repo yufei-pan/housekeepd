@@ -1720,7 +1720,7 @@ closes on their word"), and while it is a tool's note that `cases.note_refused` 
 never pushes, and it says no verdict is missing. Its colour is its finding's, and it is linked to the finding, so
 `Engine.status` counts the finding once. `finding_changed` leaves it alone. It holds no other case off:
 `open_for_finding` closes it (`a rule case follows`) when a rule, security or hog case is due, and that case opens and
-pushes as it would have; `_hog_due` doesn't count it; a detector case wouldn't push, so it stays instead. A turn still
+pushes as it would have; a detector case wouldn't push, so it stays instead. A turn still
 running goes on, as on any case that closes. The status's `look` on a finding (the agent is on and the finding has no
 case) is the one answer the page and `hk` show.
 
@@ -2480,7 +2480,8 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   `look` and `tell` raise `AgentOff` with it. `view` and `status_part` carry it, and `view` builds `resume_cmd`.
 
 **The wait.** A case waits up to 3 minutes (`WAIT_S`) from opening for the model's verdict, then decides. A restart
-keeps the deadline and puts a running triage back in the queue.
+keeps the deadline and puts an open case's running triage back in the queue. A case that closed with its triage still to
+come is never said to be waiting for it: its page gives no reason for the missing why.
 
 **Push rules** (`CaseBook.decide`). Each case ends in one of push, quiet, digest or none:
 
@@ -3442,7 +3443,7 @@ row is refused first (`note_refused`), whatever its case takes, as the status's 
 is dismissed on the case, and the finding stays. It goes through the finding's case when that is open (`dismiss_cases` asks the case's own rule, and its refusal comes back) or is a closed one
 that still stands for the note (a second Dismiss answers `already`); with no case, or any other closed one, it asks
 `note_refused` and then opens the `finding` case a Look into it would (`open_for_finding`: decided, no triage, never
-pushes) and dismisses it at once, so every Dismiss of a note is on record under Closed. The status's `dismiss` on a row
+pushes; here with no buttons) and dismisses it at once, so every Dismiss of a note is on record under Closed. The status's `dismiss` on a row
 is `Engine._dismisses`: `note_refused` for a row with no case, `CaseBook.dismisses_note` for one with a case; the page
 posts the case route when the row has `cases`, else the finding route, and `hk status` prints ` [finding N]` and one line
 naming `hk dismiss --finding N` for a note with no case. A dismissed note can't be shown again before it changes or goes:
