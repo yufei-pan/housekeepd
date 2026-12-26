@@ -1195,8 +1195,8 @@ Examples:
 
 CASES_HELP = """%s
 
-hk cases lists the newest 200 cases, newest first; a closed one is kept for a year and opens by its number, however
-old (hk case N). One line each:
+hk cases lists the newest 200 cases, newest first; a closed one is kept for a year, and opens by its number when the
+list no longer shows it (hk case N). One line each:
   <id> <state> <host> <kind> <age> <title> — <the first line of the why, or "kept quiet by …">
 state is open, needs-claude (a note triage could not settle), claude-looked (such a note Claude has looked at) or
 closed. --open lists the open ones only. hk show --suggestions lists the suggestions waiting, then the tasks.

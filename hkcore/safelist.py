@@ -28,13 +28,13 @@ from hkcore.cases import EXCERPT_MAX, TURN
 from hkcore.triage import refused_restart
 
 OFFER_TTL_S = 86400    # an offer lasts this long, whatever becomes of its case
-#   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works). Of the three
-#   made by 2026-12-26 two were approved, 7 s and 10 s after they came, and one never
+#   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works). Of the four
+#   made by 2026-12-26 two were approved, 7 s and 10 s after they came, and two never
 OFFER_GONE = "this offer was already used or has expired"
 OFFER_BUTTON = "Do this automatically next time"
 RESUME_BUTTON = "Resume auto-fix"
 FINDING_TEXT_MAX = 120    # characters of the finding's text in the rule's words
-#   twice the longest of the three offers made by 2026-12-26 (59): a problem with a fix of its own is said in few words,
+#   twice the longest of the four offers made by 2026-12-26 (59): a problem with a fix of its own is said in few words,
 #   and a longer text (half of all findings, up to 412) would hide the fix, which the line names after it
 SAFE_VERBS = {"pause": "pause", "resume": "resume", "unpause": "resume", "remove": "remove", "rm": "remove",
               "delete": "remove"}    # the words for an entry's action, in the page's routes and in `hk safe`

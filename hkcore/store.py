@@ -252,8 +252,9 @@ class Store:
         """{metric: the hosts that have it}, both sorted: the metrics of `host` (None: of every host) whose names start with
         `prefix`, taken literally (no wildcards). With `since`, only those with a sample (raw, or a rollup bucket) at or
         after it: the same `ts` that history() reads, so every name listed has a point there."""
-        # a range on the primary key's leading column, not LIKE (case-blind for ASCII, needs escaping) and not
-        # substr (a full scan): text compares as UTF-8 bytes, which order like code points
+        # a prefix is a range on the primary key's leading column, not LIKE (case-blind for ASCII, needs escaping) and
+        # not substr (a full scan): text compares as UTF-8 bytes, which order like code points. With none, both tables
+        # are read whole
         where, args = [], []
         if host is not None:
             where.append("host=?")
