@@ -174,10 +174,10 @@ class Out:
         self.card = [line for seg in parts if seg.kind == "markdown" for line in seg.body.splitlines() if line.strip()]
         self.detail = "\n".join(seg.body for seg in parts if seg.kind == "detail")    # "" without --detail
         # in every run of every test: a run that says it has nothing to read has no finding, asked about every part it asks
-        # about, and says that none is known exploited
+        # about, says that none is known exploited and counts nothing that it could not tell
         assert not self.parsed.quiet or rc == 0 and not self.findings and not self.parsed.unknown and len(self.card) == 1 \
             and re.search("; (none known exploited|no pending security update names a known-exploited CVE); ", self.card[0]) \
-            and "no feed covers" not in self.card[0], text
+            and not re.search("no feed covers|not judged|names? no CVE|not read whole", self.card[0]), text
         # in every run of every test: outside the detail, one summary line and the kept lines, nothing else
         assert len([line for line in self.card if SUMMARY.match(line)]) == 1, self.card
         assert all(SUMMARY.match(line) or line.startswith(KEPT) for line in self.card), self.card
@@ -1213,6 +1213,24 @@ def test_a_host_asked_about_whole_with_nothing_known_exploited_has_nothing_to_re
     assert r.parsed.unknown and not r.parsed.quiet
     fake.replies["/v1/querybatch"] = [("status", 500)] * 3
     assert not go(tool, host, fake).parsed.quiet
+
+
+def test_a_host_whose_summary_counts_what_the_watch_could_not_tell_has_something_to_read(tool, host, fake):
+    """The card keeps a count wherever the watch could not tell (the user's pick, 2026-12-08), so such a host is no name
+    on the card's shared line: here a waiting advisory that names no CVE."""
+    webd_runs(host, fake, record("GHSA-aaaa-bbbb-cccc", name="webd"))
+    hit(fake, record("DEBIAN-" + B, name="linux"), name="linux", version=NEVER_RAN)
+    r = go(tool, host, fake)
+    assert not r.findings and "; 1 advisory names no CVE" in r.card[0] and not r.parsed.quiet
+
+
+def test_a_host_with_kernel_entries_red_hat_does_not_judge_has_something_to_read(tool, host, fake):
+    """As on a Rocky 9 host at Red Hat's fix, with the real records: no finding, and 12 entries with no verdict."""
+    rocky(host, fake, kernel="5.14.0-741.35.1.el9_9")
+    quiet_dnf(host)
+    redhat_list(fake)
+    r = go(tool, host, fake)
+    assert not r.findings and r.card[0].endswith("; 12 kernel CVEs not judged") and not r.parsed.quiet
 
 
 # -- one group per carrier -------------------------------------------------------------------------------------------

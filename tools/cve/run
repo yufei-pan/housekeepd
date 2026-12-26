@@ -1406,9 +1406,11 @@ def package_line(s, all_rows):
 
 def asked_all(facts):
     """True when the watch could ask about everything it asks about on such a host: its packages (a feed covers them), its
-    running kernel and each kept container. The kinds of thing it never asks about (a snap, a program no package holds) are
-    in the summary's count and in --detail, and are no reason to read the text again every day."""
-    return bool(facts.asked) and not (facts.uncovered or facts.unasked or "the running kernel" in facts.not_asked)
+    running kernel and each kept container, and could tell all it asked (the summary counts what it couldn't,
+    could_not_tell: that count stays on the card). The kinds of thing it never asks about (a snap, a program no package
+    holds) are in the summary's count and in --detail, and are no reason to read the text again every day."""
+    return bool(facts.asked) and not (facts.uncovered or facts.unasked or "the running kernel" in facts.not_asked
+                                      or could_not_tell(facts))
 
 
 def judge(facts, kev, expected, rows=False):

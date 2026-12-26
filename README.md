@@ -108,8 +108,9 @@ button), so a tap meant for what stood there is not taken by what slid under the
 On a card with several hosts, those with nothing to read (no finding, and their tool says that its text only says that all
 is well) share the last line, `web1, vps: ok`, with the age of the oldest; a tap on a name opens that host's detail. The
 dashboard draws the same line, and `hk <host>` shows that host's section whole. Of the shipped tools `updates`, `security`
-and `cve` say so when it is true; a CVE card's host that no feed covers, or that holds something known to be exploited,
-keeps its section.
+and `cve` say so when it is true; a CVE card's host that no feed covers, that holds something known to be exploited, or
+where the watch could not tell something (its summary counts it: a kernel flaw not judged, an advisory that names no CVE,
+a file list not read whole) keeps its section.
 
 A tap on a card opens its detail, each host's tool run live with `--detail`. A tool that keeps its detail
 (`keep_detail`: `cve`) shows its last scheduled run's at once instead, saying when it ran and how long ago (and, while

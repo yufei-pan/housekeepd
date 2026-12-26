@@ -1618,7 +1618,8 @@ error.
   GPU's temperature is green and is what its card is for, and a host that no feed covers is green too, where "ok" would
   claim a look nobody took. So `updates` says it when every part ended well at a known time and nothing waits, `security`
   when every listener and target is expected by a list someone read and each was looked at, `cve` when it could ask about
-  all that it asks about there and nothing is known exploited (an Expected one is still one to read about), and `gpus`
+  all that it asks about there, its summary counts nothing that it could not tell (the user's pick of 2026-12-08 keeps
+  that count on the card) and nothing is known exploited (an Expected one is still one to read about), and `gpus`
   never. Never folded: a host with no run yet, one whose last run couldn't tell (exit 3, cut at the cap), and one whose
   last good run is over two periods and a run old. The sections stay whole in the status, so a host's own dashboard, a
   finding's link, `hk tui` and the detail read them there, and a client that doesn't know `folded` draws them all.
