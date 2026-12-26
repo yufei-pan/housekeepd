@@ -1837,7 +1837,8 @@ entries go last, in the same commit as the change:
   - No alias: it would need each mount's old slug, the many-to-one map this change removes, written beside the new name
     for the 6 h of the one reader's window, to save 4 h of trend on the renamed mounts. So deploy the upgrade with no
     `disk-fast:` finding open and with no host measuring two mounts that share an old name, instead.
-- Lesson: a name built from outside text for a format with its own alphabet and length keeps its readable form only
+- Lesson: a name built from outside text for a format with its own alphabet and length (a metric's name: ASCII letters,
+  digits and `_.-`, cut at 64) keeps its readable form only
   where that reads back to its one input and fits whole beside the longest prefix its writer puts before it (the family
   name here); every other input gets a form the readable one never takes (a mark it never holds, then a hash of the
   whole input). A hash makes a shared name unlikely, never impossible: size its digits from the most names that can meet
@@ -2898,7 +2899,8 @@ entries go last, in the same commit as the change:
   the program's defaults, which are made for a person at a terminal in their own project.
 - Lesson: list what a program reads at its start, and declare each source on every start, not only the strictest kind. In
   a message to it, say who is speaking in the fields it has for that, one speaker a message: the receiver weighs a request
-  by who made it.
+  by who made it. What the flags declare here: no MCP server, the user's own settings alone, and this spawn's
+  system prompt; no auto memory, by the setting.
 
 ## 2026-12-24 An offer the server words goes while it would do harm
 - Changed: a case's `agent.resume_cmd` is empty while a turn's process has the session (`running`, `waiting`, `closing`),
