@@ -2617,6 +2617,9 @@ def test_a_told_outage_with_nothing_left_to_send_ends_with_one_quiet_push(engine
         if not ntfy_takes_it:
             raise PushError("ntfy answered 403", 403)
         sent.append((title, priority))
+        said.append(body)
+
+    said = []
 
     def health(t, e=engine):
         e.last_tick = e.started = t
@@ -2638,6 +2641,8 @@ def test_a_told_outage_with_nothing_left_to_send_ends_with_one_quiet_push(engine
     try:
         if ntfy_takes_it:
             assert sent == [("housekeepd: pushes go out again", 2)] and backs() == [("sent", 2)]
+            # a refused alert whose problem is still there is not sent again either: the words don't say it was over
+            assert said == ["Alerts that could not go out meanwhile are not sent again. The page shows what is open."]
             assert health(at_ten + 63, again) == ""
         else:
             for t in (120, 3600, 86400):

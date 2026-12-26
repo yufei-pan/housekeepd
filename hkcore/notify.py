@@ -352,7 +352,7 @@ def tell_failing(store, stuck, now):
     if store.meta_get(TOLD_FAILING) != words:
         store.meta_set(TOLD_FAILING, words)
     store.queue_push_once("back", "housekeepd: pushes go out again",
-                          "What was over before it could go out was not sent. The page shows what is open.",
+                          "Alerts that could not go out meanwhile are not sent again. The page shows what is open.",
                           PRIORITY["back"], now, stuck[0])
 
 
