@@ -169,9 +169,11 @@ change takes it. Reviewers read this first and don't raise these again.
 - Approved: 2026-11-04, "Accept, write it down (Recommended)"; 2026-12-13, the user, told the stall: "Accept stands
   (Recommended)": "The three ask rules go; a du / or grep -r / by a turn is stopped only by the turn's notes, and may wake
   those disks with a possible short stall of the pool SSDs. In 30 days the rules caught 27 commands, none such a walk.";
-  2026-12-24, the user, for `find /`, `/*` and the folder such a path sits in: "Both go (Recommended)", the option's text:
-  "they go (65 lines); naming the disk itself is still refused." The CLI token's routes to the answer to a prompt and to
-  the approval or rejection of a proposed tool, beside the run endpoint the question of 2026-12-13 named: 2026-12-13,
+  2026-12-24, the user, for `/*` and the folder such a path sits in: "Both go (Recommended)", the option's text:
+  "they go (65 lines); naming the disk itself is still refused." The rule on `find /` went with them: the question did not
+  name it, so that is a call made on the user's behalf (not their words; they may reverse it). The CLI token's routes to the
+  answer to a prompt and to the approval or
+  rejection of a proposed tool, beside the run endpoint the question of 2026-12-13 named: 2026-12-13,
   decided on the user's behalf (not their words; they may reverse it).
 
 ### Turns taken in a terminal aren't on the page
