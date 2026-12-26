@@ -241,6 +241,24 @@ def key_names(value):
     return text or "none"
 
 
+# A code span as web/md.js reads one: a run of backticks up to the next run as long.
+_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+
+
+def _plain_line(line):
+    """`line` of Claude's words as plain text: no colour spans and no marks of bold or code. What stands between
+    backticks stays as written, its `_` and `*` too (a file's name, a command), so it is held aside, under U+FDD0 (a
+    noncharacter, no text's own), while the marks around it go."""
+    held = []
+
+    def hold(m):
+        held.append(m.group(2))
+        return "\ufdd0"
+
+    words = plain(strip_spans(_CODE_SPAN.sub(hold, line.replace("\ufdd0", "")))).replace("`", "").split("\ufdd0")
+    return "".join(w + code for w, code in zip(words, held + [""]))
+
+
 def why_line(kind, why):
     """The line every client shows under a prompt for its row's `why`, built here and nowhere else. A command or a
     tool's call with none says so, so the absence shows; a question or a plan, which asks the person by its nature,
@@ -2189,10 +2207,10 @@ class AgentRunner:
                                                    "started": self.clock()}
 
     def _why_of(self, text):
-        """The first line with words in it, without its marks of bold and code, cut at a word: every client shows it as
-        plain text. The cut comes after the redaction, so it can't leave half a secret that no pattern matches."""
+        """The first line with words in it, without its marks of bold and code (_plain_line), cut at a word: every client
+        shows it as plain text. The cut comes after the redaction, so it can't leave half a secret that no pattern matches."""
         for line in scrub.redact(clean_text(text), self.config.secrets()).splitlines():
-            words = one_line(plain(strip_spans(line)).replace("`", ""))
+            words = one_line(_plain_line(line))
             if words:
                 return cut_words(words, WHY_MAX)
         return ""

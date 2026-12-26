@@ -506,6 +506,15 @@ def test_a_turns_last_words_are_plain_where_they_are_one_line(runner, fake, cloc
     assert texts(runner, cid, "claude") == [said]    # the conversation keeps them as written
 
 
+def test_a_turns_last_words_keep_what_stands_between_backticks(runner, fake, clock):
+    """A code span is a file's name or a command: none of its _ or * is a mark, and a bold pair around one still is."""
+    said = "`hkcore/__init__.py` is safe: **run `du -sh **/node_modules/**` first**, not ``a ` b``."
+    play(fake, [{"text": said}] + GOOD)
+    cid = runner.ask(None, "is it safe", clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_why"] == "hkcore/__init__.py is safe: run du -sh **/node_modules/** first, not a ` b."
+
+
 def test_lines_are_scrubbed_before_they_are_stored(runner, fake, clock):
     play(fake, [{"text": "key is %s and known-event-token-1" % SECRET},
                 {"tool": "Bash", "input": {"command": "curl -H 'x: %s' host" % SECRET},
