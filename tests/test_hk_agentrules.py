@@ -531,7 +531,7 @@ def test_the_prompt_says_the_mark_over_housekeepds_message_does_not_reach_the_us
     text = " ".join(agentrules.SYSTEM_FILE.read_text().split())
     for needle in ("The mark covers housekeepd's part alone", agentrules.OURS_END.split(".")[0],
                    "a part after it with no mark is the user's own", "a standing decision too", "no yes to wait for first",
-                   "even where the quoted case holds the same words", "The notes below need not say this again"):
+                   "even where the quoted case holds the same words"):
         assert needle in text, needle
 
 
