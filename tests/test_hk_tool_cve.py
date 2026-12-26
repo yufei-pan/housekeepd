@@ -3069,15 +3069,14 @@ EVERY_HIT = "cve:*/*"    # every key of the watch's, in an `unknown` line: this 
 
 
 @pytest.mark.parametrize("silent", ["the list", "the host's packages", "both"])
-def test_a_run_without_the_list_or_the_hosts_packages_says_that_it_could_not_ask(tool, host, fake, monkeypatch, silent):
-    monkeypatch.setenv("HK_HOST", "web1")
+def test_a_run_without_the_list_or_the_hosts_packages_says_that_it_could_not_ask(tool, host, fake, silent):
     if silent != "the list":
         host.packages = []
     if silent != "the host's packages":
         fake.replies["/kev"] = [("status", 500)] * 3
     r = go(tool, host, fake)
-    said = {"the host's packages": "web1's packages not read"}.get(silent, "CISA's known-exploited list not read")
-    assert r.rc == 3 and r.parsed.unknown == {EVERY_HIT: said}    # with no why, so that hosts that lack one list say the same
+    said = {"the host's packages": "packages not read"}.get(silent, "CISA's known-exploited list not read")
+    assert r.rc == 3 and r.parsed.unknown == {EVERY_HIT: said}    # one of them: the list's words where both are lacked
     assert "Not answered: " in r.findings["cve:not-asked"].text and not r.parsed.bad_lines
 
 

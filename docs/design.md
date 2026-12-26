@@ -928,8 +928,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   size is that package's alone: its IDs are read one by one, so nothing is lost; a spent budget stays not
   answered. A source that failed isn't asked again in that run. Without the known-exploited list, or the host's own
   packages (its package manager gave none), the run could not ask what the watch is for: it also prints `unknown
-  [cve:*/*] CISA's known-exploited list not read`, or `<host>'s packages not read`, and a day of such or failed runs is
-  one push ("A silent watch", under The engine). Any other source costs one part of the answer, and its silence stays the
+  [cve:*/*] CISA's known-exploited list not read`, or `packages not read`, and on the host housekeepd runs on a day of
+  such or failed runs is one push ("A silent watch", under The engine). Any other source costs one part of the answer, and its silence stays the
   note's and the card's however long it lasts: OSV, dnf, Red Hat, docker, the package origins, the running kernel. A `dnf`
   cache whose newest `repodata` file is over 3 days
   old is one of these, not "not asked", or the first run would take an empty baseline. The metrics aren't printed, and
@@ -1591,16 +1591,18 @@ error.
   watch's own pace, a daily one's in an hour. The hour starts again when the host's unreachable finding closes, so a first failed run after a night off says nothing, and when a tool
   that was off is on again. A push already sent keeps its finding through an outage, for its "Resolved". An incomplete
   run (exit 3) is fresh data: its card says what it could not read. `setuid` has none, so its walk, cut short, prints a
-  `warn` line. One kind of incomplete run is no fresh look (`_unread`): the CVE watch's without the known-exploited list or its
-  host's packages, which says so itself (`unknown [cve:*/*] <what>`). It is applied like any other, so what it found
-  counts and its card is not grey, but it counts with the failed ones: `latest.grey_since` keeps the first of them all, and
-  only a run that read both ends it, whatever other source that one lacked. The day (`CVE_SILENT_S`) is five of its runs: the
-  list is somebody else's server, so an outage of hours there is no news. In the 30 days to 2026-12-26 it would not have
-  pushed once: the longest that its runs lacked anything was 12 hours. Every host reads that list, so when nobody can, the
-  first host to be a day without it tells of it for all (`_told`: an open fail of the watch on another host names the same
-  thing in the same words), and the other hosts have their cards and notes. A host that still can't once the first one can
-  is told then, on its own; its packages, or its failed runs, are its own from the start. A tool whose own `tool.toml` is
-  broken never runs, and its card says so with no push.
+  `warn` line. On the host housekeepd runs on (`local = true`), and there alone, one kind of incomplete run is no fresh
+  look (`_unread`): the CVE watch's without the known-exploited list or its host's packages, which says so itself
+  (`unknown [cve:*/*] <what>`). It is applied like any other, so what it found counts and its card is not grey, but it
+  counts with the failed ones: `latest.grey_since` keeps the first of them all, and only a run that read both ends it,
+  whatever other source that one lacked. The day (`CVE_SILENT_S`) is five of its runs: the list is somebody else's server,
+  so an outage of hours there is no news. In the 30 days to 2026-12-26 it would not have pushed once: the longest that its
+  runs lacked anything was 12 hours. Every host reads that list, and what is worth a push is that nobody can: the hub
+  stands for that, since it is on whenever housekeepd is, so an outage there is one push. On any other host such a run is
+  an incomplete one like the rest: it ends a silence of failed runs, its card and its note say what it lacked, and however
+  long that lasts, for the list or for its own packages, it brings no push. Where the CVE watch doesn't run on the hub, or
+  no host is `local`, only the notes tell of an unread list. A host's failed runs count wherever it is. A tool whose own
+  `tool.toml` is broken never runs, and its card says so with no push.
 - **Status.** `Engine.status()` builds the JSON that the page, `hk` and the digest share: the verdict, what needs
   you, every card with its sections, findings and buttons. Display text is built here once (the "kept quiet by
   <name>" suffix, for example), so the page and the CLI never disagree.

@@ -278,10 +278,12 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   nothing but containers on it, as Docker's networks are) never does either: the Security card names it when it
   is not on the list. That holds for a real container opened there too.
 - A **watch that goes silent** while its host answers pushes once: `security`, `logins` or `setuid` after an hour of
-  nothing but failed runs (`setuid`, a daily one, runs again an hour after a failed run), and `cve` after a day in which no
-  run could read CISA's known-exploited list, or the host. When no host can read that list it is one push, the first
-  host's. A feed that covers one part of the CVE watch's answer (OSV, say) stays a note, however long it is down.
-  "Resolved" comes with the next good run. Any other card with no fresh data only warns, after 10 minutes.
+  nothing but failed runs (`setuid`, a daily one, runs again an hour after a failed run), and `cve` after a day of them.
+  On the hub, a day in which no `cve` run could read CISA's known-exploited list, or the hub's packages, pushes too, so
+  a list that nobody can read is one push. Another host whose own packages, or own way to the list, stay unread has its
+  card and its note, no push; where the CVE watch doesn't run on the hub, a list nobody can read is in the notes only. A
+  feed that covers one part of the CVE watch's answer (OSV, say) stays a note, however long it is down. "Resolved" comes
+  with the next good run. Any other card with no fresh data only warns, after 10 minutes.
 - An **event** and a **hog** push when the model says so. A hog it calls harmless goes from the page and its card, while the same
   command runs under its name, until it is judged afresh a day later. An event sent with `always_notify` always pushes. With no
   verdict in time they go to the digest, and a late "push" verdict still pushes them once. A pushed event's title is the

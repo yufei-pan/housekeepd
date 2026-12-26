@@ -1044,10 +1044,10 @@ class Engine:
         takes nothing from a whole run: what such a run does not print closes as ever and makes that room (a cut run
         closes nothing, so it makes none). The card says each of these on its first lines, the cut first: at the end, a
         block the run left open would take the line in.
-        A watch's run that could not ask what it is for (_unread) is applied like any other, but it ends no silence: the row
-        keeps the time of the first run in a row that failed or was such a one (`grey_since`; with no reason, as the card
-        isn't grey), and the watch is silent once that is WATCHES' time ago. A list is one trouble for every host that reads
-        it: the first host's fail tells of it for all (_told), and the others say it on their cards and in their notes."""
+        On the host housekeepd runs on, a watch's run that could not ask what it is for (_unread) is applied like any
+        other, but it ends no silence: the row keeps the time of the first run in a row that failed or was such a one
+        (`grey_since`; with no reason, as the card isn't grey), and the watch is silent once that is WATCHES' time ago. That
+        host alone, so that a list nobody can read is one push: what another host lacked is its card's and its note's."""
         unsure = _could_not_tell(r)    # an ok or incomplete run: incomplete, cut off, or ""
         parsed = parse(r.output)
         said, metrics = CUT_NOTE if r.truncated else "", dict(list(parsed.metrics.items())[:METRICS_MAX])
@@ -1075,7 +1075,7 @@ class Engine:
         if left:
             said += ("{{dim:findings: %d of this run not opened: at most %d plain and %d security findings are open at "
                      "once}}\n\n" % (left, FINDINGS_MAX, FINDINGS_MAX))
-        unread, since = _unread(tool, parsed), None
+        unread, since = _unread(tool, parsed) if host.local else None, None
         if unread is not None:
             since = (self.store.latest(tool.name, host.name) or {}).get("grey_since") or now
         self.store.set_latest(tool.name, host.name, run_id, said + r.output, now, since, None, detail=r.detail, exit=r.exit)
@@ -1083,8 +1083,7 @@ class Engine:
         if r.rows is not None and tool.name == INVENTORY_TOOL:    # another tool's block can't close the host's rows
             self.store.inventory_apply(host.name, r.rows, r.rows_whole and not unsure, now)
         grey = rows.get(GREY)
-        silent = unread is not None and self._silent(tool, host, since, grey, now, True)
-        if silent and (grey is not None and grey["level"] == "fail" or not self._told(tool, unread)):
+        if unread is not None and self._silent(tool, host, since, grey, now, True):
             self._say_silent(tool, host, since, unread, grey, "fail", now)
         elif grey is not None:
             self._close(grey, now)
@@ -1228,12 +1227,6 @@ class Engine:
         self._observe(tool.name, host.name, GREY, prev, key=GREY, level=level, now=now,
                       text="%s: no fresh data for %s (%s)" % (self._label(tool), _lasted(now - since), reason),
                       debounce=level != "fail")    # an hour of failed runs is no blip
-
-    def _told(self, tool, unread):
-        """True when an open fail of this watch says already that it lacks `unread`: what several hosts lack in the same words
-        is one thing (a host's own packages are named with its name)."""
-        return any(f["tool"] == tool.name and f["ident"] == GREY and f["level"] == "fail"
-                   and f["text"].endswith("(%s)" % unread) for f in self.store.open_findings())
 
     def _silent(self, tool, host, since, prev, now, answered):
         """True when a watch's runs have failed, or could not ask what it is for (_unread), for its time in WATCHES on a host
