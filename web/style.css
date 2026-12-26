@@ -696,9 +696,9 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   .toplink { display: inline-flex; align-items: center; white-space: nowrap; }
   .top { gap: 8px; }
   .brand { display: none; }    /* three links leave it no room; the logo stays */
-  /* The sessions two a row, each a 44 px tap: the name on its line, the state under it, and a tap anywhere on a chip
-     follows its name's link; `shell`, where a chip has both, is a tap of its own at the right. The folder goes: with it
-     each chip took a row of its own, half the screen for twelve. */
+  /* The sessions two a row, each 44 px high: the name on its line, the state under it, and a tap anywhere on a chip
+     follows its name's link, where it has one; `shell` is a tap of its own at the right. The folder goes: with it each
+     chip took a row of its own, half the screen for twelve. */
   .sessions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .sess { position: relative; min-height: 44px; align-content: center; }
   .sess-name { flex: 1 0 100%; }

@@ -3479,8 +3479,8 @@ banner when the page can't tell, the verdict, the off tools' line, the Claude Co
 the notes, the suggestions, the cards, the cases, the tools. The verdict is the first line read because it answers the
 question the page is opened with; it stood under the sessions and the ask box, two thirds down a phone's screen (551 of
 844 px with twelve sessions). Its counts break between them, never inside one (`drawVerdict`). On a phone the header's name
-gives way to its links, and the sessions are two a row, each chip one tap of 44 px on its name's link, so twelve take
-about 300 px (`style.css`, the phone block).
+gives way to its links, and the sessions are two a row, each chip 44 px high, one tap on its name's link where it has
+one and one on `shell`, so twelve take about 300 px (`style.css`, the phone block).
 
 **The home page's rows.** A row is its dot, its text with the muted tool and age at the right end of the first line
 (`rowMeta`, a float, so a long text runs on under it: a column of its own left a phone's text 194 of 390 px all the way
@@ -3620,7 +3620,7 @@ does. A client from before `turns` joins `parts` into one item, amber by the ite
 Remote Control link is made only from an id of the shape `session_` and letters and digits. `shell` walks the parents up
 to a `zellij --server <socket dir>/<name>` and joins `<name>`, URL-encoded, onto `zellij_url` relatively, so a prefix
 before zellij's last path part stays; zellij's docs describe opening a session, not a tab, so it opens the session
-(docs/limitations.md). On the page it is the name's own link when there is no Remote Control one. The words a client shows (`words`, a turn's `words`, `parts`, `error`) are built by the server;
+(docs/limitations.md). The words a client shows (`words`, a turn's `words`, `parts`, `error`) are built by the server;
 the page and `hk` show names, folders and words as text.
 
 **A session's subagents.** Claude Code's session record doesn't name them, and a transcript can't tell a finished agent

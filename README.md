@@ -723,14 +723,14 @@ its result when the turn ends, and so does a typed turn of 2 minutes or more; a 
 a Stop cancels it. With `fix_buttons = "view"` all of these buttons are links to the case.
 
 **Your Claude Code sessions.** The strip under the page's verdict lists the Claude Code sessions open on the hub, oldest
-first, so a chip never moves under your finger: its name (a link to its Remote Control page on claude.ai, or, with Remote
-Control off, to its zellij session), its state (`working`, `idle`, or `waiting for you` in amber, with what it waits
-for), the subagents it has working (`· 3 agents`, never amber: with the hook below), `shell` where the name leads to
-claude.ai (its zellij session on the web, when it runs in one and `zellij_url` is set) and its folder's last part (the
-whole path is the chip's tooltip). On a phone the chips stand two a row without the folder, and a tap anywhere on one
-follows its name. `shell`, or such a name, opens the zellij session its Claude runs in, not that session's tab (zellij's
-docs describe opening a session, not a tab), so sessions that are tabs of one zellij session share one link
-(docs/limitations.md). housekeepd's own turns are never among
+first, so a chip never moves under your finger: its name (a link to its Remote Control page on claude.ai, when Remote
+Control is on), its state (`working`, `idle`, or `waiting for you` in amber, with what it waits for), the subagents it
+has working (`· 3 agents`, never amber: with the hook below), `shell` (its zellij session on the web, when it runs in
+one and `zellij_url` is set) and its folder's last part (the whole path is the chip's tooltip). On a phone the chips
+stand two a row without the folder; a tap anywhere on one follows its name's link, and `shell` is a tap of its own at
+the right. `shell` opens the zellij session its Claude runs in, not that session's tab (zellij's docs describe opening a
+session, not a tab), so sessions that are tabs of one zellij session share one `shell` link (docs/limitations.md).
+housekeepd's own turns are never among
 them: they follow under the label `housekeepd's agent`, one dashed chip per running turn, oldest first, since the page
 is where they are reached. Each is a link to its case (where its prompt is answered): the case's number, its title on
 one line (cut, the whole title its tooltip), `working` or `waiting for you`, amber while it waits on a prompt, and the

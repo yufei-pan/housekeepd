@@ -171,21 +171,19 @@ function outLink(url, cls, text) {
     ? el("a", { class: cls, href, target: "_blank", rel: "noopener noreferrer" }, text) : null;
 }
 
-// One open session: its name, a link to its Remote Control page, or into the zellij session it runs in when it has none;
-// its state in the server's words (amber when it waits for you); the subagents it has working in the server's words (never
-// amber: they wait on no one); `shell`, into zellij, when the name leads elsewhere; and its folder's last part, the whole
-// path its tooltip.
+// One open session: its name (its Remote Control page when it has one), its state in the server's words (amber when it
+// waits for you), the subagents it has working in the server's words (never amber: they wait on no one), `shell` into
+// the zellij session it runs in, and its folder's last part, the whole path its tooltip.
 function sessionEl(c) {
   const name = String(c.name ?? "");
   const folder = String(c.folder ?? "");
   const short = folder.replace(/\/+$/, "").split("/").pop();
   const waiting = c.state === "waiting";
-  const remote = outLink(c.link, "sess-name", name);
   return el("li", { class: `sess${waiting ? " sess-wait" : ""}`, title: folder || null },
-    remote || outLink(c.shell, "sess-name", name) || el("span", { class: "sess-name" }, name),
+    outLink(c.link, "sess-name", name) || el("span", { class: "sess-name" }, name),
     el("span", { class: waiting ? "sess-state c-warn" : "sess-state dim" }, String(c.words ?? "")),
     c.agents_words ? el("span", { class: "sess-agents dim" }, `· ${String(c.agents_words)}`) : null,
-    remote ? outLink(c.shell, "sess-shell", "shell") : null,
+    outLink(c.shell, "sess-shell", "shell"),
     short && short !== name ? el("span", { class: "sess-folder dim" }, short) : null);
 }
 

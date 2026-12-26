@@ -4344,12 +4344,13 @@ test("the strip shows each open session with its links, state and folder, and ho
     [["#12case 12's titleworking", "#case/12", undefined]]);    // the whole chip: a case on this page, same tab
 });
 
-test("a session with no Remote Control page is one link, its name, into zellij", async () => {
+test("a session with no Remote Control page keeps its name as text, with `shell` beside it", async () => {
   const strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "working", { shell: "https://hub.example/work" }),
     SESS("odd", "working", { link: "javascript:alert(1)", shell: "https://hub.example/work" })] }));
-  for (const [i, name] of ["api", "odd"].entries()) {
-    assert.deepEqual(linksIn(strip.children[i]).map((a) => [a.textContent, a.className, a.attrs.href]),
-      [[name, "sess-name", "https://hub.example/work"]]);
+  for (const chip of strip.children) {    // zellij opens on the tab it last showed: the name must not promise this one
+    assert.equal(byClass(chip, "sess-name")[0].tagName, "SPAN");
+    assert.deepEqual(linksIn(chip).map((a) => [a.textContent, a.className, a.attrs.href]),
+      [["shell", "sess-shell", "https://hub.example/work"]]);
   }
 });
 
