@@ -664,19 +664,39 @@ def test_the_interpreter_key_and_its_fallback():
     assert f.key == "listen:tcp/11079:python3+a_b_c_.py"
 
 
-def test_a_node_listener_is_named_node_and_its_script_whatever_node_calls_its_main_thread():
-    """Node 26 names its main thread `node-MainThread`, which is the process's name to `ss`: with that in the key and no
-    script, one Node program on a known port was taken for another. A list line written as `ss` prints it still counts."""
-    text = ss(tcp("0.0.0.0:11300", 'users:(("node-MainThread",pid=42,fd=3))'))
+def held(comm, addr="0.0.0.0:11300"):
+    return ss(tcp(addr, 'users:(("%s",pid=42,fd=3))' % comm))
+
+
+@pytest.mark.parametrize("comm", ["node-MainThread", "MainThread"])    # Node 26 and Node 24
+def test_a_listener_is_named_for_its_program_whatever_it_calls_its_main_thread(comm):
+    """Node names its main thread, which is the process's name to `ss`: with that in the key and no script, one Node
+    program on a known port was taken for another. The exe says what runs; a list line may give either name."""
+    text, node = held(comm), {42: "/usr/local/bin/node"}.get
     site, other = {42: ["node", "/srv/site/serve.mjs", "--port", "11300"]}.get, {42: ["node", "/tmp/other.mjs"]}.get
-    [f] = mod.judge(mod.parse_ss(text), [], "h", "", cmdline=site)
+    [f] = mod.judge(mod.parse_ss(text), [], "h", "", cmdline=site, exe=node)
     assert (f.key, f.text) == ("listen:tcp/11300:node+serve.mjs", "node listens on 0.0.0.0 port 11300/tcp, not on the "
                                "expected list (node /srv/site/serve.mjs --port 11300)")
-    assert mod.judge(mod.parse_ss(text), expect("tcp 11300 node+serve.mjs"), "h", "", cmdline=site) == []
-    [f] = mod.judge(mod.parse_ss(text), expect("tcp 11300 node+serve.mjs"), "h", "", cmdline=other)
+    for line in ("tcp 11300 node", "tcp 11300 node+serve.mjs", "tcp 11300 " + comm):
+        assert mod.judge(mod.parse_ss(text), expect(line), "h", "", cmdline=site, exe=node) == [], line
+    [f] = mod.judge(mod.parse_ss(text), expect("tcp 11300 node+serve.mjs"), "h", "", cmdline=other, exe=node)
     assert f.key == "listen:tcp/11300:node+other.mjs"
-    for line in ("tcp 11300 node", "tcp 11300 node-MainThread"):
-        assert mod.judge(mod.parse_ss(text), expect(line), "h", "", cmdline=site) == [], line
+
+
+@pytest.mark.parametrize("comm, exe, argv, name", [
+    ("python3", "/usr/bin/python3.13", ["python3", "/srv/site/serve.py"], "python3+serve.py"),    # an interpreter's name
+    ("serve.py", "/usr/bin/python3.13", ["/usr/bin/python3", "/srv/site/serve.py"], "serve.py"),    # run by its `#!` line
+    ("long-named-serv", "/usr/bin/python3.13", ["/usr/bin/python3", "/srv/long-named-server"], "long-named-serv"),
+    ("web ui worker", "/usr/bin/perl", ["web ui worker"], "web_ui_worker"),    # its argv rewritten into a title
+    ("web-ui", "/usr/local/bin/web-ui", ["web-ui", "serve.py"], "web-ui"),    # no interpreter
+    ("MainThread", None, ["node", "/srv/site/serve.mjs"], "MainThread"),    # the exe can't be read
+    ("MainThread", "/usr/bin/python3.13", ["python3", "/srv/site/serve.py"], "python+serve.py"),    # a version left out
+])
+def test_a_program_that_names_itself_keeps_its_name(comm, exe, argv, name):
+    """The exe decides only where it is an interpreter whose argv still names a script and `ss` gives some other name: a
+    script's own name, a title a program wrote over its argv and a binary's name stay."""
+    [f] = mod.judge(mod.parse_ss(held(comm)), [], "h", "", cmdline={42: argv}.get, exe={42: exe}.get)
+    assert f.key == "listen:tcp/11300:" + name
 
 
 def test_a_list_entry_by_process_covers_every_script_and_by_key_part_only_its_own():
@@ -1041,6 +1061,19 @@ def test_a_tunnel_program_in_a_container_is_the_state_but_for_one_with_no_networ
     tunnel_host.interfaces(61, root, {}, listed=["lo"])
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
     assert rc == 0 and not parsed.findings and "Tunnel" not in text
+
+
+def test_a_run_reads_the_exe_and_names_the_listener_and_what_a_tunnel_publishes(tunnel_host, tmp_path):
+    tunnel_host.proc(62, "/usr/local/bin/node", comm="MainThread", argv=["node", "/srv/site/serve.mjs"])
+    text = ss(tcp("127.0.0.1:6543", 'users:(("MainThread",pid=62,fd=3))'),
+              tcp("0.0.0.0:11300", 'users:(("MainThread",pid=62,fd=4))'))
+    out = io.StringIO()
+    rc = mod.main(["--detail"], run=tunnel_run(tunnel_host, text), expected_dir=lists(tmp_path, ""), out=out,
+                  read_cmdline=lambda pid: hkinv.hktool.read_cmdline(pid, str(tunnel_host.root)), root=str(tunnel_host.root))
+    parsed = blocks.parse(out.getvalue())
+    said = {f.key: f.text for f in parsed.findings}
+    assert rc == 0 and "(node listens there)" in said[TARGET] and said["listen:tcp/11300:node+serve.mjs"].startswith("node ")
+    assert "MainThread" not in out.getvalue()
 
 
 def test_no_target_is_no_tunnel_line(tunnel_host):

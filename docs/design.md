@@ -1517,9 +1517,13 @@ one not at all, whatever `again` says. The card's markdown (`status`' `sections[
 out the line of an item the baseline rules that way (`_ruling`, shared with the findings), so no row is amber that the verdict does not count; the count in the
 tool's own prose stays, and `hk read`, `hk run` and the stored output keep the whole. A line with no item yet (still on
 its debounce) is drawn. A listener's key is its port and its program (`listen:tcp/9090:cockpit.socket`; an
-interpreter's with its script, `listen:tcp/8080:node+serve.mjs`), so a different program on a known port is new. A
-program whose main thread has a name of its own goes by the program's (`hkinv.own_name`): Node 26's processes read
-`node-MainThread` to `ss`, which is no interpreter's name, so its keys had no script. A list line may give either name.
+interpreter's with its script, `listen:tcp/8080:node+serve.mjs`), so a different program on a known port is new. The
+name `ss` gives is whatever the process last called its main thread (`node-MainThread` for Node 26, `MainThread` for
+Node 24), which is no interpreter's, so such a listener had no script. Where it is no interpreter's, the process's exe
+decides (`hkinv.program_name`, read as the inventory reads it): an interpreter whose argv still names a script that the
+name isn't goes by the interpreter, its version left out. So a script run by its `#!` line keeps its own name, as does a
+program that wrote a title over its argv (Proxmox's `pveproxy` is a Perl program), and an exe that can't be read leaves
+`ss`'s name. A list line may give either name.
 A UDP listener on a port in the host's ephemeral range (`ip_local_port_range`, read on every run) is keyed by its program alone, `listen:udp/ephemeral:<program>`: a port the kernel picked for a program that
 asked for any is a new number on every start, so the program's ports there are one finding, one push and one Expected
 tap (docs/limitations.md). Names that hold ports for many services (no process, `systemd`, `docker-proxy`, `frps`,

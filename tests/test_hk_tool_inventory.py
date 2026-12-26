@@ -2047,10 +2047,11 @@ def test_a_listener_in_a_root_of_its_own_and_a_kernel_socket_say_exposure_is_not
     assert not any(f.startswith("exposed:") for key in r.rows for f in r.rows[key][4].split())
 
 
-def test_a_node_listener_no_row_took_is_named_node(tool, world):
-    """Node 26 names its main thread, and so its process, `node-MainThread`: every card says `node`."""
-    world.proc(210, "/usr/local/bin/node", comm="node-MainThread", root=world.container_root("jail"))
-    world.ss = listener("0.0.0.0", 41353, "node-MainThread", 210)
+@pytest.mark.parametrize("comm", ["node-MainThread", "MainThread"])    # Node 26 and Node 24
+def test_a_node_listener_no_row_took_is_named_node(tool, world, comm):
+    """Node names its main thread, and so its process, after itself: the card says `node`."""
+    world.proc(210, "/usr/local/bin/node", comm=comm, argv=["node", "/srv/site/serve.mjs"], root=world.container_root("jail"))
+    world.ss = listener("0.0.0.0", 41353, comm, 210)
     assert "Exposure not known: node:41353" in world.go(tool).text
 
 

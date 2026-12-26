@@ -59,8 +59,6 @@ WILDCARDS = {"*", "0.0.0.0", "[::]", "::"}
 # Interpreters, whose name alone says little: the key takes their script or module too (script_of)
 INTERPRETER = re.compile(r"(python[\d.]*|node|nodejs|perl[\d.]*|ruby[\d.]*|php[\d.]*|bash|sh|dash|zsh|java)$")
 SHELLS = {"bash", "sh", "dash", "zsh"}
-MAIN_THREADS = {"node-MainThread": "node"}    # what a program calls its main thread, which is the process's name to `ps`,
-#   `ss` and /proc: all 42 Node 26.15 processes of one host read so (2026-12-25)
 VALUE_FLAGS = {"-W", "-X", "-cp", "-classpath", "--class-path", "-r", "--require"}    # their value is no script
 
 
@@ -1223,11 +1221,6 @@ SS = ("ss", "-HltnupS")    # -S: SCTP too. Asking loads no module: the kernel lo
 PROTOS = ("tcp", "udp", "sctp")    # the protocols it is asked for, as it names them
 
 
-def own_name(comm):
-    """A process's name as its program is known, for one the program gave its main thread (MAIN_THREADS)."""
-    return MAIN_THREADS.get(comm, comm)
-
-
 def _ss_lines(text):
     """The lines of `ss`, each whole: a process name can hold line breaks, and what follows one is the rest of its line.
     One pass, each line put together once from its pieces, however many a name's breaks make of it."""
@@ -1262,7 +1255,7 @@ def parse_ss(text):
         if not m or port is None:
             continue
         users = f[6] if len(f) > 6 else ""
-        names = list(dict.fromkeys(own_name(n) for n, _ in USER.findall(users)))    # each once, in order
+        names = list(dict.fromkeys(n for n, _ in USER.findall(users)))    # each once, in order
         pids = list(dict.fromkeys(map(int, PID.findall(users))))    # a crafted name can add a pid, never take the real one away
         proto = f[0].lower()
         socks.append(Sock(proto, "*" if proto == "sctp" else m.group(1), m.group(2) or "", port, names or ["kernel"], pids))
@@ -1365,6 +1358,22 @@ def script_of(comm, argv):
     return text
 
 
+def program_name(comm, exe, argv):
+    """The name a listener's program goes by. `comm` is what `ss` prints for it: whatever the process last called its
+    main thread (Node 24: `MainThread`; 26: `node-MainThread`), which is no program's name. Where it is no
+    interpreter's, `exe` decides, as for the inventory: the interpreter, its version left out (row_name), when it is one
+    and `argv` still names a script that `comm` isn't the name of. A script run by its `#!` line is called by its own
+    name, cut at 15 bytes, and a program that rewrote its argv into a title names no script (Proxmox's `pveproxy`, a
+    Perl program): each keeps `comm`. So does one whose `exe` can't be read ("")."""
+    if INTERPRETER.match(comm):
+        return comm
+    base = os.path.basename(exe)
+    script = script_of(base, argv)    # "" for an exe that is no interpreter's
+    if not script or script.encode()[:15].decode("utf-8", "replace") == comm:    # TASK_COMM_LEN - 1
+        return comm
+    return re.sub(r"[\d.]+$", "", base)
+
+
 # Programs that run a file they are handed. Only these have a script: `less README` or `find /usr` was handed a file and
 # runs none, and `nginx -c nginx.conf` is its own program.
 _RUNS_SCRIPTS = re.compile(r"(python|perl|ruby|node|nodejs|php|lua|tclsh|sh|bash|dash|zsh|java)[\d.]*")
@@ -1452,6 +1461,16 @@ def _by_root(status_text):
     return _ALL_ROOT.search(status_text) is not None
 
 
+def read_exe(pid, proc="/proc"):
+    """The path of what `pid` runs, as `processes` reads it, without the " (deleted)" of one replaced since; "" when it
+    can't be read (gone since, a kernel thread, not ours to read)."""
+    try:
+        exe = os.readlink("%s/%d/exe" % (proc, pid))
+    except OSError:
+        return ""
+    return exe[:-len(_DELETED)] if exe.endswith(_DELETED) else exe
+
+
 def processes(proc="/proc"):
     """[Proc] for every process with an exe, by pid; a kernel thread has none, and one that ends meanwhile isn't listed.
     root_key tells a container's process from the host's: a hardened unit has a mount namespace of its own and the same
@@ -1473,9 +1492,9 @@ def processes(proc="/proc"):
         unit = _cgroup_unit(_text(_proc_text(base + "/cgroup")))
         if unit and os.path.lexists(os.path.join(at(host, TRANSIENT_UNITS), unit)):
             unit = ""
-        found.append(Proc(int(name), exe[:-len(_DELETED)] if deleted else exe,
-                          own_name(_text(_proc_text(base + "/comm")).strip()), argv, unit, deleted, root_key,
-                          _start_time(stat), _tty(stat), _by_root(_text(_proc_text(base + "/status")))))
+        found.append(Proc(int(name), exe[:-len(_DELETED)] if deleted else exe, _text(_proc_text(base + "/comm")).strip(),
+                          argv, unit, deleted, root_key, _start_time(stat), _tty(stat),
+                          _by_root(_text(_proc_text(base + "/status")))))
     return found
 
 
@@ -2253,7 +2272,7 @@ def unclaimed(socks, procs, taken, targets, ips):
     folder of the host's tree, and one whose root can't be read (`processes` and `chrooted` skip it). A card line says
     so, since a row would be a false "not exposed". Only a listener in the host's network namespace is in `socks` at
     all: one in a network namespace of its own (a container with an address of its own) is never seen."""
-    comm = {p.pid: p.comm for p in procs}
+    comm = {p.pid: program_name(p.comm, p.exe, p.argv) for p in procs}
     found = set()
     for sock in socks:
         if not sock_flags(sock, targets, ips):
