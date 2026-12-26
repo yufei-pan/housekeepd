@@ -160,6 +160,17 @@ def test_retry_reports_the_skipped_start_of_a_unit_that_never_ran(tmp_path):
     assert "ok [retry]" not in out and not any(a[0] == "journalctl" for a, _ in fake.calls)
 
 
+@pytest.mark.parametrize("prev", ["prev", ""], ids=["ran before", "never ran"])
+def test_a_start_that_waits_behind_another_job_says_so_and_shows_no_older_run(tmp_path, prev):
+    """The start's time is up and the unit has no new id, so its run has not begun: the journal and Result are the last
+    run's, and the Updates card judges ours when it comes."""
+    fake = Fake(str(tmp_path / "only"), journal="!! demo-cli (user) failed\n", start_rc=124, skipped=True, prev=prev)
+    rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
+    assert rc == 0 and not os.path.exists(fake.only) and not [a for a, _ in fake.calls if a[0] == "journalctl"]
+    assert out == ("```status\nnote [retry] update.service has not started after 85 min: it waits behind another job; the "
+                   "Updates card will judge it\n```\n")
+
+
 @pytest.mark.parametrize("silent", ["systemctl show update.service", "journalctl for update.service's log"])
 @pytest.mark.parametrize("start_rc, want", [
     (0, "note [retry] systemctl start update.service exited 0, but %s gave no answer after it, so the run is not "

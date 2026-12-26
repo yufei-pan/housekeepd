@@ -13,9 +13,9 @@ hktool.parse_steps); `steps` never reaches a shell.
    update"). apt-daily-upgrade and dnf-automatic rerun whole: no file.
 4. `systemctl start` waits for the run (85 min at most). The file is removed afterwards in any case, so no
    state outlives this one run: a later nightly run always runs every step.
-5. If the unit's InvocationID is the same after the start as before, no new run happened (systemd refused the
-   start, or skipped it for a Condition*): a `fail` that says so, and the previous run's Result and journal are
-   never read.
+5. If the unit's InvocationID is the same after the start as before, no new run began: systemd refused the start, or
+   skipped it for a Condition* (a `fail` that says so), or its time ran out while it waited behind another job (a
+   `note` that says so). The previous run's Result and journal are never read.
 6. A script that took the hand-off prints `== retry of: <the steps joined by ", ">` in its journal. The tool asks
    journalctl for that exact message in the new run's invocation (any length of journal). A run that ended
    success without it was whole: a `fail`, not an `ok`; a failed run without it keeps its own text plus "; the
@@ -76,6 +76,11 @@ def start_failed(unit, rc, err):
 
 def still_running(unit):
     return "%s is still running after %d min; the Updates card will judge it" % (unit, START_TIMEOUT // 60)
+
+
+def not_started(unit):
+    return ("%s has not started after %d min: it waits behind another job; the Updates card will judge it"
+            % (unit, START_TIMEOUT // 60))
 
 
 def write_handoff(path, unit, steps, now):
@@ -193,14 +198,15 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
 def after_start(run, report, out, unit, steps, handoff, before, rc, err):
     """Reads the new run once `systemctl start` returned rc, and reports it. A read with no answer raises."""
     st = show(run, unit, ["Result", "InvocationID"])
-    if rc != 124 and st.get("InvocationID", "") == before:
-        # No new run: systemd refused the start (a masked unit) or skipped it (a Condition* not met, rc 0). Result
-        # and the journal are the previous run's, so neither is read.
-        if rc != 0:
-            text = start_failed(unit, rc, err)
+    if st.get("InvocationID", "") == before:
+        # No new run: the start still waits behind another job (its time ran out), or systemd refused it (a masked unit)
+        # or skipped it (a Condition* not met, rc 0). Result and the journal are the previous run's, so neither is read.
+        if rc == 124:
+            report.status("note", not_started(unit), "retry")
+        elif rc != 0:
+            report.status("fail", start_failed(unit, rc, err), "retry")
         else:
-            text = "%s did not run: systemd skipped the start (a condition is not met)" % unit
-        report.status("fail", text, "retry")
+            report.status("fail", "%s did not run: systemd skipped the start (a condition is not met)" % unit, "retry")
         report.emit(out)
         return 0
     result = st.get("Result", "") or "unknown"

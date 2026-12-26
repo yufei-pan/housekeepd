@@ -995,7 +995,9 @@ would keep them all from closing for as long as the check gives none, which on a
 every run: a daily update that failed once would read as failed until the plugin is installed.
 After its start, `update-retry` gives a read with no answer (`systemctl show`, the new run's journal) one answer: the
 reading ends and the start's own exit decides (124 still running, 0 a note, anything else a fail with systemctl's
-words), with no step named.
+words), with no step named. A unit that still has the invocation id from before the start began no new run (refused,
+skipped, or still waiting behind another job when the start's time ran out), so the last run's result and journal are
+never read.
 
 **The run's notes** (README "The update run's notes"). On every run the card also reads `update.service`'s last run
 (`NOTES_UNIT`: the site's own script; the distribution's own units are not read for notes), by the same `read_journal`

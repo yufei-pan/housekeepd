@@ -1235,6 +1235,9 @@ safe-list rule, and triage never proposes one.
   - `note could not tell whether the step hand-off was taken`, which is not a confirmation (no invocation id, a
     journalctl that fails, or a journal that holds not one line of the new run);
   - `note <unit> is still running after 85 min`, which is not a confirmation: the Updates card judges the run;
+  - `note <unit> has not started after 85 min: it waits behind another job`: the unit's invocation is still the one from
+    before, so the previous run's result and journal are never read. It is no confirmation either: the run comes when
+    that job ends, and the Updates card judges it;
   - `note <unit> is running now, so nothing was started; the Updates card will judge it`: no start, no hand-off file,
     and no pause at once of an approved auto-fix (the finding decides at the check deadline).
 
