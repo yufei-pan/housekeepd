@@ -3071,10 +3071,10 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   A server that sends no `finish_reason` is read as before. Lines are never cut: a push carries the whole why, bounded
   only by `notify.BODY_MAX` (4000 bytes; ntfy takes 4096), and when the body is over it the why is cut and ends in `…`
   (`notify.cut_marked`); the page shows the lines whole (a 200-character cut once ended advice mid-word). The digest's
-  look and inbox lines are not cut by a count of their own either: over `BODY_MAX` whole lines go, saying "… N more
-  on the page". A review
-  asks only for the entries that need the user, with each `item` copied from the evidence, and keeps them all (a cap
-  of 40 once pushed real listeners out behind "setuid: fine" lines). Its items are checked against the store's items
+  look lines are not cut by a count of their own either, and an inbox line only when it is over 700 characters
+  (`INBOX_LINE_MAX`, under Pushes and the digest): over `BODY_MAX` whole lines go, saying "… N more on the page". A
+  review asks only for the entries that need the user, with each `item` copied from the evidence, and keeps them all (a
+  cap of 40 once pushed real listeners out behind "setuid: fine" lines). Its items are checked against the store's items
   of the reviewed tools (`review_keys`): `<tool> <key>`, the evidence's own form, becomes the key, a `# …` comment the
   model copied after an item is dropped, and anything else is dropped, a `suggestions` line counting it. The review
   does not read the seeded expected list: the scout does, through `listeners:<host>`, so one question has one answer.
