@@ -295,7 +295,15 @@ def go(host, ss_text, argv=(), expected_dir=None, root=BOOTED.name, **kw):
     out = io.StringIO()
     rc = mod.main(list(argv), run=fake_run(ss_text, **kw), expected_dir=expected_dir or EXP, out=out,
                   read_cmdline=lambda pid: None, root=root)
-    return rc, out.getvalue()
+    return rc, nothing_missed(rc, out.getvalue())
+
+
+def nothing_missed(rc, text):
+    """`text`: in every run that goes through here, "nothing to read" stands beside no finding and no gap."""
+    from hkcore import blocks
+    said = blocks.parse(text)
+    assert not (said.quiet and (rc or said.findings or said.unknown or re.search("not (known|read|reviewed|on the list)", text))), text
+    return text
 
 
 def test_whole_run_hub_fixture(monkeypatch):
@@ -318,6 +326,25 @@ def test_whole_run_detail_and_no_list_host(monkeypatch, tmp_path):
     monkeypatch.setenv("HK_HOST", "Newbox.example")
     rc, text = go("newbox", fixture("gpu1"), expected_dir=tmp_path)
     assert text.splitlines()[0].startswith("3 listening ports") and "note [no-list] no expected list for newbox" in text
+
+
+def test_a_host_whose_every_port_and_target_is_expected_has_nothing_to_read(monkeypatch, tunnel_host, tmp_path):
+    """Its lines then say "all expected" and nothing else. A port or a target that isn't, one nobody looked at (an
+    Expected tap on the state ends the finding, and its line stays), or a list nobody has read yet is something to read."""
+    from hkcore import blocks
+    app = ss(tcp("0.0.0.0:6543", u("appd")))
+    monkeypatch.setenv("HK_HOST", "web1")
+    listed = lists(tmp_path, "tcp 6543 appd\ntunnel 6543\n")
+    assert tunnel_go(tunnel_host, app, expected_dir=listed)[2].quiet is True
+    assert tunnel_go(tunnel_host, app, expected_dir=lists(tmp_path, "tcp 6543 appd\n"))[2].quiet is False    # the target
+    assert tunnel_go(tunnel_host, app, expected_dir=lists(tmp_path, "tunnel 6543\n"))[2].quiet is False    # the port
+    seeded = lists(tmp_path, "tcp 6543 appd  # seeded 2026-11-01, not reviewed\ntunnel 6543\n")
+    assert tunnel_go(tunnel_host, app, expected_dir=seeded)[2].quiet is False
+    nothing = lists(tmp_path, "tunnel 6543\n")
+    assert tunnel_go(tunnel_host, ss(LOOPBACK_APP), expected_dir=nothing)[2].quiet is True    # no port at all is fine too
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: None)    # no list of tunnel programs, and that is Expected
+    text = tunnel_go(tunnel_host, app, ["expected=tunnel:no-list"], lists(tmp_path, "tcp 6543 appd\n"))[1]
+    assert not blocks.parse(text).findings and not blocks.parse(text).quiet and hkinv.TUNNEL_NO_LIST in text
 
 
 def test_ss_failing_fails_the_tool(monkeypatch, capsys):
@@ -937,7 +964,7 @@ def tunnel_go(world, ss_text, argv=(), expected_dir=None):
     rc = mod.main(list(argv), run=tunnel_run(world, ss_text), expected_dir=expected_dir or EXP, out=out,
                   read_cmdline=lambda pid: None, root=str(world.root))
     from hkcore import blocks
-    return rc, out.getvalue(), blocks.parse(out.getvalue())
+    return rc, nothing_missed(rc, out.getvalue()), blocks.parse(out.getvalue())
 
 
 def lists(tmp_path, text):

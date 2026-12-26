@@ -1399,6 +1399,13 @@ def package_line(s, all_rows):
     return "%s: %s" % (head, ", ".join(sorted(s.vulns)) if all_rows else len(s.vulns))
 
 
+def asked_all(facts):
+    """True when the watch could ask about everything it asks about on such a host: its packages (a feed covers them), its
+    running kernel and each kept container. The kinds of thing it never asks about (a snap, a program no package holds) are
+    in the summary's count and in --detail, and are no reason to read the text again every day."""
+    return bool(facts.asked) and not (facts.uncovered or facts.unasked or "the running kernel" in facts.not_asked)
+
+
 def judge(facts, kev, expected, rows=False):
     """Judged from what was gathered; reads nothing else. A member in `expected` prints no finding and counts. The members
     are each CVE's carriers, each member's words and its group's head from its own carrier alone, so a tap or
@@ -1444,6 +1451,8 @@ def main(argv=None, run=run_cmd, feeds=None, out=None, root="/"):
             report.status(f.level, f.text, key=f.key, kind=f.kind, known="hide", again="warn", group=f.group)
         else:
             report.status(f.level, f.text, key=f.key)
+    if asked_all(facts) and judged.metrics.get("kev") == 0:    # an Expected one is still one to read about
+        report.quiet()
     for part, words in sorted(facts.unasked.items()):
         report.unknown(group_key(part), words)
     for name, value in judged.metrics.items():

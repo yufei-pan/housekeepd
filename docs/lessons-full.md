@@ -3554,3 +3554,18 @@ entries go last, in the same commit as the change:
   (2026-11-06, "never a mark each writer must carry", said so already), and a write at the asking needs no such list. Ask
   what each way of asking (a word, a tap, an answer) should get, from the start: a rule written for one of them misses the
   others in silence.
+
+## 2026-12-26 Green says that nothing is wrong, not that there is nothing to read
+- Changed: a status fence takes one more bare word, `quiet` (`hktool`'s `Report.quiet`, `blocks.Parsed.quiet`): the tool's
+  word that nothing in this run's text needs reading. `/api/status` gives each card `folded`, the hosts whose tool said so
+  and that show no finding and aren't grey, stale or cut off. The page and the dashboard draw those as one line, `web1,
+  vps: ok`; their sections stay in the status whole. An older client draws every section, and nothing for the word.
+- Why we had to change: the user picked that hosts with nothing to say share a line. With seven hosts the three cards of
+  checks were a third of a phone's cards, most of it lines that say the same.
+- Original design was wrong because: it took green for "nothing to say". The card of the GPUs would have become `gpu1,
+  vm1: ok` and lost the temperatures it is there for, and the CVE watch would have said "ok" of hosts that no feed covers.
+  A fresh reader of the design found both before anything was built.
+- Lesson: before a view leaves out what is "fine", ask who knows that its text says nothing. A colour is made from the
+  findings; a value people look for has none, nor has a thing nobody looked at. Let the one who wrote the text say it, per
+  run, in a word whose absence shows everything, and send the whole beside the list of what may be left out, so that every
+  other view (one host's own, the detail, an older client) keeps it.

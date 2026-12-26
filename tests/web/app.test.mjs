@@ -5680,6 +5680,69 @@ test("a card whose tool ran again and says the same keeps its element, and its a
   assert.notEqual(await shows({}, { markdown: "![load](load.png)", run_id: 5 }), drawn);    // an image's address names its run
 });
 
+// -- the hosts of a card that have nothing to read ----------------------------------------------------------------------
+
+const FLEET = ["hub", "router", "vm1", "vps"];
+async function showsFolded(folded, { changed = {}, ages = {} } = {}) {
+  statuses.length = 0;
+  const sections = FLEET.map((h, i) => ({ ...secOf(h), color: folded.includes(h) ? "green" : "amber", markdown: `${h} says`,
+    updated: T - 60 * (ages[h] ?? i + 1), ...(changed[h] || {}) }));
+  statuses.push({ ...status(T, []), run_code: "code-9", cards: [{ ...TWO_HOSTS, sections, folded }, { ...PER_HOST, folded: [] }] });
+  await poll();
+  await settle();
+  return document.getElementById("cards").children[0];
+}
+const agesOf = (e) => byClass(e, "age").map((a) => a.textContent);
+const headsOf = (e) => byClass(e, "shost").map((a) => a.textContent);
+
+test("the hosts with nothing to read share a card's last line, as old as the oldest, and the others keep their section", async () => {
+  const art = await showsFolded(["router", "vps"], { ages: { hub: 1, router: 30, vm1: 3, vps: 5 } });
+  assert.deepEqual(headsOf(art), ["hub", "vm1"]);
+  const line = art.children.at(-1);
+  assert.deepEqual(byClass(line, "fold-host").map((e) => [e.textContent, e.attrs["data-host"]]), [["router", "router"], ["vps", "vps"]]);
+  assert.equal(byClass(line, "fold-hosts")[0].text, ", : ok");    // the stand-in keeps an element's own words apart from its children's
+  assert.equal(byClass(line, "dot")[0].className, "dot c-green");
+  assert.deepEqual(agesOf(art), ["1 min ago", "3 min ago", "30 min ago"]);
+  assert.ok(!byClass(art, "md").some((e) => /router says|vps says/.test(e.text)));
+  // their tools ran again: each age still stands with its own host
+  const again = await showsFolded(["router", "vps"], { ages: { hub: 2, router: 4, vm1: 6, vps: 9 } });
+  assert.equal(again, art);
+  assert.deepEqual(agesOf(art), ["2 min ago", "6 min ago", "9 min ago"]);
+  // what a folded section says is drawn nowhere, so a change in it draws nothing again
+  assert.equal(await showsFolded(["router", "vps"], { changed: { vps: { markdown: "vps says more", run_id: 12 } } }), art);
+  const all = await showsFolded(FLEET);    // every host: the same one line
+  assert.notEqual(all, art);
+  assert.deepEqual([headsOf(all), byClass(all, "fold-host").map((e) => e.textContent), agesOf(all)], [[], FLEET, ["4 min ago"]]);
+  assert.equal(all.children.length, 2);    // the head and that line
+  const none = await showsFolded([]);
+  assert.deepEqual([headsOf(none), byClass(none, "fold-host")], [FLEET, []]);
+});
+
+test("a tap on a name in the shared line opens that host's detail, and one beside the names the whole card's", async () => {
+  const art = await showsFolded(["router", "vps"]);
+  const panel = document.getElementById("panel");
+  for (const h of FLEET) gets[`/api/detail?tool=updates&host=${h}`] = { ...KEPT, tool: "updates", host: h };
+  const [router, vps] = byClass(art, "fold-host");
+  const tap = async (on) => {    // `on`: what holds the finger, less what the stand-in's closest can't look for
+    listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art
+      : sel === "[data-host]" ? on.find((e) => "data-host" in e.attrs) ?? null : null) }, preventDefault() {} });
+    await settle();
+    const seen = [document.getElementById("panel-title").textContent, byClass(panelBody(), "prun").length];
+    panel.close();
+    panel.on.close();
+    return seen;
+  };
+  assert.deepEqual(await tap([vps, art]), ["Updates · vps", 0]);
+  assert.deepEqual(await tap([router, art]), ["Updates · router", 0]);
+  assert.deepEqual(await tap([byClass(art, "section")[0]]), ["Updates · hub", 0]);    // a section, as ever
+  assert.deepEqual(await tap([byClass(art, "fold-hosts")[0], art]), ["Updates", 4]);    // ": ok", the age, the head
+  await goTo("#card/updates/vps");    // a link to a folded host's detail finds it
+  assert.equal(document.getElementById("panel-title").textContent, "Updates · vps");
+  panel.close();
+  panel.on.close();
+  await showsFolded([]);
+});
+
 // -- what has moved, and what has not ----------------------------------------------------------------------------------
 
 // Where each row stands, from the verdict the status shows: a draw that changes it moves every row by that much.

@@ -996,12 +996,13 @@ def section_lines(sec, width, history, color, box=None):
     return out
 
 
-def _card_body(card, sections, inner, now, history, color):
+def _card_body(card, sections, folded, inner, now, history, color):
     """(body lines, header age) of a card's box: each section's grey reason and markdown, without blank lines; with
-    several sections, a line naming the host and the age of each."""
+    several sections, a line naming the host and the age of each. The hosts of `folded` (the server's: nothing to read in
+    their sections) share the last line, as on the page, as old as the oldest of them."""
     body = []
     many = len(sections) > 1
-    for sec in sections:
+    for sec in (s for s in sections if s["host"] not in folded):
         age = _age(now - sec["updated"]) if sec.get("updated") else None
         if many:
             body.append((clip(safe("%s · %s" % (sec["host"], age or "no data")), inner), "bold"))
@@ -1011,6 +1012,9 @@ def _card_body(card, sections, inner, now, history, color):
             body.extend(section_lines(sec, inner, history, color, "hk read %s %s" % (card.get("tool"), sec["host"])))
         elif not sec.get("grey"):
             body.append(("(no data yet)", "dim"))
+    if folded:
+        oldest = min(s["updated"] for s in sections if s["host"] in folded)
+        _emit(body, "%s: {{ok:ok}} · %s" % (", ".join(folded), _age(now - oldest)), None, inner, spans=True)
     return body, (None if many else (age if sections else None))
 
 
@@ -1095,7 +1099,8 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
         sections = [s for s in card.get("sections") or [] if name is None or s.get("host") == name]
         if not sections:
             continue
-        body, age = _card_body(card, sections, box_w - 4, now, history, color)
+        folded = card.get("folded") or [] if name is None else []    # a host's own dashboard shows its sections whole
+        body, age = _card_body(card, sections, folded, box_w - 4, now, history, color)
         color_name = card.get("color")
         edge = CARD_STYLE.get(color_name) if color_name in ("red", "amber") else "dim"
         boxes.append((card.get("title") or card.get("id") or "?", CARD_STYLE.get(color_name), edge, age, body))

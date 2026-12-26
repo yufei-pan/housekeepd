@@ -2102,7 +2102,7 @@ class Engine:
                               "tool": tool.name,
                               "title": self._card_title(tool.name, group[0].name) if per_host else tool.title,
                               "order": tool.order, "color": _color(rank, any(s["grey"] for s in sections)),
-                              "sections": sections})
+                              "sections": sections, "folded": self._folded(tool, sections, now)})
         off = [{"name": r["name"], "why": self._off_text(r), "since": r["at"]} for r in self.store.tool_states()]
         # never in `need` too: a waiting suggestion is no problem, and one that needs you is not counted as waiting
         waiting = self.cases.suggestion_counts(now)["waiting"]
@@ -2152,6 +2152,19 @@ class Engine:
                 "updated": row.get("updated"), "grey": grey,
                 "color": _color(worst.get((tool.name, host.name), 0), grey),
                 "detail_kept": _kept(tool, row)}
+
+    def _folded(self, tool, sections, now):
+        """The hosts whose sections the clients draw as one line at the card's end (`web1, vps: ok`, as old as the oldest of
+        them), in the fleet's order: those with nothing to read. That takes two words: the page's, that no finding is shown
+        and the section isn't grey, and the tool's own (`Parsed.quiet`), as green alone says only that nothing is wrong: a
+        GPU's temperature is green, and so is a host no feed covers. Nor is one here whose last run couldn't tell
+        (`_unsure`), or came too long ago. The sections themselves stay whole in the status: a host's own dashboard, its
+        findings' links and its detail read them there. A card of one host has none."""
+        if tool.error or len(sections) < 2:
+            return []
+        late = 2 * tool.every + tool.timeout    # s: an on-time card is at most one period and one run old; past two, a run is missing
+        return [s["host"] for s in sections if s["color"] == "green" and s["markdown"] and now - s["updated"] <= late
+                and not self._unsure.get((tool.name, s["host"])) and parse(s["markdown"]).quiet]
 
     @staticmethod
     def _grey(tool, row, down):

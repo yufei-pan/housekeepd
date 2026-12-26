@@ -1202,7 +1202,9 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   finding: the tool says it could not look at that key, or, for the form `<prefix>:*/*` (`tunnel:*/*`), at any key of
   that prefix with a `/` after it. `parse()` puts it in `Parsed.unknown`, never in the findings or the bad lines, and
   nothing draws it (`md.js` reads it the same way); see "Closing" for what the engine does with it. Without a key it is
-  a bad line.
+  a bad line. The bare word `quiet` in the info string is about the run, not the block's findings (`Report.quiet` prints it
+  as an empty block, `Parsed.quiet` reads it): the tool says that nothing in its text needs reading this time. It draws
+  nothing in either client; see "Hosts with nothing to read share a line" under The engine for what a card does with it.
 - `metrics`: `<name> <number>` lines, stored as history: a run's first 500 (`engine.METRICS_MAX`; the most a real run
   stored is 101). When a run brings more, a line on top of its card says so (`metrics: 1200 in this run, the first 500
   kept`). A card draws none. A run's output has them as a table on the page and draws none in a terminal: the report
@@ -1587,6 +1589,18 @@ error.
 - **Status.** `Engine.status()` builds the JSON that the page, `hk` and the digest share: the verdict, what needs
   you, every card with its sections, findings and buttons. Display text is built here once (the "kept quiet by
   <name>" suffix, for example), so the page and the CLI never disagree.
+- **Hosts with nothing to read share a line.** A card with several hosts carries `folded`, the hosts whose sections the page
+  and the dashboard draw as one line at its end, `web1, vps: ok`, as old as the oldest of them (the user's pick,
+  2026-12-26, "Both (Recommended)": with seven hosts the three cards of checks were 1,681 of the 4,815 px of a phone's
+  cards, most of it lines that say the same). A host is in it when its section is
+  green (no finding shown, not grey) and its tool said `quiet` in that run (`Engine._folded`). Green alone is not enough: a
+  GPU's temperature is green and is what its card is for, and a host that no feed covers is green too, where "ok" would
+  claim a look nobody took. So `updates` says it when every part ended well at a known time and nothing waits, `security`
+  when every listener and target is expected by a list someone read and each was looked at, `cve` when it could ask about
+  all that it asks about there and nothing is known exploited (an Expected one is still one to read about), and `gpus`
+  never. Never folded: a host with no run yet, one whose last run couldn't tell (exit 3, cut at the cap), and one whose
+  last good run is over two periods and a run old. The sections stay whole in the status, so a host's own dashboard, a
+  finding's link, `hk tui` and the detail read them there, and a client that doesn't know `folded` draws them all.
 
 Findings' state lives in the store: a restart never pushes an open fail again, and never reports something
 resolved because the daemon was away.
@@ -3493,7 +3507,10 @@ case or card, where it has one (the link's `::after` covers it), and a `›` aft
 there is at least 44 px (the calls inside an open run of a turn's timeline aside); on a wide page the link is the text,
 underlined, so a mouse can still select the row. A card keeps its element while it says the same, whichever
 run said it (`cardSig`: only its age moves), so a selection, the focus or a table scrolled sideways outlives the tool's
-next run. In a card a finding is one line, cut with an ellipsis, as in the terminal's box
+next run. A card's hosts with nothing to read (`folded`, under The engine) are its last line: a tap on one of the names opens that
+host's detail, as a tap on its section would, and a tap beside them opens the card's, on every host. What a folded
+section says is no part of `cardSig`, as nothing draws it, and an age goes to its own host (`cardTimes`).
+In a card a finding is one line, cut with an ellipsis, as in the terminal's box
 (`.card ul.findings li`): the same text stands whole in the list above, or in the card's detail. The cases closed in the last 24 h are one folded line with their count (`#closed`; 37 of them took 6.6 phone screens
 between the cards and the Tools); `#cases`, the digest's link for what was kept quiet, opens it. A drag that
 selects text in a card ends in a click as well, which opens nothing and closes no panel (`selecting`).

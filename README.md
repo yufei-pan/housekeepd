@@ -105,6 +105,12 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 On the page a button, link or card that has just appeared or moved takes no tap for a moment (0.6 s, dimmed if a
 button), so a tap meant for what stood there is not taken by what slid under the thumb.
 
+On a card with several hosts, those with nothing to read (no finding, and their tool says that its text only says that all
+is well) share the last line, `web1, vps: ok`, with the age of the oldest; a tap on a name opens that host's detail. The
+dashboard draws the same line, and `hk <host>` shows that host's section whole. Of the shipped tools `updates`, `security`
+and `cve` say so when it is true; a CVE card's host that no feed covers, or that holds something known to be exploited,
+keeps its section.
+
 A tap on a card opens its detail, each host's tool run live with `--detail`. A tool that keeps its detail
 (`keep_detail`: `cve`) shows its last scheduled run's at once instead, saying when it ran and how long ago (and, while
 its card is grey, why no run since replaced it), with Run now for a fresh one; `hk read <tool> <host> --detail` prints
@@ -1123,6 +1129,10 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   with a `/` after it (`tunnel:*/*`, every target's key, while a tunnel's targets aren't known); it is the one such form,
   and any other key names itself. Use it for a state that lasts until it is fixed or ends by itself (the host card's
   mount that does not answer: until it answers or is restarted), where exit 3 would hold the whole card that long.
+- `r.quiet()` says that nothing in this run's text needs reading (an empty `status quiet` block, which draws
+  nothing): on a card with several hosts such a host, when it has no finding either, is a name on the card's last line
+  (`web1, vps: ok`) in place of a section. Say it only when every line would read "all is well" and everything the tool looks
+  at was looked at; a tool of measures (a temperature, a speed) never does. A tool that doesn't say it always shows its text.
 - housekeepd keeps a run's first 500 metrics, and a tool has at most 1000 plain and 1000 security findings open on one
   host. A finding past that is on the card alone until there is room. A line on top of the card says so for either.
 - `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first, which leaves it no

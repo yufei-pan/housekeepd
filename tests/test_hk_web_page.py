@@ -368,6 +368,7 @@ BLOCKS = [
                  "| Mount | Used | |\n|---|---:|---|\n| /srv/a\\|b | **91 %** | {{warn:+1.4 %/h}} |\n| / |\n|\n| | |\n\nafter\n"),
     ("status", "```status security hold=5m again=notify\nfail [disk:/srv] /srv 99 % full \x1b[2J\nWARNING [k2] seen \u2066twice\u2069\n"
                "crit: no key\nunknown [k3] could not look\nnot a finding at all\n\nok [k4]\ninfo a note\n```\n"),
+    ("status, nothing to read", "```status quiet\n```\n"),
     ("metrics", "```metrics\ncpu.load1 3.25\ndisk_pct.srv-1a2b3c4d 91\n\nthree words here\nmem.pct\t45\n```\n"),
     ("chart, history", '```chart\n{"title": "Pack", "metrics": ["power.pack_v", "power.soc"], "since": "24h"}\n```\n'),
     ("chart, another host's", '```chart\n{"title": "Load", "metric": "cpu.load1", "host": "gpu1"}\n```\n'),
@@ -478,7 +479,7 @@ def test_the_page_and_the_terminal_draw_the_same_of_every_block_kind():
             words = _words(re.sub(r": [▁▂▃▄▅▆▇█]+$", "", drawn, flags=re.M))
             assert words == _words("".join(page.text)), (name, card)
             assert asked == page.asked, (name, card)
-            nothing = name == "metrics" or card and name in ("action", "detail")    # only there
+            nothing = name in ("metrics", "status, nothing to read") or card and name in ("action", "detail")    # only there
             assert bool(words) != nothing, (name, card)
             if name.startswith("log"):
                 red = re.findall(r"\x1b\[31m(.*?)\x1b\[0m", term.render_stream(text, 200, True, host="vps"))

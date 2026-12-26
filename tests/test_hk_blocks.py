@@ -533,6 +533,17 @@ def test_the_walkers_end_asks_the_blocks_in_the_order_given_each_on_a_line_of_it
     assert w.feed("z") == "" and w.end() == "z"    # and none before a block that gives ""
 
 
+def test_quiet_is_read_from_a_status_fence_alone_and_changes_none_of_its_findings():
+    for text in ("```status quiet\n```\n", "```status QUIET\n\n```\n", "```status security hold=5m quiet\nwarn [k] x\n```\n",
+                 "text\n\n```status\nok fine\n```\n```status quiet"):
+        assert parse(text).quiet is True and parse(text).bad_lines == [], text
+    [f] = parse("```status security known=warn quiet\nwarn [k] x\n```\n").findings
+    assert (f.level, f.key, f.kind, f.known) == ("warn", "k", "security", "warn")
+    for text in ("quiet\n", "```log quiet\nquiet\n```\n", "````log\n```status quiet\n```\n````\n", "```status\nquiet\n```\n",
+                 "````detail\n```status quiet\n```\n````\n", "```status quieter\n```\n"):
+        assert parse(text).quiet is False, text
+
+
 def test_an_unknown_line_names_a_key_the_tool_could_not_look_at():
     p = parse("```status\nfail [disk:/] / at 96%\nunknown [disk:/srv/a] /srv/a did not answer\nUNKNOWN: [inodes:/srv/a]\n"
               "Unknown [k]   spaced  words  \nunknown\nunknown no key here\nunknown [ ] blank key\n```\n"

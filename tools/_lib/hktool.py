@@ -22,6 +22,12 @@ group's key holds the group's row and its members, those the run did not print a
 (the group then shows what was printed); the key of one member holds nothing, and no shipped tool prints `unknown` for a
 member.
 
+"Nothing here needs reading": quiet() prints an empty ```status quiet block, which draws nothing. It is the tool's word on
+this run: every part of the card's text says that all is well, and nothing in it is a value someone looks for or a thing
+that was not asked. On a card with several hosts housekeepd then gives the hosts that say so, and have no finding, one line
+(`web1, vps: ok`) in place of their sections; the text stays a tap away, and on the host's own dashboard. A card of
+measures (temperatures, speeds) never says it. A tool that doesn't say it always shows its text.
+
 A `detail` block (detail(text)) is markdown only the detail view shows: the card leaves it out, and a whole run, the
 stored detail, hk read and a case's timeline draw it in place, after the findings: a report prints it last, so that the
 cut of an output over housekeepd's cap (1 MiB) takes it first. Findings, metrics and card buttons never come from it;
@@ -278,6 +284,7 @@ class Report:
         self._heads = {}    # group key -> its words
         self._metrics = []
         self._actions = []
+        self._quiet = False
 
     def md(self, text):
         self._parts.append(str(text).rstrip("\n"))
@@ -331,6 +338,10 @@ class Report:
         t = _one_line(_strip_spans(text)) if text is not None else ""
         self._findings.setdefault(("", None, None, None, ""), []).append("unknown [%s]%s" % (k, " " + t if t else ""))
 
+    def quiet(self):
+        """Nothing in this run's text needs reading (see the module's docstring): an empty ```status quiet block."""
+        self._quiet = True
+
     def metric(self, name, value):
         n = re.sub(r"[^A-Za-z0-9_.-]", "_", str(name).strip())[:64]
         if not n:
@@ -383,12 +394,15 @@ class Report:
             lines, gk = self._findings[attrs], attrs[4]
             head = ["%s [%s] %s" % (lines[0].split(None, 1)[0], gk, self._heads[gk])] if gk else []
             blocks.append("```%s\n%s\n```" % (_status_info(*attrs), "\n".join(head + lines)))
+        if self._quiet:
+            blocks.append("```status quiet\n```")
         if self._metrics:
             blocks.append("```metrics\n%s\n```" % "\n".join(self._metrics))
         for a in self._actions:
             blocks.append("```action\n%s\n```" % a)
         blocks += self._details
         self._parts, self._details, self._findings, self._heads, self._metrics, self._actions = [], [], {}, {}, [], []
+        self._quiet = False
         if blocks:
             out.write("\n\n".join(blocks) + "\n")
             out.flush()

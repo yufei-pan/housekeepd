@@ -334,6 +334,11 @@ def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid:
     return findings
 
 
+def seeded(matches):
+    """The days the entries these listeners matched were filled in and not looked at since (`seeded <day>, not reviewed`)."""
+    return sorted(set(d for m in matches if m.entry for d in UNREVIEWED.findall(m.entry.comment)))
+
+
 def card_line(matches, tapped=()):
     """The card line, without the host name (the card heads each host's section). Counts are per listening port
     (proto, port, program), so a socket on two addresses counts once; a warn is one port, or one program's ports in the
@@ -346,7 +351,7 @@ def card_line(matches, tapped=()):
     head = "%d listening port%s beyond loopback and the tailnet" % (n, "" if n == 1 else "s")
     if bad:
         return "%s, %s" % (head, color("warn", "%d not expected" % len(bad)))
-    dates = sorted(set(d for m in matches if m.entry for d in UNREVIEWED.findall(m.entry.comment)))
+    dates = seeded(matches)
     return "%s, %s%s" % (head, color("ok", "all expected"),
                          " " + color("dim", "(seeded %s, not reviewed)" % dates[0]) if dates else "")
 
@@ -581,9 +586,14 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
         report.unknown(EVERY_TARGET, hkinv.TUNNEL_NO_LIST)
     if silent:
         report.md("Tunnels not read: " + ", ".join(silent))
-    for f in list_findings(list_errors) + no_list_findings(tunnels, tapped) + unknown_findings(tunnels.unknown, tapped) + \
-            target_findings(tunnels, expected, tapped, named, ctrs) + \
-            judge(judged, expected, name, sockets_text, tapped, cmdline, span, exe):
+    findings = list_findings(list_errors) + no_list_findings(tunnels, tapped) + unknown_findings(tunnels.unknown, tapped) + \
+        target_findings(tunnels, expected, tapped, named, ctrs) + \
+        judge(judged, expected, name, sockets_text, tapped, cmdline, span, exe)
+    # every listener and every target is expected, by a list someone read, and each was looked at: a tapped `tunnel:unknown:`
+    # or `tunnel:no-list` prints no finding, and its line stays
+    if not (findings or inside or tunnels.unknown or silent or seeded(matches)) and tunnels.listed:
+        report.quiet()
+    for f in findings:
         if f.key.startswith(("listen:", TUNNEL + ":")):
             report.status(f.level, f.text, f.key, kind="security", known="warn")
         else:

@@ -2315,7 +2315,7 @@ def test_status_shape_verdict_and_order(engine):
     assert [c["id"] for c in s["cards"]] == ["power", "updates", "security"] + ["host@" + h.name for h in HOSTS]
     assert [c["id"] for c in s["cards"]][:2] == ["power", "updates"] and s["cards"][-1]["id"] == "host@kvm"
     vps = next(c for c in s["cards"] if c["id"] == "host@vps")
-    assert set(vps) == {"id", "tool", "title", "order", "color", "sections"}
+    assert set(vps) == {"id", "tool", "title", "order", "color", "sections", "folded"} and vps["folded"] == []
     assert (vps["tool"], vps["title"], vps["order"], vps["color"]) == ("host", "vps", 100, "red")
     sec = vps["sections"][0]
     assert set(sec) == {"host", "run_id", "markdown", "updated", "grey", "color", "detail_kept"}
@@ -2327,6 +2327,90 @@ def test_status_shape_verdict_and_order(engine):
     assert [x["color"] for x in updates["sections"]] == ["green", "green", "green", "amber", "green", "green", "green"]
     assert s["hosts"][2] == {"name": "vm1", "address": "vm1", "aliases": ["192.0.2.74"]}
     assert len(s["hosts"]) == 7 and s["links"] == {"page": PAGE, "zellij": "https://zellij/"}
+
+
+ALL = [h.name for h in HOSTS]    # hub, router, vm1, gpu1, web1, vps, kvm
+QUIET = "{{ok:update ok}}\n\n```status quiet\n```\n"    # a run whose tool says that nothing in it needs reading
+
+
+def quiet_everywhere(engine, *but):
+    for h in ALL:
+        if h not in but:
+            feed(engine, "updates", h, [], extra=QUIET, step=1)
+
+
+def folded(engine):
+    return card(engine, "updates")["folded"]
+
+
+def test_the_hosts_with_nothing_to_read_are_listed_beside_their_whole_sections(engine):
+    quiet_everywhere(engine)
+    assert folded(engine) == ALL
+    feed(engine, "updates", "web1", ["warn [u] the update failed"], step=1)
+    feed(engine, "updates", "router", ["note [reboot] reboot pending"], step=1)
+    c = card(engine, "updates")
+    assert c["folded"] == ["hub", "vm1", "gpu1", "vps", "kvm"] and c["color"] == "amber"
+    # every host's section goes with the status whole, as it always did: `hk <host>`, a finding's link, the detail and a
+    # client that knows no `folded` read it there
+    assert [(s["host"], s["color"]) for s in c["sections"]] == [
+        ("hub", "green"), ("router", "blue"), ("vm1", "green"), ("gpu1", "green"), ("web1", "amber"), ("vps", "green"),
+        ("kvm", "green")] and all(s["markdown"] for s in c["sections"])
+
+
+def test_green_alone_folds_nothing(engine):
+    """A GPU's temperature is green, and so is a host that no feed covers: only the tool knows that its text says nothing."""
+    for h in ALL:
+        feed(engine, "updates", h, [], extra="GPU 48 °C\n", step=1)
+    assert folded(engine) == [] and card(engine, "updates")["color"] == "green"
+    feed(engine, "power", "hub", [], extra=QUIET)
+    feed(engine, "host", "vps", [], extra=QUIET)
+    assert card(engine, "power")["folded"] == card(engine, "host@vps")["folded"] == []    # one host: nothing to join
+
+
+def test_a_host_nobody_can_vouch_for_is_not_folded(engine):
+    """Grey (its run failed, its host is down), never read, read in part, cut off, or read too long ago."""
+    assert folded(engine) == []    # no run yet: its section says "no data yet", in green
+    quiet_everywhere(engine, "kvm")
+    assert folded(engine) == [h for h in ALL if h != "kvm"]
+    quiet_everywhere(engine)
+    feed(engine, "updates", "web1", [], exit=1, reason="exit 1", step=1)    # its last good output stands, under why it is grey
+    feed(engine, "updates", "vps", [], extra=QUIET, exit=3, step=1)
+    feed(engine, "updates", "gpu1", [], extra=QUIET, truncated=True, step=1)
+    assert [section(engine, "updates", h)["color"] for h in ("web1", "vps", "gpu1")] == ["grey", "green", "green"]
+    assert folded(engine) == ["hub", "router", "vm1", "kvm"]
+    unreachable_minutes(engine, "kvm", 4)
+    assert section(engine, "updates", "kvm")["grey"] == "unreachable" and "kvm" not in folded(engine)
+    quiet_everywhere(engine)
+    assert folded(engine) == ALL
+    read = engine.clock.t - len(ALL) + 1    # the first host's run
+    late = 2 * 600 + engine.tools["updates"].timeout    # two of its periods and a run
+    engine.clock.t = read + late
+    assert folded(engine) == ALL
+    engine.clock.t += 1
+    assert folded(engine) == ALL[1:] and section(engine, "updates", "hub")["color"] == "green"    # a run of hub's is missing
+
+
+def test_a_tool_that_does_not_load_folds_nothing(tmp_path):
+    make_tool(tmp_path / "tools", "two", 'title = "Two"\ncard = true\nhost = ["hub", "vps"]\n', RUN)
+    e = make_engine(tmp_path, tools=load_tools(tmp_path / "tools", ALL))
+    try:
+        for h in ("hub", "vps"):
+            feed(e, "two", h, [], extra=QUIET)
+        assert card(e, "two")["folded"] == ["hub", "vps"]
+        e.tools["two"] = dataclasses.replace(e.tools["two"], error="bad every", every=None)
+        assert card(e, "two")["folded"] == [] and card(e, "two")["color"] == "grey"
+    finally:
+        e.close()
+        e.store.close()
+
+
+def test_a_host_folds_by_what_the_page_shows_of_it(engine):
+    """A note the user dismissed is on no list and colours nothing, so it keeps no section; the same note open does."""
+    quiet_everywhere(engine)
+    feed(engine, "updates", "web1", [REBOOT], extra=QUIET, step=1)    # a tool that says both: the finding wins
+    assert folded(engine) == [h for h in ALL if h != "web1"]
+    engine.dismiss_finding(row_of(engine, "updates", "web1", "reboot")["id"], engine.clock.t)
+    assert folded(engine) == ALL and card(engine, "updates")["color"] == "green"
 
 
 def test_findings_sort_by_level_then_card_then_host(engine):

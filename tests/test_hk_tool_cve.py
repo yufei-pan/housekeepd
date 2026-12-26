@@ -173,6 +173,11 @@ class Out:
         parts = blocks.segments(text)
         self.card = [line for seg in parts if seg.kind == "markdown" for line in seg.body.splitlines() if line.strip()]
         self.detail = "\n".join(seg.body for seg in parts if seg.kind == "detail")    # "" without --detail
+        # in every run of every test: a run that says it has nothing to read has no finding, asked about every part it asks
+        # about, and says that none is known exploited
+        assert not self.parsed.quiet or rc == 0 and not self.findings and not self.parsed.unknown and len(self.card) == 1 \
+            and re.search("; (none known exploited|no pending security update names a known-exploited CVE); ", self.card[0]) \
+            and "no feed covers" not in self.card[0], text
         # in every run of every test: outside the detail, one summary line and the kept lines, nothing else
         assert len([line for line in self.card if SUMMARY.match(line)]) == 1, self.card
         assert all(SUMMARY.match(line) or line.startswith(KEPT) for line in self.card), self.card
@@ -1184,7 +1189,30 @@ def test_expected_item_prints_no_finding_and_counts(tool, host, fake):
     webd_runs(host, fake, record("DEBIAN-" + A, name="webd"))
     fake.add_kev(A)
     r = go(tool, host, fake, ["expected=%s,other" % kev_key("webd")])
-    assert not r.findings and "1 expected" in r
+    assert not r.findings and "1 expected" in r and not r.parsed.quiet    # still known exploited: its line is one to read
+
+
+def test_a_host_asked_about_whole_with_nothing_known_exploited_has_nothing_to_read(tool, host, fake):
+    """Known CVEs that nobody exploits are a count (the nightly update's), and so is what the watch never asks about. A
+    host no feed covers, one whose running kernel was not asked about, or one with a container it could not ask about, is
+    never such a host."""
+    webd_runs(host, fake, record("DEBIAN-" + A, name="webd"))
+    assert not go(tool, host, fake).parsed.quiet    # OSV knows nothing of its kernel: no answer, not a clean one
+    hit(fake, record("DEBIAN-" + B, name="linux"), name="linux", version=NEVER_RAN)
+    r = go(tool, host, fake)
+    assert r.parsed.quiet and r.card == ["Asked 4 of 4; none known exploited; 2 known CVEs"]
+    host.running(51, "/opt/own/server")    # a program no package owns: never asked, and said on the summary
+    r = go(tool, host, fake)
+    assert r.parsed.quiet and "; 1 more not asked; " in r.card[0]
+    docker(host, [ctr("svc", pid=70)])
+    status = kept(host, "c", 70) / "var/lib/dpkg/status"
+    fake.hits[("Debian:12", "libc6", "2.36-9")] = []
+    assert go(tool, host, fake).parsed.quiet
+    status.rename(status.with_name("aside"))    # the container's package list went
+    r = go(tool, host, fake)
+    assert r.parsed.unknown and not r.parsed.quiet
+    fake.replies["/v1/querybatch"] = [("status", 500)] * 3
+    assert not go(tool, host, fake).parsed.quiet
 
 
 # -- one group per carrier -------------------------------------------------------------------------------------------

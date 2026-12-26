@@ -331,6 +331,7 @@ class Parsed:
     actions: list = field(default_factory=list)
     bad_lines: list = field(default_factory=list)
     unknown: dict = field(default_factory=dict)    # key -> the tool's words ("" for none): keys it could not look at
+    quiet: bool = False    # the tool says that nothing in this output needs reading (a `status quiet` block)
 
 
 _STATUS = re.compile(r"^(\S+?):?(?:\s+\[([^\]]+)\])?(?:\s+(\S.*))?$")
@@ -341,6 +342,8 @@ _METRIC_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
 # hold=<duration>, known=<level|hide>, again=<level|hide> (with no again word it is whatever known is) or the bare word
 # group; spaces around "=" are allowed. Any other word, or a bad value, is ignored and recorded in bad_lines, so a newer
 # tool's attribute never breaks an older engine. With two kinds the first wins.
+# The bare word `quiet` is about the run, not the block (Parsed.quiet): the tool says that nothing in its text needs
+# reading this time (hktool's Report.quiet, an empty block). Both renderers skip a status block's info, so it draws nothing.
 # `group` is for a security block alone: its first line, the head, gives the group's key and words, and the other lines
 # are its members. A block without a good head reads as a plain one, with `status group` in bad_lines.
 # A line `unknown [<key>] <why>` in any status block (the word in any case, the words optional) is no finding: the tool
@@ -365,6 +368,8 @@ def status_attrs(info, bad=None):
         try:
             if w == "group":
                 grouped = True
+            elif w == "quiet":
+                pass    # parse() reads it: it is no attribute of the block's findings
             elif not sep:
                 k = _KIND_SYNONYMS.get(w, w)
                 if k not in FINDING_KINDS:
@@ -395,6 +400,7 @@ def parse(text):
     for seg in segments(text):
         if seg.kind == "status":
             _parse_status(seg.body, p, status_attrs(seg.info, p.bad_lines))
+            p.quiet = p.quiet or "quiet" in seg.info.lower().split()
         elif seg.kind == "metrics":
             _parse_metrics(seg.body, p)
         elif seg.kind == "chart":

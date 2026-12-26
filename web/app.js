@@ -612,8 +612,32 @@ function ageSpan(updated) {
   return el("span", { class: "age", "data-updated": updated || "" }, updated ? "" : "no data");
 }
 
+// A card's sections in the order it draws them: those drawn whole, and those of the hosts with nothing to read (the
+// server's `folded`), which share its last line. The status keeps every section whole: the detail, a finding's link and a
+// tap on a name take theirs from there.
+function cardParts(card) {
+  const sections = card.sections || [];
+  const folded = card.folded || [];
+  return { whole: sections.filter((s) => !folded.includes(s.host)), folded: sections.filter((s) => folded.includes(s.host)) };
+}
+
+// The times a card shows, in the order of its ages: each whole section's own, then that of the oldest on the shared line.
+function cardTimes(card) {
+  const { whole, folded } = cardParts(card);
+  return [...whole.map((s) => s.updated), ...(folded.length ? [Math.min(...folded.map((s) => s.updated))] : [])];
+}
+
+// The line of the hosts with nothing to read: "web1, vps: ok" and the age of the oldest. Each name is that host's own tap, as
+// its section is (cardFor).
+function foldedEl(card, folded) {
+  const names = folded.flatMap((s, i) => [i ? ", " : "", el("span", { class: "fold-host", "data-host": s.host }, s.host)]);
+  return el("div", { class: "section" }, el("div", { class: "shead" }, el("span", { class: "dot c-green" }),
+    el("span", { class: "fold-hosts" }, ...names, ": ok"), ageSpan(cardTimes(card).at(-1))));
+}
+
 function cardEl(card) {
   const sections = card.sections || [];
+  const { whole, folded } = cardParts(card);
   const many = sections.length > 1;
   const color = card.color || "grey";
   const head = el("header", { class: "chead" },
@@ -622,7 +646,7 @@ function cardEl(card) {
     !many && sections[0] ? ageSpan(sections[0].updated) : null);
   const art = el("article", { class: `card c-${color}`, tabindex: "0", role: "button", "data-id": card.id,
     "aria-label": `${card.title || card.id}: show details` }, head);
-  for (const sec of sections) {
+  for (const sec of whole) {
     const box = el("div", { class: "section", "data-host": sec.host || "" });
     if (many) {
       box.append(el("div", { class: "shead" }, el("span", { class: `dot c-${sec.color || "grey"}` }),
@@ -639,13 +663,15 @@ function cardEl(card) {
     }
     art.append(box);
   }
+  if (folded.length) art.append(foldedEl(card, folded));
   return art;
 }
 
-// What a card draws, as a signature. Not when its tool last ran (`updated`: the ages move by themselves), nor which run it
-// was, but for an image, whose address names the run: a tool runs every minute and mostly says the same.
+// What a card draws, as a signature: a host on the shared line draws its name alone. Not when its tool last ran (`updated`:
+// the ages move by themselves), nor which run it was, but for an image, whose address names the run: a tool runs every
+// minute and mostly says the same.
 function cardSig(card) {
-  return JSON.stringify(card, function (key, value) {
+  return JSON.stringify({ ...card, sections: cardParts(card).whole }, function (key, value) {
     return key === "updated" || (key === "run_id" && !String(this.markdown).includes("![")) ? undefined : value;
   });
 }
@@ -659,9 +685,9 @@ function renderCards(s) {
     const hit = cardCache.get(card.id);
     if (hit && hit.sig === sig) {    // unchanged: keep its DOM (open folds, a selection, the focus)
       hit.card = card;
-      const secs = card.sections || [];    // one age each, in their order (cardEl)
+      const times = cardTimes(card);
       hit.el.querySelectorAll(".age[data-updated]").forEach((span, i) => {
-        span.dataset.updated = (secs[i] && secs[i].updated) || "";
+        span.dataset.updated = times[i] || "";
       });
       fillCharts(hit.el);    // its charts' history grows with each run (chartData asks once a minute at most)
       return hit.el;
@@ -2741,7 +2767,7 @@ function cardFor(target) {
   if (!art) return null;
   const hit = cardCache.get(art.dataset.id);
   if (!hit) return null;
-  const sec = target.closest(".section[data-host]");
+  const sec = target.closest("[data-host]");    // its section, or its name on the shared line
   const hosts = (hit.card.sections || []).map((s) => s.host).filter(Boolean);
   const host = sec && sec.dataset.host && hosts.length > 1 ? [sec.dataset.host] : hosts;
   return { card: hit.card, hosts: host };

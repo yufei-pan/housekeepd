@@ -725,6 +725,19 @@ def test_unknown_writes_its_line_in_the_plain_block_and_the_parser_reads_it_apar
     assert [f.key for f in p.findings] == ["disk:/a", "cpu:x"] and p.bad_lines == []
 
 
+def test_quiet_is_an_empty_block_the_parser_reads_and_no_bad_line():
+    r = Report()
+    r.md("{{ok:update ok}}")
+    r.quiet()
+    r.metric("m", 1)
+    text = emit(r)
+    assert text == "{{ok:update ok}}\n\n```status quiet\n```\n\n```metrics\nm 1\n```\n"
+    p = parse(text)
+    assert p.quiet is True and p.findings == [] and p.bad_lines == []
+    r.md("more")    # a second emit of the same report says only what it was told since
+    assert parse(emit(r)).quiet is False and parse("```status\nok fine\n```\n").quiet is False
+
+
 def test_unknown_cleans_its_key_as_status_does_and_needs_one():
     r = Report()
     r.unknown("disk:/a ]b\n  c", "two\nlines {{warn:coloured}}")

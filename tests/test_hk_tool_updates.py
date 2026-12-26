@@ -11,7 +11,7 @@ import time
 import pytest
 
 from hk_testlib import HK, load_run, modules_folder, py39
-from hkcore.blocks import strip_spans
+from hkcore.blocks import parse, strip_spans
 from hkcore.notify import digest_text
 
 mod = load_run("updates")
@@ -743,6 +743,8 @@ def go(argv, systemd, has=None, now=GPU1_NOW, release="7.2.11-arch1-1", tmp=None
     empty = {"boot_dir": str(tmp), "flag_dir": str(tmp)} if tmp else {}    # apt hosts read /boot and /var/run
     rc = mod.main(argv, run=systemd, has=has or has_only("pacman"), now=now, release=release, out=out,
                   reboot_updater=reboot_updater, retry_file=retry_file or NO_UPDATER, **{"modules_dir": NO_MODULES, **empty, **extra})
+    said = parse(out.getvalue())    # in every run of every test: "nothing to read" stands beside no finding and no gap
+    assert not (said.quiet and (rc or said.findings or said.unknown or "not read" in out.getvalue())), out.getvalue()
     return rc, out.getvalue()
 
 
@@ -763,6 +765,27 @@ def test_whole_run_gpu1_reads_the_last_invocation_only(monkeypatch):
                                       "(update.service ended 'exit-code', Sun 2026-11-01 04:01 PST)"]
     journal_calls = [c for c in sd.calls if c[0] == "journalctl"]
     assert journal_calls == [run_read("0123456789abcdef0123456789abcdef")]
+
+
+def test_an_update_that_ended_well_with_nothing_waiting_has_nothing_to_read(monkeypatch, tmp_path):
+    """Its card's line is then "update ok" and a time. A note, a pending reboot, a check with no answer, a failed, stale or
+    held part, or a time nobody can judge is something to read."""
+    monkeypatch.setenv("HK_HOST", "hub")
+    quiet = lambda *a, **kw: parse(go([], *a, **kw)[1]).quiet
+    assert quiet(Systemd(GOOD, {NOTES_ID: "== done\n"})) is True
+    assert quiet(Systemd(GOOD, {NOTES_ID: HUB_RUN})) is False    # its notes
+    assert quiet(Systemd(GOOD, {NOTES_ID: "== done\n"}), modules_dir=modules_folder(tmp_path, PENDING)) is False    # a reboot waits
+    assert quiet(Systemd(GOOD, {NOTES_ID: "== done\n"}), now=GPU1_NOW + 10 * 86400) is False    # stale
+    odd = {"update.service": {**GOOD["update.service"], "ExecMainExitTimestamp": "yesterday-ish"}}
+    assert quiet(Systemd(odd, {NOTES_ID: "== done\n"})) is False    # ended well, but when?
+    rc, text = go([], Systemd(GOOD, silent=lambda argv: argv[0] == "journalctl"))
+    assert rc == 3 and not parse(text).findings and not parse(text).quiet    # its notes were not read
+    assert quiet(Systemd(GPU1_UNITS, {"0123456789abcdef0123456789abcdef": GPU1_JOURNAL})) is False    # it failed
+    two = {**GOOD, "apt-daily-upgrade.service": GOOD["update.service"]}
+    apt = has_only("apt-get", "unattended-upgrade")
+    assert quiet(Systemd(two, {NOTES_ID: "== done\n"}), has=apt, tmp=tmp_path) is True    # both parts of an apt host
+    two["apt-daily-upgrade.service"] = {**GOOD["update.service"], "Result": "exit-code"}
+    assert quiet(Systemd(two, {NOTES_ID: "== done\n"}), has=apt, tmp=tmp_path) is False
 
 
 def test_a_time_in_an_unknown_shape_is_shown_as_it_is_and_not_judged(monkeypatch):

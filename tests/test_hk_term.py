@@ -1604,6 +1604,28 @@ def test_a_cut_box_keeps_its_header_lines_and_a_line_more():
         assert hidden + 2 == len(_box_of(whole, 80, name)) - 2    # the whole box's body: 2 shown and the count
 
 
+def test_the_hosts_with_nothing_to_read_share_a_boxs_last_line_and_a_hosts_own_dashboard_shows_its_section():
+    """`folded` is the server's list; its line stands last, as old as the oldest of its hosts. Without the key (a daemon
+    from before it was sent) every host keeps its section."""
+    st = host_status()
+    st["hosts"] = [{"name": h, "address": h, "aliases": []} for h in ("hub", "gpu1", "vm1", "vps")]
+    one = _card("Updates", [(h, "update ok · Sat 03:05\n\n```status quiet\n```\n") for h in ("hub", "gpu1", "vm1", "vps")])
+    for sec, age in zip(one["sections"], (60, 300, 7200, 600)):
+        sec["updated"] = NOW - age
+    st["cards"] = [{**one, "folded": ["hub", "vm1", "vps"]}]
+
+    def body(width=100, **kw):
+        return [l[2:-2].rstrip() for l in _box_of(render_dashboard(st, width, False, **kw).splitlines(), width, "Updates")[1:-1]]
+    assert body(99) == ["gpu1 · 5m ago", "update ok · Sat 03:05", "hub, vm1, vps: ok · 2h ago"]
+    assert body(40, host="vm1") == ["update ok · Sat 03:05"]    # and its age in the border, as any card of one section has
+    st["cards"][0]["folded"] = ["hub", "gpu1", "vm1", "vps"]
+    assert body(99) == ["hub, gpu1, vm1, vps: ok · 2h ago"]
+    assert body(24) == ["hub, gpu1, vm1, vps:", "ok · 2h ago"]    # wrapped, never cut: a name lost reads as a host lost
+    assert "\x1b[32mok\x1b[0m" in render_dashboard(st, 99, True)
+    del st["cards"][0]["folded"]
+    assert len(body(99)) == 8
+
+
 # -- the Claude Code sessions line (the status's `claude`, hkcore/sessions.py) ----------------------------------------
 
 def _session(name, state, agents=0, **more):

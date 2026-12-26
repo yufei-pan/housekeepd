@@ -402,8 +402,11 @@ def card(argv, run, has, now, release, out, retry_file, paths, hold_file=HOLD_FI
     holds, unread_holds = ([], "")
     if held(journals.get(HOLD_UNIT, "")):    # read only when the last run held something
         holds, unread_holds = read_hold_file(hold_file)
-    for f in judge_updates(rows, journals, holds, unread_holds):
+    findings = judge_updates(rows, journals, holds, unread_holds)
+    for f in findings:
         report.status(f.level, f.text, f.key)
+    if not findings and not unread and all(r.age is not None and not r.unread for r in rows):    # every part ended well at a
+        report.quiet()    # known time, and nothing waits: no note, no held container, no reboot, nothing left unread
     for r in rows:
         if r.unread:    # not exit 3: a check that never answers (dnf without its plugin) would keep every finding open
             report.unknown("reboot", "%s gave no answer" % r.unread)
