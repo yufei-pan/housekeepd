@@ -1229,6 +1229,10 @@ def test_hk_expected_and_undo(srv):
     assert ("security", "hub", "listen:tcp/9090:cockpit.socket") in srv.engine.expected
     code, out, _ = run_hk(["expect", "hub", "security", "listen:tcp/9090:cockpit.socket", "--UNDO", "--json"], srv)
     assert code == 0 and json.loads(out) == {"ok": True, "changed": True} and not srv.engine.expected
+    code, out, err = run_hk(["expected", "--undo", "hub", "security", "listen:tcp/9090:cockpit.socket"], srv)
+    assert (code, out) == (2, "")    # the first forgot it, until the item is seen again
+    assert err == "hk: no baseline item security on hub: listen:tcp/9090:cockpit.socket\n"
+    srv.engine.items.add(("security", "hub", "listen:tcp/9090:cockpit.socket"))    # seen again, not marked
     code, out, _ = run_hk(["expected", "--undo", "hub", "security", "listen:tcp/9090:cockpit.socket"], srv)
     assert code == 0 and "nothing to undo" in out
     for slip in (["hubb", "security", "listen:tcp/9090:cockpit.socket"], ["hub", "security", "listen:tcp/909"]):

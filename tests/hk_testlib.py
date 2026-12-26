@@ -579,7 +579,9 @@ class FakeEngine:
         if (tool, host, key) not in self.items | self.expected:
             raise LookupError("no baseline item %s on %s: %s" % (tool, host, key))
         gone = (tool, host, key) in self.expected
-        self.expected.discard((tool, host, key))
+        if gone:    # forgotten, as the engine does: until it is seen again, the name is nobody's
+            self.expected.discard((tool, host, key))
+            self.items.discard((tool, host, key))
         return gone
 
     def on_event(self, client, payload, now):
