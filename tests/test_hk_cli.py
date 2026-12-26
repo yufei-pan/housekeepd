@@ -455,14 +455,40 @@ def test_history_sparkline_and_json(srv):
     assert code == 0 and data["metric"] == "power.pack_v" and data["points"][0][1:] == [50.0, 51.0, 52.0]
     code, out, _ = run_hk(["history", "power.pack_v", "--from", "2026-11-01T00:00", "--to", "2026-11-01T06:00"], srv)
     assert code == 0 and srv.engine.calls[-1][4] - srv.engine.calls[-1][3] == 6 * 3600
-    code, out, err = run_hk(["history", "nosuch.metric"], srv)
-    assert code == 2 and err.strip() == "hk: no history for nosuch.metric"
+    for more in ([], ["--host", "hub"]):    # with a host too: never "no data" for a name no host has
+        code, out, err = run_hk(["history", "nosuch.metric", *more], srv)
+        assert (code, out, err) == (2, "", "hk: no history for nosuch.metric: hk history lists the names\n")
     srv.engine.metric_hosts_result["m"] = ["hub"]
     code, out, _ = run_hk(["history", "m"], srv)
     assert code == 0 and "no data" in out
     code, _, err = run_hk(["history", "power.pack_v", "--since", "forever"], srv)
     assert code == 2 and err.startswith("hk: since:")
-    assert run_hk(["history"], srv)[0] == 2
+
+
+def test_history_with_no_metric_lists_the_names_there_are(srv):
+    from hkcore.config import Host
+    srv.engine.hosts = [Host("hub", True, "hub", [], False, []), Host("vps", False, "vps", [], False, [])]
+    now = time.time()
+    srv.engine.metric_names_result = {
+        "hub": {"host.cpu_pct": now - 30, "power.pack_v": now - 30, "host.disk_pct.old\x1b[31m": now - 3 * 86400},
+        "vps": {"host.cpu_pct": now - 30}}
+    code, out, err = run_hk(["history"], srv)
+    assert (code, out.splitlines(), err) == (0, ["every host · last 24h · 2 metrics", "host.cpu_pct  hub, vps",
+                                                 "power.pack_v  hub"], "")
+    code, out, _ = run_hk(["hist", "--host", "VPS"], srv)
+    assert (code, out.splitlines()) == (0, ["vps · last 24h · 1 metric", "host.cpu_pct"])
+    code, out, _ = run_hk(["history", "--host", "hub", "--since", "7d"], srv)
+    assert code == 0 and out.splitlines()[0] == "hub · last 7d · 3 metrics" and "host.disk_pct.old" in out and "\x1b" not in out
+    code, out, _ = run_hk(["history", "--host", "hub", "--since", "1s"], srv)
+    assert (code, out) == (0, "hub · last 1s · no metrics\n")
+    code, out, _ = run_hk(["history", "--json"], srv)
+    assert code == 0 and json.loads(out) == {"host": "", "metrics": ["host.cpu_pct", "power.pack_v"],
+                                             "hosts": {"host.cpu_pct": ["hub", "vps"], "power.pack_v": ["hub"]}}
+    code, out, err = run_hk(["history", "--host", "vsp"], srv)
+    assert (code, out, err) == (2, "", "hk: no host named vsp (hub, vps)\n")
+    code, _, err = run_hk(["history", "--from", "2026-11-01"], srv)
+    assert code == 2 and err.startswith("hk: --from and --to go with a metric: the list takes --since\nUsage: hk history")
+    assert "the names" in run_hk(["history", "-h"], srv)[1]
 
 
 def test_not_answering_is_exit_3(tmp_path):

@@ -2218,8 +2218,8 @@ class Engine:
         return self.store.history(metric, host, since, until)
 
     def metric_names(self, host, prefix, since=None):
-        """The names of `host`'s metrics that start with `prefix` (literally), with a sample at or after `since`
-        (a time) when it is given."""
+        """{metric: its hosts}: the metrics of `host` (None: of every host) whose names start with `prefix` (literally),
+        with a sample at or after `since` (a time) when it is given."""
         return self.store.metric_names(host, prefix, since)
 
     def metric_hosts(self, metric):

@@ -366,6 +366,13 @@ def test_system_file_covers_the_specs_list_and_names_no_path():
     assert not re.search(r"(?<![\w.`])/[a-z]+/", text)
 
 
+def test_both_prompts_say_where_a_metrics_names_come_from():
+    """A turn that guessed a name read "no data" and took it for an answer: the way to the names stands beside the verb."""
+    for name in ("agent-system.md", "agent-scout.md"):
+        [line] = [l for l in (HK / "hkcore" / name).read_text().splitlines() if "`hk history" in l]
+        assert re.search(r"no metric,? (it lists )?the names", line), name
+
+
 def test_system_file_says_how_a_tool_is_changed_as_the_code_takes_it():
     """The same name again is a new version (Proposals.propose refuses only a repo tool's name); a turn told that a name must
     be new left the user with two versions, two cards and two schedules."""

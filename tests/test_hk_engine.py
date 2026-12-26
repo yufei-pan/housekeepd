@@ -1098,10 +1098,10 @@ def _metrics(n):
 def test_a_run_stores_the_first_500_metrics_and_its_card_says_when_there_were_more(engine):
     feed(engine, "host", "vps", ["warn [disk:/] disk 91%"], extra=_metrics(METRICS_MAX))
     names = ["host.m%04d" % i for i in range(METRICS_MAX)]
-    assert METRICS_MAX == 500 and engine.store.metric_names("vps", "host.m") == names
+    assert METRICS_MAX == 500 and list(engine.store.metric_names("vps", "host.m")) == names
     assert "metrics:" not in engine.store.latest("host", "vps")["output"]
     feed(engine, "host", "router", ["warn [disk:/] disk 91%"], extra=_metrics(METRICS_MAX + 700)[:-4], truncated=True)
-    assert engine.store.metric_names("router", "host.m") == names    # in the order printed
+    assert list(engine.store.metric_names("router", "host.m")) == names    # in the order printed
     output = engine.store.latest("host", "router")["output"]
     # on top, so a block the run left open can't take the line in
     assert output.startswith(CUT_NOTE + "{{dim:metrics: 1200 in this run, the first 500 kept}}\n\n```status\n")

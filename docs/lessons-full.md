@@ -3367,3 +3367,14 @@ entries go last, in the same commit as the change:
   know, while the server's tool list, read for another reason just before, said it.
 - Lesson: a command shown to a person is one they can paste. Where a part of it is unknown, look for the answer that is
   already at hand before a placeholder goes in.
+
+## 2026-12-26 "Nothing" is said only of a name that exists
+- Changed: `GET /api/history` answers 404 for a metric no host has when a host is named too (it was `points: []`), and for
+  a host nobody knows. `GET /api/metrics` takes no `host` and no `prefix` as well, answers who has each name in `hosts`,
+  and is a 404 for a host nobody knows (it was an empty list). `hk history` with no metric lists the names there are.
+- Why we had to change: `hk history <wrong name> --host <host>` said "no data", exit 0. Of the 292 reads Claude's turns
+  made, 45 named a metric no host has and were told that, and nothing said where the names come from.
+- Original design was wrong because: whether the name exists was asked only where the answer had to pick a host, so with a
+  host named an unknown metric and a quiet one gave the same empty list.
+- Lesson: an empty answer reads as "I looked, and there is nothing". A read that takes a name first checks that the name
+  exists, and refuses it otherwise, naming the command that lists the names there are.

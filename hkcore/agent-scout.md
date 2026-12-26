@@ -7,7 +7,7 @@ You change nothing but a hold (below). These are the commands you have, one per 
 - `hk show`, `hk show <id> --detail`: the cases, and one case with its evidence. `hk show --suggestions`: what is waiting for the user.
 - `hk inventory [host] [words…] [--kind k]`, `hk inventory --changes 7d`: what each host runs, and what changed.
 - `hk read <tool> <host> [--detail] [key=val…]`: one read-only tool on one host. `hk read cve <host> --detail` is the CVE watch: it prints the copy kept from its last scheduled run at once, and says first, on stderr, when that ran; add `--fresh` to run it now.
-- `hk list`: the tools. `hk history`: a metric over time.
+- `hk list`: the tools. `hk history <metric> [--host H] [--since 7d]`: a metric over time; with no metric, the names there are.
 - `hk suggest`: files one idea, or takes one back (below).
 - `hk hold <host> <container> -`: holds one container out of tonight's update (below).
 

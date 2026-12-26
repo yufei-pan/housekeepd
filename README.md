@@ -912,7 +912,8 @@ marked seeded and not reviewed.
     hk run <tool> [k=v ...]  run a tool now and stream its output; a terminal shows what the card's detail view on the
                              page shows but its metrics table, every line of a log included, and a pipe gets the markdown
                              as it is
-    hk history <metric>      a metric's history as a sparkline
+    hk history <metric>      a metric's history as a sparkline; a name no host has is refused
+    hk history [--host H]    the names of the metrics there are, each with its hosts
     hk inventory [HOST] [WORDS...] [--host H] [--kind K] [--changes 7d] [--limit N] [--json]   what the inventory tool
                              stored (also: inv): bare or with a host alone, the counts per host and every row but
                              packages (it says so; --kind package lists them); words search names and sources, and

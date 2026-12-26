@@ -1281,13 +1281,16 @@ class _Handler(BaseHTTPRequestHandler):
         if not metric:
             raise _Reply(400, "metric: required")
         hosts = self.server.engine.metric_hosts(metric)
+        if not hosts:    # with a host too: "no data" is said of a metric that is there, never of a name no host has
+            raise _Reply(404, "no history for %s: hk history lists the names" % metric)
         if host:    # as a run takes it (a name, an alias, an address, user@): a chart asks with the word its run was typed with
-            host = getattr(find_host(self.server.engine.hosts, host), "name", host)
-            host = next((h for h in hosts if h.lower() == host.lower()), host)
+            named = find_host(self.server.engine.hosts, host)
+            name = named.name if named else next((h for h in hosts if h.lower() == host.lower()), None)
+            if name is None:
+                raise self._no_host(host)
+            host = name
         elif len(hosts) == 1:
             host = hosts[0]
-        elif not hosts:
-            raise _Reply(404, "no history for %s" % metric)
         else:
             raise _Reply(400, "host: required (%s has %s)" % (metric, ", ".join(hosts)))
         now = self.server.clock()
@@ -1321,19 +1324,24 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError as e:
             raise _Reply(400, "since: %s" % e)
 
+    def _no_host(self, text):
+        return _Reply(404, "no host named %s (%s)" % (text, ", ".join(h.name for h in self.server.engine.hosts)))
+
     def _metrics(self, query):
-        """{"host", "metrics"}: the host's metric names starting with `prefix` (taken literally). Both are required;
-        a host is matched to a configured one in any case. With `since` (a duration, as /api/history's), only the
-        names with a sample in the last that long: a caller that reads that window asks for no other."""
+        """{"host", "metrics", "hosts"}: the metric names of `host`, matched as /api/history's (none asked: of every host,
+        and `host` is ""), and in `hosts` who has each. `prefix` keeps those that start with it, taken literally. With
+        `since` (a duration, as /api/history's), only the names with a sample in the last that long: a caller that reads
+        that window asks for no other."""
         q = parse_qs(query, keep_blank_values=True)
         host, prefix, since = ((q.get(name) or [""])[0].strip() for name in ("host", "prefix", "since"))
-        for name, value in (("host", host), ("prefix", prefix)):
-            if not value:
-                raise _Reply(400, "%s: required" % name)
         since = self._ago(since, self.server.clock()) if since else None
-        names = [h.name for h in self.server.engine.hosts]
-        host = next((h for h in names if h.lower() == host.lower()), host)
-        return {"host": host, "metrics": self.server.engine.metric_names(host, prefix, since)}
+        engine = self.server.engine
+        named = find_host(engine.hosts, host)
+        host = named.name if named else host
+        found = engine.metric_names(host or None, prefix, since)
+        if host and named is None and not found:    # one that left the fleet keeps its history
+            raise self._no_host(host)
+        return {"host": host, "metrics": list(found), "hosts": found}
 
     def _inventory(self, query):
         """What the inventory tool stored: {"rows", "total", "capped", "counts"}, or with `changes` a window's

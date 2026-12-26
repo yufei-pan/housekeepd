@@ -2,7 +2,7 @@
 of the home page. The same program: `hwstat` is `hk dashboard` with hwstat's own options.
 
     hk [dashboard] [--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] [--color[=auto|always|never]] [[user@]host]
-    hk status [--json]            hk list [--json]            hk history <metric> [--host H] [--since 24h] [--json]
+    hk status [--json]            hk list [--json]            hk history [<metric>] [--host H] [--since 24h] [--json]
     hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]
     hk cases [--open] [--json]    hk case <id> [--detail] [--json]    hk notes [HOST] [--set TEXT | --append TEXT]
     hk show [<id>] [--open] [--detail] [--json]    hk show --suggestions [--json]
@@ -54,7 +54,8 @@ GET_TIMEOUT_S = 15
 DASH_ARGS = "[--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] [--color=auto|always|never] [[user@]host]"
 RUN_USAGE = "Usage: hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]"
 READ_USAGE = "Usage: hk read <tool> [host] [--host H] [--detail [--fresh]] [--raw] [key=value | --key value ...]"
-HISTORY_USAGE = "Usage: hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]"
+HISTORY_USAGE = ("Usage: hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]   |   "
+                 "hk history [--host H] [--since 24h] [--json]")
 STATUS_USAGE = "Usage: hk status [--json]"
 LIST_USAGE = "Usage: hk list [--json]"
 CASES_USAGE = ("Usage: hk cases [--open] [--json]   |   hk case <id> [--detail] [--json]   |   "
@@ -107,6 +108,8 @@ Commands:
               --fresh runs it now
   history     a metric over time as a sparkline with min/avg/max (also: hist):
                 hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]
+              or, with no metric, the names there are:
+                hk history [--host H] [--since 24h] [--json]
   inventory   what the inventory tool stored of each host, or what changed in a window (also: inv):
                 hk inventory [HOST] [WORDS...] [--host H] [--kind K] [--changes 7d] [--limit N] [--json]
   cases       one line per case: id, state, host, kind, age, title — the triage model's why (also: case).
@@ -933,16 +936,37 @@ def _num(x):
     return ("%.2f" % x).rstrip("0").rstrip(".") or "0"
 
 
+def _metric_list(client, found):
+    """`hk history` with no metric: the names there are, those with a sample in the time a read of one would show."""
+    if found.get("--from") or found.get("--to"):
+        raise UsageError("--from and --to go with a metric: the list takes --since", HISTORY_USAGE)
+    since = found.get("--since") or "24h"
+    data = client.get_json("/api/metrics?" + urlencode({"since": since, "host": found.get("--host") or ""}))
+    if "--json" in found:
+        say(json.dumps(data) + "\n")
+        return 0
+    names, host = data.get("metrics") or [], data.get("host")
+    say(term.safe("%s · last %s · %s metric%s" % (host or "every host", since, len(names) or "no",
+                                                  "" if len(names) == 1 else "s")) + "\n")
+    if names:
+        say("".join(_table([[term.safe(m)] + ([] if host else [term.safe(", ".join(data["hosts"][m]))]) for m in names])))
+    return 0
+
+
 def cmd_history(client, argv):
     found, positional = split_options(argv, HISTORY_USAGE, flags=("--json",),
                                       valued=("--host", "--since", "--from", "--to"))
     if found.get("--help"):
         say(HISTORY_USAGE + "\n\nA sparkline of the metric with min/avg/max; --json for the points\n"
-            "([time, min, avg, max] each). --since takes 30m, 24h, 7d (default 24h); --from/--to take ISO times.\n")
+            "([time, min, avg, max] each). --since takes 30m, 24h, 7d (default 24h); --from/--to take ISO times.\n"
+            "With no metric: the names with a sample in that time, one a line, each with the hosts that have it\n"
+            "(--host H: that host's alone). A name no host has is refused (exit 2); \"no data\" is a metric that is\n"
+            "there, with no sample in that time.\n")
         return 0
-    if len(positional) != 1:
-        raise UsageError("one metric name is needed" if not positional else "unexpected argument: %s" % positional[1],
-                         HISTORY_USAGE)
+    if len(positional) > 1:
+        raise UsageError("unexpected argument: %s" % positional[1], HISTORY_USAGE)
+    if not positional:
+        return _metric_list(client, found)
     q = {"metric": positional[0]}
     for key in ("host", "since", "from", "to"):
         if found.get("--" + key):

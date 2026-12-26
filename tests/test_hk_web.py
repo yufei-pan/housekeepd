@@ -559,7 +559,12 @@ def test_history_query(srv):
     assert get("metric=disk.used_pct&from=1793520000&to=1793523600")[0] == 400    # host needed: two hosts
     code, _, body = get("metric=disk.used_pct")
     assert code == 400 and "hub, vps" in json.loads(body)["error"]
-    assert get("metric=nothing.here")[0] == 404
+    for host in ("", "&host=vps", "&host=nohost"):    # a name no host has is no metric, whichever host is asked
+        code, _, body = get("metric=nothing.here" + host)
+        assert code == 404 and json.loads(body)["error"] == "no history for nothing.here: hk history lists the names"
+    e.history_result[("power.batt_v", "hub")] = []    # there, with no sample in that time: an answer
+    code, _, body = get("metric=power.batt_v&host=hub")
+    assert code == 200 and json.loads(body) == {"metric": "power.batt_v", "host": "hub", "points": []}
     assert get("")[0] == 400
     assert get("metric=power.batt_v&since=soon")[0] == 400
     assert get("metric=power.batt_v&from=yesterday")[0] == 400
@@ -570,23 +575,35 @@ def test_history_query(srv):
     for typed in ("web", "192.0.2.74", "root@WEB"):
         code, _, body = get("metric=disk.used_pct&host=" + typed)
         assert code == 200 and json.loads(body) == {"metric": "disk.used_pct", "host": "vps", "points": [[5, 1, 1, 1]]}
+    code, _, body = get("metric=disk.used_pct&host=vsp")
+    assert code == 404 and json.loads(body)["error"] == "no host named vsp (vps)"
+    code, _, body = get("metric=power.batt_v&host=vps")    # another host's metric: this one has no sample of it
+    assert code == 200 and json.loads(body)["points"] == []
+    assert get("metric=disk.used_pct&host=hub")[0] == 200    # a host that left the fleet keeps its history
 
 
-def test_api_metrics_needs_host_and_prefix(srv):
+def test_api_metrics_lists_the_names_of_a_host_or_of_every_host(srv):
     from hkcore.config import Host
     e = srv.engine
     e.hosts = [Host("hub", True, "hub", [], False, []), Host("vps", False, "vps", [], False, [])]
-    e.metric_names_result = {"vps": ["host.disk_pct.root", "host.disk_pct.srv", "host.cpu_pct"]}
+    e.metric_names_result = {"vps": ["host.disk_pct.root", "host.disk_pct.srv", "host.cpu_pct"],
+                             "hub": ["host.cpu_pct", "power.batt_v"], "gone": ["host.cpu_pct"]}
     get = lambda q: unix_request(srv.sock, "GET", "/api/metrics?" + q, headers=user(srv))
     code, _, body = get("host=VPS&prefix=host.disk_pct.")
-    assert code == 200 and json.loads(body) == {"host": "vps", "metrics": ["host.disk_pct.root", "host.disk_pct.srv"]}
+    assert code == 200 and json.loads(body) == {"host": "vps", "metrics": ["host.disk_pct.root", "host.disk_pct.srv"],
+                                                "hosts": {"host.disk_pct.root": ["vps"], "host.disk_pct.srv": ["vps"]}}
     assert e.calls[-1] == ("metric_names", "vps", "host.disk_pct.")
-    code, _, body = get("prefix=host.")
-    assert code == 400 and json.loads(body)["error"] == "host: required"
-    code, _, body = get("host=vps&prefix=")
-    assert code == 400 and json.loads(body)["error"] == "prefix: required"
-    assert get("")[0] == 400
-    assert json.loads(get("host=nohost&prefix=host.")[2]) == {"host": "nohost", "metrics": []}
+    for q in ("host=vps", "host=vps&prefix="):    # no prefix: every name
+        assert json.loads(get(q)[2])["metrics"] == ["host.cpu_pct", "host.disk_pct.root", "host.disk_pct.srv"]
+    assert json.loads(get("")[2]) == {
+        "host": "", "metrics": ["host.cpu_pct", "host.disk_pct.root", "host.disk_pct.srv", "power.batt_v"],
+        "hosts": {"host.cpu_pct": ["gone", "hub", "vps"], "host.disk_pct.root": ["vps"], "host.disk_pct.srv": ["vps"],
+                  "power.batt_v": ["hub"]}}
+    assert json.loads(get("prefix=power.")[2])["hosts"] == {"power.batt_v": ["hub"]}
+    assert json.loads(get("host=root@vps&prefix=x")[2]) == {"host": "vps", "metrics": [], "hosts": {}}
+    assert json.loads(get("host=gone")[2])["metrics"] == ["host.cpu_pct"]    # it left the fleet: its history is there
+    code, _, body = get("host=nohost&prefix=host.")
+    assert code == 404 and json.loads(body)["error"] == "no host named nohost (hub, vps)"
     assert unix_request(srv.sock, "POST", "/api/metrics?host=vps&prefix=h", headers={**user(srv), **JSON}, body=b"{}")[0] == 405
     assert status_of(srv, "GET", "/api/metrics?host=vps&prefix=h") in (401, 403)
 
@@ -618,8 +635,7 @@ def test_api_metrics_since_lists_only_names_with_a_recent_sample(srv):
         code2, _, body2 = unix_request(srv.sock, "GET", "/api/history?metric=host.cpu_pct&since=" + bad, headers=user(srv))
         assert (code, json.loads(body)) == (code2, json.loads(body2)) and code == 400, bad
         assert json.loads(body)["error"].startswith("since: not a duration")
-    # host and prefix are still required first
-    assert json.loads(get("host=vps&since=6h")[2])["error"] == "prefix: required"
+    assert names("host=vps&since=1h") == ["host.cpu_pct", "host.disk_pct.root"]
 
 
 def test_static_files_and_traversal(srv):
