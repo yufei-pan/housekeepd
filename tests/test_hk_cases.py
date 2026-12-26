@@ -7,8 +7,9 @@ import pytest
 from hk_testlib import HOSTS_TOML
 from hkcore import cases as cases_module
 from hkcore.cases import (EXCERPT_MAX, OPEN_CASE, ASK_CODE_TTL_S, ASK_IDLE_CLOSE_S, DETAIL_MAX, FIX_TTL_S, LATE_PUSH_S, HOST_NOTES_MAX, P_ALERT, P_JUDGE, P_LOOK,
-                          P_URGENT, WAIT_S, CaseBook, TooLong, needs_you, quoted_title)
+                          IDEA_DONE_IDLE, P_URGENT, WAIT_S, CaseBook, TooLong, needs_you, quoted_title, turn_name)
 from hkcore.config import Config, ScoutConfig, load_hosts
+from hkcore.notify import BODY_MAX
 from hkcore.store import Store
 from hkcore.triage import Verdict, check_verdict
 from test_hk_engine import FakeNotifier
@@ -202,6 +203,43 @@ def test_capture_with_triage_off_or_given_up_closes_at_its_decision(store, notif
     assert (case["triage"], case["closed"]) == ("gave-up", NOW + 300)
 
 
+def test_a_capture_that_always_pushes_does_so_though_triage_gave_up_in_its_wait(store, book, notifier):
+    cid, _ = capture(store, book, always=True)
+    for n in (1, 2):
+        book.triage_failed(cid, "unreachable", NOW + n)
+    assert store.case(cid)["closed"] is None and notifier.calls == []
+    book.tick(NOW + WAIT_S)
+    assert [c[0] for c in notifier.calls] == ["capture"] and store.case(cid)["decided"] == "push"
+
+
+@pytest.mark.parametrize("state", ["queued", "running", "retry"])
+def test_a_capture_in_the_digest_stays_open_while_its_verdict_can_come(store, book, notifier, state):
+    cid, _ = capture(store, book)
+    store.update_case(cid, triage=state)
+    book.tick(NOW + WAIT_S)
+    assert (store.case(cid)["decided"], store.case(cid)["closed"]) == ("digest", None)
+    book.verdict(cid, Verdict(["it crashes every hour"], push=True), None, NOW + WAIT_S + 60)
+    assert [c[0] for c in notifier.calls] == ["capture"]
+
+
+def test_a_capture_in_the_digest_closes_when_its_triage_ends_with_no_verdict(store, book, notifier):
+    cid, _ = capture(store, book)
+    book.tick(NOW + WAIT_S)
+    book.verdict(cid, None, "bad reply", NOW + 300)
+    assert (store.case(cid)["decided"], store.case(cid)["close_reason"]) == ("digest", "no verdict coming")
+    assert notifier.calls == []
+
+
+def test_a_verdict_on_a_capture_the_user_dismissed_pushes_nothing(store, book, notifier):
+    """Its triage was running when it closed, and ends as it would have."""
+    cid, _ = capture(store, book)
+    book.triage_started(cid, NOW + 1)
+    book.tick(NOW + WAIT_S)
+    book.dismiss(cid, NOW + 200, "a test")
+    book.verdict(cid, Verdict(["it crashes"], push=True), None, NOW + 300)
+    assert notifier.calls == [] and store.case(cid)["close_reason"] == "dismissed: a test"
+
+
 def test_capture_closes_when_its_note_expires(store, book):
     cid, fid = capture(store, book)
     book.finding_closed(fid, NOW + 86400)
@@ -243,6 +281,45 @@ def test_push_carries_the_whole_why_and_says_when_it_cuts(store, book, notifier)
     assert "since" in body    # the case's own line after the why stays
 
 
+def test_a_long_event_with_no_why_still_pushes(store, book, notifier):
+    eid = store.add_event(NOW, "vps-firewatcher", "firewatcher", "vps", "coturn crashed", "x" * 2 * BODY_MAX, True, {})
+    cid = book.open_for_event(eid, "vps", "coturn crashed", "", "", True, NOW)
+    book.tick(NOW + WAIT_S)
+    assert [c[0] for c in notifier.calls] == ["capture"] and store.case(cid)["decided"] == "push"
+
+
+def test_a_security_case_waits_for_its_why_as_a_fail_does(store, book, notifier):
+    cid = book.open_for_finding(finding(store, level="warn", kind="security"), "security", NOW, card="Security")
+    book.tick(NOW + WAIT_S - 1)
+    assert notifier.calls == []
+    book.tick(NOW + WAIT_S)
+    assert [c[0] for c in notifier.calls] == ["security"] and store.case(cid)["decided"] == "push"
+
+
+@pytest.mark.parametrize("gone, pushed", [(True, 1), (False, 0)], ids=["it cleared", "its host or its time went"])
+def test_an_unpushed_security_case_pushes_only_when_its_item_cleared(store, book, notifier, gone, pushed):
+    row = finding(store, level="warn", kind="security")
+    cid = book.open_for_finding(row, "security", NOW, card="Security")
+    store.close_finding(row["id"], NOW + 60)
+    book.finding_closed(row["id"], NOW + 60, gone=gone)
+    assert len(notifier.calls) == pushed and store.case(cid)["closed"] == NOW + 60
+
+
+@pytest.mark.parametrize("how", ["closed", "let go", "warn"])
+def test_a_rule_case_that_outlived_its_fail_closes_with_no_push(store, book, notifier, how):
+    """Its finding's own close or change should have closed it; when that failed, the wait ends it."""
+    cid, row = open_fail(store, book)
+    if how == "closed":
+        store.close_finding(row["id"], NOW + 60)
+    elif how == "let go":
+        store.set_finding_case(row["id"], None)
+    else:
+        finding(store, level="warn")
+    book.tick(NOW + WAIT_S)
+    case = store.case(cid)
+    assert notifier.calls == [] and (case["decided"], case["close_reason"]) == ("none", "nothing to push: the finding cleared")
+
+
 def test_restart_mid_wait_pushes_once_at_the_old_deadline(store, notifier):
     first = book_for(store, notifier)
     cid, _ = open_fail(store, first)
@@ -263,6 +340,21 @@ def test_running_triage_is_requeued_after_restart(store, notifier):
     assert again.next_triage()["id"] == cid and store.case(cid)["triage"] == "queued"
     off = book_for(store, notifier, key="")    # the key was taken out: triage off
     assert off.next_triage() is None and store.case(cid)["triage"] == "off"
+
+
+@pytest.mark.parametrize("state", ["queued", "running", "retry"])
+def test_what_waited_for_a_triage_that_is_off_now_waits_for_it_no_longer(store, book, notifier, state):
+    """The url or key was taken out of the config: a look closes, so the next one can open; a note is Claude's."""
+    look = look_of(store, book, "vps", NOW)["id"]
+    note = book.open_note("check the disk", urgent=True, now=NOW)
+    rule, _ = open_fail(store, book)
+    for cid in (look, note, rule):
+        store.update_case(cid, triage=state)
+    book_for(store, notifier, key="")
+    now = [store.case(cid) for cid in (look, note, rule)]
+    assert [c["triage"] for c in now] == ["off"] * 3
+    assert [c["close_reason"] for c in now] == ["triage off", None, None]
+    assert [c["needs_claude"] for c in now] == [0, 1, 0]
 
 
 def test_reopen_reuses_the_open_case(store, book):
@@ -288,6 +380,8 @@ def test_queue_is_priority_then_age_and_a_closed_case_never_runs(store, book):
     assert book.next_triage()["id"] == rule2
     book.triage_started(rule2, NOW + 2)
     assert book.next_triage()["id"] == cap
+    new = book.open_for_finding(finding(store, tool="security", ident="listen:tcp/4444"), "security", NOW)
+    assert [store.case(c)["priority"] for c in (new, hog(store, book))] == [P_ALERT, P_JUDGE]
 
 
 def test_a_fresh_case_is_triaged_before_cases_that_already_pushed(store, book, notifier):    # final review
@@ -334,6 +428,17 @@ def test_triage_fails_once_to_retry_then_gives_up(store, book):
     assert store.case(cid)["triage"] == "gave-up" and not book.has_retry()
     book.retry_ready(NOW + 4)
     assert book.next_triage() is None
+
+
+def test_a_closed_case_waits_for_no_retry_and_is_not_queued_again(store, book):
+    waits, runs = [capture(store, book, title=title)[0] for title in ("one", "two")]
+    book.triage_failed(waits, "unreachable", NOW + 1)
+    book.triage_started(runs, NOW + 1)
+    for cid in (waits, runs):
+        book.dismiss(cid, NOW + 2)
+    assert store.case(waits)["triage"] == "off" and not book.has_retry()
+    book.triage_failed(runs, "bad reply", NOW + 3, answered=True)    # its model was still at work when it closed
+    assert (store.case(runs)["triage"], store.case(runs)["closed"]) == ("running", NOW + 2)
 
 
 def test_p1_only_a_fail_finding_is_marked_pushed(store, book, notifier):
@@ -384,6 +489,18 @@ def test_a_verdict_whose_push_failed_pushes_at_the_next_tick(store, book, notifi
     assert len(notifier.calls) == 1
 
 
+def test_a_late_push_that_cannot_be_queued_is_tried_again(store, book, notifier, capsys):
+    cid, _ = capture(store, book)
+    book.tick(NOW + WAIT_S)
+    queue = notifier.queue
+    notifier.queue = lambda *a, **kw: 1 / 0
+    book.verdict(cid, Verdict(["it crashes"], push=True), None, NOW + 300)
+    notifier.queue = queue
+    book.tick(NOW + 305)
+    assert [c[0] for c in notifier.calls] == ["capture"] and store.case(cid)["decided"] == "push"
+    capsys.readouterr()
+
+
 @pytest.mark.parametrize("kind", ["capture", "hog"])
 def test_a_late_push_verdict_pushes_once_after_the_digest(store, book, notifier, kind):
     if kind == "capture":
@@ -413,6 +530,7 @@ def test_a_push_verdict_after_thirty_minutes_only_lands_the_why(store, book, not
     book.verdict(cid, Verdict(["a real problem"], push=True), None, NOW + LATE_PUSH_S + 1)
     case = store.case(cid)
     assert notifier.calls == [] and case["decided"] == "digest"
+    assert case["close_reason"] == ("settled" if kind == "capture" else None)    # a hog goes on until it calms down
     assert "a real problem" in [ln["text"] for ln in store.lines(cid) if ln["kind"] == "verdict"]
 
 
@@ -445,7 +563,7 @@ def test_a_late_verdict_without_push_keeps_a_capture_in_the_digest(store, book, 
     book.tick(NOW + WAIT_S)
     book.verdict(cid, Verdict(["unclear"]), None, NOW + 400)    # push=None
     case = store.case(cid)
-    assert notifier.calls == [] and case["decided"] == "digest"
+    assert notifier.calls == [] and case["decided"] == "digest" and case["close_reason"] == "settled"
     assert store.finding(fid)["text"] == "coturn crashed (no verdict)"
     assert "kept quiet" not in [ln["kind"] for ln in store.lines(cid)]
 
@@ -514,6 +632,13 @@ def test_fix_buttons_view_opens_the_case_instead(store, notifier):
     assert code_of(store, cid) is not None    # the case page still offers the fix, with one confirm
 
 
+def test_no_page_address_means_no_fix_button_in_a_push(store, notifier):
+    book = CaseBook(store, dataclasses.replace(config(), page_url=""), HOSTS, notifier=notifier, clock=lambda: NOW)
+    cid, _ = open_fail(store, book)
+    book.verdict(cid, Verdict(["x"], fix=MODEL_FIX), None, NOW + 1)
+    assert notifier.extras[0]["actions"] is None and notifier.extras[0]["click"] is None and code_of(store, cid)
+
+
 def test_no_fix_means_no_button(store, book, notifier):
     cid, _ = open_fail(store, book)
     book.verdict(cid, Verdict(["x"]), None, NOW + 1)
@@ -550,6 +675,13 @@ def test_a_late_fix_lands_on_the_case_page(store, book, notifier):
     assert notifier.extras[0]["actions"] is None
     assert book.detail(cid, NOW + 301, with_code=True)["fix"]["label"] == "Run: unit-restart coturn.service"
     assert "code" not in book.detail(cid, NOW + 301)["fix"]    # hk gets the label, never the code
+
+
+def test_a_case_that_never_pushes_offers_its_cards_fix_on_its_page(store, notifier):
+    book = book_for(store, notifier, key="")    # no verdict either, whose end would offer it
+    cid = book.open_for_finding(finding(store, level="warn", **APP), "detector", NOW, card="vps", actions=APP_RESTART)
+    book.tick(NOW + WAIT_S)
+    assert notifier.calls == [] and book.detail(cid, NOW + WAIT_S)["fix"]["args"] == {"unit": "app.service"}
 
 
 APP_RESTART = [{"label": "Restart", "tool": "unit-restart", "host": "vps", "args": {"unit": "app.service"}}]
@@ -668,6 +800,23 @@ def test_refresh_actions_follows_the_cards_button(store, book, notifier):
         "fix offered: Run: unit-restart app.service"]
 
 
+@pytest.mark.parametrize("other", [{"tool": "unit-stop"}, {"host": "web1"}], ids=["tool", "host"])
+def test_a_card_whose_button_runs_another_tool_or_on_another_host_voids_the_old_code(store, book, other):
+    cid = book.open_for_finding(finding(store, **APP), "rule", NOW, card="vps", actions=APP_RESTART)
+    book.tick(NOW + WAIT_S)
+    code = code_of(store, cid)
+    book.refresh_actions(cid, [{**APP_RESTART[0], **other}], NOW + WAIT_S + 1)
+    assert store.fix_code(code)["void"] == "changed" and code_of(store, cid) != code
+
+
+def test_a_button_that_comes_after_the_push_is_offered_on_the_case(store, book):
+    cid, _ = open_fail(store, book, **APP)
+    book.tick(NOW + WAIT_S)
+    assert code_of(store, cid) is None
+    book.refresh_actions(cid, APP_RESTART, NOW + WAIT_S + 1)
+    assert json.loads(store.fix_code(code_of(store, cid))["args"]) == {"unit": "app.service"}
+
+
 def test_refresh_actions_keeps_a_model_fix_while_the_card_has_no_button(store, book, notifier):
     cid, _ = open_fail(store, book)
     book.verdict(cid, Verdict(["x"], fix=MODEL_FIX), None, NOW + 1)
@@ -688,6 +837,14 @@ def test_refresh_actions_after_a_used_fix_offers_a_new_button_only(store, book, 
     assert code_of(store, cid) is None    # the same button again: the tap already used it
     book.refresh_actions(cid, [{**APP_RESTART[0], "args": {"unit": "b.service"}}], NOW + WAIT_S + 3)
     assert json.loads(store.fix_code(code_of(store, cid))["args"]) == {"unit": "b.service"}
+
+
+def test_the_models_fix_is_not_offered_again_at_each_run_once_it_was_tapped(store, book):
+    cid, _ = open_fail(store, book)
+    book.verdict(cid, Verdict(["x"], fix=MODEL_FIX), None, NOW + 1)
+    assert store.use_fix_code(code_of(store, cid), NOW + 2)
+    book.refresh_actions(cid, [], NOW + 60)
+    assert code_of(store, cid) is None and kinds_of(store, cid).count("fix") == 1
 
 
 def hog(store, book, title="sd-cli at 100% CPU"):
@@ -867,6 +1024,70 @@ def test_dismiss_closes_a_capture_or_note_and_never_a_findings_case(store, book,
         book.dismiss(10 ** 6, NOW)
 
 
+def test_a_closed_rule_case_still_refuses_dismiss(store, book):
+    cid, row = open_fail(store, book)
+    store.close_finding(row["id"], NOW + 1)
+    book.finding_closed(row["id"], NOW + 1)
+    with pytest.raises(ValueError, match="a rule case closes when its finding clears"):
+        book.dismiss(cid, NOW + 2)
+
+
+def test_a_look_at_a_hog_takes_no_dismiss(store, book):
+    """Triage decides whether the hog's own case pushes: a Dismiss would set its note aside before that."""
+    row = finding(store, level="note", text="sd-cli at 100% CPU", ident="hog:cpu:sd-cli", kind="hog")
+    cid = book.open_for_finding(row, "finding", NOW)
+    assert "dismiss" not in book.taps(store.case(cid))
+    with pytest.raises(ValueError, match="closes when its finding clears"):
+        book.dismiss(cid, NOW)
+
+
+def test_an_events_note_says_that_its_capture_case_takes_the_dismiss():
+    assert cases_module.note_refused({"level": "note", "kind": "", "ident": "event:5"}) == (
+        "an event's note goes with its capture case's Dismiss")
+
+
+def test_a_note_is_set_aside_by_a_dismiss_and_no_other_close(store, book):
+    """A hog that triage kept quiet closed too: when another command runs under its name, it shows."""
+    cid = hog(store, book, title="sd-cli at 100% of a core (pid 7: sd-cli -m a.gguf)")
+    book.verdict(cid, Verdict(["a render"], push=False), None, NOW + 1)
+    row = store.finding(store.case(cid)["finding_id"])
+    assert store.case(cid)["closed"] is not None and row["case_id"] == cid and book.note_dismissed(row) is False
+    store.update_case(cid, close_reason="dismissed: known")
+    assert book.note_dismissed(row) is True
+
+
+def test_a_hog_judged_under_a_title_with_no_command_shows(store, book):
+    book.verdict(hog(store, book), Verdict(["a render"], push=False), None, NOW + 1)
+    row = finding(store, level="note", text="sd-cli at 100% of a core (pid 7: sd-cli -m a.gguf)", ident="hog:cpu:sd-cli", kind="hog")
+    assert book.hog_quiet(row) is False
+
+
+def test_the_first_close_stands(store, book):
+    """What comes later says nothing: a look the user dismissed is not `replaced` by the next day's."""
+    scout, tool = book.open_scout(NOW), book.open_tool_case("Claude wrote a tool: x", "tool:1", NOW)
+    book.dismiss(scout, NOW + 1, "not today")
+    book.scout_failed(scout, NOW + 2, "replaced by the next day's look")
+    book.close_tool_case(tool, "approved", NOW + 1)
+    book.close_tool_case(tool, "rejected", NOW + 2)
+    assert [(c["close_reason"], c["closed"]) for c in map(store.case, (scout, tool))] == [
+        ("dismissed: not today", NOW + 1), ("approved", NOW + 1)]
+    assert [kinds_of(store, c).count("closed") for c in (scout, tool)] == [1, 1]
+
+
+@pytest.mark.parametrize("change", [dict(error="no run file"), dict(every=None), dict(hosts=["web1"]), dict(changes=True),
+                                    "closed"], ids=str)
+def test_a_case_whose_finding_no_run_can_look_at_now_has_no_check(store, book, change):
+    tool = dataclasses.replace(_quiet_tool(), name="host", hosts="any")
+    book.tools = {"host": tool}
+    cid, row = open_fail(store, book)
+    assert book.check_of(store.case(cid))[0] is tool
+    if change == "closed":
+        store.close_finding(row["id"], NOW + 1)
+    else:
+        book.tools = {"host": dataclasses.replace(tool, **change)}
+    assert book.check_of(store.case(cid)) is None
+
+
 def test_a_persons_own_look_at_a_warn_or_fail_takes_dismiss_and_lets_go_of_its_finding(store, book, notifier):
     """CaseBook.own_look, the one rule Dismiss and Resolve's word read: a `finding` case (a tap's), linked to its open
     finding at warn or fail. Not a note's case (tool_note's rules), not a rule case, not one its finding let go of."""
@@ -914,6 +1135,12 @@ def test_briefs_and_detail(store, book):
     assert [ln["kind"] for ln in d["lines"]] == ["opened", "verdict", "pushed"] and d["fix"] is None
     assert d["no_verdict"] is None and d["taps"] == []    # a rule fail: no teach taps, no Dismiss
     assert book.briefs(since=NOW + 1) == []
+
+
+def test_a_cards_title_is_no_list_of_hosts(store, book):
+    """Only a scout's filing keeps its hosts there."""
+    cid = book.open_for_finding(finding(store, tool="updates", host="gpu1"), "rule", NOW, card="Updates, by night")
+    assert book.brief(store.case(cid))["hosts"] == ["gpu1"]
 
 
 def test_detail_says_why_there_is_no_why_yet(store, book):    # "No verdict yet: <reason>"
@@ -1065,6 +1292,29 @@ def test_note_without_host_and_no_local_host_is_refused(store, notifier):
     assert store.case(book.open_note("named", host="vps", now=NOW))["host"] == "vps"
 
 
+def test_a_note_with_a_blank_host_is_the_local_hosts_and_its_senders_name_is_cut(store, book):
+    case = store.case(book.open_note("look at this", host="  ", sender="s" * 200, now=NOW))
+    assert case["host"] == "hub" and len(case["sender"]) <= 60
+
+
+def test_only_a_note_waits_for_claude_when_nothing_triages_it(store, notifier):
+    """Every other case has its own end: marked, it would stand under Needs you for good."""
+    off = book_for(store, notifier, key="")
+    ids = [open_fail(store, off)[0], capture(store, off)[0], off.open_for_finding(finding(store, ident="d"), "detector", NOW),
+           off.open_note("check the disk", urgent=True, now=NOW)]
+    off.tick(NOW + WAIT_S)
+    assert [store.case(cid)["needs_claude"] for cid in ids] == [0, 0, 0, 1]
+
+
+def test_a_note_that_pushed_unread_is_claudes_only_once_triage_gives_up(store, book):
+    cid = book.open_note("check the disk", urgent=True, now=NOW)
+    book.tick(NOW + WAIT_S)
+    assert (store.case(cid)["decided"], store.case(cid)["needs_claude"]) == ("push", 0)    # its triage is still to come
+    for n in (1, 2):
+        book.triage_failed(cid, "unreachable", NOW + WAIT_S + n)
+    assert (store.case(cid)["triage"], store.case(cid)["needs_claude"]) == ("gave-up", 1)
+
+
 def test_security_note_always_pushes(store, book, notifier):
     cid = book.open_note("someone added a key to root's authorized_keys on vps", host="vps", security=True,
                          after=datetime.date(2026, 12, 1), now=NOW)
@@ -1135,6 +1385,17 @@ def test_deferred_note_waits_for_its_local_date(store, notifier):
     assert store.case(cid)["deadline"] == local("2026-11-09T07:30:00") + WAIT_S
     book.tick(local("2026-11-09T09:00:00"))
     assert store.case(cid)["decided"] is None    # still its triage's to decide
+    assert notifier.calls == []
+
+
+def test_a_due_note_goes_to_the_digest_and_to_claude_when_triage_is_off(store, notifier):
+    off = book_for(store, notifier, key="")
+    cid = off.open_note("check the prune", now=NOW)
+    assert off.maybe_look(NOW + DAY) is True
+    assert off.digest_parts(NOW, NOW + DAY)["needs_claude"] == 1    # a digest made before the next tick counts it
+    off.tick(NOW + DAY)
+    case = store.case(cid)
+    assert (case["triage"], case["needs_claude"], case["decided"], case["closed"]) == ("off", 1, "digest", None)
     assert notifier.calls == []
 
 
@@ -1269,6 +1530,17 @@ def test_first_look_reviews_each_baseline_once(store, notifier, tmp_path):
     assert store.case(reviews[1]["id"])["close_reason"] == "triage gave up"
     book.maybe_look(local("2026-11-05T07:30:00"))
     assert sorted(c["host"] for c in store.cases(limit=100) if c["kind"] == "review" and c["closed"] is None) == ["hub", "vps"]
+
+
+@pytest.mark.parametrize("state", ["running", "retry"])
+def test_a_review_still_in_triage_the_next_day_gets_no_second_one(store, book, state):
+    store.set_item("security", "vps", "listen:tcp/7878", "known", "turnserver", NOW)
+    store.meta_set("baseline:security:vps", repr(NOW))
+    book.maybe_look(NOW)
+    [review] = [c for c in store.triage_rows(("queued",)) if c["kind"] == "review"]
+    store.update_case(review["id"], triage=state)
+    book.maybe_look(NOW + DAY)
+    assert [c["id"] for c in store.cases(limit=100) if c["kind"] == "review"] == [review["id"]]
 
 
 def test_a_look_pushes_nothing_whatever_its_verdict_says(store, book, notifier):
@@ -1958,6 +2230,46 @@ def test_autofix_alert_on_a_warn_opens_an_autofix_case_that_always_pushes(store,
     assert store.case(cid)["close_reason"] == "resolved"
 
 
+def test_an_auto_fix_that_failed_goes_on_no_other_problems_case(store, book, notifier):
+    """The user would read the failure under another title, or not at all: a detector's case never pushes."""
+    other, _ = open_fail(store, book)
+    row = finding(store, level="warn", **APP)
+    own = book.open_for_finding(row, "detector", NOW, card="vps")
+    cid = book.autofix_alert(store.finding(row["id"]), AUTOFIX, NOW, card="vps", actions=[], entry_id=1, output="exit 1")
+    assert cid not in (other, own) and [store.case(c)["autofix"] for c in (other, own)] == [None, None]
+    assert (store.case(cid)["kind"], store.case(cid)["triage"]) == ("autofix", "queued")
+    assert [ln["detail"] for ln in store.lines(cid) if ln["kind"] == "auto-fix"] == ["exit 1"]
+
+
+def test_an_auto_fixs_case_asks_no_triage_that_is_off(store, notifier):
+    off = book_for(store, notifier, key="")
+    cid = off.autofix_alert(finding(store, level="warn", **APP), AUTOFIX, NOW, card="vps", actions=[], entry_id=1)
+    assert store.case(cid)["triage"] == "off" and "auto-fix" not in kinds_of(store, cid)    # no output, no line for it
+
+
+@pytest.mark.parametrize("then, reason", [("clears", "resolved"), ("drops", "no longer fail")])
+def test_a_rule_case_that_told_of_a_failed_auto_fix_closes_with_its_fail(store, book, notifier, then, reason):
+    cid, row = open_fail(store, book, **APP)
+    book.autofix_alert(store.finding(row["id"]), AUTOFIX, NOW + 10, card="vps", actions=[], entry_id=1)
+    book.tick(NOW + 10)
+    assert len(notifier.calls) == 1 and store.case(cid)["closed"] is None
+    if then == "clears":
+        store.close_finding(row["id"], NOW + 60)
+        book.finding_closed(row["id"], NOW + 60, gone=True)
+    else:
+        book.finding_changed(row["id"], "warn", NOW + 60)
+    assert store.case(cid)["close_reason"] == reason
+
+
+def test_a_warn_left_after_a_failed_auto_fixs_push_has_no_case(store, book):
+    """So a Look into it opens one of its own, and is not sent to the closed one."""
+    cid, row = open_fail(store, book, **APP)
+    book.autofix_alert(store.finding(row["id"]), AUTOFIX, NOW + 10, card="vps", actions=[], entry_id=1)
+    finding(store, level="warn", **APP)
+    book.tick(NOW + 10)
+    assert store.case(cid)["close_reason"] == "pushed; no longer fail" and store.finding(row["id"])["case_id"] is None
+
+
 def test_a_held_rule_case_waits_and_decides_once_the_hold_lifts(store, book, notifier):
     cid, row = open_fail(store, book, **APP)
     store.add_safe_run(entry_id=1, host="vps", key="unit:app.service", started=NOW, deadline=NOW + 900,
@@ -1982,7 +2294,9 @@ def test_ask_case_row(store, book):
     assert case["ident"].startswith("ask:") and len(case["ident"]) == 4 + 16
 
 
-def test_ask_and_tool_host_is_the_first_with_no_local_host(store, notifier):
+def test_ask_and_tool_sit_on_the_local_host_else_on_the_first(store, notifier):
+    book = CaseBook(store, config(), HOSTS[::-1], notifier=notifier, clock=lambda: NOW)
+    assert HOSTS[-1].name != "hub" == store.case(book.open_ask("hello", NOW))["host"]    # wherever the fleet lists it
     book = CaseBook(store, config(), [h for h in HOSTS if not h.local], notifier=notifier, clock=lambda: NOW)
     first = [h.name for h in HOSTS if not h.local][0]
     assert store.case(book.open_ask("hello", NOW))["host"] == first
@@ -2833,6 +3147,14 @@ def test_scout_brief_counts_and_groups(store, notifier, tmp_path):
     assert brief["closed_older"] == 1
 
 
+@pytest.mark.parametrize("reason, told", [
+    ("dismissed", True), ("dismissed: not wanted", True), ("done: I did it", True), ("done", False), (IDEA_DONE_IDLE, False),
+    ("dismissed: " + turn_name(7), False), ("expired", False), (None, False)])
+def test_the_scout_is_told_for_good_only_of_what_a_person_said_no_to(reason, told):
+    """A plain `done` is a wanted idea that somebody closed with no word: no no."""
+    assert cases_module._turned_down({"close_reason": reason}) is told
+
+
 def test_scout_brief_says_what_holds_its_filing_back(store, notifier, tmp_path):
     book = _scout_book(store, notifier, tmp_path, max_new=2, max_waiting=3)
     _filed(book, store, "one")
@@ -3244,6 +3566,25 @@ def test_group_changed_on_a_closed_case_does_nothing(store, book, notifier):
     before = store.case(cid)
     book.group_changed(cid, {**row, "text": "9 CVEs remote"}, [("k", "x")], {"k"}, True, NOW + 1)
     assert store.case(cid) == before and "joined" not in kinds_of(store, cid)
+
+
+def test_only_a_new_member_joins_a_groups_case(store, book):
+    """One that is back and has been told before joins nothing: the push says how many are new."""
+    cid, row = group_case(store, book, members=2)
+    lines = [("cve:kev/webd:CVE-2026-0", "zero"), ("cve:kev/webd:CVE-2026-1", "one")]
+    book.group_changed(cid, row, lines, {k for k, _ in lines}, True, NOW)
+    book.group_changed(cid, row, [*lines, ("back", "seen last month"), ("new", "of today")], {"new"}, True, NOW + 60)
+    [joined] = [ln for ln in store.lines(cid) if ln["kind"] == "joined"]
+    assert (joined["text"], joined["detail"]) == ("1 more", "of today")
+
+
+def test_a_closed_groups_case_keeps_expected_while_the_groups_row_is_its_own(store, book):
+    cid, row = group_case(store, book, members=2)
+    items = store.group_items("cve", "hub", "cve:kev/webd")
+    book.group_changed(cid, row, [(i["key"], i["text"]) for i in items], set(), True, NOW)
+    book._close(store.case(cid), "dismissed", NOW + 1)
+    assert store.finding(row["id"])["case_id"] == cid
+    assert book.expectable_items(store.case(cid)) == items and "expected" in book.taps(store.case(cid))
 
 
 def test_group_evidence_is_cut(store, book):
