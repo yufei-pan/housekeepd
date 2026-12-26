@@ -446,15 +446,28 @@ def test_mysql_p_as_the_first_argument_is_hidden():
 
 
 # -- a known value as text holds it, and the pieces a cut leaves ----------------------------------------------------
+import csv as _csv    # noqa: E402
 import html as _html    # noqa: E402
+import io as _io    # noqa: E402
+import random as _random    # noqa: E402
 import shlex as _shlex    # noqa: E402
 import subprocess as _subprocess    # noqa: E402
 import string as _string    # noqa: E402
 import urllib.parse as _urlparse    # noqa: E402
 
+# A value's marks, `{}` where the generator's runs stand (_filled): no run is 12 long, so it is looked for whole
+TOLD = "{}\"{}é{}'{}中{}+{}&<{}\U0001F600{}\\{}${}=~{}`>{}/{}"
+
+
+def _filled(template, seed=43):
+    rng = _random.Random(seed)
+    chars = _string.ascii_letters + _string.digits
+    return template.format(*["".join(rng.choice(chars) for _ in range(3)) for _ in range(template.count("{}"))])
+
+
 # Made up, holding every character a writer changes; the second a TSV key file's line
 WRITTEN_VALUES = ("Tq7" + '"mz&' + "\\" + "k4/w'" + "p$9é<" + "\U0001F600" + "+ L=r2x!", "Hx4" + "\t" + "mq9Zt2",
-                  "Jd4" + "`;*(a)[b]{c}|^,?#:~" + "u8Wm2")
+                  "Jd4" + "`;*(a)[b]{c}|^,?#:~" + "u8Wm2", _filled(TOLD))
 
 
 def _bash(script, value):
@@ -476,17 +489,25 @@ def _printf_q(value):
     return out[2:-1] if out.startswith("$'") else out
 
 
+def _csv_field(value):
+    out = _io.StringIO()
+    _csv.writer(out).writerow([value])
+    field = out.getvalue()[:-2]    # its `\r\n`
+    return field[1:-1] if field.startswith('"') else field
+
+
 WRITERS = {
     "as it is": lambda v: v, "JSON": lambda v: json.dumps(v)[1:-1],
     "JSON as JavaScript writes it": lambda v: json.dumps(v, ensure_ascii=False)[1:-1],
     "JSON in JSON": lambda v: json.dumps(json.dumps(v))[3:-3], "PHP's JSON": lambda v: json.dumps(v)[1:-1].replace("/", "\\/"),
-    "Go's JSON": lambda v: json.dumps(v, ensure_ascii=False)[1:-1].replace("&", "\\u0026").replace("<", "\\u003c"),
+    "Go's JSON": lambda v: json.dumps(v, ensure_ascii=False)[1:-1].replace("&", "\\u0026").replace("<", "\\u003c")
+    .replace(">", "\\u003e"),
     "a URL's query": lambda v: _urlparse.quote(v, safe=""), "a URL's path": lambda v: _urlparse.quote(v),
     "a form": lambda v: _urlparse.quote_plus(v), "encodeURIComponent": lambda v: _urlparse.quote(v, safe="!'()*"),
     "a URL in lower-case hex": lambda v: re.sub("%..", lambda m: m.group().lower(), _urlparse.quote(v, safe="")),
     "HTML": _html.escape, "HTML with a decimal quote": lambda v: _html.escape(v).replace("&#x27;", "&#39;"),
     "shlex.quote": lambda v: _shlex.quote(v)[1:-1], "a shell's single quotes, as typed": lambda v: v.replace("'", "'\\''"),
-    "repr": lambda v: repr(v)[1:-1],
+    "repr": lambda v: repr(v)[1:-1], "Python's ascii()": lambda v: ascii(v)[1:-1], "a CSV file": _csv_field,
     "bash's declare -p": lambda v: _declared('v=$1; declare -p v', v),
     "bash's export -p": lambda v: _declared('export v=$1; export -p | grep "^declare -x v="', v),
     "bash's printf %q": _printf_q,
@@ -502,14 +523,21 @@ def test_a_known_value_is_hidden_as_each_writer_writes_it(writer):
             assert out == before + "[redacted]" + after, value[:3]
 
 
-def test_a_known_value_is_hidden_as_jq_and_yaml_write_it():
-    """What jq 1.7 (`jq -cn --arg v VALUE '[$v]'`) and PyYAML 6.0.2 (`safe_dump`, its single- and its double-quoted style)
-    printed for a made-up value, recorded: the image the tests run in has neither."""
-    value = "Tq7" + '"mz&' + "\\" + "k4/w'" + "p$9<" + "+ L=r2x!"
-    for before, written, after in (('["', 'Tq7\\"mz&\\\\k4/w\'p$9<+ L=r2x!', '"]\n'),
-                                   ("'", 'Tq7"mz&\\k4/w\'\'p$9<+ L=r2x!', "'\n"),
-                                   ('"', 'Tq7\\"mz&\\\\k4/w\'p$9<+ L=r2x!', '"\n')):
-        assert redact(before + written + after, (value,)) == before + "[redacted]" + after, written
+def test_a_known_value_is_hidden_as_tools_outside_the_image_wrote_it():
+    """What each of these printed for TOLD filled with the generator's runs, recorded, as the image the tests run in has
+    none of them (`{}` stands where a run does): jq 1.7 (`jq -cn --arg v VALUE '[$v]'`), PyYAML 6.0.2 (`safe_dump`: its
+    default, and its single-quoted style with `allow_unicode`), .NET 9 (`System.Text.Json`'s serializer and
+    `SecurityElement.Escape`), Go 1.27 (`html.EscapeString`, and `html/template`, the same in a text and an attribute)."""
+    value = _filled(TOLD)
+    for before, written, after in (
+            ('["', '{}\\"{}é{}\'{}中{}+{}&<{}\U0001F600{}\\\\{}${}=~{}`>{}/{}', '"]\n'),
+            ('"', '{}\\"{}\\xE9{}\'{}\\u4E2D{}+{}&<{}\\U0001F600{}\\\\{}${}=~{}`>{}/{}', '"\n'),
+            ("'", '{}"{}é{}\'\'{}中{}+{}&<{}\U0001F600{}\\{}${}=~{}`>{}/{}', "'\n"),
+            ('"', '{}\\u0022{}\\u00E9{}\\u0027{}\\u4E2D{}\\u002B{}\\u0026\\u003C{}\\uD83D\\uDE00{}\\\\{}${}=~{}\\u0060\\u003E{}/{}', '"'),
+            ('<k v="', '{}&quot;{}é{}&apos;{}中{}+{}&amp;&lt;{}\U0001F600{}\\{}${}=~{}`&gt;{}/{}', '"/>'),
+            ('<p>', '{}&#34;{}é{}&#39;{}中{}+{}&amp;&lt;{}\U0001F600{}\\{}${}=~{}`&gt;{}/{}', '</p>'),
+            ('<p title="', '{}&#34;{}é{}&#39;{}中{}&#43;{}&amp;&lt;{}\U0001F600{}\\{}${}=~{}`&gt;{}/{}', '">')):
+        assert redact(before + _filled(written) + after, (value,)) == before + "[redacted]" + after, written
 
 
 def test_a_value_of_letters_and_digits_is_looked_for_once():
@@ -808,8 +836,6 @@ def test_a_backslash_run_after_a_password_keyword_costs_linear_time():
 
 
 # ---- the pieces of a known value a cut leaves ----
-import random as _random    # noqa: E402
-
 _ALNUM = _string.ascii_letters + _string.digits
 
 

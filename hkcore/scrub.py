@@ -283,18 +283,36 @@ _VALUES = [(re.compile(p), check) for _, p, check in VALUE_RULES]
 SHORTEST = KNOWN_MIN
 
 
+def _yaml_escape(m):    # a character PyYAML doesn't print as it is, as `safe_dump` writes it: the hex in upper case
+    n = ord(m[0])
+    return ("\\x%02X" if n < 0x100 else "\\u%04X" if n < 0x10000 else "\\U%08X") % n
+
+
+def _dotnet_escape(m):    # a piece of json.dumps' text as .NET's JSON writes it: `\"` and a symbol as \uXXXX, hex upper
+    t = m[0]
+    if t == "\\\\":
+        return t
+    return "\\u" + t[2:].upper() if t.startswith("\\u") else "\\u%04X" % ord(t[-1])
+
+
 def _forms(v):
     """A known value as text holds it: as it is, and as one writer writes it: JSON (its non-ASCII letters escaped or not,
-    `/` as PHP escapes it, `&<>` as Go does, JSON inside JSON), a URL (what each program leaves as it is differs: a `/`,
-    a space as `+`, JavaScript's `!'()*`; either case of the hex), HTML, Python's repr, a shell (a quote inside its single
-    quotes, as typed or as shlex writes it; its double quotes, as `declare -p` and `export -p` print; `printf %q`), and a
-    quote doubled, as SQL and YAML do. A value of letters and digits has one form."""
+    `/` as PHP escapes it, `&<>` as Go does, as .NET does, JSON inside JSON), PyYAML's escapes of non-ASCII letters, a
+    URL (what each program leaves as it is differs: a `/`, a space as `+`, JavaScript's `!'()*`; either case of the hex),
+    HTML (its quotes as Python, Go or XML writes them, `+` as Go's templates do), Python's repr and ascii(), a shell (a
+    quote inside its single quotes, as typed or as shlex writes it; its double quotes, as `declare -p` and `export -p`
+    print; `printf %q`), and a quote doubled, as SQL, YAML and CSV do. A value of letters and digits has one form."""
     js, raw = json.dumps(v)[1:-1], json.dumps(v, ensure_ascii=False)[1:-1]
     urls = [quote_plus(v, errors="replace"), *(quote(v, safe, errors="replace") for safe in ("", "/", "!'()*"))]
     page = html.escape(v)
+    go = page.replace("&#x27;", "&#39;").replace("&quot;", "&#34;")
     return {v, js, raw, json.dumps(js)[1:-1], js.replace("/", "\\/"), page, page.replace("&#x27;", "&#39;"),
-            re.sub("[&<>]", lambda m: "\\u%04x" % ord(m.group()), raw), repr(v)[1:-1],
-            v.replace("'", "'\\''"), v.replace("'", "'\"'\"'"), v.replace("'", "''"), re.sub(r'([$`"\\])', r"\\\1", v),
+            page.replace("&#x27;", "&apos;"), go, go.replace("+", "&#43;"),
+            re.sub("[&<>]", lambda m: "\\u%04x" % ord(m.group()), raw),
+            re.sub(r"""\\\\|\\"|\\u....|[&'+<>`]""", _dotnet_escape, js),
+            re.sub(r"[^\x00-\x7e]", _yaml_escape, raw), repr(v)[1:-1], ascii(v)[1:-1],
+            v.replace("'", "'\\''"), v.replace("'", "'\"'\"'"), v.replace("'", "''"), v.replace('"', '""'),
+            re.sub(r'([$`"\\])', r"\\\1", v),
             re.sub(r"""[ !"$&'()*,;<>?\[\\\]^`{|}]|^[#~]|(?<=[:=])~""", r"\\\g<0>", v),
             *urls, *(re.sub("%..", lambda m: m.group().lower(), u) for u in urls)}
 
