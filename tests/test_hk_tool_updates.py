@@ -1259,6 +1259,35 @@ def test_a_good_runs_notes_with_no_answer_close_nothing_and_the_rest_of_the_card
         engine.store.close()
 
 
+@pytest.mark.parametrize("argv, days", [([], 0), (["--detail"], 3)], ids=["failed", "stale under --detail"])
+def test_a_shown_run_whose_journal_answers_with_no_line_closes_no_note_and_no_held_warn(tmp_path, monkeypatch, argv, days):
+    """The engine with the card's real output: the journal lost the run, so what it noted and held is not known gone, however
+    many runs say so. The card's own warn of the run is applied all the same (exit 3)."""
+    from test_hk_engine import feed, make_engine
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    engine = make_engine(tmp_path)
+    units = {"update.service": dict(GOOD["update.service"], Result="success" if days else "exit-code")}
+    now = GPU1_NOW + days * 86400
+
+    def open_keys():
+        return sorted(f["key"] for f in engine.store.open_findings() if f["tool"] == "updates")
+
+    try:
+        for _ in range(3):
+            rc, text = go([], Systemd(GOOD, {NOTES_ID: HELD_RUN + GPU1_RUN}))
+            feed(engine, "updates", "gpu1", [], extra=text, exit=rc, step=600)
+        kept = open_keys()
+        assert rc == 0 and "update-held:bot-core" in kept and "update-note:" + PACNEW in kept
+        for _ in range(3):
+            rc, text = go(argv, Systemd(units, {}, own={NOTES_ID: ""}), now=now)
+            feed(engine, "updates", "gpu1", [], extra=text, exit=rc, step=600)
+        warn = "update-stale:update.service" if days else "update:update.service"
+        assert rc == 3 and open_keys() == sorted(kept + [warn])
+    finally:
+        engine.close()
+        engine.store.close()
+
+
 APT_UNITS = {"apt-daily-upgrade.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN},
              "update.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN, "LoadState": "loaded"}}
 
@@ -1358,11 +1387,11 @@ def test_a_run_id_read_never_falls_back_to_an_older_run(monkeypatch):
 def test_a_failed_run_whose_journal_lost_it_keeps_its_warn(monkeypatch, argv):
     """systemd logs lines of its own about every run, so a journal that has none for the run's id lost them or wasn't found,
     and journalctl exits 0 all the same. The unit's Result still says that the run failed: the card says so, with no step
-    and no Retry, and never reads an older run's lines for them."""
+    and no Retry, and never reads an older run's lines for them. Exit 3: what the run noted and held is not known gone."""
     monkeypatch.setenv("HK_HOST", "gpu1")
     sd = Systemd(GPU1_UNITS, {"update.service": "!! old-step failed\n"}, own={GPU1_ID: ""})
     rc, text = go(argv, sd)
-    assert rc == 0 and "old-step" not in text and actions_of(text) == []
+    assert rc == 3 and "old-step" not in text and actions_of(text) == []
     assert "daily update failed (update.service ended 'exit-code', " in text
     assert not [c for c in sd.calls if c[:2] == ["journalctl", "-u"]]
 
@@ -1379,11 +1408,12 @@ def test_a_journal_without_one_line_of_a_run_read_for_its_notes_is_no_answer(mon
 
 
 def test_a_stale_runs_detail_log_that_is_empty_keeps_the_cards_lines(monkeypatch):
-    """--detail reads a stale run's journal for its log: one that has no line costs the log alone, not the stale warn."""
+    """--detail reads a stale run's journal for its log: one that has no line costs the log, not the stale warn. It says
+    nothing of the run's notes either, so it exits 3 as the card's own run does."""
     monkeypatch.setenv("HK_HOST", "gpu1")
     sd = Systemd({"update.service": dict(GOOD["update.service"])}, {}, own={NOTES_ID: ""})
     rc, text = go(["--detail"], sd, now=GPU1_NOW + 3 * 86400)
-    assert rc == 0 and strip_spans(text).startswith("update stale · Sun 04:01 PST\n")
+    assert rc == 3 and strip_spans(text).startswith("update stale · Sun 04:01 PST\n")
     assert blocks(text)["status"] == ["warn [update-stale:update.service] update.service has not run since "
                                       "Sun 2026-11-01 04:01 PST"]
 

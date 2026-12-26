@@ -989,7 +989,9 @@ no run id the read is the unit's last 400 lines instead, which can hold an earli
 show until its lines leave the 400. A read made only for the notes that gives no answer, or not one line for the run's id
 (systemd logs some about every run, so the journal lost them or wasn't found, and journalctl exits 0 all the same),
 makes the card print what it has read as usual, say so on stderr and exit 3, so no note closes for being missing; a read that a failed run's steps (and
-so its Retry) or a stale run's `--detail` log needs still makes the card one line, as above. `--detail` logs a failed or
+so its Retry) or a stale run's `--detail` log needs, and that gives no answer, still makes the card one line, as above.
+One that answers there with not one line of the run prints the run's warn, with no step and no Retry, and exits 3 too:
+what the run noted and held (`update-held:`) is not known gone. `--detail` logs a failed or
 stale run's journal (its last 40 lines) only, as before.
 
 **Holding a container back** (`update-hold`, README "Holding a container back"; the design of 2026-11-22, the

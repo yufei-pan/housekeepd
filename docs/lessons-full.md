@@ -3117,6 +3117,8 @@ entries go last, in the same commit as the change:
 - Lesson: for each alarm, write down what ends it, and let that be something seen: a push that went out, a run that looked.
   For each verdict, ask what it says when nobody looked, and give that its own word. And tie two messages about one thing by
   its id from the first version: words made for people hold numbers that move.
+- After its review: a failed update run whose journal held no line was read, so its warn printed and the run exited 0, and
+  the notes and held containers of the run before closed. The rule belongs to the read, whatever the read was made for.
 
 ## 2026-12-25 A cap on a question whose answer is bounded only refuses
 - Changed: the journal tool takes any `since` (`30d`, `60d`, a date such as `2026-11-24`); before, one over 7 days was

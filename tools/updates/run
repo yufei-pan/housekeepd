@@ -389,8 +389,11 @@ def card(argv, run, has, now, release, out, retry_file, paths, hold_file=HOLD_FI
                 # a run the journal gave (after a reboot systemd has no id) is the last run: its failed steps, its notes
                 invocation = r.invocation or show(run, r.unit, "InvocationID").get("InvocationID", "")
                 journals[r.unit] = read_journal(run, r.unit, invocation)
-                if invocation and not shown and not journals[r.unit].strip():    # a run read for its notes alone: not
-                    raise hktool.NoAnswer("journalctl for %s's log" % r.unit)    # one line is no "no note"
+                # not one line of NOTES_UNIT's run, though systemd logs some about every one: the journal lost it, so no
+                # note and no held warn is gone for being missing (exit 3); a failed or stale run's warn still prints
+                if invocation and r.unit == NOTES_UNIT and not journals[r.unit].strip():
+                    sys.stderr.write("notes of %s not read: the journal holds not one line of its run\n" % r.unit)
+                    unread = True
             except hktool.NoAnswer as e:
                 if shown:    # a failed run's steps and Retry, or the detail log, need it: main prints its one line
                     raise

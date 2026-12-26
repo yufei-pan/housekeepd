@@ -1139,7 +1139,8 @@ safe-list rule, and triage never proposes one.
   `update status not read: journalctl for <unit>'s log gave no answer`, with exit 3 and no finding or button: a journal
   not read is no list of steps, and an open case keeps the Retry it had. A journal that answers with no line at all for
   the run, not even systemd's own (it lost them), still leaves the unit's own verdict: a failed run is a failed run,
-  with no step named and no Retry. The card's other reads work the same way (systemctl for the unit's
+  with no step named and no Retry. For `update.service` the card then also exits 3, so no note and no held container's
+  warn closes on it. The card's other reads work the same way (systemctl for the unit's
   timer, for `update.service` beside apt or dnf, and for the failed run's id; journalctl for how the last run ended,
   after a reboot): no answer is never "never ran" or no apps line. The reads made only for a run's notes are an
   exception (see "The update run's notes"), and so is the pending-reboot check: the card shows everything else and one
@@ -1249,8 +1250,9 @@ The shape is a contract between the card and the scripts:
   only once its lines are no longer among the 400.
 - When a read made only for the notes gives no answer (systemctl for the run's id, or journalctl), or not one line
   for the run (systemd logs some about every run, so the journal lost them), the card prints
-  what it has read and exits 3, so no note closes for that. A read that a failed run's steps (and so its Retry) or a
-  stale run's `--detail` log needs still makes the card one line, as above: an open case keeps the Retry it had.
+  what it has read and exits 3, so no note closes for that, and no held container's warn. A read that a failed run's
+  steps (and so its Retry) or a stale run's `--detail` log needs, and that gives no answer, still makes the card one
+  line, as above: an open case keeps the Retry it had.
 - Only `update.service` is read for notes. The distribution's own units are not, whatever their journals hold.
 
 ## Container updates
