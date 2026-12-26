@@ -862,7 +862,7 @@ change takes it. Reviewers read this first and don't raise these again.
 
 ### A session's `shell` link opens its zellij session, not its tab
 - Kind: known limitation.
-- What the operator sees: the `shell` link on a session's chip (the strip under the page's header) opens the zellij
+- What the operator sees: the `shell` link on a session's chip (the strip under the page's verdict) opens the zellij
   session that session's Claude runs in, on whatever tab zellij last showed, not the tab the session is in. When
   several Claude Code sessions run as tabs of one zellij session, every one of their chips has the same `shell` link.
 - Why: zellij's docs describe its web client opening a session by URL path, and nothing that opens a given tab; a

@@ -102,12 +102,16 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `container-updates` | on demand (`hk read container-updates <host>`), no card: the compose containers that have a newer image than the one they run, by `dockcheck.sh -n`, each with both images' created time and version, revision and source labels and its mount points inside the container; it updates nothing (see Container updates) |
 | `reboot` | reboots a host, on your tap on its pending-reboot note or in the Tools list, or by `hk run reboot --host H` (no fix code, rule or triage starts it; a Claude turn's `hk run` is judged by the permission mode); it waits for a running daily update |
 
+On the page a button, link or card that has just appeared or moved takes no tap for a moment (0.6 s, dimmed if a
+button), so a tap meant for what stood there is not taken by what slid under the thumb.
+
 A tap on a card opens its detail, each host's tool run live with `--detail`. A tool that keeps its detail
 (`keep_detail`: `cve`) shows its last scheduled run's at once instead, saying when it ran and how long ago (and, while
 its card is grey, why no run since replaced it), with Run now for a fresh one; `hk read <tool> <host> --detail` prints
 it the same way. A button in a detail runs right there, after its one confirm: what ran and what it said show under the
 button's row, and the detail stays open, so the next button is one tap away; a new tap in the same row replaces that
-row's result. An item you answered keeps its buttons until the panel closes, and a second tap runs it again, behind its
+row's result. A button of a tool that only reads (the **Log** of a failed or stopped unit, which is `hk run journal unit=...`) runs with no
+confirm, on the home page too. An item you answered keeps its buttons until the panel closes, and a second tap runs it again, behind its
 confirm. A tap before the detail has finished printing (a moment, for the shipped cards) can lose what it shows, though
 the run happens. Closing the panel stops showing a run that is still going, not the run.
 
@@ -335,7 +339,9 @@ and names it, and nothing in it is redacted until it is back.
 **Talking to Claude from the page.** The **Ask Claude** box at the top of the home page opens a new case with your words
 and takes you to it. A case page has a reply box from the start (words that say what to do start the conversation), with
 **Look into it** (no words needed) beside it until there is one (not on a suggestion: Accept starts it there). Each
-finding with no case of its own (a failed unit, a pending reboot) has **Look into it** too, on its row: one tap opens a
+finding with no case of its own (a failed unit, a pending reboot) leads to its card's detail where a card shows it (a
+question waiting for you has its buttons there; a detector's finding has no card, and no link), and has **Look into it**
+too, on its row: one tap opens a
 case about it and takes you there, with a turn that finds out why and changes nothing without asking. That case doesn't
 push, closes when the finding clears, and steps aside if the finding later opens its own rule, security or hog case,
 which pushes as ever. On a warn or a fail it is your own look, so you can also close it
@@ -344,15 +350,16 @@ stops reporting it, and a later Look into it opens a new case. A detector's warn
 on it, your look or the one the detector opens by itself, closes on your word the same way and stays the warn's own, so
 while the warn goes on at the same level no other case opens for it, and you go on in that one. A finding that has a case
 links to it, as always.
-Claude's text arrives as it is written, and the page follows it only while you are at the bottom: scroll up to read and
-it stays put. The tool it is running shows as `Running: <command> (3 min)`, and each finished tool is a folded line with
+Claude's text arrives as it is written, and the page follows it while you are at the bottom: scroll up to read and it
+stays put. With no turn running it follows only if you had scrolled there, so a verdict that lands on a case that fits
+the screen leaves its why in view. The tool it is running shows as `Running: <command> (3 min)`, and each finished tool is a folded line with
 its output on the timeline. While a turn has shown nothing yet (Claude is thinking), the page and `hk ask` say `Claude
 is working…`. **Stop** ends the turn, or what is queued or waiting out a limit; the case shows the limit in the server's
 words, and so does the ask box. The line `In a terminal: …` is the command that resumes the conversation; it goes while a
 turn runs, since two at once on one conversation would lose part of it. With the agent
 off, the home page's box and a case page's conversation part show only the reason why. The page asks for what is new
-every 1.5 s during a turn (every 15 s out of limit), and what you are typing, where the cursor is and how far you have
-scrolled all stay.
+every 1.5 s during a turn and every 15 s otherwise, so a verdict, a fix's result or a close shows on a case you only have
+open; what you are typing, where the cursor is and how far you have scrolled all stay.
 
 **Answering Claude on the page.** A prompt on a case page shows the whole command that would run, never cut, wrapped to
 the screen, with a mark when part of it looks like a secret and a push would hide it. It says where it runs: the
@@ -513,8 +520,8 @@ less) Resolve is in a bar along the case's bottom edge, full width, on screen wh
 line where the taps' words appear; the other taps stay at the end of the case. The bar is 69 px high with no words and
 grows with them, up to 4 lines of words (147 px): a longer answer scrolls inside the bar, and a check's whole answer is
 also in the case's timeline. A tap that closes the case (Resolve does) leaves the bar with just its answer, in view. An
-open case with Resolve shows the words of any tap (Look into it, Noise's Done., a fix's Started) in the bar, above
-Resolve; a case with no Resolve has no bar, and its taps' words are the last line of the case. While a text field in the
+open case with Resolve shows the words of any tap (Look into it, Noise's Done., a fix's Started and then how it went)
+in the bar, above Resolve; a case with no Resolve has no bar, and its taps' words are the last line of the case. While a text field in the
 case has focus (the reply box, a reason), the bar is hidden, so the box and its Send get its room; it comes back when
 the field loses focus. On a phone Send stands at the right of its box, on the box's row (the case's reply box and the
 home page's ask box alike), because the browser scrolls the focused box into view above the keyboard and takes what is
@@ -742,13 +749,15 @@ that didn't work: its code is one look at that case, for 24 hours, even after th
 its result when the turn ends, and so does a typed turn of 2 minutes or more; a restart in between doesn't lose this, and
 a Stop cancels it. With `fix_buttons = "view"` all of these buttons are links to the case.
 
-**Your Claude Code sessions.** The strip under the page's header lists the Claude Code sessions open on the hub, oldest
+**Your Claude Code sessions.** The strip under the page's verdict lists the Claude Code sessions open on the hub, oldest
 first, so a chip never moves under your finger: its name (a link to its Remote Control page on claude.ai, when Remote
 Control is on), its state (`working`, `idle`, or `waiting for you` in amber, with what it waits for), the subagents it
 has working (`· 3 agents`, never amber: with the hook below), `shell` (its zellij session on the web, when it runs in
-one and `zellij_url` is set) and its folder's last part (the whole path is the chip's tooltip). `shell` opens the zellij
-session its Claude runs in, not that session's tab (zellij's docs describe opening a session, not a tab), so sessions
-that are tabs of one zellij session share one `shell` link (docs/limitations.md). housekeepd's own turns are never among
+one and `zellij_url` is set) and its folder's last part (the whole path is the chip's tooltip). On a phone the chips
+stand two a row without the folder; a tap anywhere on one follows its name's link, and `shell` is a tap of its own at
+the right. `shell` opens the zellij session its Claude runs in, not that session's tab (zellij's docs describe opening a
+session, not a tab), so sessions that are tabs of one zellij session share one `shell` link (docs/limitations.md).
+housekeepd's own turns are never among
 them: they follow under the label `housekeepd's agent`, one dashed chip per running turn, oldest first, since the page
 is where they are reached. Each is a link to its case (where its prompt is answered): the case's number, its title on
 one line (cut, the whole title its tooltip), `working` or `waiting for you`, amber while it waits on a prompt, and the

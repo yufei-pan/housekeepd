@@ -102,6 +102,10 @@ class FakeEl extends FakeNode {
   descendants() { return this.children.flatMap((c) => [c, ...c.descendants()]); }
 
   querySelectorAll(sel) {
+    if (/^[a-z]+(, [a-z]+)*$/.test(sel)) {
+      const tags = sel.toUpperCase().split(", ");
+      return this.descendants().filter((e) => tags.includes(e.tagName));
+    }
     const m = /^\.([\w-]+)\[data-([\w-]+)\]$/.exec(sel);
     if (!m) return [];
     return this.descendants().filter((e) => e.className.split(" ").includes(m[1]) && `data-${m[2]}` in e.attrs);
@@ -111,12 +115,23 @@ class FakeEl extends FakeNode {
 
   addEventListener(type, fn) { (this.on ||= {})[type] = fn; }
 
+  get held() {    // `inert`, its own or an ancestor's: a browser takes no tap there
+    for (let n = this; n; n = n.parent) if (n.inert) return true;
+    return false;
+  }
+
   click() {
-    if (this.disabled) return undefined;    // a disabled button fires nothing, as in a browser
+    if (this.disabled || this.held) return undefined;    // a disabled or an inert button fires nothing, as in a browser
     return this.on && this.on.click && this.on.click({ target: this, preventDefault() {} });
   }
 
-  closest() { return null; }
+  closest(sel) {    // tags and .classes, by comma
+    const any = sel.split(", ");
+    for (let n = this; n; n = n.parent) {
+      if (any.some((x) => (x.startsWith(".") ? n.className.split(" ").includes(x.slice(1)) : n.tagName === x.toUpperCase()))) return n;
+    }
+    return null;
+  }
 
   showModal() { this.open = true; }
 
@@ -163,8 +178,8 @@ globalThis.document = {
   querySelectorAll: (sel) => [...byId.values()].flatMap((e) => e.querySelectorAll(sel)),
 };
 globalThis.setInterval = (fn, ms) => intervals.push({ fn, ms });
-const pollTimers = [];    // the case poll's timers, fired by hand; any other timer but a fix's below is a real one
-const inertTimers = [];    // a prompt's 600 ms of taking no tap, ended by hand (`calm`)
+const pollTimers = [];    // the case poll's timers, fired by hand; any other timer is a real one
+const inertTimers = [];    // the 600 ms in which what a draw moved takes no tap, ended by hand (`calm`)
 const realSetTimeout = globalThis.setTimeout;
 globalThis.setTimeout = (fn, ms, ...rest) => {
   if (ms === 1500 || ms === 15000) return pollTimers.push({ fn, ms });
@@ -173,15 +188,18 @@ globalThis.setTimeout = (fn, ms, ...rest) => {
     inertTimers.push(handle);
     return handle;
   }
-  // A case fix's redraw 3 s after its Started never runs: no test waits for it, and a real one redrew the page of
-  // the same case id that a test about 3 s later showed (R72: the fix tapped on case 87 blanked a later test's
-  // Stopping. on case 87, when load had put that test 3 s after it).
-  if (ms === 3000) return 0;
   return realSetTimeout(fn, ms, ...rest);
 };
 const realClearTimeout = globalThis.clearTimeout;
 globalThis.clearTimeout = (id) => (id && id.fn ? (id.cancelled = true) : realClearTimeout(id));
 const calm = () => { for (const t of inertTimers.splice(0)) if (!t.cancelled) t.fn(); };    // the moment of no taps is over
+// A stand-in layout for a test that asks for one: what is drawn stands under all that was drawn before it, list after
+// list, as on the page; `more` moves every element (a scroll). Without it every element is at 0.
+const LISTS = ["claude", "ask", "need", "notes", "suggestion-list", "task-list", "scout-look", "cards", "cases-open",
+  "cases-closed", "panel-body"];
+const laidOut = (more = () => 0) => {
+  globalThis.topOf = (e) => LISTS.flatMap((id) => document.getElementById(id).descendants()).indexOf(e) + more();
+};
 const confirms = [];    // what each window.confirm asked
 const winListeners = {};
 globalThis.window = {
@@ -265,6 +283,7 @@ test("a poll with the same findings keeps their elements and the focus on a fix 
   const li = need.children[0];
   const fix = button(li);
   assert.ok(fix && fix.textContent === "Restart smbd");
+  assert.ok(!fix.held);    // the page's own first draw: no thumb was aimed at anything it replaced
   assert.match(li.querySelector(".since[data-since]").textContent, /· 5 min/);
   fix.focus();
 
@@ -546,6 +565,7 @@ test("the lines of a counted repeat and of a withdrawal name their kind", async 
 
 test("fix button confirms once and posts the code", async () => {
   await showCase({ ...CASE, id: 40 });
+  calm();
   confirms.length = 0;
   sent.length = 0;
   answers.push({ status: 202, body: { case: 40 } });
@@ -689,7 +709,7 @@ test("quiet findings are dim", async () => {
   const closed = document.getElementById("cases-closed").children;
   assert.equal(closed.length, 1);
   assert.match(closed[0].className, /case-row lvl-note quiet/);
-  assert.match(closed[0].textContent, /restic backup failed.*capture.*restic could not lock/);
+  assert.match(closed[0].textContent, /capture.*restic backup failed.*restic could not lock/);
   const dot = closed[0].children[0].className;
   assert.equal(dot, "dot c-blue quiet");
   await showCase(quietCase);    // the case view draws the same dot
@@ -785,6 +805,7 @@ async function showSafe(data) {
   window.location.hash = "#safe";
   winListeners.hashchange();
   await settle();
+  calm();    // the moment after the panel's first draw
 }
 
 test("safe view lists entries and offers and remove confirms once", async () => {
@@ -897,6 +918,7 @@ test("case page shows the offer and approves with via case", async () => {
     { ts: T - 80, kind: "closed", text: "the problem cleared", detail: null, run_id: null }];
   await showCase({ ...CASE, id: 80, closed: T - 80, fix: null, lines, offer: { ...OFFER, host: "hub", case: 80 },
     safe: null, autofix_running: false });
+    calm();
   const tl = byClass(panelBody(), "timeline")[0].children;
   const at = tl.findIndex((li) => li.className.includes("tl-offer"));
   assert.ok(at > 0, "the offer is in the timeline");
@@ -914,6 +936,7 @@ test("case page shows the offer and approves with via case", async () => {
 
   await showCase({ ...CASE, id: 81, offer: { ...OFFER, button: "Resume auto-fix", resume: true, entry: 4 },
     lines: CASE.lines });
+    calm();
   const last = byClass(panelBody(), "timeline")[0].children.at(-1);    // no fix line: at the end
   assert.ok(named(last, "Resume auto-fix"));
 });
@@ -922,6 +945,7 @@ test("case page resumes and removes a paused auto-fix", async () => {
   const safe = { entry: 4, state: "paused", pause_reason: "auto-fix failed: Restart app.service (exit 1)",
     words: PAUSED.words };
   await showCase({ ...CASE, id: 82, kind: "autofix", safe, offer: null });
+  calm();
   const box = byClass(panelBody(), "safe-paused")[0];
   assert.match(box.textContent, /Auto-fix paused: auto-fix failed: Restart app.service \(exit 1\)/);
   assert.deepEqual(buttons(box).map((b) => b.textContent), ["Resume", "Remove"]);
@@ -932,6 +956,7 @@ test("case page resumes and removes a paused auto-fix", async () => {
   assert.deepEqual(sent[0], ["/api/safe/entry/4/resume", { via: "case", code: "code-5" }]);
   assert.equal(confirms.length, 0);
   await showCase({ ...CASE, id: 82, kind: "autofix", safe, offer: null });
+  calm();
   sent.length = 0;
   named(byClass(panelBody(), "safe-paused")[0], "Remove").click();
   await settle();
@@ -940,11 +965,14 @@ test("case page resumes and removes a paused auto-fix", async () => {
   assert.deepEqual(sent[0], ["/api/safe/entry/4/remove", { via: "case", code: "code-5" }]);
   const offered = { ...OFFER, button: "Resume auto-fix", resume: true, entry: 4, host: "hub", case: 82 };
   await showCase({ ...CASE, id: 82, kind: "autofix", safe, offer: offered });    // the timeline has the Resume
+  calm();
   assert.deepEqual(buttons(byClass(panelBody(), "safe-paused")[0]).map((b) => b.textContent), ["Remove"]);
   assert.equal(buttons(panelBody()).filter((b) => b.textContent === "Resume auto-fix").length, 1);
   await showCase({ ...CASE, id: 82, kind: "autofix", safe, offer: { ...offered, entry: 5 } });    // another entry's
+  calm();
   assert.deepEqual(buttons(byClass(panelBody(), "safe-paused")[0]).map((b) => b.textContent), ["Resume", "Remove"]);
   await showCase({ ...CASE, id: 83, safe: { ...safe, state: "active" } });
+  calm();
   assert.equal(byClass(panelBody(), "safe-paused").length, 0);    // an active entry needs no tap here
 });
 
@@ -1024,6 +1052,7 @@ test("confirm text uses the tool label and description", async () => {
   assert.equal(posts.at(-2).fix_label, undefined);    // the words are for the confirm only, never sent
 
   await showCase({ ...CASE, id: 86, fix: { ...CASE.fix, label: "Restart the unit" } });    // the server's own label
+  calm();
   confirms.length = 0;
   answers.push({ status: 202, body: { case: 86 } });
   named(panelBody(), "Restart the unit").click();
@@ -1033,6 +1062,7 @@ test("confirm text uses the tool label and description", async () => {
   const tree = "/srv/" + "d".repeat(150);    // the server's uncut words reach the confirm whole
   const cut = "Restart /srv/ddd\u2026";
   await showCase({ ...CASE, id: 87, fix: { ...CASE.fix, label: cut, confirm_label: `Restart ${tree}` } });
+  calm();
   confirms.length = 0;
   answers.push({ status: 202, body: { case: 87 } });
   named(panelBody(), cut).click();
@@ -1093,6 +1123,7 @@ test("send posts the words with the run code and opens the case", async () => {
   assert.equal(document.activeElement, box);
   assert.equal(box.value, "why is the disk full?");
   assert.ok(!ask.textContent.includes("out of limit"));
+  calm();    // the box came with that poll, after a test with the agent off
 
   sent.length = 0;    // refused: the words stay, and it says why
   box.value = "x".repeat(20);
@@ -1124,6 +1155,7 @@ test("send posts the words with the run code and opens the case", async () => {
 test("a case page has a reply box from the start, and look into it beside it only before there is a session", async () => {
   const c = talk(202, {}, { kind: "rule", source: "finding" });
   await showCase(c);
+  calm();
   assert.deepEqual(buttons(panelBody()).map((b) => b.textContent), ["Send", "Look into it"]);
   calm();    // the moment a drawn tap takes nothing is over
   const box = area(panelBody());
@@ -1146,9 +1178,11 @@ test("a case page has a reply box from the start, and look into it beside it onl
   assert.ok(named(panelBody(), "Stop"));
 
   await showCase(talk(203, { state: "queued" }));    // queued, no session yet: a look would do nothing
+  calm();
   assert.equal(named(panelBody(), "Look into it"), undefined);
   assert.ok(named(panelBody(), "Stop") && area(panelBody()));
   await showCase(talk(204, { state: "idle", session: SID, resume_cmd: RESUME }));    // a session, no turn: a reply starts one
+  calm();
   calm();
   assert.equal(named(panelBody(), "Look into it"), undefined);
   assert.equal(named(panelBody(), "Stop"), undefined);
@@ -1337,7 +1371,7 @@ test("the poll keeps the draft, the focus and the scroll through redraws", async
   await fire();
   await settle();
   assert.equal(caseGets["/api/cases/212"], whole + 1);
-  assert.equal(pollTimers.length, 0);    // and the poll is over
+  assert.deepEqual(pollTimers.map((t) => t.ms), [15000]);    // and the poll goes on at the home page's pace
   assert.equal(named(panelBody(), "Stop"), undefined);
   assert.equal(area(panelBody()), box);
   assert.equal(box.isConnected, true);
@@ -1370,12 +1404,12 @@ test("a redraw that can't load keeps the page and tries again", async () => {
   await fire();
   assert.equal(area(panelBody()), box);
   assert.equal(byClass(panelBody(), "error").length, 0);
+  assert.ok(named(panelBody(), "Stop"));    // still the old draw
   assert.equal(pollTimers.length, 1);
   gets["/api/cases/213"] = answer(c, { state: "idle" }, []);
   pollAnswers.push(answer(c, { state: "idle" }, []));
   await fire();
   await settle();
-  assert.equal(pollTimers.length, 0);
   assert.equal(named(panelBody(), "Stop"), undefined);
 });
 
@@ -1441,38 +1475,161 @@ test("a queued case gains its resume line when its session starts", async () => 
   pollTimers.length = 0;
 });
 
-test("a turn started elsewhere starts the poll", async () => {
+test("a turn started elsewhere, on an open case or a closed one, shows at the next poll", async () => {
   await pollWith({});
-  pollTimers.length = 0;
-  const idle = talk(219, { state: "idle", session: SID, resume_cmd: RESUME });
-  await showCase(idle);
-  assert.equal(pollTimers.length, 0);
-  const running = answer(idle, { state: "running" });
-  gets["/api/cases/219"] = running;
-  statuses.push({ ...status(T, []), run_code: "code-9", open_cases: [{ ...idle, needs_you: false, agent_state: "running" }] });
-  poll();
-  await settle();
-  await settle();
-  assert.equal(pollTimers.length, 1);
-  assert.ok(named(panelBody(), "Stop"));
+  for (const c of [talk(219, { state: "idle", session: SID, resume_cmd: RESUME }),
+    talk(431, { state: "idle", session: SID, resume_cmd: RESUME }, { closed: T - 100, close_reason: "done" })]) {
+    pollTimers.length = 0;
+    await showCase(c);
+    assert.ok(area(panelBody()) && named(panelBody(), "Send"));    // a closed case takes words too
+    assert.deepEqual(pollTimers.map((t) => t.ms), [15000]);
+    const running = answer(c, { state: "running" });
+    gets[`/api/cases/${c.id}`] = running;
+    pollAnswers.push(running);
+    await fire();
+    await settle();
+    assert.ok(named(panelBody(), "Stop"));
+    assert.deepEqual(pollTimers.map((t) => t.ms), [1500]);
+  }
   document.getElementById("panel-close").click();
   pollTimers.length = 0;
 });
 
-test("a turn the runner lists, though the case list was read a moment before it, starts the poll", async () => {
+// what the server answers a poll with: no evidence, no review, only the lines since
+const polledOf = (c, lines, extra = {}) => {
+  const { evidence, proposal, ...rest } = { ...c, ...extra };
+  return { ...rest, lines };
+};
+
+test("an open case on the page is no snapshot: its verdict, a fix, its close land with no turn going and no tap", async () => {
   await pollWith({});
   pollTimers.length = 0;
-  const idle = talk(218, { state: "idle", session: SID, resume_cmd: RESUME });
-  await showCase(idle);
-  gets["/api/cases/218"] = answer(idle, { state: "running" });
-  statuses.push({ ...status(T, []), run_code: "code-9", agent: { ...VIEW, running: [218] },
-    open_cases: [{ ...idle, needs_you: false, agent_state: "idle" }] });    // the snapshot of the case is older than the runner's
-  poll();
-  await settle();
-  await settle();
-  assert.equal(pollTimers.length, 1);
-  assert.ok(named(panelBody(), "Stop"));
+  const c = { ...CASE, id: 440, kind: "security", security: 1, verdict: null, fix: null, no_verdict: "triage is at it", taps: ["expected"],
+    proposal: null, lines: [ln(1, "opened", "fail nc listens")] };
+  await showCase(c);
+  assert.match(panelBody().textContent, /No verdict yet: triage is at it/);
+  const whole = caseGets["/api/cases/440"];
+  const steps = [
+    [{ verdict: { why: ["nc is a planted shell"], suggestions: [] }, no_verdict: null }, ln(2, "verdict", "nc is a planted shell"),
+      /Why \(owl\): nc is a planted shell/],
+    [{ fix: { label: "Stop nc", tool: "unit-restart", host: "hub", args: { unit: "nc" }, code: "fix-440" } }, ln(3, "fix", "fix offered: Stop nc"),
+      /Stop nc/],
+    [{ autofix_running: true }, ln(4, "auto-fix", "started"), /An auto-fix is running/],
+    [{ closed: T - 5, close_reason: "resolved by itself", autofix_running: false, fix: null }, ln(5, "closed", "resolved by itself"),
+      /closed: resolved by itself/]];
+  let now = c;
+  for (const [i, [more, line, words]] of steps.entries()) {
+    now = { ...now, ...more, lines: [...now.lines, line] };
+    gets["/api/cases/440"] = now;
+    pollAnswers.push(polledOf(now, [line]));
+    await fire();
+    await settle();
+    assert.match(panelBody().textContent, words);
+    assert.equal(caseGets["/api/cases/440"], whole + 1 + i);    // drawn once for each
+    assert.deepEqual(pollTimers.map((t) => t.ms), [15000]);
+  }
+  pollAnswers.push(polledOf(now, []), polledOf(now, [ln(6, "agent", "a word")], { why: "Claude's last words", agent_why: "Claude's last words" }));
+  await fire();
+  await fire();
+  assert.equal(caseGets["/api/cases/440"], whole + steps.length);    // nothing new, and what a turn writes as it goes: no draw
+  assert.match(byClass(panelBody(), "timeline")[0].textContent, /a word/);
   document.getElementById("panel-close").click();
+  pollTimers.length = 0;
+});
+
+test("a tapped fix says Started until its result lands, asked for as often as a turn", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = { ...CASE, id: 441, lines: [ln(1, "opened", "fail smbd")], offer: null };
+  await showCase(c);
+  calm();
+  const started = { ...c, fix: null, lines: [...c.lines, ln(2, "fix", "fix started: Restart smbd")] };
+  gets["/api/cases/441"] = started;
+  answers.push({ status: 202, body: { case: 441 } });
+  nextStatus();
+  named(panelBody(), "Run: unit-restart restic").click();
+  await settle();
+  await settle();
+  assert.equal(named(panelBody(), "Run: unit-restart restic"), undefined);    // its code is used
+  assert.match(panelBody().textContent, /Started: the result lands here and in a push\./);
+  assert.equal(pollTimers.at(-1).ms, 1500);
+  pollTimers.splice(0, pollTimers.length - 1);    // the first draw's, which asks nothing any more
+  pollAnswers.push(polledOf(started, []));
+  await fire();    // still at it
+  assert.match(panelBody().textContent, /Started:/);
+  assert.equal(pollTimers[0].ms, 1500);
+  const result = ln(3, "fix", "Restart smbd worked");
+  pollAnswers.push(polledOf(started, [result]));
+  await fire();
+  assert.match(byClass(panelBody(), "timeline")[0].textContent, /Restart smbd worked/);
+  assert.equal(barSays(), "Restart smbd worked");
+  assert.equal(pollTimers[0].ms, 1500);    // once more: its offer is made a moment after the result
+  const offered = { ...started, lines: [...started.lines, result], offer: { ...OFFER, words: "restart smbd by itself" } };
+  gets["/api/cases/441"] = offered;
+  pollAnswers.push(polledOf(offered, []));
+  await fire();
+  await settle();
+  assert.match(panelBody().textContent, /restart smbd by itself/);
+  assert.equal(barSays(), "Restart smbd worked");    // the redraw the offer brought keeps it
+  assert.deepEqual(pollTimers.map((t) => t.ms), [15000]);
+  document.getElementById("panel-close").click();
+  pollTimers.length = 0;
+});
+
+test("a close alone draws the open case again", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = { ...CASE, id: 444, fix: null, proposal: null, lines: [ln(1, "opened", "fail smbd")] };
+  await showCase(c);
+  const closed = { ...c, closed: T - 5, close_reason: "resolved by itself" };
+  gets["/api/cases/444"] = closed;
+  pollAnswers.push(polledOf(closed, []));    // no line, and nothing else differs
+  await fire();
+  await settle();
+  assert.match(panelBody().textContent, /closed: resolved by itself/);
+  leave();
+});
+
+// the words over (or under) the case's taps
+const barSays = () => byClass(panelBody(), "tap-say").map((e) => e.textContent).join("");
+
+async function tapFixOn(id, after) {
+  const c = { ...CASE, id, lines: [ln(1, "opened", "fail smbd"), ln(2, "fix", "fix offered: Restart smbd")], offer: null };
+  await showCase(c);
+  calm();
+  gets[`/api/cases/${id}`] = { ...c, fix: null, lines: [...c.lines, ...after] };
+  answers.push({ status: 202, body: { case: id } });
+  nextStatus();
+  named(panelBody(), "Run: unit-restart restic").click();
+  await settle();
+  await settle();
+  return gets[`/api/cases/${id}`];
+}
+
+test("a fix that was done by the tap's own draw shows how it went at once, and the quick poll ends", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  await tapFixOn(442, [ln(3, "fix", "fix started: Restart smbd"), ln(4, "fix", "Restart smbd worked")]);
+  assert.equal(barSays(), "Restart smbd worked");
+  assert.equal(pollTimers.at(-1).ms, 15000);
+  leave();
+});
+
+test("a fix that fails later says so where it said Started", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const now = await tapFixOn(443, [ln(3, "fix", "fix started: Restart smbd")]);
+  assert.match(barSays(), /^Started:/);
+  pollTimers.splice(0, pollTimers.length - 1);
+  const changed = ln(4, "fix", "fix changed: Restart smbd no longer matches the card's button");
+  pollAnswers.push(polledOf(now, [changed]));
+  await fire();
+  assert.match(barSays(), /^Started:/);    // a button offered or changed meanwhile ends nothing
+  pollAnswers.push(polledOf(now, [ln(5, "fix", "Restart smbd failed: exit 1")]));
+  await fire();
+  assert.equal(barSays(), "Restart smbd failed: exit 1");
+  await showCase(now);    // another tap's words would take the bar; a page opened again starts clean
+  leave();
   pollTimers.length = 0;
 });
 
@@ -1661,6 +1818,50 @@ test("the conversation follows new text only while the reader is at the bottom",
   assert.equal(panelBody().scrollTop, 2000);
 });
 
+// a panel whose whole page is on screen, or a few px more than that
+const fits = (panel, over = 0) => {
+  panel.scrollHeight = 500 + over;
+  panel.clientHeight = 500;
+  panel.scrollTop = 0;
+};
+
+test("a page that fits its panel is not scrolled past its verdict when it lands, only while a turn runs", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = talk(423, { state: "idle", session: SID, resume_cmd: RESUME }, { lines: [ln(1, "claude", "one")] });
+  await showCase(c);
+  fits(panelBody(), 35);    // at the end of it without having gone there
+  const landed = answer(c, {}, [ln(1, "claude", "one"), ln(2, "verdict", "a stale lock")], { verdict: { why: ["a stale lock"] } });
+  gets["/api/cases/423"] = landed;
+  pollAnswers.push(answer(landed, {}, [ln(2, "verdict", "a stale lock")]));
+  await fire();    // new lines, and the redraw they bring
+  await settle();
+  assert.match(panelBody().textContent, /a stale lock/);
+  assert.equal(panelBody().scrollTop, 0);
+  leave();
+
+  await pollWith({});
+  const d = talk(424, { state: "running", session: SID, resume_cmd: RESUME }, { lines: [ln(1, "claude", "one")] });
+  await showCase(d);
+  fits(panelBody());
+  pollAnswers.push(answer(d, {}, [ln(2, "claude", "two")]));
+  await fire();
+  assert.equal(panelBody().scrollTop, 500);    // a turn's new words are followed
+  leave();
+});
+
+test("an empty poll moves nothing, a reader a little short of the end included", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = talk(425, { state: "running", session: SID, resume_cmd: RESUME }, { lines: [ln(1, "claude", "one")] });
+  await showCase(c);
+  scrolls(panelBody(), 1470);
+  pollAnswers.push(answer(c, {}, []));
+  await fire();
+  assert.equal(panelBody().scrollTop, 1470);
+  leave();
+});
+
 test("a redraw keeps a reader up the page where they are and one at the bottom there", async () => {
   await pollWith({});
   pollTimers.length = 0;
@@ -1707,20 +1908,6 @@ test("coming back to a case page asks for it again", async () => {
   await settle();
   assert.equal(caseGets["/api/cases/430"], before + 1);
   assert.match(panelBody().textContent, /the answer/);
-});
-
-test("a turn started on a closed case elsewhere starts the poll, which the open cases can't show", async () => {
-  await pollWith({});
-  const closed = talk(431, { state: "idle", session: SID, resume_cmd: RESUME }, { closed: T - 100, close_reason: "done" });
-  pollTimers.length = 0;
-  await showCase(closed);
-  assert.ok(area(panelBody()) && named(panelBody(), "Send"));    // a closed case takes words (spec 4)
-  assert.equal(pollTimers.length, 0);
-  gets["/api/cases/431"] = answer(closed, { state: "running", session: SID, resume_cmd: RESUME });
-  await pollWith({ running: [431] });    // hk ask --case 431: not in open_cases, but the runner lists its process
-  await settle();
-  assert.ok(named(panelBody(), "Stop"));
-  assert.equal(pollTimers.length, 1);
 });
 
 test("with the agent off in the middle of a turn the page keeps Stop and the live text, and offers nothing new", async () => {
@@ -1803,7 +1990,7 @@ const BASH = { id: 500, case: 300, host: "hub", kind: "tool", tool: "Bash", say:
   cut: false, differs: false, allow_why: "", description: "", subagent: "", questions: [], opened: T - 5 };
 
 test("a long line of a run in the Tools list scrolls in its own box, and the page keeps its width", () => {
-  assert.match(CSS, /#tools \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);    // an `auto` column is as wide as its longest line
+  assert.match(CSS, /#tool-list \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);    // an `auto` column is as wide as its longest line
 });
 
 test("a case opens at the real bottom on its first open, under the prompt and the live line drawn after the rest",
@@ -2423,6 +2610,7 @@ test("a long unbroken line in a review file or diff wraps inside 390 px", async 
 test("approve confirms once; reject sends its reason", async () => {
   await pollWith({});
   await showCase(toolCase(354));
+  calm();
   sent.length = 0;
   confirms.length = 0;
   nextStatus();
@@ -2440,6 +2628,7 @@ test("approve confirms once; reject sends its reason", async () => {
   leave();
 
   await showCase(toolCase(355));
+  calm();
   sent.length = 0;
   confirms.length = 0;
   nextStatus();
@@ -2455,6 +2644,7 @@ test("approve confirms once; reject sends its reason", async () => {
   leave();
 
   await showCase(toolCase(356));    // no reason: none sent. A refusal stays on screen, next to the buttons
+  calm();
   sent.length = 0;
   answers.push({ status: 409, body: { error: "the frozen copy changed since the review" } });
   named(panelBody(), "Reject").click();
@@ -2507,7 +2697,7 @@ async function showTools(...tools) {
   confirms.length = 0;
 }
 
-const toolRow = (name) => document.getElementById("tools").children.find((d) => d.textContent.includes(name));
+const toolRow = (name) => document.getElementById("tool-list").children.find((d) => d.textContent.includes(name));
 
 test("a tool's Run form offers the hosts the server lists, whatever the status holds", async () => {
   // the server sends "all" and "any" as the fleet's names (Engine.inventory), so the page has no case of its own
@@ -2520,6 +2710,19 @@ test("a tool's Run form offers the hosts the server lists, whatever the status h
   await showTools({ ...TOOL, name: "journal", hosts: ["hub", "vps", "nas"] });    // a host joins the fleet: the form follows
   assert.deepEqual(toolRow("journal").descendants().find((e) => e.tagName === "SELECT").children.map((o) => o.textContent),
     ["choose…", "hub", "vps", "nas"]);
+});
+
+test("a form's list opens on choose… or on the default, never on the last choice", async () => {
+  // a browser shows the last option that has `selected`, whatever its value, so an attribute on every one shows the last
+  await pollWith({});
+  const params = { unit: { type: "choice", choices: ["a.service", "b.service"] },
+    level: { type: "choice", choices: ["low", "Mid", "high"], default: "mid" } };
+  await showTools({ ...TOOL, name: "restart", hosts: ["hub", "vps"], params });
+  const chosen = toolRow("restart").descendants().filter((e) => e.tagName === "SELECT")
+    .map((s) => s.children.filter((o) => "selected" in o.attrs).map((o) => o.textContent));
+  assert.deepEqual(chosen, [[], [], ["Mid"]]);    // the host, unit, level: with none selected the first shows, choose…
+  const firsts = toolRow("restart").descendants().filter((e) => e.tagName === "SELECT").map((s) => s.children[0].textContent);
+  assert.deepEqual(firsts, ["choose…", "choose…", "low"]);
 });
 
 test("tool rows offer turn off, turn on and remove as they should", async () => {
@@ -2673,6 +2876,7 @@ test("a plain Needs you row links to its case", async () => {
 });
 
 test("a new Allow takes no tap for a moment, and a double tap can't answer the next prompt unread", async () => {
+  laidOut();
   const second = { ...BASH, id: 611, shown: "rm -rf /srv/data", raw: "rm -rf /srv/data" };
   const { box } = await showPrompts(384, { ...BASH, id: 610 }, second);
   const [a, b] = box.children;
@@ -2683,13 +2887,13 @@ test("a new Allow takes no tap for a moment, and a double tap can't answer the n
   await settle();
   assert.deepEqual(sent.map(([url]) => url), ["/api/prompts/610"]);
   assert.equal(box.children[0], b);    // it slid up to where the first one's Allow was
-  assert.equal(named(b, "Allow").disabled, true);    // moved: inert
-  assert.equal(named(b, "Deny").disabled, true);
+  assert.ok(named(b, "Allow").held);    // moved: inert
+  assert.ok(named(b, "Deny").held);
   named(b, "Allow").click();    // the second tap of a double tap
   named(b, "Deny").click();
   assert.deepEqual(sent.map(([url]) => url), ["/api/prompts/610"]);
   calm();    // 600 ms on
-  assert.equal(named(b, "Allow").disabled, false);
+  assert.ok(!named(b, "Allow").held);
   nextStatus();
   gets["/api/cases/384"] = talk(384, { state: "running", session: SID });
   named(b, "Allow").click();
@@ -2707,16 +2911,18 @@ test("a new Allow takes no tap for a moment, and a double tap can't answer the n
   pollAnswers.push(answer(c, { prompts: [{ ...BASH, id: 612, case: 385, raw: undefined }, { ...fresh, raw: undefined }] }));
   await fire();
   const [old, added] = byClass(panelBody(), "agent-prompts")[0].children;
-  assert.equal(named(old, "Allow").disabled, false);    // it didn't move
-  assert.equal(named(added, "Allow").disabled, true);    // a prompt that arrives is inert at first
+  assert.ok(!named(old, "Allow").held);    // it didn't move
+  assert.ok(named(added, "Allow").held);    // a prompt that arrives is inert at first
   calm();
-  assert.equal(named(added, "Allow").disabled, false);
+  assert.ok(!named(added, "Allow").held);
+  globalThis.topOf = undefined;
   leave();
 });
 
 test("on Needs you a prompt that moves up under the thumb takes no tap for a moment", async () => {
   const first = { ...BASH, id: 620, case: 386 };
   const second = { ...BASH, id: 621, case: 387, shown: "rm -rf /srv/data", raw: undefined };
+  laidOut();
   statuses.length = 0;
   nextStatus({ prompts: [first, second] });
   poll();
@@ -2724,21 +2930,22 @@ test("on Needs you a prompt that moves up under the thumb takes no tap for a mom
   calm();
   const [a, b] = promptRows();
   sent.length = 0;
-  assert.equal(named(b, "Allow").disabled, false);
-  nextStatus({ prompts: [second] });
+  assert.ok(!named(b, "Allow").held);
+  // the poll after the answer brings the same prompts: what moves b is the answered one's taps going, under it at once
+  nextStatus({ prompts: [first, second] });
   named(a, "Allow").click();
   await settle();
   await settle();
   assert.deepEqual(sent.map(([url]) => url), ["/api/prompts/620"]);
-  assert.equal(promptRows()[0], b);
+  assert.ok(named(b, "Allow").held);
   named(b, "Allow").click();    // the double tap's second
   assert.deepEqual(sent.map(([url]) => url), ["/api/prompts/620"]);
-  assert.equal(named(b, "Allow").disabled, true);
   calm();
-  assert.equal(named(b, "Allow").disabled, false);
+  assert.ok(!named(b, "Allow").held);
   nextStatus({ prompts: [] });
   poll();
   await settle();
+  globalThis.topOf = undefined;
 });
 
 test("a prompt with its head above the panel is read from its head, one that fits follows to the bottom", async () => {
@@ -2778,6 +2985,7 @@ test("a prompt with its head above the panel is read from its head, one that fit
 test("approve and remove say the server's note when the tools did not load", async () => {
   await pollWith({});
   await showCase(toolCase(390));
+  calm();
   sent.length = 0;
   const note = "the tools did not load, the old ones stay: x.toml: bad; disk-report is live from the next start";
   answers.push({ status: 200, body: { tool: "disk-report", loaded: false, note, off: [] } });
@@ -2791,6 +2999,7 @@ test("approve and remove say the server's note when the tools did not load", asy
   leave();
 
   await showCase(toolCase(391));    // a good load still says Approved.
+  calm();
   answers.push({ status: 200, body: { tool: "disk-report", loaded: true, note: "loaded 12 tools", off: [] } });
   nextStatus();
   gets["/api/cases/391"] = toolCase(391, { ...REVIEW, state: "approved" });
@@ -2903,6 +3112,7 @@ test("the sheet: a tool fold's grid can't widen the panel, Allow and Approve are
 
 test("an empty reply says what is missing instead of doing nothing", async () => {
   await pollWith({});
+  calm();
   const box = document.getElementById("ask").children[0];
   const send = named(box, "Send");
   send.click();
@@ -2926,12 +3136,33 @@ test("the logo's light follows the verdict, and goes grey when the page can't te
   await says([{ ...SMBD, level: "warn" }], "amber");
   await says([NOTE], "blue");
   await says([], "green");
+  assert.equal(document.title, "1 thing needs you · Housekeeping");    // the server's words
+  const cantTell = () => {
+    assert.equal(icon.getAttribute("href"), "/static/icon-grey.svg");
+    assert.equal(brand.getAttribute("src"), "/static/icon-grey.svg");
+    assert.equal(document.title, "No status · Housekeeping");    // a laptop's tab strip shows only this
+    assert.equal(document.getElementById("verdict").className, "verdict");
+  };
   statuses.push(null);    // a status that can't be read: the last colour would be a claim nobody can back
   poll();
   await settle();
-  assert.equal(icon.getAttribute("href"), "/static/icon-grey.svg");
-  assert.equal(brand.getAttribute("src"), "/static/icon-grey.svg");
+  cantTell();
   await says([], "green");    // and it comes back
+  assert.equal(document.title, "1 thing needs you · Housekeeping");
+  const realNow = Date.now;    // a request that never answers: no error, only a status that grows old
+  try {
+    const at = realNow();
+    Date.now = () => at + 60000;
+    intervals.find((i) => i.ms === 30000).fn();
+  } finally {
+    Date.now = realNow;
+  }
+  cantTell();
+  await says([], "green");
+});
+
+test("a verdict with no tone is muted: words nobody can back now", () => {
+  assert.match(CSS, /\.verdict:not\(\[class\*="t-"\]\) \{ color: var\(--muted\); \}/);
 });
 
 test("a finding the server marks look has Look into it on its row, which goes to its case; its fix button stays first", async () => {
@@ -2944,6 +3175,7 @@ test("a finding the server marks look has Look into it on its row, which goes to
   await settle();
   assert.deepEqual(buttons(rowOf("a failed unit")).map((b) => b.textContent), ["Restart smbd", "Look into it"]);
   assert.deepEqual(buttons(rowOf("a pending reboot")).map((b) => b.textContent), ["Look into it"]);
+  calm();
   assert.ok(named(rowOf("a pending reboot"), "Look into it").className.split(" ").includes("tap"));
   sent.length = 0;
   answers.push({ status: 202, body: { case: 301 } });
@@ -2983,6 +3215,7 @@ test("a note the server marks dismiss has Dismiss on its row: one tap, no confir
   await settle();
   assert.deepEqual(buttons(rowOf("disk stall")).map((b) => b.textContent), ["Dismiss"]);
   assert.deepEqual(buttons(rowOf("a kept reboot")), []);    // a note the server says takes no Dismiss: none
+  calm();
   const confirms = [];
   const realConfirm = window.confirm;
   window.confirm = (q) => (confirms.push(q), true);
@@ -3010,6 +3243,7 @@ test("a tool's note with no case has Dismiss on its row, after Look into it: a D
   await poll();
   await settle();
   assert.deepEqual(buttons(rowOf()).map((b) => b.textContent), ["Look into it", "Dismiss"]);
+  calm();
   sent.length = 0;
   answers.push({ status: 200, body: { ok: true, case: 77 } });
   statuses.push({ ...status(T, []), run_code: "code-9" });    // the poll after the tap: the note has gone
@@ -3028,6 +3262,7 @@ test("a fold's one Dismiss sends every case of it in one request, and the row go
   await poll();
   await settle();
   assert.match(rowOf().textContent, /Call Trace ×3/);    // the server's words, as sent
+  calm();
   sent.length = 0;
   let release;
   const held = new Promise((r) => { release = r; });
@@ -3078,6 +3313,7 @@ test("a refused note Dismiss stays on its row and can be tried again", () => wit
   statuses.push({ ...status(T, [note]), run_code: "code-9" });
   await poll();
   await settle();
+  calm();
   answers.push({ status: 400, body: { error: "no case 411" } });
   named(rowOf(), "Dismiss").click();
   await settle();
@@ -3091,6 +3327,7 @@ test("a refusal stays on the finding's row and the tap can be tried again", asyn
   statuses.push({ ...status(T, [note]), run_code: "code-9" });
   await poll();
   await settle();
+  calm();
   answers.push({ status: 404, body: { error: "finding 9 has closed: there is nothing to look into now" } });
   named(rowOf(), "Look into it").click();
   await settle();
@@ -3325,12 +3562,12 @@ test("a new tap is inert for 600 ms", async () => {
   await showCase(ideaPage(62));
   sent.length = 0;
   const accept = named(panelBody(), "Accept");
-  assert.equal(accept.disabled, true);
+  assert.ok(accept.held);
   accept.click();    // the second half of the double tap that opened the page
   await settle();
   assert.deepEqual(sent, []);
   calm();
-  assert.equal(accept.disabled, false);
+  assert.ok(!accept.held);
   accept.click();
   await settle();
   assert.deepEqual(sent.map(([url]) => url), ["/api/cases/62/accept"]);
@@ -3546,6 +3783,24 @@ test("Accept takes the panel to the bottom, after the redraw", async () => {
   closePage();
 });
 
+test("what Accept's scroll to the end slides under the thumb waits too", async () => {
+  await showCase(ideaPage(72));
+  calm();
+  scrolls(panelBody(), 0);
+  laidOut(() => -panelBody().scrollTop);
+  const send = named(panelBody(), "Send");
+  assert.ok(!send.held);
+  nextStatus();    // the answer draws the same page again: only the scroll moves anything
+  named(panelBody(), "Accept").click();
+  await settle();
+  await settle();
+  assert.equal(panelBody().scrollTop, 2000);
+  assert.ok(named(panelBody(), "Send").held);
+  calm();
+  globalThis.topOf = undefined;
+  leave();
+});
+
 test("a suggestion with a prompt waiting is listed once, as its prompt", async () => {
   await pollIdeas([row(40), row(41), row(42, { idea: "task" })], {}, { prompts: [{ ...BASH, id: 600, case: 40 }] });
   assert.deepEqual(idsIn("suggestion-list"), [41]);
@@ -3566,9 +3821,9 @@ test("a redraw does not make the taps inert again, only a page's first draw", as
   await settle();
   await settle();
   assert.ok(named(panelBody(), "Accept"));
-  assert.ok(!named(panelBody(), "Accept").disabled);
+  assert.ok(!named(panelBody(), "Accept").held);
   await showCase(ideaPage(89, { idea: "task", taps: ["accept", "dismiss"] }));    // a page opened again is inert
-  assert.equal(named(panelBody(), "Accept").disabled, true);
+  assert.ok(named(panelBody(), "Accept").held);
   calm();
 });
 
@@ -3604,10 +3859,10 @@ test("a tap that is new on a redraw is inert for a moment, one that stays is not
   named(panelBody(), "Stop").click();
   await settle();
   await settle();
-  assert.equal(named(panelBody(), "Accept").disabled, true);
-  assert.ok(!named(panelBody(), "Done").disabled);
+  assert.ok(named(panelBody(), "Accept").held);
+  assert.ok(!named(panelBody(), "Done").held);
   calm();
-  assert.ok(!named(panelBody(), "Accept").disabled);
+  assert.ok(!named(panelBody(), "Accept").held);
   closePage();
 });
 
@@ -3993,30 +4248,30 @@ test("a check that finds it still there says how its case closed, as hk does", a
 
 test("Look into it and Send are inert when a case is first drawn, and a redraw leaves them alone", async () => {
   await showCase(talk(430, {}, {}));
-  assert.equal(named(panelBody(), "Look into it").disabled, true);    // the double tap that opened the panel lands nowhere
-  assert.equal(named(panelBody(), "Send").disabled, true);
+  assert.ok(named(panelBody(), "Look into it").held);    // the double tap that opened the panel lands nowhere
+  assert.ok(named(panelBody(), "Send").held);
   calm();
-  assert.ok(!named(panelBody(), "Look into it").disabled && !named(panelBody(), "Send").disabled);
+  assert.ok(!named(panelBody(), "Look into it").held && !named(panelBody(), "Send").held);
   listeners.visibilitychange();
   await settle();
-  assert.ok(!named(panelBody(), "Look into it").disabled && !named(panelBody(), "Send").disabled);
+  assert.ok(!named(panelBody(), "Look into it").held && !named(panelBody(), "Send").held);
   window.location.hash = "";
   winListeners.hashchange();
   await showCase(talk(430, {}, {}));    // opened again: inert again
-  assert.equal(named(panelBody(), "Look into it").disabled, true);
+  assert.ok(named(panelBody(), "Look into it").held);
   calm();
 });
 
 test("any case's new taps are inert for a moment, and a redraw does not dim ones that stay", async () => {
   await showCase({ ...CASE, id: 423, kind: "capture", source: "event", fix: null, taps: ["resolve", "dismiss"], resolve_check: null });
-  assert.equal(named(panelBody(), "Dismiss").disabled, true);    // the double tap that opened the panel lands nowhere
-  assert.equal(named(panelBody(), "Resolve").disabled, true);
+  assert.ok(named(panelBody(), "Dismiss").held);    // the double tap that opened the panel lands nowhere
+  assert.ok(named(panelBody(), "Resolve").held);
   calm();
-  assert.ok(!named(panelBody(), "Dismiss").disabled);
+  assert.ok(!named(panelBody(), "Dismiss").held);
   listeners.visibilitychange();
   await settle();
-  assert.ok(!named(panelBody(), "Dismiss").disabled);
-  assert.ok(!named(panelBody(), "Resolve").disabled);
+  assert.ok(!named(panelBody(), "Dismiss").held);
+  assert.ok(!named(panelBody(), "Resolve").held);
 });
 
 test("a case with no Resolve says why in a dim line, and Resolve's absence is not a gap otherwise", async () => {
@@ -4084,7 +4339,7 @@ test("the main action is filled, and on a phone it is alone at full width, under
   assert.match(CSS, /details\.tl-call\[open\] > summary \.call-arg \{ white-space: pre-wrap;/);
 });
 
-// -- the Claude Code sessions under the header (the status's `claude`, hkcore/sessions.py) ----------------------------
+// -- the Claude Code sessions under the verdict (the status's `claude`, hkcore/sessions.py) ----------------------------
 
 const SESS = (name, state, more = {}) => ({ id: `id-${name}`, name, folder: `/srv/${name}`, state,
   words: { working: "working", idle: "idle", waiting: "waiting for you (input needed)" }[state] || "state unknown",
@@ -4134,13 +4389,23 @@ test("the strip shows each open session with its links, state and folder, and ho
   assert.deepEqual(byClass(web, "sess-state").map((e) => [e.textContent, e.className]),
     [["waiting for you (input needed)", "sess-state c-warn"]]);
   assert.equal(byClass(web, "sess-folder")[0].textContent, "web-app");
-  assert.equal(linksIn(web).length, 0);    // no Remote Control: the name is text
+  assert.equal(linksIn(web).length, 0);    // neither page: the name is text
   assert.equal(byClass(web, "sess-name")[0].tagName, "SPAN");
   assert.equal(linksIn(odd).length, 0);    // a link that isn't http(s) is no link
   assert.deepEqual([label.textContent, label.className], ["housekeepd's agent", "sess-label dim"]);
   assert.ok(classes(turn).includes("sess-agent") && !classes(turn).includes("sess-wait"));
   assert.deepEqual(linksIn(turn).map((a) => [a.textContent, a.attrs.href, a.attrs.target]),
     [["#12case 12's titleworking", "#case/12", undefined]]);    // the whole chip: a case on this page, same tab
+});
+
+test("a session with no Remote Control page keeps its name as text, with `shell` beside it", async () => {
+  const strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "working", { shell: "https://hub.example/work" }),
+    SESS("odd", "working", { link: "javascript:alert(1)", shell: "https://hub.example/work" })] }));
+  for (const chip of strip.children) {    // zellij opens on the tab it last showed: the name must not promise this one
+    assert.equal(byClass(chip, "sess-name")[0].tagName, "SPAN");
+    assert.deepEqual(linksIn(chip).map((a) => [a.textContent, a.className, a.attrs.href]),
+      [["shell", "sess-shell", "https://hub.example/work"]]);
+  }
 });
 
 test("each turn of the agent is a chip of its own: its case, its title, its state, amber only when it waits", async () => {
@@ -4299,7 +4564,17 @@ test("a chip whose session didn't change keeps its element and the focus when an
   assert.deepEqual(strip.children, [cli]);
 });
 
-test("the strip wraps on a phone: chips wrap, and so does a long name inside one", () => {
+test("on a phone the strip is two chips a row, and each chip is one 44 px tap", () => {
+  const phone = CSS.slice(CSS.indexOf("@media (max-width: 600px)"));
+  assert.match(phone, /\.sessions \{ display: grid; grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/);
+  assert.match(phone, /\.sess \{ position: relative; min-height: 44px;/);
+  assert.match(phone, /a\.sess-name::after \{ content: ""; position: absolute; inset: 0; \}/);    // the name's link is the whole chip
+  assert.match(phone, /\.sess-shell \{ position: absolute; top: 0; right: 0; height: 44px;/);    // but `shell`, a tap of its own
+  assert.match(phone, /\.sess:has\(\.sess-shell\) \.sess-name \{ padding-right: 40px; \}/);    // beside the name, not the state
+  assert.match(phone, /\.sess-agent, \.sess-note, \.sess-label \{ grid-column: 1 \/ -1; \}/);
+});
+
+test("the strip wraps: chips wrap, and so does a long name inside one", () => {
   assert.match(CSS, /\.sessions \{\n  display: flex;\n  flex-wrap: wrap;/);
   assert.match(CSS, /\.sess \{[^}]*flex-wrap: wrap;[^}]*max-width: 100%;[^}]*min-width: 0;[^}]*overflow-wrap: anywhere;/);
   assert.match(CSS, /\.sess-wait \{ border-color: var\(--amber\); background: var\(--amber-bg\); \}/);
@@ -4565,9 +4840,9 @@ function actionRows(md) {
   for (const [, inner] of md.html.matchAll(/<div class="actions">(.*?)<\/div>/gs)) {
     const row = document.createElement("div");
     row.className = "actions";
-    for (const [, data, label] of inner.matchAll(/<button class="action" type="button" data-action="([^"]*)">([^<]*)<\/button>/g)) {
+    for (const [, cls, data, label] of inner.matchAll(/<button class="(action(?: reads)?)" type="button" data-action="([^"]*)">([^<]*)<\/button>/g)) {
       const b = document.createElement("button");
-      b.className = "action";
+      b.className = cls;
       b.setAttribute("data-action", unmarkup(data));
       b.append(unmarkup(label));
       row.append(b);
@@ -4578,7 +4853,7 @@ function actionRows(md) {
   return rows;
 }
 
-const tapAction = (b) => (b.disabled ? null : listeners.click({ target: { closest: (sel) => (sel === "button.action" ? b : null) }, preventDefault() {} }));    // a disabled button fires nothing
+const tapAction = (b) => (b.disabled || b.held ? null : listeners.click({ target: { closest: (sel) => (sel === "button.action" ? b : null) }, preventDefault() {} }));    // a disabled or inert button fires nothing
 const kidClasses = (root) => root.children.map((e) => e.className);
 
 async function openWaiting() {
@@ -4633,6 +4908,30 @@ test("a button in a card's detail runs in place, right under its row: the panel,
   assert.notEqual(md.children[2], box);
   assert.ok(byClass(md.children[2], "md")[0].html.includes("Recorded again."), byClass(md.children[2], "md")[0].html);
   assert.equal(md.html, drawn);
+}));
+
+test("a detail's button for a finding is that finding's own button: the run names it, and its offer shows in the box", () => withQueues(async () => {
+  const detail = "```action\n" + JSON.stringify({ label: "Reboot", tool: "reboot", args: { if_pending: "true" }, for: "reboot" }) + "\n```\n";
+  for (const kept of [false, true]) {    // a detail run live, and one housekeepd kept
+    const card = { ...WAITING, id: "updates", tool: "updates", sections: [{ ...WAITING.sections[0], detail_kept: kept }] };
+    gets["/api/detail?tool=updates&host=hub"] = { ...KEPT, tool: "updates", host: "hub", output: detail };
+    statuses.push({ ...status(T, []), run_code: "code-wait", cards: [card] });
+    poll();
+    await settle();
+    const art = document.getElementById("cards").children.find((c) => c.dataset.id === "updates");
+    if (!kept) runs.push({ lines: [{ out: detail }, DONE] });
+    listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art : null) }, preventDefault() {} });
+    await settle();
+    await settle();
+    const [row] = actionRows(byClass(panelBody(), "md")[0]);
+    posts.length = 0;
+    await tapRun(named(row, "Reboot"), [{ out: "rebooting\n" }, { done: { ...DONE.done, offer: OFFER } }]);
+    // without `for` the server refuses a tool only a person starts, and no fix here could be offered for the safe list
+    assert.deepEqual(posts[0].for, { tool: "updates", host: "hub", key: "reboot" });
+    assert.ok(byClass(byClass(panelBody(), "run-in-place")[0], "safe-offer").length);
+  }
+  document.getElementById("panel").on.close();
+  document.getElementById("panel").close();
 }));
 
 test("a new tap in the same row replaces that row's run, its offer too; another row's run is its own", () => withQueues(async () => {
@@ -4743,3 +5042,435 @@ test("any other button opens the panel for its run, as before: a finding's, and 
   panel.close();
   panel.on.close();
 }));
+
+test("a detail's buttons are drawn and asked for by the tool list's word, as a row's are, never the run's own", () => withQueues(async () => {
+  await showTools({ ...TOOL, name: "journal", reads: true }, { ...TOOL, name: "answer", needs_confirm: true, reads: false },
+    { ...TOOL, name: "unit-restart", changes: true, reads: false });
+  const detail = "```action\n" + JSON.stringify([{ label: "Log", tool: "journal", args: {} },
+    { label: "Yes", tool: "answer", args: {} }, { label: "Stop", tool: "unit-restart", args: {}, reads: true }]) + "\n```\n";
+  statuses.push({ ...status(T, []), run_code: "code-wait", cards: [WAITING] });
+  poll();
+  await settle();
+  const art = document.getElementById("cards").children.find((c) => c.dataset.id === "waiting");
+  runs.push({ lines: [{ out: detail }, DONE] });
+  listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art : null) }, preventDefault() {} });
+  await settle();
+  await settle();
+  const [row] = actionRows(byClass(panelBody(), "md")[0]);
+  assert.deepEqual(row.children.map((b) => b.className), ["action reads", "action", "action"]);    // grey: it changes nothing
+  confirms.length = 0;
+  posts.length = 0;
+  for (const label of ["Log", "Yes", "Stop"]) await tapRun(named(row, label), [{ out: "x\n" }, DONE]);
+  assert.deepEqual(confirms, ["Run answer on hub?", "Run unit-restart on hub?"]);    // a confirm with no `changes` asks too
+  assert.deepEqual(posts.map((p) => [p.tool, p.confirm]), [["journal", undefined], ["answer", true], ["unit-restart", true]]);
+  gets["/api/tools"] = [];
+  listeners.visibilitychange();
+  await settle();
+  document.getElementById("panel").close();
+  document.getElementById("panel").on.close();
+}));
+
+// -- the page read at a glance: rows, selections, addresses -------------------------------------------------------------
+
+const note = (n, more = {}) => ({ ...NOTE, id: 500 + n, key: `slide-${n}`, case: 500 + n, cases: [500 + n],
+  dismiss: true, text: `note ${n}`, ...more });
+async function shows(list, more = {}) {
+  statuses.length = 0;
+  statuses.push({ ...status(T, list), run_code: "code-9", ...more });
+  await poll();
+  await settle();
+}
+const noteRows = () => document.getElementById("notes").children;
+// a row's taps are its link and its Dismiss: which are held, by note
+const heldNotes = () => noteRows().map((li) => [li.textContent.match(/note \d/)[0], named(li, "Dismiss").held, linksIn(li)[0].held]);
+const free = (...n) => n.map((i) => [`note ${i}`, false, false]);
+const still = (...n) => n.map((i) => [`note ${i}`, true, true]);
+
+test("a note that slides up after a Dismiss takes no tap for a moment, and one that stays keeps its taps", () => withQueues(async () => {
+  laidOut();
+  await shows([]);
+  calm();
+  await shows([note(1), note(2), note(3)]);
+  assert.deepEqual(heldNotes(), still(1, 2, 3));    // new on a page already drawn, its first notes too
+  calm();
+  statuses.push({ ...status(T, [note(2), note(3)]), run_code: "code-9" });    // the poll after the tap
+  sent.length = 0;
+  named(noteRows()[0], "Dismiss").click();
+  await settle();
+  assert.deepEqual(heldNotes(), still(2, 3));    // where the thumb is, another note's Dismiss, and its row's link
+  named(noteRows()[0], "Dismiss").click();    // the second half of a double tap
+  assert.deepEqual(sent.map(([url]) => url), ["/api/cases/501/dismiss"]);
+  calm();
+  await shows([note(2), note(3)]);
+  assert.deepEqual(heldNotes(), free(2, 3));    // nothing moved: a poll holds nothing
+  await shows([note(2), note(4), note(3)]);    // a new row, and the one it pushed down
+  assert.deepEqual(heldNotes(), [...free(2), ...still(4, 3)]);
+  calm();
+  globalThis.topOf = undefined;
+}));
+
+test("whatever slides a row takes its taps for a moment: a row above its list, a session chip, a row that grew", () => withQueues(async () => {
+  laidOut();
+  const warn = { ...SMBD, key: "unit:grows", case: 560, cases: [560] };
+  const open = [{ id: 560, kind: "rule", why: "", level: "fail", needs_you: false, title: "t", host: "hub", opened: T - 9 }];
+  await shows([note(1)]);
+  calm();
+  await shows([warn, note(1)], { open_cases: open });    // a warn arrives in Needs you, above the notes
+  assert.deepEqual(heldNotes(), still(1));
+  calm();
+  await shows([warn, note(1)], { open_cases: [{ ...open[0], why: "the disk is full" }] });    // its why lands: it grows
+  assert.deepEqual(heldNotes(), still(1));
+  calm();
+  const claude = { sessions: [{ name: "api", words: "working", state: "working", folder: "/srv/api", link: "", shell: "" }],
+    turns: [], error: "", label: "" };
+  await shows([warn, note(1)], { open_cases: [{ ...open[0], why: "the disk is full" }], claude });    // a chip, above both
+  assert.deepEqual(heldNotes(), still(1));
+  calm();
+  await shows([warn, note(1)], { open_cases: [{ ...open[0], why: "the disk is full" }], claude });
+  assert.deepEqual(heldNotes(), free(1));    // the same page again
+  let scrolled = 0;
+  laidOut(() => scrolled);
+  await shows([warn, note(1)], { open_cases: [{ ...open[0], why: "the disk is full" }], claude });
+  calm();
+  scrolled = -400;    // the reader scrolled between two polls
+  await shows([warn, note(1)], { open_cases: [{ ...open[0], why: "the disk is full" }], claude });
+  assert.deepEqual(heldNotes(), free(1));    // a scroll is no move
+  globalThis.topOf = undefined;
+  await shows([]);
+  calm();
+}));
+
+test("a row that moves twice within the moment is held until the moment after the second move", () => withQueues(async () => {
+  laidOut();
+  await shows([note(2), note(3)]);
+  calm();
+  await shows([note(3)]);
+  const first = inertTimers.splice(0);
+  await shows([note(1), note(3)]);    // back down, within the moment
+  for (const t of first) if (!t.cancelled) t.fn();    // the first move's time runs out
+  assert.deepEqual(heldNotes(), still(1, 3));
+  calm();
+  assert.deepEqual(heldNotes(), free(1, 3));
+  globalThis.topOf = undefined;
+  await shows([]);
+  calm();
+}));
+
+test("on an open case an offer that lands is held, and so are the taps it pushes down", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  laidOut();
+  const c = { ...CASE, id: 561, fix: null, offer: null, taps: ["noise", "dismiss", "resolve"], resolve_check: null,
+    lines: [ln(1, "opened", "fail smbd"), ln(2, "fix", "fix started: Restart smbd")] };
+  await showCase(c);
+  calm();
+  const tap = (name) => named(panelBody(), name);
+  assert.ok(!tap("Noise").held && !tap("Dismiss").held && !tap("Resolve").held);
+  const result = ln(3, "fix", "Restart smbd worked");
+  const offered = { ...c, lines: [...c.lines, result], offer: { ...OFFER, case: 561, words: "restart smbd by itself" } };
+  gets["/api/cases/561"] = offered;
+  pollAnswers.push(polledOf(offered, [result]));
+  await fire();
+  await settle();
+  const offer = tap("Do this automatically next time");    // one tap would approve a standing auto-fix
+  assert.deepEqual([offer.held, tap("Noise").held, tap("Dismiss").held, tap("Resolve").held, tap("Send").held],
+    [true, true, true, true, true]);
+  sent.length = 0;
+  offer.click();
+  await settle();
+  assert.deepEqual(sent, []);
+  assert.ok(!area(panelBody()).held);    // the reply box keeps its focus and keyboard: only its Send waits
+  calm();
+  assert.ok(!offer.held);
+  globalThis.topOf = undefined;
+  leave();
+});
+
+test("the safe list's Approve that a poll's redraw slid takes no tap for a moment", async () => {
+  await pollWith({});
+  laidOut();
+  await showSafe({ entries: [ENTRY], offers: [OFFER] });
+  calm();
+  const approve = () => named(panelBody(), "Approve");
+  assert.ok(!approve().held);
+  gets["/api/safe"] = { entries: [ENTRY, PAUSED], offers: [OFFER] };    // an entry more, above the offers
+  await pollWith({});
+  await settle();
+  assert.ok(approve().held);
+  calm();
+  globalThis.topOf = undefined;
+  leave();
+});
+
+test("a drag that selects text is no tap: a card stays closed, and so does an open panel's backdrop", async () => {
+  gets.keptAnswer = KEPT;
+  const panel = document.getElementById("panel");
+  panel.close();
+  window.getSelection = () => ({ isCollapsed: false });
+  try {
+    await openCve(true);
+    assert.equal(panel.open, false);
+    window.getSelection = () => ({ isCollapsed: true });    // a plain tap
+    await openCve(true);
+    assert.equal(panel.open, true);
+    window.getSelection = () => ({ isCollapsed: false });
+    panel.click();    // the drag ended past the panel's edge: the browser sends the click to the dialog
+    assert.equal(panel.open, true);
+    window.getSelection = () => ({ isCollapsed: true });
+    panel.click();
+    assert.equal(panel.open, false);
+  } finally {
+    delete window.getSelection;
+  }
+});
+
+test("a row's text runs on under its muted tool and age, and a wide page puts its buttons at the right end", async () => {
+  statuses.length = 0;
+  statuses.push({ ...status(T, [SMBD]), run_code: "code-9", open_cases: [{ ...CASE, id: 510, needs_you: true }] });
+  await poll();
+  await settle();
+  for (const [li, words] of [[document.getElementById("need").children[0], "host · 5 min"],
+    [document.getElementById("need").children[1], "rule · 12 min"]]) {
+    const text = byClass(li, "ftext")[0];
+    assert.equal(text.children[0].className, "fmeta");    // first in the text's own element: a float beside its first line
+    assert.equal(text.children[0].textContent, words);
+    assert.deepEqual(li.children.filter((e) => e.className === "fmeta"), []);    // no column of its own
+  }
+  assert.match(CSS, /\.fmeta \{ float: right;/);
+  assert.match(CSS, /\.finding \{[^}]*grid-template-columns: auto minmax\(0, 1fr\);/);
+  assert.match(CSS, /@media \(min-width: 900px\) \{\n  \.finding:has\(> \.actions\) \{ grid-template-columns: auto minmax\(0, 1fr\) auto; \}\n  \.finding > \.actions \{ grid-column: 3; grid-row: 1 \/ span 2;/);
+});
+
+// A card on two hosts and one with a card a host, whose details are kept, so nothing here runs a tool.
+const secOf = (host) => ({ host, run_id: 9, markdown: "x", updated: T, grey: null, color: "amber", detail_kept: true });
+const TWO_HOSTS = { id: "updates", tool: "updates", title: "Updates", order: 3, color: "amber", sections: [secOf("hub"), secOf("vps")] };
+const PER_HOST = { id: "host@vps", tool: "host", title: "vps", order: 9, color: "amber", sections: [secOf("vps")] };
+async function goTo(hash) {
+  window.location.hash = hash;
+  winListeners.hashchange();
+  await settle();
+}
+
+test("a finding with no case leads to its card's detail on its host, one with a case to its case", async () => {
+  statuses.length = 0;
+  const f = (tool, host, more = {}) => ({ ...NOTE, tool, host, key: `${tool}-${host}`, text: `${tool} on ${host}`, ...more });
+  statuses.push({ ...status(T, [f("updates", "vps"), f("host", "vps"), f("updates", "hub", { case: 511 }), f("hk", "nas"),
+    f("updates", "nas")]), run_code: "code-9", cards: [TWO_HOSTS, PER_HOST] });
+  await poll();
+  await settle();
+  const links = document.getElementById("notes").children.map((li) => linksIn(li).map((a) => a.attrs.href));
+  assert.deepEqual(links, [["#card/updates/vps"], ["#card/host%40vps/vps"], ["#case/511"], [], []]);    // no card, or no such host on it
+});
+
+test("a card has an address, for the whole card or one host of it, and a page opened there waits for its first status", async () => {
+  const panel = document.getElementById("panel");
+  for (const h of ["hub", "vps"]) for (const t of ["updates", "host"]) gets[`/api/detail?tool=${t}&host=${h}`] = { ...KEPT, tool: t, host: h };
+  statuses.length = 0;
+  statuses.push({ ...status(T, []), run_code: "code-9", cards: [TWO_HOSTS, PER_HOST] });
+  await poll();
+  await settle();
+  const title = () => document.getElementById("panel-title").textContent;
+  await goTo("#card/updates");
+  assert.deepEqual([panel.open, title(), byClass(panelBody(), "prun").length], [true, "Updates", 2]);
+  await goTo("#card/updates/vps");
+  assert.deepEqual([title(), byClass(panelBody(), "kept-head").length], ["Updates · vps", 1]);
+  await goTo("#card/host%40vps/vps");
+  assert.equal(title(), "vps");
+  panel.close();
+  panel.on.close();    // the browser fires `close` after close()
+  assert.equal(window.location.hash, "");    // so the same link opens it again
+  for (const bad of ["#card/gone", "#card/updates/nas", "#card/%E0%A4%A"]) {
+    await goTo(bad);
+    assert.deepEqual([panel.open, title()], [true, "No such card"]);
+  }
+  await goTo("");
+  assert.equal(panel.open, false);
+});
+
+test("the cases closed in a day are one folded line with their count, which the digest's link opens", async () => {
+  const day = [1, 2, 3].map((n) => ({ ...CASE, id: 520 + n, closed: T - 100 * n, close_reason: "settled", decided: "quiet", quiet: true }));
+  const fold = document.getElementById("closed");
+  fold.open = false;
+  const shows = async (list) => {
+    closedList = list;
+    statuses.length = 0;
+    statuses.push({ ...status(T, []), run_code: "code-9", open_cases: [{ ...CASE, id: 529 }] });
+    await poll();
+    statuses.push({ ...status(T, []), run_code: "code-9", open_cases: [] });    // one closed since: the list is fetched at once
+    await poll();
+    await settle();
+  };
+  await shows(day);
+  assert.equal(document.getElementById("closed-title").textContent, "Closed in the last 24 h (3)");
+  assert.equal(document.getElementById("cases-closed").children.length, 3);
+  assert.equal(fold.open, false);    // a poll opens nothing
+  await goTo("#cases");
+  assert.equal(fold.open, true);
+  await goTo("");
+  await shows([]);
+  assert.equal(document.getElementById("closed-title").textContent, "Closed in the last 24 h (0)");
+  assert.equal(fold.open, true);    // nor closes what a person opened
+  fold.open = false;
+});
+
+test("a finding in a card is one cut line, and whole in the list above and in the detail", () => {
+  assert.match(CSS, /\n\.card ul\.findings li \{ overflow: hidden; text-overflow: ellipsis; white-space: nowrap; \}/);
+  assert.doesNotMatch(CSS, /\nul\.findings li \{[^}]*nowrap/);    // the panel's own list wraps
+});
+
+test("on a phone a case's title keeps four lines of the screen at most, and a desktop shows it whole", () => {
+  const at = CSS.indexOf("@media (max-width: 600px)");
+  assert.match(CSS.slice(at), /\.case-title:not\(\.counts\) \{ display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; \}/);
+  assert.doesNotMatch(CSS.slice(0, at), /line-clamp/);
+});
+
+test("a case that counts repeats keeps its whole title: the count stands at its end, where the cut would fall", async () => {
+  const classes = async (id, lines) => {
+    await showCase({ ...CASE, id, fix: null, lines });
+    const [title] = byClass(document.getElementById("panel-title"), "case-title");
+    leave();
+    return title.className;
+  };
+  assert.equal(await classes(570, [ln(1, "opened", "x")]), "case-title");
+  assert.equal(await classes(571, [ln(1, "opened", "x"), ln(2, "again", "case 12: the drive stalled again")]), "case-title counts");
+});
+
+test("on a phone every control is a 44 px tap: a row's link is its whole row, and a field is 16 px so iOS doesn't zoom", () => {
+  const at = CSS.indexOf("@media (max-width: 600px)");
+  const phone = CSS.slice(at);
+  assert.match(phone, /\.toplink \{ min-height: 44px;/);
+  assert.match(phone, /\.finding \{ position: relative; min-height: 44px;/);
+  assert.match(phone, /\.finding a\.caselink::after \{ content: ""; position: absolute; inset: 0; \}/);
+  assert.match(phone, /\.finding button \{ position: relative; z-index: 1; \}/);    // its buttons stay taps of their own
+  assert.match(phone, /\.finding:has\(a\.caselink\) \.fmeta::after \{ content: "  \\203A"; \}/);    // the mark that it leads on
+  assert.match(phone, /\n  input, select \{ min-height: 44px; font-size: 16px; \}/);
+  assert.match(phone, /\.field\.check label \{[^}]*min-height: 44px;/);
+  assert.match(phone, /\.sess-turn \{[^}]*min-height: 44px;/);
+  assert.match(phone, /\.prompt p:not\(\.prompt-title\) > a\.caselink \{[^}]*min-height: 44px;/);
+  assert.match(phone, /\n  \.tl-x a\.caselink::after \{ inset: -3px 0; \}/);    // no link reaches into the line under or over it
+  assert.doesNotMatch(CSS.slice(0, at), /caselink::after/);    // a desktop's row keeps its text for the mouse to select
+});
+
+test("a line that names another case links to it by its number, in words our code wrote and nowhere else", async () => {
+  await showCase({ ...CASE, id: 540, fix: null, lines: [ln(1, "opened", "fail nc says case 9 is fine"), ln(2, "again", "case 1234: The drive stalled on 2026-12-20, as in case 7"),
+    ln(3, "repeats", "not counted on case 41: no such case"), ln(4, "opened case", "case 542: New tool"), ln(5, "withdrew", "case 543 (old idea): done"),
+    ln(6, "claude", "see case 8")] });
+  const tl = byClass(panelBody(), "timeline")[0].children;
+  assert.deepEqual([...tl].map((li) => linksIn(li).map((a) => [a.textContent, a.attrs.href])), [[], [["case 1234", "#case/1234"]],
+    [["case 41", "#case/41"]], [["case 542", "#case/542"]], [["case 543", "#case/543"]], []]);
+  assert.match(tl[1].textContent, /again: case 1234: .*The drive stalled on.*, as in case 7/);    // every word as sent
+  leave();
+});
+
+test("a button that only reads runs at one tap: no confirm, and no fix of the finding it stands on", async () => {
+  const log = { label: "Log", tool: "journal", host: "hub", args: { unit: "smbd", since: "7d" }, fix_label: null, reads: true };
+  statuses.length = 0;
+  statuses.push({ ...status(T, [{ ...SMBD, key: "unit:read", actions: [...SMBD.actions, log] }]), run_code: "code-9" });
+  await poll();
+  await settle();
+  calm();
+  const [restart, look] = buttons(document.getElementById("need").children[0]);
+  assert.deepEqual([restart.className, look.className], ["action", "action reads"]);    // amber says it changes something
+  confirms.length = 0;
+  posts.length = 0;
+  runs.push({ lines: [{ out: "a line of the log\n" }, DONE] });
+  tapAction(look);
+  await settle();
+  await settle();
+  assert.deepEqual(confirms, []);
+  assert.deepEqual(posts, [{ tool: "journal", args: { unit: "smbd", since: "7d" }, host: "hub", code: "code-9" }]);
+  assert.match(panelBody().textContent, /Run journal on hub with unit=smbd, since=7d/);    // what ran, over its output
+  // one drawn before the tool list came has no word of the server's on it: the list says so at the tap
+  await showTools({ ...TOOL, name: "journal", reads: true });
+  const drawn = document.createElement("button");
+  drawn.setAttribute("data-action", JSON.stringify({ label: "Log", tool: "journal", host: "hub", args: {} }));
+  document.getElementById("need").append(drawn);
+  runs.push({ lines: [{ out: "x\n" }, DONE] });
+  tapAction(drawn);
+  await settle();
+  assert.deepEqual(confirms, []);
+  drawn.remove();
+  gets["/api/tools"] = [];
+  listeners.visibilitychange();
+  await settle();
+  leave();
+});
+
+test("on a phone a table's long names wrap, and so do a log's lines", () => {
+  const at = CSS.indexOf("@media (max-width: 600px)");
+  assert.match(CSS.slice(at), /\.table td:first-child:nth-last-child\(2\) \{ white-space: normal; \}/);
+  assert.match(CSS.slice(at), /\.log pre \{ white-space: pre-wrap; overflow-wrap: anywhere; \}/);
+  assert.match(CSS.slice(0, at), /\.table th, \.table td \{[^}]*white-space: nowrap; \}/);    // elsewhere short cells keep their line
+});
+
+test("a card whose tool ran again and says the same keeps its element, and its age follows the run", async () => {
+  const shows = async (more = {}, sec = {}) => {
+    statuses.length = 0;
+    statuses.push({ ...status(T, []), run_code: "code-9",
+      cards: [{ ...TWO_HOSTS, ...more, sections: TWO_HOSTS.sections.map((x) => ({ ...x, ...sec })) }] });
+    await poll();
+    await settle();
+    return document.getElementById("cards").children[0];
+  };
+  const first = await shows({}, { updated: T - 600, run_id: 1 });
+  const ages = (e) => byClass(e, "age").map((a) => a.textContent);
+  assert.deepEqual(ages(first), ["10 min ago", "10 min ago"]);
+  const charted = [];
+  const real = FakeEl.prototype.querySelectorAll;
+  FakeEl.prototype.querySelectorAll = function (sel) {
+    if (sel === "figure.chart[data-spec]") charted.push(this);
+    return real.call(this, sel);
+  };
+  const again = await shows({}, { updated: T - 120, run_id: 2 });
+  FakeEl.prototype.querySelectorAll = real;
+  assert.equal(again, first);    // a selection in it, a table scrolled sideways, the focus: all as they were
+  assert.ok(charted.includes(first));    // its charts' history grows with each run
+  assert.deepEqual(ages(first), ["2 min ago", "2 min ago"]);
+  assert.notEqual(await shows({ color: "red" }, { updated: T - 120, run_id: 3 }), first);
+  const drawn = await shows({}, { markdown: "![load](load.png)", run_id: 4 });
+  assert.notEqual(await shows({}, { markdown: "![load](load.png)", run_id: 5 }), drawn);    // an image's address names its run
+});
+
+test("a first open while housekeepd is down says No status, not Loading", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    if (url === "/api/status") throw new TypeError("down");
+    return realFetch(url, opts);
+  };
+  window.location.hash = "";
+  document.getElementById("verdict-text").textContent = "Loading…";
+  try {
+    await import("../../web/app.js?down");
+    await settle();
+    assert.equal(document.getElementById("verdict-text").textContent, "No status");
+    assert.match(document.getElementById("banner").textContent, /Status unavailable/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+// The last test of the file: the module it loads takes over the page's listeners from the first.
+test("a page opened at a card's address opens it once its first status is in", async () => {
+  statuses.length = 0;
+  window.location.hash = "#card/updates";
+  const panel = document.getElementById("panel");
+  let release;
+  const realFetch = globalThis.fetch;
+  const held = new Promise((r) => { release = r; });
+  globalThis.fetch = async (url, opts) => (url === "/api/status" ? (await held, realFetch(url, opts)) : realFetch(url, opts));
+  statuses.push({ ...status(T, []), run_code: "code-9", cards: [TWO_HOSTS] });
+  try {
+    await import("../../web/app.js?again");    // the page loaded anew, on the same stand-in for the DOM
+    await settle();
+    assert.equal(Boolean(panel.open), false);
+    release();
+    await settle();
+    await settle();
+    assert.equal(panel.open, true);
+    assert.equal(document.getElementById("panel-title").textContent, "Updates");
+  } finally {
+    globalThis.fetch = realFetch;
+    window.location.hash = "";
+  }
+});
+

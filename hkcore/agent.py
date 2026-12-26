@@ -33,6 +33,7 @@ from hkcore import agentrules, scrub, triage
 from hkcore.blocks import _LINES, DESCRIPTION_LEAD, bidi_escaped, one_line, strip_spans
 from hkcore.cases import IDLE_STATES, REPLACED, look_on
 from hkcore.notify import PRIORITY, clean_text, cut_words, shown_body
+from hkcore.term import plain
 
 # Every number here has its reason beside it (RULES.md rule 11). Measured figures are from the store of a real
 # fleet, 2026-11-02 to 2026-11-07. A prompt never ends by time: it waits for an answer, its turn's end, or the
@@ -238,6 +239,24 @@ def key_names(value):
     if len(keys) > KEYS_MAX:
         text += ", and %d more" % (len(keys) - KEYS_MAX)
     return text or "none"
+
+
+# A code span as web/md.js reads one: a run of backticks up to the next run as long.
+_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
+
+
+def _plain_line(line):
+    """`line` of Claude's words as plain text: no colour spans and no marks of bold or code. What stands between
+    backticks stays as written, its `_` and `*` too (a file's name, a command), so it is held aside, under U+FDD0 (a
+    noncharacter, no text's own), while the marks around it go."""
+    held = []
+
+    def hold(m):
+        held.append(m.group(2))
+        return "\ufdd0"
+
+    words = plain(strip_spans(_CODE_SPAN.sub(hold, line.replace("\ufdd0", "")))).replace("`", "").split("\ufdd0")
+    return "".join(w + code for w, code in zip(words, held + [""]))
 
 
 def why_line(kind, why):
@@ -2203,12 +2222,12 @@ class AgentRunner:
                                                    "started": self.clock()}
 
     def _why_of(self, text):
-        """The first line with words in it, plain, cut at a word. The cut comes after the redaction, so it can't leave
-        half a secret that no pattern matches."""
+        """The first line with words in it, without its marks of bold and code (_plain_line), cut at a word: every client
+        shows it as plain text. The cut comes after the redaction, so it can't leave half a secret that no pattern matches."""
         for line in scrub.redact(clean_text(text), self.config.secrets()).splitlines():
-            plain = one_line(strip_spans(line))
-            if plain:
-                return cut_words(plain, WHY_MAX)
+            words = one_line(_plain_line(line))
+            if words:
+                return cut_words(words, WHY_MAX)
         return ""
 
     def _tool_label(self, name, tool_input):

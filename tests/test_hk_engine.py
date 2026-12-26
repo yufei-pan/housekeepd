@@ -2274,9 +2274,9 @@ def test_actions_attach_to_their_finding(engine):
     feed(engine, "host", "hub", ["warn [unit:smbd.service] smbd.service failed"], extra=actions)
     f = findings(engine)[0]
     assert f["actions"] == [{"label": "Restart smbd", "tool": "unit-restart", "host": "hub", "args": {"unit": "smbd"},
-                             "fix_label": None},    # this unit-restart has no label
+                             "fix_label": None, "reads": False},    # this unit-restart has no label
                             {"label": "Restart nmbd", "tool": "unit-restart", "host": "hub",    # where the run was
-                             "args": {"unit": "nmbd"}, "fix_label": None}]
+                             "args": {"unit": "nmbd"}, "fix_label": None, "reads": False}]
     feed(engine, "host", "hub", [], exit=1, reason="exit 1")    # the last ok output still holds the actions
     assert len(findings(engine)[0]["actions"]) == 2
 
@@ -4725,6 +4725,30 @@ def test_status_ships_the_tools_filled_label_with_each_finding_button(labelled):
                                                                     ("Card text", None)]
 
 
+def test_status_says_which_button_only_reads(labelled, tmp_path):
+    make_tool(tmp_path / "tools", "journal", 'title = "Journal"\nhost = "any"\n[params]\nunit = { type = "text" }\n', RUN)
+    make_tool(tmp_path / "tools", "answer", 'title = "Answer"\nneeds_confirm = true\nhost = "any"\n', RUN)
+    labelled.tools.update(load_tools(tmp_path / "tools", [h.name for h in HOSTS]))
+    extra = button("app.service") + "".join(
+        '```action\n{"label": "%s", "tool": "%s", "args": {}, "for": "unit:app.service"}\n```\n' % pair
+        for pair in (("Log", "journal"), ("Yes", "answer"), ("Odd", "no-such-tool")))
+    feed(labelled, "host", "vps", [APP], extra=extra)
+    [f] = [f for f in labelled.status(labelled.clock.t)["findings"] if f["key"] == "unit:app.service"]
+    assert [(a["label"], a["reads"]) for a in f["actions"]] == [("Restart it", False), ("Log", True), ("Yes", False),
+                                                                ("Odd", False)]
+
+
+def test_a_broken_tools_button_is_no_look_and_its_case_keeps_the_fix(labelled, tmp_path):
+    # a tool.toml that does not parse leaves `changes` unread: that is no tool that changes nothing
+    cid, code = app_case(labelled)
+    (tmp_path / "tools" / "unit-restart" / "tool.toml").write_text('title = "x\n')
+    assert labelled.reload_tools()["ok"] is True and labelled.tools["unit-restart"].error
+    feed(labelled, "host", "vps", [APP], extra=button("app.service"))
+    [f] = [f for f in labelled.status(labelled.clock.t)["findings"] if f["key"] == "unit:app.service"]
+    assert [a["reads"] for a in f["actions"]] == [False]    # the page keeps its edge and asks before it
+    assert labelled.store.case_fix_code(cid, labelled.clock.t)["code"] == code
+
+
 def test_status_fix_label_is_not_cut(labelled):    # R28
     unit = "u" * 120 + ".service"
     feed(labelled, "host", "vps", ["warn [unit:app.service] x"], extra=button(unit))
@@ -4738,8 +4762,18 @@ def test_case_fix_ships_an_uncut_confirm_label_but_the_push_label_stays_cut(labe
     cid, code = app_case(labelled, unit=unit)
     fix = labelled.cases.detail(cid, labelled.clock.t, with_code=True)["fix"]
     assert fix["confirm_label"] == "Restart " + unit
-    assert fix["label"].endswith("\u2026") and len(fix["label"]) <= len("Restart ") + 80    # the push's button
-    assert labelled.notifier.extras[0]["actions"][0]["label"] == fix["label"]
+    pushed = labelled.notifier.extras[0]["actions"][0]["label"]    # a push's button has no row beside it: the tool's words
+    assert pushed.endswith("\u2026") and len(pushed) <= len("Restart ") + 80
+
+
+def test_a_cards_fix_has_the_name_of_its_button_on_the_case_page_too(labelled):
+    cid, code = app_case(labelled)
+    [f] = [f for f in labelled.status(labelled.clock.t)["findings"] if f["key"] == "unit:app.service"]
+    fix = labelled.cases.detail(cid, labelled.clock.t)["fix"]
+    assert (f["actions"][0]["label"], f["actions"][0]["fix_label"]) == ("Restart it", "Restart app.service")
+    assert (fix["label"], fix["confirm_label"]) == ("Restart it", "Restart app.service")    # one button, one confirm
+    labelled.store.update_case(cid, actions=None)    # a fix that is no card's button keeps the tool's words
+    assert labelled.cases.detail(cid, labelled.clock.t)["fix"]["label"] == "Restart app.service"
 
 
 def test_open_case_takes_its_cards_current_button(labelled):
@@ -4749,7 +4783,7 @@ def test_open_case_takes_its_cards_current_button(labelled):
     feed(labelled, "host", "vps", [APP], extra=button("b.service"))    # the card's next run: another button
     assert labelled.store.fix_code(code)["void"] == "changed"
     fix = labelled.cases.detail(cid, labelled.clock.t, with_code=True)["fix"]
-    assert (fix["args"], fix["label"]) == ({"unit": "b.service"}, "Restart b.service") and fix["code"] != code
+    assert (fix["args"], fix["confirm_label"]) == ({"unit": "b.service"}, "Restart b.service") and fix["code"] != code
     assert labelled.store.fix_code(fix["code"])["source"] == "card"
     with pytest.raises(PermissionError) as e:
         labelled.run_fix(code, labelled.clock.t)

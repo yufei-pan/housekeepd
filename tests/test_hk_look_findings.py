@@ -128,6 +128,21 @@ def test_what_the_look_numbers_is_what_the_page_lists_with_a_fix_button(e):
     assert held in e.fixable("vps", now + 1801)    # past its hold the page lists the hog, and the look numbers it
 
 
+def test_a_finding_whose_only_button_reads_has_no_fix_button_so_its_item_opens_a_case(e, tmp_path):
+    # a unit with no Restart (a slice, or one the site lists as no fix) has only its Log: a look at it, nothing that fixes
+    make_tool(tmp_path / "tools", "journal", 'title = "Journal"\nhost = "any"\n[params]\nunit = { type = "text" }\n', RUN)
+    e.tools.update(load_tools(tmp_path / "tools", [h.name for h in HOSTS]))
+    feed(e, "host", "vps", [], extra=card(("warn", "user-1000.slice failed", "unit:user-1000.slice"),
+                                          buttons=[("Log", "journal", {"unit": "user-1000.slice"}, "unit:user-1000.slice")]))
+    failed = fid(e, "host", "vps", "unit:user-1000.slice")
+    assert e.fixable("vps", e.clock.t) == {}
+    look = look_of(e)
+    assert "- warn host: user-1000.slice failed" in e.cases.evidence_for(look, e.clock.t)    # and it has no number
+    answer(e, look, {"title": "A slice failed on vps", "why": ["w"], "finding": failed})
+    assert list(items_on(e)) == ["A slice failed on vps"] and look_lines(e, look) == []
+    assert e.cases.digest_parts(look["opened"], e.clock.t + 120)["look_lines"] == ["vps: needs you: A slice failed on vps"]
+
+
 def test_fixable_reads_each_tools_latest_output_once_however_many_findings_it_has(e, monkeypatch):
     feed(e, "host", "vps", [], extra=card(
         ("warn", "app.service is slow", "unit:app.service"), ("warn", "web.service is slow", "unit:web.service"),

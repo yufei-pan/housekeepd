@@ -3256,3 +3256,43 @@ entries go last, in the same commit as the change:
   already, and do not merge the records: a first build that joined all parts into one case needed that case to open, be
   judged and push again, and so put each alert's push at the mercy of the state the others had left. Hide only what
   was judged: a part nobody judged keeps the sign that says so.
+
+## 2026-12-25 A list that parts read as "the fixes" says which of its items is none
+- Changed: a button on a finding can be a look: one of a tool that changes nothing and takes no confirm
+  (`toolspec.only_reads`), first the host card's Log on a failed unit (`journal`). Each button in `/api/status` says so in
+  `reads`; the page and `hk tui` run such a one at one tap, with no confirm and no `for`; and it is never a case's or a
+  push's fix (`CaseBook.fix_of`), nor "a different fix" to the safe list (`SafeList.consider`). In the same batch a case's
+  `fix.label` became the card's own button's label where the fix is that button (`confirm_label` keeps the tool's), a
+  detail view's button names its finding as the row's does, and a card has an address, `#card/<id>[/<host>]`.
+- Why we had to change: a failed unit's row offered Restart and no way to see why it failed; the unit's log was a form at the
+  page's end, with the host and the unit to type.
+- Original design was wrong because: `action` meant "the finding's fix" everywhere it was read: the first one became the
+  case's fix, any one but the approved made a comeback "another rule's" and kept it silent, and every one asked. The first
+  button that fixes nothing would have been pushed as a fix for a slice, which has no Restart.
+- Lesson: when a list is read by several parts as one kind of thing, give each item its kind before the first item of another
+  kind goes in, computed once where the list is made, and let each reader ask for the kind it acts on. Look for the
+  readers that ask "is the list empty": those change meaning without a line of theirs changing.
+
+## 2026-12-25 What is on the screen is kept up to date, not only what is busy
+- Changed: the page asks for what is new on whatever case it shows: every 1.5 s in a turn and after a tapped fix, every 15 s
+  otherwise, open or closed, and draws it again when a field of it changes. The redraw 3 s after a fix and the status poll's
+  own look for a turn on the shown case are gone.
+- Why we had to change: the page a push opens said "No verdict yet" until the next tap: the verdict came after the push for
+  306 of 586 cases, the median 6 minutes later, and nothing brought it. A tapped fix said "the result lands here", and drew
+  once, 3 s later; one of the two on record took 176 s.
+- Original design was wrong because: the poll was built for a conversation, so it ran while one did. Each other thing that
+  can change on a case then needed its own special case, and most had none.
+- Lesson: a view that a person reads and waits on polls for as long as it is shown, and asks its answer what changed;
+  "is something busy" sets only how often. A list of the things that may change is always missing one.
+
+## 2026-12-25 A load that failed answers no question with its defaults
+- Changed: `/api/tools` (and `hk list --json`) give each tool `reads` (`toolspec.only_reads`: it loaded, changes nothing
+  and takes no confirm), false for a tool whose tool.toml did not load. The page draws a button in a card's detail by it,
+  as a finding's row does by its own `reads`, and judges nothing from `changes` and `needs_confirm` itself.
+- Why we had to change: a tool whose tool.toml does not parse keeps the loader's defaults, `changes` false among them, and
+  was read as a look: an auto-fix with it went dead with no push, its button asked nothing on the page, and its case's fix
+  was voided. A detail's button, which the page judged by the same two fields, was drawn as a change while it asked nothing.
+- Original design was wrong because: a default stood for "not read" and read as the harmless answer, and a second client
+  answered the same question from the same fields by a rule of its own.
+- Lesson: where a load can fail, its defaults must not read as the harmless answer to anything asked later: answer each
+  question once, where the load's outcome is known, and send the answer.

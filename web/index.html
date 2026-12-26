@@ -17,23 +17,24 @@
   <img id="brand-icon" class="brand-icon" src="/static/icon-grey.svg" alt="">
   <span class="brand">housekeeping</span>
   <span id="fresh" class="fresh"></span>
+  <a class="toplink" href="#tools">Tools</a>
   <a class="toplink" href="#safe">Safe list</a>
-  <a id="shell" class="shell" target="_blank" rel="noopener noreferrer" hidden>Shell</a>
+  <a id="shell" class="toplink" target="_blank" rel="noopener noreferrer" hidden>Shell</a>
 </header>
 <main>
-  <ul id="claude" class="sessions" aria-label="Claude Code sessions" hidden></ul>
   <p id="banner" class="banner" role="alert" hidden></p>
+  <h1 id="verdict" class="verdict" aria-live="polite"><span class="dot"></span><span id="verdict-text">Loading…</span></h1>
+  <p id="tools-off" class="tools-off" hidden></p>
+  <ul id="claude" class="sessions" aria-label="Claude Code sessions" hidden></ul>
   <section id="ask" class="ask" hidden></section>
   <section class="summary" aria-live="polite">
-    <h1 id="verdict" class="verdict"><span class="dot"></span><span id="verdict-text">Loading…</span></h1>
-    <p id="tools-off" class="tools-off" hidden></p>
     <ul id="need" class="flist"></ul>
     <ul id="notes" class="flist notes"></ul>
   </section>
   <section id="suggestions" class="ideas" aria-labelledby="suggestions-title" hidden>
     <h2 id="suggestions-title">Suggestions</h2>
     <ul id="suggestion-list" class="flist"></ul>
-    <details id="tasks" class="tasks" hidden>
+    <details id="tasks" class="fold" hidden>
       <summary id="tasks-title">Tasks</summary>
       <ul id="task-list" class="flist"></ul>
     </details>
@@ -44,14 +45,16 @@
   <section id="cases" class="cases" aria-labelledby="cases-title">
     <h2 id="cases-title">Cases</h2>
     <ul id="cases-open" class="flist"></ul>
-    <h3 class="sub">Closed in the last 24 h</h3>
-    <ul id="cases-closed" class="flist"></ul>
+    <details id="closed" class="fold">
+      <summary id="closed-title">Closed in the last 24 h</summary>
+      <ul id="cases-closed" class="flist"></ul>
+    </details>
   </section>
-  <section class="tools">
+  <section id="tools" class="tools">
     <h2>Tools</h2>
-    <p class="dim"><a href="#safe">Safe list</a>: the fixes housekeepd runs by itself, and the offers waiting for a
-      tap.</p>
-    <div id="tools"><p class="dim">Loading…</p></div>
+    <p class="tools-safe dim"><a class="toplink" href="#safe">Safe list</a> The fixes housekeepd runs by itself, and the
+      offers waiting for a tap.</p>
+    <div id="tool-list"><p class="dim">Loading…</p></div>
   </section>
 </main>
 <dialog id="panel" class="panel" aria-labelledby="panel-title">

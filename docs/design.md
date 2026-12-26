@@ -1184,7 +1184,8 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   block, to its last 20 (`term.LOG_TAIL`), under a line that says how many it leaves out and the `hk read` that prints
   them.
 - `action`: a button, `{"label", "tool", "args", "for"}`. `for` ties it to a finding's key, which makes it that
-  finding's fix. It runs on the host whose run printed it: it has no host of its own, and a `host` among its arguments is
+  finding's fix (of a tool that only reads, a look on it: `only_reads`, which is no fix button anywhere one is asked
+  for: `fix_of`, `SafeList.consider`, `Engine.fixable`). It runs on the host whose run printed it: it has no host of its own, and a `host` among its arguments is
   dropped, in every spelling `hk run` reads as the host (`blocks._make_action`, `md.js` `makeAction`), so a finding's words
   and its button are always about one host. Each client is told that host and names it (the page's confirm, the terminal's
   `hk run ... --host` line; `--host '<host>'` for a run typed with none, whose stream names no host). A `unit-restart` button for a unit whose restart is no fix never leaves the run's text: `buttons.py`
@@ -2694,7 +2695,7 @@ Tools list) or by a tap on its button on an open finding. Each check below reads
   None, not ""), so the tap must send it back, and a tap with none is refused.
 
   What each caller gets:
-  - the finding's button on the home page: it runs, after its one confirm, with no offer;
+  - the finding's button, on the home page or in its card's detail view: it runs, after its one confirm, with no offer;
   - `hk run` and the Tools list, the page's or `hk tui`'s (`by_hand`): it runs;
   - a Claude turn's `hk run` (it names its case): it runs, as a typed one does ("A turn's run of a tool only a person
     starts", below);
@@ -2742,8 +2743,8 @@ refused is refused, token or not. `hk` sends no login header.
 - **At the door** (`Engine.run_now`, and `run_from_finding`, which passes it on): a keyword `page`, False unless given,
   which `/api/run` sets from `who == "page"`, never from the request's body or arguments. Without it the door raises
   `ValueError("not run: <tool> runs only from the page (a tap or the Tools list there)")` before it reads the arguments.
-  For a `page_only` tool this replaces the `person_only` check: a detail view's button is neither `by_hand` nor a
-  finding's, and must run.
+  For a `page_only` tool this replaces the `person_only` check: a detail view's button may be for no finding, and must
+  run.
 
   What each caller gets:
   - the page's Tools list, a finding's button on the home page and a button in a card's detail view: it runs, after the
@@ -2871,8 +2872,14 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   once there for the page, `hk` and hwstat. Each of a finding's buttons has `fix_label`: its fix tool's `label`
   filled in by `toolspec.fix_label(..., cut=False)` (each value one-lined but not cut to 80 characters, so the
   confirm shows the whole argument; pushes and offers use the cut label), or null when the tool has none; the page's
-  confirm reads it. A case's fix likewise ships `confirm_label` (uncut) beside its `label` (cut, the push's
-  button); the case page's fix confirm reads it.
+  confirm reads it. And each has `reads` (`toolspec.only_reads`: a known tool that loaded, with neither `changes` nor
+  `needs_confirm`; `/api/tools` gives each tool the same `reads`, and the page draws a button in a card's detail by it,
+  whatever the run's own text claims),
+  true for a look such as the Log of a failed or stopped unit (`journal`, from the host card): the page and `hk tui` run it at one tap,
+  with no confirm and no `for`, and it is never a case's fix (`CaseBook.fix_of`) nor a button of the problem to the safe
+  list (`SafeList.consider`), where it would stand for a different fix. A case's fix likewise ships `confirm_label` (uncut), which the case page's fix confirm reads, beside its
+  `label`: the button's own when the fix is its card's button, so "Upgrade now" on the finding's row is "Upgrade now" on
+  its case, else the tool's label, cut. A push's button, with no row beside it, always has the tool's.
 
 **Host notes.** Each host has notes, at most 8 KB, that the user writes: on the page, with `hk notes`, or by a
 Noise or Should-have-pushed tap, which appends one line quoting the case title. The model reads them as trusted text
@@ -2880,7 +2887,9 @@ in every triage. A Claude turn's `hk notes --set` or `--append` matches no rule 
 given the standing change (`STANDING_CHANGES`), stands between a turn and them; in `default` a tap does.
 
 **The inbox.** `POST /api/tell` (`hk tell`) stores a note of at most 4 KB as a case. An urgent note is triaged
-now; a deferred one waits for the first daily look on or after its date. A security note always pushes.
+now; a deferred one waits for the first daily look on or after its date, and until then its case is a `note` (blue, not
+amber: nothing is asked of the user yet, `level_of`). A security note always pushes. Its title is its first line, at most
+80 characters (`NOTE_TITLE`), a longer one cut at a word with `…` (`_note_title`, a conversation's too).
 The triage model marks a note `settled` only when what it asks was answered or checked with its read-only tools; a request
 they can't carry out (a shell command, a file read) is `settled: false`, and the note goes to `needs_claude`. A security
 note is never the model's to settle, as it is never Claude's (`hk settle`, below): the model isn't asked for `settled` on
@@ -3142,7 +3151,8 @@ it; the scout reviews it, through `listeners:<host>`.
   code is minted per push and is no fix code: `case_fix_code` and `expire_fix_codes` don't see it, so it never reaches
   `detail` and outlives its case, for `ASK_CODE_TTL_S`.
 - **A turn's result** pushes (kind `agent`, body `agent_why` or "open the case", title `Claude finished: <the case's
-  title>` or `Claude failed: <...>`, `security` for a security note) at the turn's end when the case's `agent_push_result` says to. A failed
+  title>` or `Claude failed: <...>`, `security` for a security note; `agent_why` is the first line of Claude's last words, as
+  plain text: no marks of bold or code, what stands between backticks as written, cut at a word, `_why_of`) at the turn's end when the case's `agent_push_result` says to. A failed
   turn's body is always "open the case", since `agent_why` may still hold an older turn's. The column is 1 when someone
   asked (`look(push_result=True)`, also on a turn already running or waiting; the tick sets it for a process whose
   typed words are `TYPED_PUSH_S` old) and 2 for a pick-up of an urgent or security note, which pushes only while the
@@ -3615,8 +3625,8 @@ differing prompt (`Deny it on the case page`), a question and a plan are a link 
 leads with the case's host and title (`title`, the server's), so the reader knows which conversation Allow is for, and a
 waiting case with prompts has no case row of its own beside them. Its
 rows are kept by prompt id, so a reason being typed survives the poll, and one just answered stays for one more poll to
-say what became of it. A prompt that is new, or has moved (the one above it went and it slid up under the thumb that
-answered it), takes no tap for 600 ms, on both pages: a double tap can't answer the next prompt unread. The answer is
+say what became of it. A prompt's taps are held like any other's (A tap lands only where it was meant), on both pages,
+so a double tap can't answer the next prompt unread. The answer is
 `POST /api/prompts/<id>` with `allow` a JSON bool and `message` when a reason was typed; a 410 says `already answered` and
 redraws. A question sends `answers` of `{question: label | [labels] | {"text": text}}`, one per question: a typed text and
 a chosen option are exclusive. A question and an option are drawn in the server's `shown` and sent in their `question`
@@ -3638,7 +3648,44 @@ confirm names what it turns on again, from the tool's `replaces`, and says so on
 did not load says the server's `note`), and a tool
 that's off shows `off` and has no Run form. `tools_off_line` is one line under the verdict, as the server wrote it.
 
-**The logo** is an h that is also a house, with a light at its top right (`web/icon-*.svg`). `setIcon` gives the tab and the header the light the verdict's tone has, and grey before the first status, after a failed poll and when status is late. A home screen icon can't change, so `web/apple-touch-icon.png` is fixed at green.
+**The logo** is an h that is also a house, with a light at its top right (`web/icon-*.svg`). `setIcon` gives the tab and the header the light the verdict's tone has, and grey before the first status, after a failed poll and when status is late (`noStatus`): then the tab's title reads `No status · Housekeeping` and the verdict's words are muted under a grey dot too, so an old "All good" is never read as today's. A home screen icon can't change, so `web/apple-touch-icon.png` is fixed at green.
+
+**The home page, read at a glance.** Top to bottom: the header (the logo with its light; Tools, Safe list, Shell), the
+banner when the page can't tell, the verdict, the off tools' line, the Claude Code sessions, the ask box, what needs you,
+the notes, the suggestions, the cards, the cases, the tools. The verdict is the first line read because it answers the
+question the page is opened with; it stood under the sessions and the ask box, two thirds down a phone's screen (551 of
+844 px with twelve sessions). Its counts break between them, never inside one (`drawVerdict`). On a phone the header's name
+gives way to its links, and the sessions are two a row, each chip 44 px high, one tap on its name's link where it has
+one and one on `shell`, so twelve take about 300 px (`style.css`, the phone block).
+
+**The home page's rows.** A row is its dot, its text with the muted tool and age at the right end of the first line
+(`rowMeta`, a float, so a long text runs on under it: a column of its own left a phone's text 194 of 390 px all the way
+down), the why, and its buttons: under the text, and from 900 px at the row's right end, where they take no line of their
+own. On a phone the whole row but its buttons is the tap that opens its
+case or card, where it has one (the link's `::after` covers it), and a `›` after the age says so in place of underlines, as every control
+there is at least 44 px (the calls inside an open run of a turn's timeline aside); on a wide page the link is the text,
+underlined, so a mouse can still select the row. A card keeps its element while it says the same, whichever
+run said it (`cardSig`: only its age moves), so a selection, the focus or a table scrolled sideways outlives the tool's
+next run. In a card a finding is one line, cut with an ellipsis, as in the terminal's box
+(`.card ul.findings li`): the same text stands whole in the list above, or in the card's detail. The cases closed in the last 24 h are one folded line with their count (`#closed`; 37 of them took 6.6 phone screens
+between the cards and the Tools); `#cases`, the digest's link for what was kept quiet, opens it. A drag that
+selects text in a card ends in a click as well, which opens nothing and closes no panel (`selecting`).
+
+**A tap lands only where it was meant.** One rule for every draw the page makes by itself or after an answer (`drawHeld`):
+a tap (a button, a link, a card) that is new, or has moved on the screen, takes no tap for 600 ms (`INERT_MS`: the second
+half of a double tap comes well inside it, a look and a tap take longer), since the thumb was aimed at what stood there
+before. A note's Dismiss can't be taken back, and an offer's button approves a standing auto-fix. It is judged on the
+screen, not by a row's number: each tap's place, its words and those of the row or prompt it stands in are read just before
+the draw and just after it, so whatever slides it counts (a row above its list, a session chip, the banner, a row that
+grew by its why, an answered prompt's taps going), one that a draw builds anew where it stood stays a tap, and a scroll of
+the reader's own is no move. Two moves within the time count from the last. The tap is made `inert`, not its row or block,
+so a field beside it keeps the focus and a phone its keyboard: the reply box's words stay, only Send waits. It covers the
+home page's draws but the page's own first, a case page's and the safe list's (the first draw of one just opened holds all
+it brings, for the double tap that opened it), an answered prompt's, and the page's own scroll after Accept. What a tap of the reader's own opens in place (the
+reason box, a fold, a run's box) is no such draw and is a tap at once. Two things it does not see as they are: a row that
+the browser's scroll anchoring keeps still under the eye, when another arrives above what is on screen, is held all the
+same, as places are read before the browser adjusts the scroll; and a card moved later, by a chart that fills in or by the
+desktop's packing, is not held, a tap on a card only opening it.
 
 **The page** (`web/`) is static files under a strict CSP: no inline script or style. It polls `/api/status`, draws
 cards from the markdown with `md.js` and charts with `chart.js`, and streams a tool run's output from `/api/run`.
@@ -3681,6 +3728,14 @@ else in it, ends the stream, as it ends the detail's own; the run itself goes on
 the home page. Why: each tap used to replace the detail with its run, so a card with a button per item (a list of
 questions, each with its options) had to be opened again for every next tap.
 
+On a phone the panel's title, which stays while a case scrolls, takes four lines at most (`.case-title`,
+`-webkit-line-clamp`; not one that counts repeats, whose count stands at its end): 28% of one fleet's cases have titles over 150 characters, and one of 270 left 531 of 844 px to read
+in. The whole text is the timeline's first line (`opened: warn <text>`); a suggestion's has none, and its 120 characters
+fit.
+
+On a phone a two-column table's names wrap (elsewhere they keep their line: a 55-character answer to a question pushed the
+question off the screen), and so do a log's lines.
+
 The panel's body is its scroll box (`flex: 1 1 auto; min-height: 0`), and a scroll past its end stops there
 (`overscroll-behavior: contain`, Safari 16 on), so a drag inside a body with something to scroll stays in it. While
 the panel is open the page under it is locked (`html:has(dialog.panel[open]) { overflow: hidden }`), which covers a drag
@@ -3692,16 +3747,22 @@ resolved; a comment there points to Safari 26.4's release notes) is fixed in rec
 element) and 317941 (a leak under one touch sequence) are still open. So the user's iPhone decides; on an older iOS,
 with the page scrolled down, a drag on the head or on a short body may still move it. The page keeps its scrollbar's room (`html { scrollbar-gutter: stable }`), so a
 desktop page with classic scrollbars doesn't shift sideways when the panel hides its scrollbar.
-`#case/<id>` opens a case and `#cases` lists them. A finding the status marks `look` has Look into it on its row, which
+`#case/<id>` opens a case and `#cases` lists them. `#card/<id>` opens a card's detail on all its hosts and
+`#card/<id>/<host>` on that one (`<id>` as the status sends it: a tool's name, `host@web1` for a card a host; a page opened
+there waits for its first status). A finding's text leads to its case, and with no case to its card's detail on its host
+(`cardHref`), where the thing itself is: a question for the person has its buttons there, and nowhere in the row. One
+with neither (its tool has no card, as a detector's, or no card shows its host) is text alone, with no `›`. A finding the status marks `look` has Look into it on its row, which
 posts `/api/ask {finding}` and sets `#case/<id>`. `#safe` opens the safe list (`GET /api/safe`): each entry with
 Pause or Resume and Remove (Remove asks once), then the open offers with Approve (`via: "list"`). A finding's fix
 button sends `for` (the finding's tool, host and key) with `confirm`, and a `done.offer` is shown under the run's
-output with its button (`via: "home"`). The case page shows its `offer` under the fix's timeline line (`via:
+output with its button (`via: "home"`). The same button in the card's detail sends the same `for`: `md.js` makes it from
+the key the tool printed and the tool and host of that run (`ctx`), so a detail's Reboot runs and a fix there earns its
+offer; a button for no finding sends none. The case page shows its `offer` under the fix's timeline line (`via:
 "case"`), Resume and Remove for a paused `safe` entry, and no fix button while `autofix_running`. A fix's confirm
 reads `<label> on <host>?` and the tool's description when the server sent a label (a finding button's `fix_label`,
 a case fix's label for a tool with one), else the tool, host and arguments. The page never fills a label itself.
 
-**A conversation on the page.** `#ask` above the summary is `hidden` only before the first status. `renderAsk` draws it
+**A conversation on the page.** `#ask` above what needs you is `hidden` only before the first status. `renderAsk` draws it
 from `status.agent`: with the agent off, only `why`; otherwise one box, made once so a poll never touches the draft, and
 `limit_text` as its footer. Send posts `/api/ask {text}` and sets `#case/<id>`. A case page works from the detail's own
 `agent` view (`agentEls`), so a case opened from a push link draws right before the first status: off, only `why`.
@@ -3785,8 +3846,7 @@ which is the only place a broken `[scout] notes` shows on the page; and the last
 
 A suggestion's page draws its evidence once, at the top, by `renderMarkdown(body, {textOnly: true})`: every fence plain code,
 no images, spans as written, links through `safeHref`. The title is the panel's, as text. Its taps stand right under the
-body, from `c.taps`, and take nothing for `INERT_MS` after a page's first draw, as a new prompt does (a poll's redraw never
-dims them). Accept's turn is further down, so the panel goes there. Stop's words on a suggestion's page have their own line
+body, from `c.taps`, held as every tap is. Accept's turn is further down, so the panel goes there. Stop's words on a suggestion's page have their own line
 under Stop. On a case of source `scout` that the scout reads back (a suggestion or its `--security` case, not its own look)
 Dismiss opens a reason box on one row with its send button, kept in the case's view through a redraw, and
 the send sends `{reason}` when there is one; on an accepted idea, which closes `done`, both read `Done`. A scout's
@@ -3857,7 +3917,7 @@ page has none: a panel taller than the visible part (an older iOS) is harmless o
 scrolls a focused field inside the panel's own scroll box. A desktop is unchanged: the page stays, dimmed, around the
 panel. On a desktop the bar is in the flow: Resolve on its own row at the right, under the other taps, the words above it.
 A suggestion's Accept stays with its taps under its body. The bar is part of the draw like the rest: a redraw builds it
-again, its Resolve is inert when new to a draw and drawn at work while `view.checking` is set, as before. The page doesn't
+again, and Resolve is drawn at work while `view.checking` is set, as before. The page doesn't
 ask to draw under a phone's home indicator (no `viewport-fit=cover`), so the safe-area insets are 0 and the bar has no
 safe-area padding. **What was checked where:** the home page's absence, the box and Send on one row with the keyboard up, and
 the hidden bar were seen on a real iPhone on 2026-11-12 (a fixture page with made-up cases; the user's screenshots). Not
@@ -3870,10 +3930,7 @@ action; Send sits under its box at the right edge on a desktop, and on a phone i
 wide at the right of the box: a browser scrolls the focused box above the keyboard and takes what is on its row along,
 and under the box Send was cut at the panel's edge (a real iPhone, 2026-11-12). The case's reply box and the home page's
 ask box are the one `.words` box, so both do it (`.words` in the phone block of style.css; a reason's send button was
-already on its field's row). A case's taps are inert for 600 ms when new to a draw (not only a suggestion's: Dismiss
-and Resolve can sit mid-screen under the second half of the double tap that opened the panel), and so are Send and Look
-into it or Stop (`agentEls`; Look into it and Stop are full width on a phone). `inert` leaves a button that is disabled alone: a Resolve check
-at work stays disabled when the case is opened again. A case with no Resolve
+already on its field's row). A Resolve check at work stays disabled when the case is opened again. A case with no Resolve
 says why in a dim line where it would be (`resolve_why`: a login case; it names Expected only when the case has
 that tap, `expectable_items`). Resolve reads `Resolve: check now` when `resolve_check` names a check, says `Checking…` and `Running
 <tool> on <host>…` while the request runs, then the server's `words` (amber when the check found it still there or could
@@ -3883,6 +3940,10 @@ set, so a redraw (a poll, coming back to the page) draws the button at work (`Ch
 starts nothing; the answer redraws the case with its words. The fix button, Allow and Approve keep their amber edge:
 they run something on a host.
 
+A log line that names another case in our own code's words (`again`, `repeats`, `withdrew`, `opened case`) links to it by
+its first number (`NAMES_CASE`), so a case that counts a problem leads to each repeat; a number in anyone else's words is
+text.
+
 `lineEl` keeps a conversation's lines away from the data blocks: `you`, `asked` and `agent` are text, `claude` is
 `{textOnly: true}`, and a `claude-tool` (and a capture's excerpt) is a fold with a `<pre>` set as text, never
 `foldEl`. `liveEl` draws `live.text` text-only and `Running: <tool text> (age)`, the age moved by `updateAges`; with
@@ -3891,16 +3952,19 @@ is more than a Stop button. A case
 with no `no_verdict` from the server draws no "No verdict yet", and `claude_label` is the only source of `for Claude
 Code` and `Claude looked`.
 
-`pollCase` runs by `setTimeout` every 1.5 s in `queued`, `running`, `waiting` and `closing`, and every 15 s in
-`limited`, with `after` set to the highest line id seen; a detail with `after` carries no `evidence` (up to 64 KB,
+`pollCase` runs by `setTimeout` for whatever case is on the page, open or closed: every 1.5 s in `queued`, `running`,
+`waiting` and `closing` and after a tapped fix until its own line is in, and every 15 s otherwise (`CASE_IDLE_MS`, the home
+page's own pace), with `after` set to the highest line id seen; a detail with `after` carries no `evidence` (up to 64 KB,
 read by nobody polling) and cut prompts. It appends new lines and replaces the live and prompt regions only. Each new
 prompt id, cut or not, is shown from one fetch of the case without `after`, kept by id until the poll stops listing
 it: a poll's own copy is never drawn as a command, and a fetch that fails is tried at the next poll with nothing drawn
-till then. When the state's kind, the session, `enabled` or `limit_text` changes, it draws the case once, which starts
-the next poll if one is due, and a draw that fails leaves the page as it is and the poll goes on. A status poll that
-finds a turn on the shown case with no case poll running (a push's tap, `hk ask`) draws it too, so the poll starts:
-the case is in `open_cases` with a turn state, or, for a closed case, listed in `agent.running`. Coming back to the
-page (`visibilitychange`) draws the shown case again, since a turn may have run and ended while it was away. With the
+till then. When the state's kind, the session, `enabled`, `limit_text` or any field of the case itself changes (`pollKey`: the
+verdict, the fix, an offer, the taps, how it closed; not its lines, nor what a turn writes as it goes, `why` and `agent_*`,
+nor the evidence and the review, which a poll leaves out: `hk tui`'s rule too), it draws the case once, which starts the
+next poll, and a draw that fails leaves the page as it is and the poll goes on. So a verdict that comes after the push that
+opened the page (306 of 586 pushed cases in one store, the median 6 minutes later), a fix's result, an auto-fix, a close
+and a turn started elsewhere all land on a page that is only being read. Coming back to the
+page (`visibilitychange`) draws the shown case again at once. With the
 agent off in the middle of a turn the case page keeps Stop, the live text and the prompts (`stop_turn` doesn't need
 the agent on) and offers no reply box or Look. A case opens at the bottom when a turn is going or a prompt waits:
 `drawCase` sets the scroll after `drawLive` and `takePrompts` have filled the live line and the prompts, which on a first
@@ -3910,7 +3974,11 @@ every access in a try/catch), so a
 reload brings it back, and a successful send clears it. The reply box and the live and prompt regions belong to a
 per-case view (`caseViews`) and stay in the panel through a draw (`syncChildren`), so the draft, focus and caret are
 never touched; the scroll position and open folds (`data-fold`, by line id) are put back. New text is followed only
-while the reader is at the bottom of the panel (within 40 px): one who scrolled up to read keeps the scroll. A newer
+for a reader at the bottom of the panel (within 40 px) who had scrolled there, or while a turn runs (`following`): one
+who scrolled up to read keeps the scroll, a page that fits its panel is not scrolled past its why when the verdict
+lands, and a poll that brings nothing moves nothing. After a tapped fix the bar over the taps says `Started: …` until
+the fix's own line is in the timeline, and then that line, a failure's too (`hearFix`: a fix line after the tap that is
+none of `fix started`, `fix offered` and `fix changed`). A newer
 draw, another panel or a close ends the running poll: the panel's signal aborts, or `view.run` moved on.
 
 ## hk and hwstat

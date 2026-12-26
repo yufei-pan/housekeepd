@@ -1108,16 +1108,19 @@ def test_engine_tick_judges_auto_fixes_even_when_expiring_findings_raises(engine
     assert seen == [engine.clock.t]
 
 
-@pytest.mark.parametrize("change, why", [("auto", "no longer has auto = true"), ("error", "is broken: bad toml"),
+@pytest.mark.parametrize("change, why", [("auto", "no longer has auto = true"), ("error", "is broken: "),
                                           ("gone", "is not installed")])
 def test_tool_losing_auto_pushes_cant_run_and_pauses(engine, change, why):
     eid = add_entry(engine)
     tool = engine.tools["unit-restart"]
     if change == "gone":
         del engine.tools["unit-restart"]
-    else:
-        engine.tools["unit-restart"] = dataclasses.replace(tool, **({"auto": False} if change == "auto"
-                                                                    else {"error": "bad toml"}))
+    elif change == "auto":
+        engine.tools["unit-restart"] = dataclasses.replace(tool, auto=False)
+    else:    # as a tool breaks: its file does not parse, so its `changes` and `auto` are never read
+        (engine.config.tools_dirs[0] / "unit-restart" / "tool.toml").write_text('title = "x\n')
+        assert engine.reload_tools()["ok"] is True
+        assert engine.tools["unit-restart"].error and not engine.tools["unit-restart"].changes
     sight(engine, WARN)
     assert restarts(engine) == []
     assert engine.store.entry(eid)["state"] == "paused"
@@ -1670,6 +1673,21 @@ def test_came_back_with_no_buttons_in_the_run_still_pushes_and_pauses(engine):
                                        "Auto-fix paused.")
     assert engine.store.entry(eid)["state"] == "paused" and runs(engine)[-1]["result"] == "came back"
     assert len(restarts(engine)) == 1
+
+
+def test_a_button_that_only_reads_counts_as_none_for_the_safe_list(engine, tmp_path):
+    """A unit's Log beside no Restart (the site's no-restart list took it): the comeback is still one, as with no button."""
+    make_tool(tmp_path / "tools", "journal", 'title = "Journal"\nhost = "any"\n[params]\nunit = { type = "text" }\n', RUN)
+    engine.tools.update(load_tools(tmp_path / "tools", [h.name for h in HOSTS]))
+    log = '```action\n{"label": "Log", "tool": "journal", "args": {"unit": "app.service"}, "for": "unit:app.service"}\n```\n'
+    eid = first_run(engine)
+    ticks(engine, 600)
+    sight(engine, APP, extra=log, times=2)
+    ticks(engine, WAIT_S + 1)
+    assert len(fail_pushes(engine)) == 1
+    assert engine.store.entry(eid)["state"] == "paused" and runs(engine)[-1]["result"] == "came back"
+    open_now = engine.store.cases(open_only=True, limit=10)
+    assert open_now and all(engine.cases.detail(c["id"], engine.clock.t)["fix"] is None for c in open_now)    # the Log is none
 
 
 def digest_body(e, since, now):

@@ -1,7 +1,8 @@
-// The page: the ask box, the verdict, the findings with their fix buttons, the notes, the scout's suggestions and tasks,
-// one card per watched thing, the cases, the tools with a form each (docs/design.md, The page and the API). `#case/<id>` opens a case in the panel, short
-// verdict on top; `#cases` goes to the cases list; `#safe` opens the safe list (the fixes housekeepd runs by itself,
-// and the open offers) in the panel. Data comes from the same-origin JSON API
+// The page: the verdict, the open Claude Code sessions, the ask box, the findings with their fix buttons, the notes, the
+// scout's suggestions and tasks, one card per watched thing, the cases, the tools with a form each (docs/design.md, The
+// page and the API). `#case/<id>` opens a case in the panel, short verdict on top; `#card/<id>` and `#card/<id>/<host>` a
+// card's detail; `#cases` goes to the cases list; `#safe` opens the safe list (the fixes housekeepd runs by itself, and
+// the open offers) in the panel. Data comes from the same-origin JSON API
 // (hkcore/web.py); every POST that changes something carries the run code from /api/status.
 //
 // The page's own markup is built with DOM calls, and every text it writes itself goes through el(), setText() or
@@ -19,8 +20,8 @@ const CHART_CACHE_MS = 60000;
 const TOOLS_EVERY_MS = 600000;    // the tool list is fetched again at most this often (and when the tab shows)
 const DRAW_EVERY_MS = 250;    // a streaming run is redrawn at most this often
 const CLOSED_EVERY_MS = 60000;    // the last 24 h of closed cases is fetched again at most this often
-const CASE_POLL_MS = 1500;    // a case with a turn going is asked for what is new this often
-const CASE_LIMITED_MS = 15000;    // and one waiting out a limit this often
+const CASE_POLL_MS = 1500;    // a case with a turn going, or a fix just tapped, is asked for what is new this often
+const CASE_IDLE_MS = POLL_MS;    // and any other case on the page as often as the home page: a verdict, a fix, a close lands
 const DAY_S = 86400;
 const $ = (id) => document.getElementById(id);
 
@@ -35,6 +36,7 @@ const toolsStale = new Set();    // of those, the ones whose inventory changed m
 const historyLimit = makeLimiter(4);    // history fetches in flight, page-wide
 let polling = false;
 let pollAgain = false;    // a poll asked for while one was in flight (a tap's): it runs as soon as that one ends
+let drawn = false;    // the home page's first draw is done: it holds nothing, as no thumb was aimed at what it replaced
 const cardCache = new Map();    // card id -> {sig, el}
 const findingCache = new Map();    // tool|host|key -> {sig, el}: an unchanged finding keeps its DOM (focus, a tap)
 const chartCache = new Map();    // data-spec -> {at, data}
@@ -134,6 +136,30 @@ function syncChildren(parent, els) {
   }
 }
 
+// -- what a draw brings under a thumb --------------------------------------------------------------------------
+
+// The one rule for every redraw: a tap (a button, a link, a card) that is new, or has moved on the screen, takes no tap
+// for INERT_MS, since the thumb was aimed at what stood there (a note's Dismiss can't be taken back, an offer's button
+// approves a standing auto-fix). A tap is told by its place, its words and those of the row or prompt it stands in, so
+// one that a draw builds anew where it stood stays a tap. Places are read just before the draw and just after it: a
+// reader's scroll is no move. The tap is held, not its row: a field in the row keeps the focus, and a phone its
+// keyboard. `opened`: the draw of a panel just opened holds all it brings, as none of it stood there before (the second
+// half of the double tap that opened it lands nowhere).
+const INERT_MS = 600;    // a double tap's second half comes well inside it, and a look and a tap take longer
+const tappable = () => [...document.querySelectorAll("button, a, article")];
+const standing = (e) => JSON.stringify([e.getBoundingClientRect().top, e.textContent,
+  (e.closest("li, .prompt") || e).textContent]);
+
+function drawHeld(draw, opened = false) {
+  const stood = new Set(opened ? [] : tappable().filter((e) => !e.inert).map(standing));    // one still held is held again
+  draw();
+  for (const e of tappable().filter((t) => !stood.has(standing(t)))) {    // all read, then all written: one layout
+    clearTimeout(e.holding);    // two moves within the time: the last one counts
+    e.inert = true;
+    e.holding = setTimeout(() => { e.inert = false; }, INERT_MS);
+  }
+}
+
 // -- the Claude Code sessions ----------------------------------------------------------------------------------
 
 const claudeCache = new Map();    // a strip item's key -> {sig, el}: an unchanged chip keeps its element (a tap, focus)
@@ -190,7 +216,7 @@ function claudeItem(key, value, make, seen) {
 const noteEl = (text) => el("li", { class: "sess-note dim" }, text);
 const labelEl = (text) => el("li", { class: "sess-label dim" }, text);    // a line of its own: the chips go under it
 
-// The strip under the header: the sessions oldest first, so a chip never moves under a finger; then what could not be
+// The strip under the verdict: the sessions oldest first, so a chip never moves under a finger; then what could not be
 // read, and the server's words when subagents aren't tracked (no chip's count is then a "none"); then, under their own
 // label, housekeepd's agent's turns as sent, oldest first too, one chip each. A folder that could not be read says
 // why, never "no session".
@@ -231,8 +257,10 @@ function renderClaude(s) {
 function actionButton(a, of) {
   const action = { label: a.label, tool: a.tool, host: a.host || null, args: a.args || {} };
   if (typeof a.fix_label === "string" && a.fix_label) action.fix_label = a.fix_label;    // the server's words
+  if (a.reads === true) action.reads = true;
   if (of) action.for = { tool: String(of.tool ?? ""), host: String(of.host ?? ""), key: String(of.key ?? "") };
-  return el("button", { class: "action", type: "button", "data-action": JSON.stringify(action) }, a.label);
+  const cls = action.reads ? "action reads" : "action";
+  return el("button", { class: cls, type: "button", "data-action": JSON.stringify(action) }, a.label);
 }
 
 function sinceText(since, now) {
@@ -292,24 +320,38 @@ function dismissTap(f) {
   }), say];
 }
 
-// One line: the dot, the host and text (wrapping only when the text itself is too long), its fix buttons, then the
-// tool and how long it has been open, muted at the right. The text is shown as the status sends it: a quiet one
-// already says so. `f.why` (set by renderSummary from the finding's open case) is the first why line, under it.
+// The address of the detail of the card that shows a finding, or null when no card does (a host that is down, say).
+function cardHref(f) {
+  const card = ((lastStatus && lastStatus.cards) || []).find((c) => c && c.tool === f.tool
+    && (c.sections || []).some((sec) => sec && sec.host === f.host));
+  return card ? `#card/${encodeURIComponent(card.id)}/${encodeURIComponent(f.host)}` : null;
+}
+
+// The muted words at the right end of a row's first line ("updates · 2 d"): first in the text's own element, floated
+// right, so a long text runs on under them at the row's whole width.
+function rowMeta(words, since, now) {
+  return el("span", { class: "fmeta" }, words,
+    since ? el("span", { class: "since", "data-since": since }, sinceText(since, now)) : null);
+}
+
+// One line: the dot, the tool and how long it has been open, muted at the right, the host and text (wrapping only when
+// the text itself is too long), then its buttons. The text is shown as the status sends it: a quiet one already says so.
+// `f.why` (set by renderSummary from the finding's open case) is the first why line, under it. The text leads to where the
+// thing itself is: its case, else the detail of the card that shows it, on its host (a question waiting for the person
+// has its own buttons there); with neither (a detector's tool has no card) it is text.
 function findingEl(f, now) {
   const actions = (f.actions || []).filter((a) => a && a.label && a.tool);
   const cid = caseId(f.case);
-  const text = f.text;
+  const to = cid ? `#case/${cid}` : cardHref(f);
   const taps = actions.map((a) => actionButton(a, f));
   if (f.look === true) taps.push(...lookTap(f));
   if (f.dismiss === true && (cid || caseId(f.id))) taps.push(...dismissTap(f));
   return el("li", { class: `finding lvl-${f.level}${f.quiet ? " quiet" : ""}` },
     dotEl(f.level, f.quiet),
-    el("span", { class: "ftext" }, f.host ? el("span", { class: "fhost" }, f.host) : null,
-      cid ? el("a", { href: `#case/${cid}`, class: "caselink" }, text) : text),
+    el("span", { class: "ftext" }, rowMeta(f.tool, f.since, now), f.host ? el("span", { class: "fhost" }, f.host) : null,
+      to ? el("a", { href: to, class: "caselink" }, f.text) : f.text),
     f.why ? el("span", { class: "fwhy" }, withDates(shortWhy(f.why))) : null,
-    taps.length ? el("span", { class: "actions" }, taps) : null,
-    el("span", { class: "fmeta" }, f.tool,
-      f.since ? el("span", { class: "since", "data-since": f.since }, sinceText(f.since, now)) : null));
+    taps.length ? el("span", { class: "actions" }, taps) : null);
 }
 
 // The findings as elements: one whose JSON is unchanged since the last poll is the same element, so a button the
@@ -320,8 +362,7 @@ function findingEls(list, now, seen) {
     seen.add(id);
     const sig = JSON.stringify(f);
     const hit = findingCache.get(id);
-    if (hit && hit.sig === sig) return hit.el;
-    const e = findingEl(f, now);
+    const e = hit && hit.sig === sig ? hit.el : findingEl(f, now);
     findingCache.set(id, { sig, el: e });
     return e;
   });
@@ -338,6 +379,22 @@ function setIcon(tone) {
   }
 }
 
+// The page can't tell how things are (a poll failed, or the last answer is old): the tab, the logo and the verdict say so,
+// not only the banner, so an old "All good" is never read as today's. The next good poll sets all three again.
+function noStatus() {
+  setIcon("grey");
+  $("verdict").className = "verdict";    // no tone: a grey dot and muted words
+  if (!lastStatus) setText($("verdict-text"), "No status");
+  document.title = bidiEscaped("No status · Housekeeping");
+}
+
+// The server's words, each count whole on its line: on a phone they take two ("14 notes" never breaks in the middle).
+function drawVerdict(text) {
+  if ($("verdict-text").textContent === bidiEscaped(text)) return;    // unchanged: a screen reader says it once
+  $("verdict-text").replaceChildren(...text.split(" · ").flatMap((part, i) =>
+    [...(i ? [el("span", {}, " · ")] : []), el("span", { class: "nowrap" }, part)]));
+}
+
 function renderSummary(s, now) {
   const findings = s.findings || [];
   const need = findings.filter((f) => f.level === "warn" || f.level === "fail");
@@ -351,7 +408,7 @@ function renderSummary(s, now) {
     : need.length || own.length || prompts.length ? "amber" : notes.length ? "blue" : "green";
   $("verdict").className = `verdict t-${tone}`;
   setIcon(tone);
-  setText($("verdict-text"), (s.verdict && s.verdict.text) || "All good");
+  drawVerdict((s.verdict && s.verdict.text) || "All good");
   setText($("tools-off"), String(s.tools_off_line ?? ""));    // the server's line: tools that are off are never quiet
   $("tools-off").hidden = !s.tools_off_line;
   const seen = new Set();
@@ -421,10 +478,9 @@ function caseRowEl(c, now, where) {
   const why = where === "row" && c.why ? shortWhy(c.why) : c.quiet ? String(c.quiet_text || "") : "";
   return el("li", { class: `finding case-row lvl-${caseLevel(c)}${quiet}`, "data-case": c.id },
     dotEl(caseLevel(c), c.quiet),
-    el("span", { class: "ftext" }, hostsText(c) ? el("span", { class: "fhost" }, hostsText(c)) : null,
+    el("span", { class: "ftext" }, rowMeta(caseMeta(c), when, now),
+      hostsText(c) ? el("span", { class: "fhost" }, hostsText(c)) : null,
       el("a", { href: `#case/${c.id}`, class: "caselink" }, c.title || `case ${c.id}`)),
-    el("span", { class: "fmeta" }, caseMeta(c),
-      when ? el("span", { class: "since", "data-since": when }, sinceText(when, now)) : null),
     why ? el("span", { class: "fwhy" }, withDates(why)) : null);
 }
 
@@ -440,12 +496,13 @@ function cachedCase(where, c, now, seen) {
 }
 
 // The cases section below the cards: the open cases not already listed above (a note still in triage, say),
-// then the ones closed in the last 24 h.
+// then the ones closed in the last 24 h, folded: they are the day's record, and nothing to do.
 function renderCases(rows, now, seen) {
   syncChildren($("cases-open"), rows.map((c) => cachedCase("row", c, now, seen)));
   $("cases-open").hidden = !rows.length;
   const ids = new Set(rows.map((c) => c.id));
   const closed = closedCases.filter((c) => c && caseId(c.id) && c.closed && !ids.has(c.id) && c.closed >= now - DAY_S);
+  setText($("closed-title"), `Closed in the last 24 h (${closed.length})`);
   if (!closed.length && !$("cases-closed").querySelector(".empty")) {
     $("cases-closed").replaceChildren(el("li", { class: "dim empty" }, "None."));
   } else if (closed.length) {
@@ -558,14 +615,30 @@ function cardEl(card) {
   return art;
 }
 
+// What a card draws, as a signature. Not when its tool last ran (`updated`: the ages move by themselves), nor which run it
+// was, but for an image, whose address names the run: a tool runs every minute and mostly says the same.
+function cardSig(card) {
+  return JSON.stringify(card, function (key, value) {
+    return key === "updated" || (key === "run_id" && !String(this.markdown).includes("![")) ? undefined : value;
+  });
+}
+
 function renderCards(s) {
   const cards = (s.cards || []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   const seen = new Set();
   const els = cards.map((card) => {
     seen.add(card.id);
-    const sig = JSON.stringify(card);
+    const sig = cardSig(card);
     const hit = cardCache.get(card.id);
-    if (hit && hit.sig === sig) return hit.el;    // unchanged: keep its DOM (open folds stay open)
+    if (hit && hit.sig === sig) {    // unchanged: keep its DOM (open folds, a selection, the focus)
+      hit.card = card;
+      const secs = card.sections || [];    // one age each, in their order (cardEl)
+      hit.el.querySelectorAll(".age[data-updated]").forEach((span, i) => {
+        span.dataset.updated = (secs[i] && secs[i].updated) || "";
+      });
+      fillCharts(hit.el);    // its charts' history grows with each run (chartData asks once a minute at most)
+      return hit.el;
+    }
     let e;
     try {
       e = cardEl(card);
@@ -619,7 +692,7 @@ function updateAges() {
   if (lastStatus) {
     const late = Date.now() - lastAt > 2 * POLL_MS + 5000;
     setText($("fresh"), late ? `last update ${ago((Date.now() - lastAt) / 1000)}` : "");
-    if (late) setIcon("grey");
+    if (late) noStatus();
   }
 }
 
@@ -725,7 +798,7 @@ async function streamRun(box, req, signal, { quietDone = false } = {}) {
   let finished = false;
   let timer = null;
   let lastDraw = 0;
-  const ctx = () => ({ runId, host: req.host || null });
+  const ctx = () => ({ runId, host: req.host || null, tool: req.tool, reads: readsTool });
   const drawLive = () => {
     timer = null;
     if (finished) return;
@@ -901,7 +974,7 @@ async function showKept(box, tool, host, signal) {
     if (done) poll();    // that run is the card's now too
   });
   const out = el("div", { class: "md" });
-  out.innerHTML = renderMarkdown(kept.output, { runId: kept.run_id, host });
+  out.innerHTML = renderMarkdown(kept.output, { runId: kept.run_id, host, tool, reads: readsTool });
   box.replaceChildren(el("div", { class: "kept-head" }, when, again), out);
   fillCharts(out);
 }
@@ -915,8 +988,20 @@ function confirmFor(a, label) {
   return words ? confirmText(a, words, t && t.description) : confirmText(a);
 }
 
-// A button's run, after its one confirm. In a card's detail it runs in place: its line and output in a box right
-// under the button's row (the action fence's own element, md.js actionBlock), which a new tap in that row replaces;
+// Whether a tool only reads, as the tool list says (the server's `reads`).
+function readsTool(name) {
+  return Boolean(toolInfo.get(name)?.reads);
+}
+
+// A button that only reads (a unit's Log) is a look: no confirm, and no fix of the finding it stands on. A finding's row
+// has the server's word on it; a detail's button, drawn from the run's own text, takes the tool list's, when it is drawn
+// and, for one drawn before the list came, at the tap.
+function onlyReads(a) {
+  return a.reads === true || readsTool(a.tool);
+}
+
+// A button's run, after its one confirm (onlyReads: none). In a card's detail it runs in place: its line and output in a
+// box right under the button's row (the action fence's own element, md.js actionBlock), which a new tap in that row replaces;
 // the panel, its title and the rest of the detail stay, so the next button is a tap away, and the box says what
 // happened. Once the detail's own run has ended nothing draws it again; a tap before then (milliseconds for the
 // shipped cards, whose tools print their whole detail as they exit) can lose its box when that run's stream draws
@@ -928,7 +1013,8 @@ function confirmFor(a, label) {
 // page) opens the panel for its run.
 async function runAction(a, button) {
   const question = confirmFor(a);
-  if (!ask(question)) return;
+  const look = onlyReads(a);
+  if (!look && !ask(question)) return;
   const row = button.parentNode;
   let body;
   let signal;
@@ -943,14 +1029,15 @@ async function runAction(a, button) {
   }
   const box = el("div", { class: "run" });
   body.append(el("p", { class: "dim" }, question.split("\n")[0].replace(/\?$/, "")), box);
-  const req = { tool: a.tool, args: a.args || {}, confirm: true };    // `for` never stands in for the confirm
+  const req = { tool: a.tool, args: a.args || {} };
+  if (!look) req.confirm = true;    // `for` never stands in for the confirm
   if (a.host) req.host = a.host;
-  if (a.for && typeof a.for === "object") req.for = a.for;
+  if (!look && a.for && typeof a.for === "object") req.for = a.for;
   const done = await streamRun(box, req, signal);
   if (done && done.offer && typeof done.offer === "object" && !signal.aborted) {
     body.append(offerEl(done.offer, "home", () => poll()));    // under the output
   }
-  if (done) poll();    // the engine re-runs that host's cards after a fix
+  if (done && !look) poll();    // the engine re-runs that host's cards after a fix
 }
 
 // -- POSTs that change something -------------------------------------------------------------------------------
@@ -1145,7 +1232,7 @@ async function drawSafe(signal, message = "", fromPoll = false) {
     if (safeShown && $("panel").open && panelAbort) drawSafe(panelAbort.signal, text);
     poll();    // the findings' "(auto-fix on)" changes with it
   };
-  $("panel-body").replaceChildren(
+  drawHeld(() => $("panel-body").replaceChildren(
     el("p", { class: "dim hint" }, "Fixes housekeepd runs by itself, at most once a day, when the problem they fixed " +
       "comes back. A failure pushes and pauses the fix."),
     entries.length ? el("ul", { class: "safe-list" }, entries.map((e) => safeEntryEl(e, now, say, redraw)))
@@ -1154,7 +1241,7 @@ async function drawSafe(signal, message = "", fromPoll = false) {
     offers.length ? el("ul", { class: "safe-list" }, offers.map((o) => el("li", { class: "safe-offer-row" },
       o.host ? el("span", { class: "fhost" }, o.host) : null,
       offerEl({ ...o, button: "Approve" }, "list", redraw)))) : el("p", { class: "dim" }, "None."),
-    say);
+    say));
 }
 
 // -- the case view --------------------------------------------------------------------------------------------
@@ -1172,6 +1259,16 @@ function lineText(ln, name) {
   if (ln.kind === "verdict") return `${name} triaged`;
   const text = String(ln.text ?? "");
   return LINE_PREFIX.has(ln.kind) ? `${ln.kind}: ${text}` : text;
+}
+
+// Lines our own code writes about another case, whose number is the first in them (cases.py): a repeat counted here or
+// there, a suggestion withdrawn, a case opened from this one. That number is a link to it.
+const NAMES_CASE = new Set(["again", "repeats", "withdrew", "opened case"]);
+function lineWords(ln, text) {
+  const m = NAMES_CASE.has(ln.kind) ? /\bcase (\d{1,12})/.exec(text) : null;
+  if (!m) return withDates(text);
+  return [el("span", {}, withDates(text.slice(0, m.index))), el("a", { href: `#case/${m[1]}`, class: "caselink" }, m[0]),
+    el("span", {}, withDates(text.slice(m.index + m[0].length)))];
 }
 
 // A folded output: its summary is the line, its body the output through the renderer (images from the run's
@@ -1230,7 +1327,7 @@ function lineEl(ln, now, name, spoke = false) {
   } else if ((ln.kind === "opened" || ln.kind === "joined") && ln.detail) {
     body = plainFold(ln, text);
   } else {
-    body = ln.detail ? foldEl(text, ln) : el("span", { class: "tl-x" }, withDates(text));
+    body = ln.detail ? foldEl(text, ln) : el("span", { class: "tl-x" }, lineWords(ln, text));
   }
   return el("li", { class: `tl tl-log${tone}`, "data-kind": ln.kind }, el("span", { class: "tl-t" }, hhmm(ln.ts, now)), body);
 }
@@ -1330,10 +1427,17 @@ let caseView = null;    // its view, once it is drawn
 let drawSeq = 0;    // only the latest draw asked for lands
 const caseViews = new Map();    // case id -> what outlives a redraw: the reply box's draft, the live and prompt regions
 
-// The reader is at the bottom of the panel (a little short of it counts), so new text should be followed. One who has
-// scrolled up is reading something: the scroll stays where it is.
+// The reader is at the bottom of the panel (a little short of it counts). One who has scrolled up is reading something:
+// the scroll stays where it is.
 function atBottom(panel) {
   return panel.scrollHeight - panel.scrollTop - panel.clientHeight <= 40;
+}
+
+// Whether what comes next is followed to the panel's end: only for a reader at the end who had scrolled there, or while a
+// turn runs (of the agent before or after it). A page that fits its panel is at its end without anyone going there: a
+// verdict that lands on it must not scroll the why away.
+function following(panel, ...agents) {
+  return atBottom(panel) && (panel.scrollTop > 0 || agents.some((a) => turnOn(a.state)));
 }
 
 export async function openCase(id) {
@@ -1350,8 +1454,8 @@ function viewOf(cid) {
   let v = caseViews.get(cid);
   if (!v) {
     v = { cid, live: el("div", { class: "agent-live" }), prompts: el("div", { class: "agent-prompts" }), reply: null,
-      whole: new Map(), review: null, timeline: null, after: 0, key: "", agent: null, liveSig: "", every: 0, run: 0,
-      checking: false };
+      whole: new Map(), review: null, timeline: null, say: null, after: 0, key: "", agent: null, liveSig: "", run: 0,
+      fix: null, checking: false };
     caseViews.set(cid, v);
   }
   return v;
@@ -1378,27 +1482,32 @@ async function drawCase(cid, signal, message = "") {
   }
   if ((signal && signal.aborted) || caseShown !== cid || seq !== drawSeq) return false;
   const now = serverNow();
-  $("panel-title").replaceChildren(
-    dotEl(caseLevel(c), c.quiet),
-    el("span", { class: "case-title" }, `${hostsText(c) || "?"} · ${c.title || "case " + cid}`));
   const view = viewOf(cid);
   const body = $("panel-body");
   const top = body.scrollTop;
-  const follow = caseView === view && atBottom(body);
+  if (caseView !== view) view.fix = null;    // opened again: a fix tapped back then has long told how it went
+  const follow = caseView === view && following(body, view.agent, c.agent);
   const open = caseView === view ? foldsOpen() : new Set();
-  syncChildren(body, caseEls(c, now, message, view));
-  for (const d of body.querySelectorAll(".tl-fold[data-fold]")) if (open.has(d.dataset.fold)) d.open = true;
-  const busy = pollEvery(c.agent.state) > 0 || c.agent.prompts.length > 0;
-  const toBottom = follow || (caseView !== view && busy);
-  caseView = view;
-  view.after = highestLine(c.lines, 0);
-  view.key = pollKey(c.agent);
-  drawLive(view, c.agent, now);
-  takePrompts(view, c.agent);
-  // A case opened with a turn going or a prompt waiting starts at the bottom, where the reply and the answer are, so
-  // that following new text works; any other case opens at the top. Set once all is drawn: on a first open the prompt
-  // and the live line fill in only now, and set before them the panel landed a prompt's height short of its end.
-  body.scrollTop = toBottom ? body.scrollHeight : top;
+  const busy = turnOn(c.agent.state) || c.agent.prompts.length > 0;
+  const opened = caseView !== view;
+  const counts = c.lines.some((ln) => ln.kind === "again");    // its title ends with the count, where a cut would fall
+  drawHeld(() => {
+    $("panel-title").replaceChildren(
+      dotEl(caseLevel(c), c.quiet),
+      el("span", { class: counts ? "case-title counts" : "case-title" }, `${hostsText(c) || "?"} · ${c.title || "case " + cid}`));
+    syncChildren(body, caseEls(c, now, message, view));
+    for (const d of body.querySelectorAll(".tl-fold[data-fold]")) if (open.has(d.dataset.fold)) d.open = true;
+    const toBottom = follow || (caseView !== view && busy);
+    caseView = view;
+    view.after = highestLine(c.lines, 0);
+    view.key = pollKey(c);
+    drawLive(view, c.agent, now);
+    takePrompts(view, c.agent);
+    // A case opened with a turn going or a prompt waiting starts at the bottom, where the reply and the answer are, so
+    // that following new text works; any other case opens at the top. Set once all is drawn: on a first open the prompt
+    // and the live line fill in only now, and set before them the panel landed a prompt's height short of its end.
+    body.scrollTop = toBottom ? body.scrollHeight : top;
+  }, opened);
   pollCase(cid, signal);
   return true;
 }
@@ -1407,13 +1516,35 @@ async function drawCase(cid, signal, message = "") {
 
 const TURN_STATES = new Set(["queued", "running", "waiting", "closing"]);
 
-function pollEvery(state) {
-  return TURN_STATES.has(state) ? CASE_POLL_MS : state === "limited" ? CASE_LIMITED_MS : 0;
+// A turn on the case: at work, or waiting out a limit.
+function turnOn(state) {
+  return TURN_STATES.has(state) || state === "limited";
 }
 
-// What a poll can't just append: when it changes, the case is drawn again.
-function pollKey(agent) {
-  return JSON.stringify([TURN_STATES.has(agent.state) ? "turn" : agent.state, agent.enabled, agent.session, agent.limit_text]);
+function pollEvery(view) {
+  return TURN_STATES.has(view.agent.state) || (view.fix && !view.fix.words) ? CASE_POLL_MS : CASE_IDLE_MS;
+}
+
+const STARTED = "Started: the result lands here and in a push.";    // said until the fix's own line is in
+
+// How the fix tapped on this open page went, once one of `lines` says it: its own line, in the server's words, which the
+// bar over the taps then shows. A line that only tells of a start, an offer or a changed button is no end. True when
+// this call found it.
+function hearFix(view, lines) {
+  if (!view.fix || view.fix.words) return false;
+  const end = lines.find((ln) => ln.kind === "fix" && ln.id > view.fix.after && !/^fix (started|offered|changed): /.test(ln.text));
+  if (end) view.fix.words = end.text;
+  return Boolean(end);
+}
+
+// What a poll can't just append: when it changes, the case is drawn again. Of the conversation, its state's kind; of the
+// case itself every field (the verdict, the fix, an offer, the taps, how it closed), but its lines, what a turn writes as
+// it goes (`why`, `agent_*`) and what a poll leaves out. hk tui reads a case whole again by the same rule.
+const POLLED_APART = /^(lines|why|agent.*|evidence|proposal)$/;
+function pollKey(c) {
+  const { state, enabled, session, limit_text } = c.agent;
+  return JSON.stringify([TURN_STATES.has(state) ? "turn" : state, enabled, session, limit_text,
+    Object.entries(c).filter(([k]) => !POLLED_APART.test(k))]);
 }
 
 // `after` is the highest id seen, never the last line's: a clock stepping back reorders a whole case's lines.
@@ -1448,15 +1579,16 @@ function liveEl(agent, now) {
   return box;
 }
 
-// Replaces the live region, only when what it says changed. `lost`: why the last poll got no answer.
+// Replaces the live region, only when what it says changed (true then). `lost`: why the last poll got no answer.
 function drawLive(view, agent, now, lost = "") {
   view.agent = agent;
   const sig = JSON.stringify([agent && agent.live, agent && agent.working, lost]);
-  if (sig === view.liveSig) return;
+  if (sig === view.liveSig) return false;
   view.liveSig = sig;
   const box = liveEl(agent, now);
   view.live.replaceChildren(...(box ? [box] : []),
     ...(lost ? [el("p", { class: "dim" }, `Not updating (${lost}): trying again.`)] : []));
+  return true;
 }
 
 // A question's form: each question's options as buttons, with an Other box beside them. A typed text and a chosen option
@@ -1535,9 +1667,6 @@ function questionsForm(p, send, changed, warn) {
   return { els, ready, submit, buttons: rows.flatMap((row) => row.buttons.map(([, b]) => b)) };
 }
 
-// a prompt that is new, or has moved, takes no tap for this long: a double tap can't reach the next one
-const INERT_MS = 600;
-
 // One open prompt. `where` is "case", where `p` is the whole one, or "need", where `p` is the status's cut copy: there
 // what the eye reads is what runs only when it is not cut, so only then does it get Allow; otherwise, and for a
 // question or a plan, it is a link to the case page. A prompt that `differs` (the server's door changed what would run)
@@ -1545,7 +1674,7 @@ const INERT_MS = 600;
 // `mark`, as sent: a character the eye can't read as it runs is already an escape in it. Under Claude's description
 // is the server's line on why Claude Code asked (`why`), on the case page and in Needs you alike.
 // The tap on Allow is the approval, so it has no confirm. Everything here is text; only a plan goes through the
-// text-only renderer. `box.arm()` makes its taps inert for INERT_MS.
+// text-only renderer.
 function promptEl(p, where) {
   const onCase = where === "case";
   const toCase = !onCase && (p.kind !== "tool" || p.cut || p.differs);
@@ -1578,29 +1707,16 @@ function promptEl(p, where) {
       : p.allow_why ? "Deny it on the case page" : toCase ? "Read the whole command on the case page" : "Open the case";
     box.append(el("p", {}, el("a", { href: `#case/${p.case}`, class: "caselink" }, words)));
   }
-  box.arm = () => {};
   if (toCase) return box;
   const say = el("p", { class: "tap-say", role: "status" });
   const taps = [];
   let busy = false;
-  let inert = false;
-  let calm = null;
   let form = null;
   let sendTap = null;
   const draw = () => {
-    const locked = busy || inert;
-    for (const b of taps) b.disabled = locked;
-    if (form) for (const b of form.buttons) b.disabled = locked;
-    if (sendTap) sendTap.disabled = locked;
-  };
-  box.arm = () => {
-    inert = true;
-    draw();
-    clearTimeout(calm);
-    calm = setTimeout(() => {
-      inert = false;
-      draw();
-    }, INERT_MS);
+    for (const b of taps) b.disabled = busy;
+    if (form) for (const b of form.buttons) b.disabled = busy;
+    if (sendTap) sendTap.disabled = busy;
   };
   const parts = el("div", { class: "prompt-taps" });
   const answer = async (body, done) => {
@@ -1618,8 +1734,10 @@ function promptEl(p, where) {
       return;
     }
     const text = r.ok ? done : "already answered";
-    setText(say, text);
-    parts.remove();    // nothing is left to tap; on Needs you the row stays for one poll, so this can be read
+    drawHeld(() => {    // what stood under this row slides up
+      setText(say, text);
+      parts.remove();    // nothing is left to tap; on Needs you the row stays for one poll, so this can be read
+    });
     const row = onCase ? null : promptCache.get(p.id);
     if (row) row.linger = 1;
     refreshCase(p.case, text);
@@ -1664,7 +1782,7 @@ function promptRows(list) {
     let hit = promptCache.get(p.id);
     if (!hit) {
       const box = promptEl(p, "need");
-      hit = { el: el("li", { class: "prompt-row" }, box), box, linger: 0, at: -1 };
+      hit = { el: el("li", { class: "prompt-row" }, box), linger: 0 };
       promptCache.set(p.id, hit);
     }
     return hit;
@@ -1674,20 +1792,12 @@ function promptRows(list) {
     if (hit.linger-- > 0) out.push(hit);
     else promptCache.delete(id);
   }
-  out.forEach((hit, i) => {    // new, or moved up under the thumb by the row above it going: inert for a moment
-    if (hit.at !== i) hit.box.arm();
-    hit.at = i;
-  });
   return out.map((hit) => hit.el);
 }
 
 function drawPrompts(view) {
   const els = [...view.whole.values()].map((w) => (w.el ||= promptEl(w.p, "case")));
   syncChildren(view.prompts, els);
-  els.forEach((e, i) => {    // as on Needs you: a prompt that is new or has moved takes no tap for a moment
-    if (e.at !== i) e.arm();
-    e.at = i;
-  });
 }
 
 // A whole detail's prompts are what the page shows: new ones are kept by id, and an element that stays stays.
@@ -1701,33 +1811,28 @@ function takePrompts(view, agent, wanted = null) {
 
 // A poll's prompts are cut and never what the page draws as a command. Each new id, cut or not, is shown from one
 // fetch of the whole case; one that fails is asked for again at the next poll, and nothing is drawn for it till then.
-async function pollPrompts(view, listed, signal) {
-  const ids = new Set(listed.map((p) => p.id));
-  let agent = null;
-  if (listed.some((p) => !view.whole.has(p.id))) {
-    try {
-      const res = await fetch(`/api/cases/${view.cid}`, { credentials: "same-origin", cache: "no-store", signal });
-      if (res.ok) agent = (await res.json()).agent;
-    } catch {
-      // the next poll asks again
-    }
+// Resolves to that fetch's `agent`, or null when nothing was new or it didn't answer.
+async function wholePrompts(view, listed, signal) {
+  if (!listed.some((p) => !view.whole.has(p.id))) return null;
+  try {
+    const res = await fetch(`/api/cases/${view.cid}`, { credentials: "same-origin", cache: "no-store", signal });
+    return res.ok ? (await res.json()).agent : null;
+  } catch {
+    return null;    // the next poll asks again
   }
-  takePrompts(view, agent, ids);
 }
 
-// While a turn is going: asks for what is new after the highest line seen, appends the lines and replaces the live and
-// prompt regions, nothing else. When the state's kind changes (the turn is over, it hit a limit, it got a session) the
-// case is drawn once, which starts the next poll if one is due. Ends when the panel's signal aborts, or a newer draw
-// has started its own.
+// While the case is on the page: asks for what is new after the highest line seen, appends the lines and replaces the live
+// and prompt regions, nothing else. When what else it shows changes (pollKey: its verdict is in, it closed, a turn began
+// or ended) the case is drawn once, which starts the next poll. Ends when the panel's signal aborts, or a newer draw has
+// started its own.
 function pollCase(cid, signal) {
   const view = viewOf(cid);
   const run = ++view.run;
-  const every = pollEvery(view.agent.state);
-  view.every = every;
-  if (!every) return;
   const alive = () => !signal.aborted && view.run === run && caseView === view;
   const tick = async () => {
     if (!alive()) return;
+    const every = pollEvery(view);    // before the answer: a fix's offer may come a moment after its result
     let c = null;
     let lost = "";
     try {
@@ -1739,30 +1844,35 @@ function pollCase(cid, signal) {
     }
     if (!alive()) return;
     if (c) {
-      const now = serverNow();
-      const panel = $("panel-body");
-      const follow = atBottom(panel);
-      appendLines(view.timeline, c.lines, now, modelName(c));
-      view.after = highestLine(c.lines, view.after);
-      drawLive(view, c.agent, now);
-      const known = new Set(view.whole.keys());
-      await pollPrompts(view, c.agent.prompts, signal);
+      const whole = await wholePrompts(view, c.agent.prompts, signal);    // before the draw: what it moves moves at once
       if (!alive()) return;
-      if (follow) {
-        panel.scrollTop = panel.scrollHeight;
-        // a new prompt whose head is then above the panel's top is read from its head, not from Allow; measured,
-        // since a command's length in characters says nothing of its height (blank lines, a heredoc)
-        const top = panel.getBoundingClientRect().top;
-        const cut = [...view.whole].find(([id, w]) => !known.has(id) && w.el.getBoundingClientRect().top < top);
-        if (cut) cut[1].el.scrollIntoView?.({ block: "start" });
-      }
-      if (pollKey(c.agent) !== view.key && await drawCase(cid, signal)) return;
+      const panel = $("panel-body");
+      drawHeld(() => {
+        const now = serverNow();
+        const follow = following(panel, view.agent, c.agent);
+        appendLines(view.timeline, c.lines, now, modelName(c));
+        view.after = highestLine(c.lines, view.after);
+        if (hearFix(view, c.lines)) setText(view.say, view.fix.words);
+        const live = drawLive(view, c.agent, now);
+        const known = new Set(view.whole.keys());
+        takePrompts(view, whole, new Set(c.agent.prompts.map((p) => p.id)));
+        // an empty poll moves nothing
+        if (follow && (c.lines.length || live || [...view.whole.keys()].some((id) => !known.has(id)))) {
+          panel.scrollTop = panel.scrollHeight;
+          // a new prompt whose head is then above the panel's top is read from its head, not from Allow; measured,
+          // since a command's length in characters says nothing of its height (blank lines, a heredoc)
+          const top = panel.getBoundingClientRect().top;
+          const cut = [...view.whole].find(([id, w]) => !known.has(id) && w.el.getBoundingClientRect().top < top);
+          if (cut) cut[1].el.scrollIntoView?.({ block: "start" });
+        }
+      });
+      if (pollKey(c) !== view.key && await drawCase(cid, signal)) return;
     } else {
-      drawLive(view, view.agent, serverNow(), lost);
+      drawHeld(() => drawLive(view, view.agent, serverNow(), lost));
     }
     if (alive()) setTimeout(tick, every);
   };
-  setTimeout(tick, every);
+  setTimeout(tick, pollEvery(view));
 }
 
 // A draft is kept per box in sessionStorage (this tab only), and goes when its words are sent. Storage can be missing
@@ -1852,7 +1962,7 @@ function agentEls(c, now, say, view) {
     if (idea) view.agentMsg = text;
     refreshCase(c.id, idea ? "" : text);
   };
-  const going = pollEvery(a.state) > 0;
+  const going = turnOn(a.state);
   const started = Boolean(a.session) || going;
   // With the agent off nothing new starts (no reply box, no Look), but a turn still going can be watched and stopped.
   if (!a.enabled && !going) return [el("p", { class: "dim agent-off" }, String(a.why ?? ""))];
@@ -1891,13 +2001,6 @@ function agentEls(c, now, say, view) {
     }));
   }
   if (taps.length) out.push(el("div", { class: "actions agent-taps" }, taps));
-  // Send and these taps are inert as the case's taps are, on a page's first draw and when new to a draw: they are full
-  // width on a phone, where the second half of the double tap that opened the panel lands on them.
-  const here = [...(view.reply && a.enabled ? [["Send", view.reply.send]] : []), ...taps.map((b) => [b.textContent, b])];
-  const seen = caseView === view ? view.agentTaps || [] : [];
-  const fresh = here.filter(([label]) => !seen.includes(label)).map(([, b]) => b);
-  if (fresh.length) inert(fresh);
-  view.agentTaps = here.map(([label]) => label);
   if (idea) out.push(agentSay);
   if (a.limit_text) out.push(el("p", { class: "agent-limit" }, String(a.limit_text)));
   if (a.resume_cmd) out.push(el("p", { class: "agent-resume dim" }, "In a terminal: ", el("code", {}, String(a.resume_cmd))));
@@ -1932,8 +2035,11 @@ function caseEls(c, now, message, view) {
   } else if (c.no_verdict) {    // the server's reason; none means this case has no verdict to wait for
     out.push(el("p", { class: "why dim" }, withDates(`No verdict yet: ${c.no_verdict}`)));
   }
-  const say = el("p", { class: `tap-say${message && view.sayTone ? " " + view.sayTone : ""}`, role: "status" }, message || "");
+  hearFix(view, c.lines);
+  const words = message || (view.fix ? view.fix.words || STARTED : "");
+  const say = el("p", { class: `tap-say${message && view.sayTone ? " " + view.sayTone : ""}`, role: "status" }, words);
   view.sayTone = "";
+  view.say = say;
   out.push(...reviewEls(c, view));
   const suggestions = c.verdict && Array.isArray(c.verdict.suggestions) ? c.verdict.suggestions : [];
   if (suggestions.length) out.push(suggestionsEl(suggestions, say));
@@ -1943,10 +2049,12 @@ function caseEls(c, now, message, view) {
     const a = { tool: c.fix.tool, host: c.fix.host, args: c.fix.args || {}, fix_label: c.fix.confirm_label };
     const fix = tapButton(c.fix.label || "Run the fix", "fix-run", say,
       async () => {
+        const after = view.after;    // the fix's own lines come after what is drawn now
         const r = await postJSON(`/api/fix/${encodeURIComponent(c.fix.code)}`);
         if (r.ok) {
-          setText(say, "Started: the result lands here and in a push.");
-          setTimeout(() => refreshCase(c.id, say.textContent), 3000);
+          setText(say, STARTED);
+          view.fix = { after, words: "" };
+          refreshCase(c.id, "");
           poll();
         }
         return r;
@@ -1992,7 +2100,7 @@ function caseEls(c, now, message, view) {
       setText(say, tapWords(r.body, "Accepted: each change takes a tap."));
       await refreshCase(c.id, say.textContent);
       const panel = $("panel-body");
-      panel.scrollTop = panel.scrollHeight;
+      drawHeld(() => { panel.scrollTop = panel.scrollHeight; });    // the page's own scroll moves what is under the thumb
       poll();
     }
     return r;
@@ -2000,7 +2108,6 @@ function caseEls(c, now, message, view) {
   const verbs = Array.isArray(c.taps) ? c.taps : [];    // the server says which taps this case takes
   // A reason is how the scout learns: it reads what it filed (a suggestion, a security case), not its own look's case.
   const reasoned = c.source === "scout" && c.kind !== "scout" && verbs.includes("dismiss");
-  const verbOf = new Map();    // each tap to its verb
   // Each tap has a role, and its group says it: feedback about the push (closes nothing), what closes the case without a
   // fix, and the main action (Resolve, or a suggestion's Accept), drawn filled and last.
   const feedback = [];
@@ -2016,19 +2123,10 @@ function caseEls(c, now, message, view) {
     else if (verb === "task") b = tap("Make it a task", verb);
     else if (verb === "dismiss") b = reasoned ? dismissOpener(c, view) : tap("Dismiss", verb);
     else if (verb === "resolve") [b, group] = [resolveTap(c, say, view), main];
-    if (!b) continue;
-    group.push(b);
-    verbOf.set(b, verb);
+    if (b) group.push(b);
   }
   for (const b of feedback) b.className += " tap-feedback";
   taps.push(...feedback, ...closing, ...main);
-  // A page's first draw, and a tap that wasn't in the last draw (Accept, back where Done stood): a poll's redraw must
-  // not dim a tap that stays, and one that appears under the thumb takes nothing for a moment. Every case's taps, not
-  // only a suggestion's: Dismiss and Resolve are full-width rows that can sit mid-screen, where the second half of the
-  // double tap that opened the panel lands.
-  const fresh = taps.filter((b) => caseView !== view || !(view.verbs || []).includes(verbOf.get(b)));
-  if (fresh.length) inert(fresh);
-  view.verbs = taps.map((b) => verbOf.get(b));
   // Resolve (a case's main action; a suggestion's Accept stays with its taps under its body) is in a bar of its own
   // after the other taps, with the line the taps' words go to (a reply's go under its own box): on a phone the bar
   // sticks to the panel's bottom edge, so Resolve and what a tap said are on screen at every scroll position
@@ -2037,7 +2135,7 @@ function caseEls(c, now, message, view) {
   // words. A case with no Resolve has no bar, and its taps' words (Look into it, Stop, a fix's Started) are the
   // case's last line, as before the bar; on an open case with Resolve the words of any tap go in the bar, above Resolve
   // (the user's pick, "Sticky bar above Resolve").
-  const bar = !idea && (main.length || (closed && message))
+  const bar = !idea && (main.length || (closed && words))
     ? el("div", { class: "taps-bar" }, say, main.length ? el("div", { class: "actions" }, main) : null) : null;
   const row = bar ? [] : main;
   const tapRow = !feedback.length && !closing.length && !row.length ? null : el("div", { class: "actions taps" },
@@ -2107,16 +2205,6 @@ function resolveTap(c, say, view) {
 function tapWords(answer, done) {
   if (!answer || !answer.already) return done;
   return answer.closed ? `Closed already: ${answer.closed}` : "Accepted already.";
-}
-
-// A tap just drawn takes nothing for a moment, as a new prompt does: the second half of the double tap that opened the
-// page can't land on it. While it is disabled no work can start, so the end of this never frees a tap at work.
-function inert(buttons) {
-  buttons = buttons.filter((b) => !b.disabled);    // one at work (a Resolve check running) stays disabled, and is not freed
-  for (const b of buttons) b.disabled = true;
-  setTimeout(() => {
-    for (const b of buttons) b.disabled = false;
-  }, INERT_MS);
 }
 
 // Dismiss on what the scout filed: the tap opens a box for the reason, which is optional, and Dismiss it sends. The box
@@ -2315,16 +2403,40 @@ async function drawHostNotes(box, host, signal, draft) {
 
 // -- routes ---------------------------------------------------------------------------------------------------
 
+let routeWaits = false;    // a card's address waits for the first status (poll)
+
+// `#card/<id>` opens the card's detail on all its hosts, `#card/<id>/<host>` on that one.
+function openCard(address) {
+  let id = "";
+  let host = "";
+  try {
+    [id, host] = address.split("/").map(decodeURIComponent);
+  } catch {
+    // an address nobody wrote: no such card
+  }
+  const card = (lastStatus.cards || []).find((c) => c && c.id === id);
+  const hosts = card ? (card.sections || []).map((s) => s.host).filter((h) => h && (!host || h === host)) : [];
+  if (hosts.length) openDetail(card, hosts);
+  else openPanel("No such card").body.append(el("p", {}, "It was turned off or removed, or the address is wrong."));
+}
+
 export function route() {
   const hash = String(window.location.hash || "");
+  routeWaits = false;
   const m = /^#case\/(\d{1,12})$/.exec(hash);
   if (m) {
     openCase(m[1]);
   } else if (hash === "#safe") {
     openSafe();
+  } else if (hash.startsWith("#card/")) {
+    if (lastStatus) openCard(hash.slice("#card/".length));
+    else routeWaits = true;    // a page opened at this address knows its cards with its first status, which routes again
   } else {    // the address left the panel behind (a phone's Back, say): so does the screen
     closePanel();
-    if (hash === "#cases") $("cases").scrollIntoView?.({ block: "start" });
+    if (hash === "#cases") {    // the digest's link, for what was kept quiet: closed by then
+      $("closed").open = true;
+      $("cases").scrollIntoView?.({ block: "start" });
+    }
   }
 }
 
@@ -2334,7 +2446,8 @@ function select(name, choices, value) {
   const s = el("select", { name, "data-param": name });
   if (!value) s.append(el("option", { value: "" }, "choose…"));
   for (const c of choices) {
-    s.append(el("option", { value: c, selected: value && c.toLowerCase() === String(value).toLowerCase() }, c));
+    // a Boolean: el() writes any other falsy value as an attribute, and `selected=""` on every option picks the last one
+    s.append(el("option", { value: c, selected: Boolean(value) && c.toLowerCase() === String(value).toLowerCase() }, c));
   }
   return s;
 }
@@ -2501,9 +2614,9 @@ async function loadTools() {
       return e;
     });
     for (const name of [...toolCache.keys()]) if (!seen.has(name)) toolCache.delete(name);
-    syncChildren($("tools"), els.length ? els : [el("p", { class: "dim" }, "No tools.")]);
+    syncChildren($("tool-list"), els.length ? els : [el("p", { class: "dim" }, "No tools.")]);
   } catch (e) {
-    if (!toolsAt) $("tools").replaceChildren(el("p", { class: "error" }, `Could not load the tools: ${e.message}`));
+    if (!toolsAt) $("tool-list").replaceChildren(el("p", { class: "error" }, `Could not load the tools: ${e.message}`));
   } finally {
     toolsBusy = false;
     if (toolsAgain) {
@@ -2537,31 +2650,33 @@ async function poll() {
     const ids = new Set((s.open_cases || []).map((c) => c && c.id));
     await loadClosed([...openIds].some((id) => !ids.has(id)));    // a case closed since: list it at once
     openIds = ids;
-    banner("");
-    const now = serverNow();
-    renderClaude(s);
-    renderAsk(s);
-    renderSummary(s, now);
-    renderCards(s);
-    const shown = caseView && (s.open_cases || []).find((c) => c && c.id === caseView.cid);
-    // a turn started elsewhere. The case list is read a moment before the runner's, so a turn claimed in between shows in
-    // `running` only; and a closed case isn't in open_cases at all
-    const going = caseView && ((shown && pollEvery(shown.agent_state) > 0) || s.agent.running.includes(caseView.cid));
-    if (going && !caseView.every) refreshCase(caseView.cid);
+    const draw = () => {
+      banner("");
+      const now = serverNow();
+      renderClaude(s);
+      renderAsk(s);
+      renderSummary(s, now);
+      renderCards(s);
+      const shell = $("shell");
+      const href = s.links && safeHref(s.links.zellij);
+      if (href && /^https?:/i.test(href)) {
+        shell.href = href;
+        shell.hidden = false;
+      } else {
+        shell.hidden = true;
+      }
+    };
+    if (drawn) drawHeld(draw);
+    else draw();
+    drawn = true;
+    if (routeWaits) route();
     if (safeShown && $("panel").open && panelAbort) drawSafe(panelAbort.signal, safeSay ? safeSay.textContent : "", true);
-    const shell = $("shell");
-    const href = s.links && safeHref(s.links.zellij);
-    if (href && /^https?:/i.test(href)) {
-      shell.href = href;
-      shell.hidden = false;
-    } else {
-      shell.hidden = true;
-    }
   } catch (e) {
     const age = lastStatus ? ` Showing what it said ${ago((Date.now() - lastAt) / 1000)}.` : "";
-    banner(`Status unavailable (${e.message}).${age}`);
-    setIcon("grey");
-    if (!lastStatus) setText($("verdict-text"), "No status");
+    drawHeld(() => {    // the banner pushes the page down
+      banner(`Status unavailable (${e.message}).${age}`);
+      noStatus();
+    });
   } finally {
     polling = false;
     updateAges();
@@ -2574,6 +2689,13 @@ async function poll() {
 }
 
 // -- events ---------------------------------------------------------------------------------------------------
+
+// A drag that selected text ends in a click too, on what holds both its ends: that is no tap on the card, or on the panel's
+// backdrop, under it.
+function selecting() {
+  const sel = window.getSelection?.();
+  return Boolean(sel && !sel.isCollapsed);
+}
 
 function cardFor(target) {
   const art = target.closest("article.card");
@@ -2599,7 +2721,7 @@ document.addEventListener("click", (e) => {
     runAction(a, button);
     return;
   }
-  if (e.target.closest("a, summary, button, input, select, label")) return;    // its own job
+  if (e.target.closest("a, summary, button, input, select, label") || selecting()) return;    // its own job
   const hit = cardFor(e.target);
   if (hit && hit.hosts.length) openDetail(hit.card, hit.hosts);
 });
@@ -2620,12 +2742,12 @@ $("panel").addEventListener("close", () => {
   caseView = null;
   detailShown = false;
   safeShown = false;
-  if (/^#(case\/|safe$)/.test(String(window.location.hash || "")) && window.history && window.history.replaceState) {
+  if (/^#(case\/|card\/|safe$)/.test(String(window.location.hash || "")) && window.history && window.history.replaceState) {
     window.history.replaceState(null, "", window.location.pathname + window.location.search);    // a link opens it again
   }
 });
 $("panel").addEventListener("click", (e) => {
-  if (e.target === $("panel")) closePanel();    // a tap on the backdrop
+  if (e.target === $("panel") && !selecting()) closePanel();    // a tap on the backdrop
 });
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {

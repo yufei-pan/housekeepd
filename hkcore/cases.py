@@ -24,7 +24,7 @@ from hkcore.blocks import _BIDI_CHARS, one_line, strip_spans
 from hkcore.config import find_host
 from hkcore.notify import ACTIONS_MAX, BODY_MAX, LINE_MAX, PRIORITY, clean_text, cut_marked, cut_words
 from hkcore.store import IDEA_PREFIX, KEEP_30D, MODEL
-from hkcore.toolspec import canonical_args, expected_list, fix_label, overlay_file
+from hkcore.toolspec import canonical_args, expected_list, fix_label, only_reads, overlay_file
 from hkcore.triage import cap_output, decides_push, find_tool, kernel_trace, refused_restart
 
 WAIT_S = 180    # from the case opening to its push, at the latest
@@ -222,6 +222,13 @@ def quoted_title(title, known=()):
     if len(text) <= TITLE_IN_NOTE:
         return text
     return scrub.head(text, TITLE_IN_NOTE - 1, known).rstrip() + "…"
+
+
+def _note_title(text, known):
+    """A typed text's first line as its case's title: at most NOTE_TITLE characters, a longer one redacted with the `known`
+    values first (so no part of a secret survives the cut), then cut at a word and marked."""
+    line = one_line(text.splitlines()[0])
+    return line if len(line) <= NOTE_TITLE else cut_words(scrub.redact(line, known), NOTE_TITLE)
 
 
 def _first_paragraph(text):
@@ -683,8 +690,7 @@ class CaseBook:
             name = h.name
         urgent = bool(urgent or security)
         known = self.config.secrets()
-        title = one_line(body.splitlines()[0])
-        title = scrub.head(title, NOTE_TITLE, known)
+        title = _note_title(body, known)
         sender = one_line(clean_text(str(sender or "")))
         sender = scrub.head(sender, 60, known)
         if urgent:
@@ -715,7 +721,7 @@ class CaseBook:
             raise ValueError("an ask needs text")
         with self._lock:
             cid = self.store.add_case(host=self._home_host(), source="ask", kind="ask",
-                                      title=one_line(body.splitlines()[0])[:NOTE_TITLE],
+                                      title=_note_title(body, self.config.secrets()),
                                       ident="ask:" + secrets.token_hex(8), opened=now, decided="none", decided_at=now,
                                       triage="off")
             self.store.add_line(cid, now, "opened", "ask")
@@ -1388,13 +1394,14 @@ class CaseBook:
 
     # -- one-tap fixes --------------------------------------------------------------------------------
 
-    @staticmethod
-    def fix_of(case, verdict):
+    def fix_of(self, case, verdict):
         """(tool, host, args, source) the case's fix button runs, or None: the card's own action for the finding comes
-        first (source `card`; planted text cannot steer it), then the triage model's checked fix (source `model`).
+        first (source `card`; planted text cannot steer it; one that only reads, a Log button, is no fix), then the triage
+        model's checked fix (source `model`).
         What the case's stored state says, whatever the site's list says today: `offered` asks that."""
         for a in _json_of(case.get("actions"), []):
-            if isinstance(a, dict) and isinstance(a.get("tool"), str) and a["tool"].strip():
+            if isinstance(a, dict) and isinstance(a.get("tool"), str) and a["tool"].strip() and not only_reads(
+                    find_tool(self.tools, a["tool"])):
                 return a["tool"].strip(), a.get("host") or case["host"], dict(a.get("args") or {}), "card"
         v = _as_dict(verdict)
         fx = v.get("fix") if v else None
@@ -2148,14 +2155,15 @@ class CaseBook:
         """The case's colour as a finding level, the one source for the page and hk: the level of its open finding
         when it has one (a security listener is amber, like its card); without one a security case is `fail` and
         any other `warn`; a case kept quiet is `note`, a closed one `ok`. A conversation or a written tool is `note`
-        unless a prompt waits (`warn`). One only the user's word ends (_yours) is `warn`."""
+        unless a prompt waits (`warn`), and so is an inbox note that waits for its day: nothing is asked of the user yet.
+        One only the user's word ends (_yours) is `warn`."""
         if self._yours(case):
             return "warn"
         if case["kind"] in CONVERSATION_KINDS:
             if case["closed"] is not None:
                 return "ok"
             return "warn" if case.get("agent_state") == "waiting" else "note"
-        if case["decided"] == "quiet":
+        if case["decided"] == "quiet" or (case["triage"] == "waiting" and case["closed"] is None):
             return "note"
         if case["closed"] is not None:
             return "ok"
@@ -2191,8 +2199,9 @@ class CaseBook:
 
     def detail(self, case_id, now, with_code=False, after=None):
         """The case with its evidence, verdict, timeline and fix ({"label", "confirm_label", "tool", "host", "args",
-        "code"} while a code is valid; `confirm_label` is the label uncut, None for a tool without one; the code only
-        `with_code`, for the page), its open safe-list offer (`offer`, the code likewise
+        "code"} while a code is valid; `label` is the button's own when the fix is its card's button, so one fix has one
+        name there and on its finding's row; `confirm_label` is the tool's label uncut, None for a tool without one; the
+        code only `with_code`, for the page), its open safe-list offer (`offer`, the code likewise
         only `with_code`), the entry for its finding (`safe`: {"entry", "state", "pause_reason", "words"}) and
         whether an auto-fix holds it (`autofix_running`: the page hides the fix button then), and its conversation
         (`agent`: AgentRunner.view, or None with no runner) and a tool case's review (`proposal`: Proposals.review,
@@ -2207,7 +2216,10 @@ class CaseBook:
         if code is not None:
             args = _json_of(code["args"], {})
             tool = self.tools.get(code["tool"])    # the confirm's words: the whole argument, never cut like a push's
-            fix = {"label": code["label"], "tool": code["tool"], "host": code["host"], "args": args,
+            this = _fix_key(code["tool"], code["host"], args)
+            own = next((a["label"] for a in _json_of(case.get("actions"), []) if isinstance(a, dict) and a.get("label")
+                        and _fix_key(a.get("tool"), a.get("host") or case["host"], a.get("args") or {}) == this), None)
+            fix = {"label": own or code["label"], "tool": code["tool"], "host": code["host"], "args": args,
                    "confirm_label": fix_label(tool, code["tool"], args, cut=False) if tool and tool.label else None,
                    **({"code": code["code"]} if with_code else {})}
         verdict = _verdict_of(case)

@@ -2345,7 +2345,7 @@ def test_ssd_health_states():
 def test_failed_core_unit_is_fail_other_is_warn_with_restart_action():
     r = host.judge_units(failed={"logrotate.service": "loaded", "frps.service": "loaded"}, states={}, core=host.load_hosts(HOSTS_TXT)["vps"]["core"])
     assert ("warn", "unit:logrotate.service") in keys(r) and ("fail", "unit:frps.service") in keys(r)
-    acts = {a.args["unit"]: a for a in r.actions}
+    acts = {a.args["unit"]: a for a in r.actions if a.tool == "unit-restart"}
     assert acts["logrotate.service"].args == {"unit": "logrotate.service"}
     assert acts["logrotate.service"].tool == "unit-restart" and acts["logrotate.service"].label == "Restart logrotate.service"
     assert acts["logrotate.service"].for_key == "unit:logrotate.service"
@@ -2359,7 +2359,30 @@ def test_a_failed_scope_slice_device_or_target_gets_no_restart_button():
     failed = ["h3cap-t2v226-1793587750.scope", "user-1000.slice", "dev-sdz.device", "app.target", "logrotate.service"]
     r = host.judge_units(failed=dict.fromkeys(failed, "loaded"), states={}, core=[])
     assert {k for _, k in keys(r)} == {"unit:" + u for u in failed}    # every failure is still reported
-    assert [a.args["unit"] for a in r.actions] == ["logrotate.service"]
+    assert [a.args["unit"] for a in r.actions if a.tool == "unit-restart"] == ["logrotate.service"]
+
+
+def test_a_failed_units_row_has_its_log_one_tap_away():
+    # why it failed, without the Tools list and typing the unit: Restart alone didn't settle a unit that failed twice in a week
+    r = host.judge_units(failed={"app.service": "loaded", "user-1000.slice": "loaded"},
+                         states={"tailscaled.service": host.State("loaded", "failed", "failed", "enabled")}, core=[])
+    logs = [(a.label, a.args, a.for_key) for a in r.actions if a.tool == "journal"]
+    assert logs == [("Log", {"unit": "app.service", "since": "7d"}, "unit:app.service"),
+                    ("Log", {"unit": "user-1000.slice", "since": "7d"}, "unit:user-1000.slice"),
+                    ("Log", {"unit": "tailscaled.service", "since": "7d"}, "tailscaled")]
+    assert [a.tool for a in r.actions if a.for_key == "unit:app.service"] == ["unit-restart", "journal"]    # the fix first
+    unit, since, texts, lines = load_run("journal").parse(["unit=app.service", "since=7d"], 1_800_000_000)    # what it takes
+    assert (unit, since, lines) == ("app.service", 1_800_000_000 - 7 * 86400, 400)
+
+
+def test_a_core_units_red_row_has_its_log_one_tap_away_too():
+    # these push to the phone and have no Restart: why it is down is what the row can offer
+    st = {"a.service": ("loaded", "inactive"), "d.service": ("not-found", "inactive"),
+          "b.service": host.State("loaded", "activating", "auto-restart", "enabled", "b.service"),
+          "c.service": host.State("masked", "inactive", "dead", "", "c.service")}
+    r = host.judge_units([], st, list(st))
+    assert [(a.tool, a.args, a.for_key) for a in r.actions] == [
+        ("journal", {"unit": u, "since": "7d"}, "core:" + u) for u in ("a.service", "b.service", "c.service")]
 
 
 def test_a_masked_failed_unit_gets_no_restart_button():
@@ -2373,7 +2396,7 @@ def test_a_masked_failed_unit_gets_no_restart_button():
     assert text["unit:firmware-refresh.timer"] == ("firmware-refresh.timer failed and is masked; systemctl "
                                                    "reset-failed clears the mark")
     assert text["unit:logrotate.service"] == "logrotate.service failed"
-    assert [a.args["unit"] for a in r.actions] == ["logrotate.service"]
+    assert [a.args["unit"] for a in r.actions if a.tool == "unit-restart"] == ["logrotate.service"]
 
 
 def test_update_units_are_left_to_the_updates_card():

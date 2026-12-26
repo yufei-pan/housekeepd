@@ -86,8 +86,8 @@ code, pre { font-family: var(--mono); font-size: max(13px, 0.86em); }
 }
 .brand { font-weight: 600; letter-spacing: 0.01em; }
 .brand-icon { width: 20px; height: 20px; display: block; flex: none; }
-.fresh { color: var(--muted); font-size: 13px; margin-right: auto; }
-.shell, .toplink {
+.fresh { color: var(--muted); font-size: 13px; margin-right: auto; min-width: 0; }
+.toplink {
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 4px 12px;
@@ -163,24 +163,27 @@ main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
 
 /* -- the verdict and findings ------------------------------------------------------------------------ */
 
-.summary { margin: 6px 0 16px; }
+.summary { margin: 10px 0 16px; }
 .verdict {
   display: flex;
   align-items: center;
   gap: 10px;
   font-size: 1.6em;
   line-height: 1.2;
-  margin: 8px 0 12px;
+  margin: 4px 0 12px;
 }
 .verdict .dot { width: 0.55em; height: 0.55em; }
+.verdict:not([class*="t-"]) { color: var(--muted); }    /* no tone: the page can't tell (app.js noStatus) */
 
-/* One line per finding: dot, text (it wraps only when it is too long itself), then the muted "tool · age" at the
-   right. A finding with fix buttons has them on a row of their own under its text, lined up with it, so a button
-   never takes the text's width (at 390 px one squeezed it to a letter per line). */
+/* One line per finding: dot, text (it wraps only when it is too long itself) with the muted "tool · age" at the right end
+   of its first line, which the lines under it run past: with a column of its own it took a third of a phone's row all the
+   way down. A finding with buttons has them on a row of their own under its text, lined up with it, so a button
+   never takes the text's width (at 390 px one squeezed it to a letter per line); on a wide page they are at the row's
+   right end. */
 .flist { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 4px; }
 .finding {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr);
   column-gap: 10px;
   row-gap: 4px;
   align-items: baseline;
@@ -197,9 +200,17 @@ main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
 .finding > .dot { grid-column: 1; grid-row: 1; }
 .ftext { grid-column: 2; grid-row: 1; min-width: 0; overflow-wrap: anywhere; }
 .fhost { font-weight: 600; margin-right: 6px; }
-.fmeta { grid-column: 3; grid-row: 1; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.fmeta { float: right; margin-left: 10px; color: var(--muted); font-size: 13px; line-height: 20px;    /* the text's own */
+  white-space: nowrap; }
 /* Rows under the text (the triage model's why, then the fix buttons) take the next free rows in this order. */
-.finding > .actions { grid-column: 2 / -1; margin: 0 0 2px; }
+.finding > .actions { grid-column: 2; margin: 0 0 2px; }
+/* From 900 px the most a row has (Reboot, Look into it, Dismiss: 270 px) still leaves the text more than half of it. The
+   buttons take no row of their own, so a note that was three lines is one. */
+@media (min-width: 900px) {
+  .finding:has(> .actions) { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .finding > .actions { grid-column: 3; grid-row: 1 / span 2; justify-content: flex-end; max-width: 40vw;
+    margin: 0; }
+}
 .finding button.action { min-height: 30px; padding: 3px 12px; }
 
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
@@ -215,7 +226,9 @@ button {
 }
 button:hover { border-color: var(--muted); }
 button:disabled { opacity: 0.6; cursor: progress; }
+button[inert] { opacity: 0.6; }    /* just drawn, or just moved: it takes no tap for a moment (app.js drawHeld) */
 button.action { border-color: var(--amber); font-weight: 500; }
+button.action.reads { border-color: var(--line); font-weight: inherit; }    /* amber says it changes something */
 
 /* -- cards ------------------------------------------------------------------------------------------- */
 
@@ -303,6 +316,9 @@ ul.findings li.lvl-warn::before { background: var(--amber); }
 ul.findings li.lvl-fail::before { background: var(--red); }
 ul.findings li.lvl-warn, ul.findings li.lvl-fail { font-weight: 500; }
 ul.findings li.raw { color: var(--muted); }
+/* In a card a finding is one line, cut (as in the terminal's box): it stands whole in the list above, or in the card's
+   detail, a tap away. */
+.card ul.findings li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 ul.findings li.raw::before { background: none; }
 
 .log-title { color: var(--muted); font-size: 13px; margin-top: 6px; }
@@ -375,15 +391,14 @@ a.caselink:hover { color: var(--blue); text-decoration-color: currentColor; }
 .dot.quiet { background: var(--line); box-shadow: inset 0 0 0 1px var(--grey); }
 .finding.quiet .ftext, .finding.quiet a.caselink { color: var(--muted); }
 .finding.lvl-ok { border-left-color: var(--green); }
-.fwhy { grid-column: 2 / -1; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.fwhy { grid-column: 2; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .cases h2 { font-size: 1.15em; margin: 16px 0 8px; }
-.cases h3.sub { font-size: 13px; font-weight: 600; color: var(--muted); margin: 12px 0 6px; }
 .flist .empty { padding: 2px 4px; }
 /* The scout's suggestions under the notes: the list, the folded tasks, its line and Look now. */
 .ideas { margin: 0 0 16px; }
 .ideas h2 { font-size: 1.15em; margin: 16px 0 8px; }
-.tasks > summary { cursor: pointer; color: var(--muted); padding: 4px 0; }
-.tasks > .flist { margin-top: 4px; }
+.fold > summary { cursor: pointer; color: var(--muted); padding: 4px 0; }    /* the tasks, the cases closed in a day */
+.fold > .flist { margin-top: 4px; }
 .scout-line { font-size: 13px; margin: 6px 0 0; overflow-wrap: anywhere; }
 .scout-line:empty { display: none; }
 .idea-body { margin: 8px 0; }
@@ -621,7 +636,9 @@ textarea.notes-text {
 /* -- tools ------------------------------------------------------------------------------------------- */
 
 .tools h2 { font-size: 1.15em; margin: 28px 0 8px; }
-#tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }    /* a long log line scrolls in its box, not the page */
+.tools-safe { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; }
+.tools-safe .toplink { flex: none; }
+#tool-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }    /* a long log line scrolls in its box, not the page */
 details.tool {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -675,8 +692,41 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   .field { min-width: 0; }
   textarea.notes-text, textarea.words-text, input.q-other, input.prompt-reason, input.review-reason, input.dismiss-reason { font-size: 16px; }    /* iOS zooms into a field under 16 px */
   /* Tap targets of at least 44 px on a phone. */
-  button, .finding button.action, button.tap.small, button.fix-run, .shell { min-height: 44px; padding: 0 14px; }
-  .shell { display: inline-flex; align-items: center; }
+  button, .finding button.action, button.tap.small, button.fix-run, .toplink { min-height: 44px; padding: 0 14px; }
+  .toplink { display: inline-flex; align-items: center; white-space: nowrap; }
+  .top { gap: 8px; }
+  .brand { display: none; }    /* three links leave it no room; the logo stays */
+  /* The sessions two a row, each 44 px high or more: the name on its line, the state under it, and a tap anywhere on a
+     chip follows its name's link, where it has one. `shell` stands at the right of the name's line, a tap of its own of
+     49 by 44 px; the state under it has the chip's whole width (a column of its own for `shell` wrapped it to a third
+     line on most chips, 150 px more for twelve). The folder goes: with it each chip took a row of its own, half the
+     screen for twelve. */
+  .sessions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sess { position: relative; min-height: 44px; align-content: flex-start; }
+  .sess-name { flex: 1 0 100%; }
+  a.sess-name { text-decoration: none; }    /* the chip's edge says it is a tap */
+  a.sess-name::after { content: ""; position: absolute; inset: 0; }
+  .sess:has(.sess-shell) .sess-name { padding-right: 40px; }
+  .sess-shell { position: absolute; top: 0; right: 0; height: 44px; padding: 4px 10px 0; }
+  .sess-folder { display: none; }
+  .sess-agent, .sess-note, .sess-label { grid-column: 1 / -1; }
+  .sess-turn { flex: 1; align-items: center; min-height: 44px; }
+  /* A row's link is the whole row but its buttons, as a chip's is. A prompt's title and its last line, "Open the case",
+     both lead there. */
+  .finding { position: relative; min-height: 44px; align-content: center; }
+  .finding a.caselink { text-decoration: none; }    /* a whole screen of underlined lines reads badly: a mark says it leads on */
+  .finding:has(a.caselink) .fmeta::after { content: "  \203A"; }
+  .finding a.caselink::after { content: ""; position: absolute; inset: 0; }
+  .finding button { position: relative; z-index: 1; }
+  .prompt p:not(.prompt-title) > a.caselink { display: inline-flex; align-items: center; min-height: 44px; }
+  .prompt-title a.caselink, .tl-x a.caselink { position: relative; }
+  .prompt-title a.caselink::after, .tl-x a.caselink::after { content: ""; position: absolute;
+    inset: -15px 0; }    /* 15 px of text, 45 px of tap */
+  /* A timeline's lines stand close: 15 px would reach into the line under the number, and a tap there would open it. 3 px
+     stays within its own line. */
+  .tl-x a.caselink::after { inset: -3px 0; }
+  input, select { min-height: 44px; font-size: 16px; }    /* iOS zooms into a field under 16 px */
+  .field.check label { flex: 1; display: flex; align-items: center; min-height: 44px; }
   /* The top-level toggles (a timeline line's fold, Evidence) are full taps; a tool's header inside the open
      "<model> ran N tools" fold stays compact. */
   .timeline > li > details.tl-fold > summary, .ev-fold > summary, .log details > summary {
@@ -722,9 +772,19 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
      scrolls a focused field into view but ignores a sticky bar, and a script that moved the field above the bar ran before
      the iPhone's keyboard opened, so Safari scrolled it under the bar again. A checkbox or a button is no keyboard. */
   .panel-body:has(textarea:focus, input:not([type="checkbox"]):focus) .taps-bar { display: none; }
-  details.tool > summary, .tasks > summary { min-height: 44px; }
+  /* A table of two columns is names and what they say: a long name wraps too, or it leaves the words no room (a label of
+     55 characters pushed a question off the screen). */
+  .table td:first-child:nth-last-child(2) { white-space: normal; }
+  /* A log's lines wrap: with a time and a name in front, what a line says stood off the screen's edge. */
+  .log pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* A case's title stays while the case scrolls: at most four lines of it, at the text's size. A finding's whole text is
+     the timeline's first line, and a suggestion's title (120 characters at most) fits: about 32 a line at 390 px. One that
+     counts repeats (.counts) ends with the count, which no line below says, so it stands whole. */
+  .panel-head h2 { font-size: 1em; line-height: 1.3; }
+  .case-title:not(.counts) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+  details.tool > summary, .fold > summary { min-height: 44px; }
   button.kept-run { min-height: 44px; }
-  .tasks > summary { padding: 12px 0; }
+  .fold > summary { padding: 12px 0; }
   /* The panel fills the screen (100dvh: on an iPhone it ended at the same place as the visual viewport does, with the
      keyboard up too, 2026-11-12). While it is open nothing is drawn behind it and all that is behind has its colour:
      on an iPhone whose controls are iOS 26's, Safari showed the document, not the dialog or its backdrop, through its
