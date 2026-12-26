@@ -80,6 +80,8 @@ def card_reporting(host, get, now):
     """True when the host card has a sample in the last FRESH_S, False when it has none, None when the API
     could not answer."""
     status, h = get("/api/history?" + urlencode({"metric": CARD_METRIC, "host": host, "since": "1h"}))
+    if status == 404:    # no host has the metric: no host card has run yet
+        return False
     if status != 200 or not isinstance(h, dict) or not isinstance(h.get("points"), list):
         return None
     for p in h["points"]:

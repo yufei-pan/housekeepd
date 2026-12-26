@@ -178,8 +178,30 @@ def test_dashboard_host_filter_and_hide_flags(srv):
     out = run_hk(["--no-gpu", "--no-ai", "--no-bak"], srv, prog="hwstat", env=env)[1]
     assert "GPUs and models" not in out and "AI accounts" not in out and "Backups" not in out and "Power" in out
     assert "AI accounts" in run_hk([], srv, env=env)[1]
-    code, out, err = run_hk(["nosuchhost"], srv, env=env)
-    assert code == 2 and err.startswith("hk: unknown host: nosuchhost (known: hub, gpu1, vm1)")
+    for prog, argv in (("hk", ["dashboard", "nosuchhost"]), ("hwstat", ["nosuchhost"])):
+        code, out, err = run_hk(argv, srv, prog=prog, env=env)
+        assert code == 2 and err == "hk: unknown host: nosuchhost (known: hub, gpu1, vm1)\n"
+
+
+def test_a_word_that_is_no_command_is_told_as_one(srv):
+    """`hk tools` read "unknown host: tools", and with more words it printed the dashboard's options."""
+    code, out, err = run_hk(["statsu"], srv)    # one word may be either
+    assert (code, out) == (2, "")
+    assert err == "hk: no command or host named statsu (hk -h lists the commands; hosts: hub, gpu1, vm1)\n"
+    hint = "Usage: hk [command] [options]   (hk -h)\n"
+    for argv, word in ((["statsu", "--json"], "statsu"), (["statsu", "--json", "x"], "statsu"),
+                       (["histroy", "x", "--host", "hub"], "histroy"), (["crons", "disable", "x"], "crons"),
+                       (["--no-color", "crons", "disable"], "crons")):    # whatever follows it
+        assert run_hk(argv, srv) == (2, "", "hk: no command named %s\n%s" % (word, hint)), argv
+    for argv, word in ((["--no-color", "case", "12"], "case"), (["--no-color", "status"], "status"),
+                       (["-n", "5", "status"], "status"), (["--json", "Cases"], "cases")):    # a command is one
+        assert run_hk(argv, srv) == (2, "", "hk: %s is a command: options go after it\n%s" % (word, hint)), argv
+    for argv in (["gpu1", "--no-color"], ["--no-color", "gpu1"]):    # a host keeps the dashboard's options
+        assert run_hk(argv, srv)[0] == 0, argv
+    code, _, err = run_hk(["a", "b"], srv, prog="hwstat")    # hwstat has no commands: its own usage
+    assert code == 2 and err.startswith("Usage: hwstat [--watch]")
+    srv.engine.inventory_result = [{"name": "power", "title": "Power", "changes": False, "hosts": ["hub"], "params": {}}]
+    assert run_hk(["tools"], srv) == run_hk(["list"], srv) == (0, "power  reads  hub    Power\n", "")
 
 
 def test_dashboard_narrow_is_one_column_and_fits(srv):
@@ -455,14 +477,53 @@ def test_history_sparkline_and_json(srv):
     assert code == 0 and data["metric"] == "power.pack_v" and data["points"][0][1:] == [50.0, 51.0, 52.0]
     code, out, _ = run_hk(["history", "power.pack_v", "--from", "2026-11-01T00:00", "--to", "2026-11-01T06:00"], srv)
     assert code == 0 and srv.engine.calls[-1][4] - srv.engine.calls[-1][3] == 6 * 3600
-    code, out, err = run_hk(["history", "nosuch.metric"], srv)
-    assert code == 2 and err.strip() == "hk: no history for nosuch.metric"
+    for more in ([], ["--host", "hub"]):    # with a host too: never "no data" for a name no host has
+        code, out, err = run_hk(["history", "nosuch.metric", *more], srv)
+        assert (code, out, err) == (2, "", "hk: no history for nosuch.metric: hk history lists the names\n")
     srv.engine.metric_hosts_result["m"] = ["hub"]
     code, out, _ = run_hk(["history", "m"], srv)
     assert code == 0 and "no data" in out
     code, _, err = run_hk(["history", "power.pack_v", "--since", "forever"], srv)
     assert code == 2 and err.startswith("hk: since:")
-    assert run_hk(["history"], srv)[0] == 2
+
+
+def test_history_with_no_metric_lists_the_names_there_are(srv):
+    from hkcore.config import Host
+    srv.engine.hosts = [Host("hub", True, "hub", [], False, []), Host("vps", False, "vps", [], False, [])]
+    now = time.time()
+    srv.engine.metric_names_result = {
+        "hub": {"host.cpu_pct": now - 30, "power.pack_v": now - 30, "host.disk_pct.old\x1b[31m": now - 3 * 86400},
+        "vps": {"host.cpu_pct": now - 30}}
+    code, out, err = run_hk(["history"], srv)
+    assert (code, out.splitlines(), err) == (0, ["every host · last 24h · 2 metrics", "host.cpu_pct  hub, vps",
+                                                 "power.pack_v  hub"], "")
+    code, out, _ = run_hk(["hist", "--host", "VPS"], srv)
+    assert (code, out.splitlines()) == (0, ["vps · last 24h · 1 metric", "host.cpu_pct"])
+    code, out, _ = run_hk(["history", "--host", "hub", "--since", "7d"], srv)
+    assert code == 0 and out.splitlines()[0] == "hub · last 7d · 3 metrics" and "host.disk_pct.old" in out and "\x1b" not in out
+    code, out, _ = run_hk(["history", "--host", "hub", "--since", "1s"], srv)
+    assert (code, out) == (0, "hub · last 1s · no metrics\n")
+    code, out, _ = run_hk(["history", "--json"], srv)
+    assert code == 0 and json.loads(out) == {"host": "", "metrics": ["host.cpu_pct", "power.pack_v"],
+                                             "hosts": {"host.cpu_pct": ["hub", "vps"], "power.pack_v": ["hub"]}}
+    code, out, err = run_hk(["history", "--host", "vsp"], srv)
+    assert (code, out, err) == (2, "", "hk: no host named vsp (hub, vps)\n")
+    code, _, err = run_hk(["history", "--from", "2026-11-01"], srv)
+    assert code == 2 and err.startswith("hk: --from and --to go with a metric: the list takes --since\nUsage: hk history")
+    assert "the names" in run_hk(["history", "-h"], srv)[1]
+
+
+def test_history_of_a_host_that_left_the_fleet_is_read_by_its_name(srv):
+    """Its last sample is older than the list's 24 hours: the list is empty, not "no host", and the metric reads."""
+    from hkcore.config import Host
+    srv.engine.hosts = [Host("hub", True, "hub", [], False, [])]
+    srv.engine.metric_names_result = {"OldBox": {"host.cpu_pct": time.time() - 3 * 86400}}
+    srv.engine.history_result[("host.cpu_pct", "OldBox")] = []
+    assert run_hk(["history", "--host", "oldbox"], srv)[:2] == (0, "OldBox · last 24h · no metrics\n")
+    code, out, _ = run_hk(["history", "--host", "oldbox", "--since", "7d"], srv)
+    assert (code, out.splitlines()) == (0, ["OldBox · last 7d · 1 metric", "host.cpu_pct"])
+    code, out, _ = run_hk(["history", "host.cpu_pct", "--host", "oldbox", "--since", "7d"], srv)
+    assert code == 0 and "no data" in out
 
 
 def test_not_answering_is_exit_3(tmp_path):
@@ -785,17 +846,9 @@ def test_hk_tell_says_what_happens_with_triage_off(srv):    # final review
         assert code == 0 and re.fullmatch(r"case \d+: waits for Claude Code \(triage off\)\n", out), out
         code, out, _ = run_hk(["tell", "--urgent", "x", "--json"], srv)
         answer = json.loads(out)
-        assert answer["triage"] == answer["gufo"] == "off"
+        assert set(answer) == {"case", "when", "triage"} and answer["triage"] == "off"
     finally:
         store.close()
-
-
-@pytest.mark.parametrize("answer", [{"case": 7, "when": "now", "triage": "off"},
-                                    {"case": 7, "when": "now", "gufo": "off"}])
-def test_hk_tell_reads_triage_or_gufo(answer, capsys):    # "gufo": what an older daemon answers
-    client = SimpleNamespace(post_json=lambda path, body: answer)
-    assert cli.cmd_tell(client, ["--urgent", "x"]) == 0
-    assert capsys.readouterr().out == "case 7: pushes in 3 min without a why (triage off)\n"
 
 
 def test_hk_tell_reads_stdin_dash(srv, book):
@@ -956,12 +1009,12 @@ def test_hk_notes_set_sends_the_read_it_was_edited_from(srv, tmp_path):
     assert code == 0 and shown == "db pass [redacted]\nend\n"
     (tmp_path / "read").write_text(shown)
     code, out, err = run_hk(["notes", "hub", "--set", "end\ndb pass [redacted]", "--read", str(tmp_path / "read")], srv)
-    assert (code, err) == (0, "") and srv.engine.notes_read == "db pass [redacted]\nend"
+    assert (code, err) == (0, "") and srv.engine.notes_read == ["db pass [redacted]\nend"]
     (tmp_path / "old").write_text("an older read\n")
     run_hk(["notes", "hub", "--set", "x", "--read", str(tmp_path / "old")], srv)
-    assert srv.engine.notes_read == "an older read"    # sent as it was read: the server refuses a stale one
+    assert srv.engine.notes_read == ["an older read"]    # sent as it was read: the server refuses a stale one
     code, out, err = run_hk(["notes", "hub", "--set", "a [redacted]"], srv)
-    assert (code, err) == (0, "") and srv.engine.notes_read == "x"    # the notes as they are now (the fake stored the last --set)
+    assert (code, err) == (0, "") and srv.engine.notes_read == ["x"]    # as they are now (the fake kept the last --set)
     code, out, err = run_hk(["notes", "hub", "--read", str(tmp_path / "read")], srv)
     assert code == 2 and "--read goes with --set" in err
     code, out, err = run_hk(["notes", "hub", "--set", "x", "--read", str(tmp_path / "missing")], srv)
@@ -972,10 +1025,10 @@ def test_hk_notes_set_sends_the_read_it_was_edited_from(srv, tmp_path):
     assert "\x07" not in shown
     (tmp_path / "read2").write_text(shown)
     code, out, err = run_hk(["notes", "hub", "--set", "-", "--read", str(tmp_path / "read2")], srv, input="new [redacted]")
-    assert code == 0 and srv.engine.notes_read == "bell\x07 here\n\ntwo blank [redacted]"
+    assert code == 0 and srv.engine.notes_read == ["bell\x07 here\n\ntwo blank [redacted]"]
     srv.engine.notes_result["notes"]["hub"] = "bell\x07 here\n\ntwo blank [redacted]"
     code, out, err = run_hk(["notes", "hub", "--set", "x", "--read", "-"], srv, input=shown)    # --read - alike
-    assert code == 0 and srv.engine.notes_read == "bell\x07 here\n\ntwo blank [redacted]"
+    assert code == 0 and srv.engine.notes_read == ["bell\x07 here\n\ntwo blank [redacted]"]
 
 
 def test_hk_notes_set_says_when_part_of_what_it_saved_is_hidden(srv):
@@ -995,6 +1048,13 @@ def test_hk_notes_append_says_when_part_of_its_line_is_hidden(srv):
     assert (code, out, err) == (0, said + ": part of it looks like a secret and is stored as [redacted]\n", "")
 
 
+@pytest.mark.parametrize("change", ["--set", "--append"])
+def test_hk_notes_takes_an_argument_with_bytes_that_are_not_utf_8(srv, change):
+    srv.engine.notes_result = {"notes": {"hub": ""}, "expected": {}}
+    code, out, err = run_hk(["notes", "hub", change, os.fsdecode(b"caf\xe9 log")], srv)
+    assert (code, err) == (0, "") and srv.engine.notes_result["notes"]["hub"] == "caf\ufffd log"    # as from stdin
+
+
 def test_hk_notes_append_from_stdin(srv):
     srv.engine.notes_result = {"notes": {"hub": "noise: \"x\" (2026-11-02)", "gpu1": ""}, "expected": {}}
     code, out, err = run_hk(["notes", "hub", "--append", "-"], srv, input="check y\n")
@@ -1002,7 +1062,7 @@ def test_hk_notes_append_from_stdin(srv):
     assert srv.engine.notes_result["notes"]["hub"] == "noise: \"x\" (2026-11-02)\ncheck y"
     code, out, _ = run_hk(["note", "HUB", "--set", "fresh start"], srv)    # the singular, any case
     assert code == 0 and srv.engine.notes_result["notes"]["hub"] == "fresh start"
-    assert srv.engine.notes_read == "noise: \"x\" (2026-11-02)\ncheck y"    # a whole save sends the notes as read (R12)
+    assert srv.engine.notes_read == ["noise: \"x\" (2026-11-02)\ncheck y"]    # a whole save sends what it read (R12)
     code, out, _ = run_hk(["notes", "--append=then this", "hub"], srv)    # the option before the host
     assert code == 0 and srv.engine.notes_result["notes"]["hub"] == "fresh start\nthen this"
     code, out, _ = run_hk(["notes", "hub"], srv)
@@ -1169,8 +1229,15 @@ def test_hk_expected_and_undo(srv):
     assert ("security", "hub", "listen:tcp/9090:cockpit.socket") in srv.engine.expected
     code, out, _ = run_hk(["expect", "hub", "security", "listen:tcp/9090:cockpit.socket", "--UNDO", "--json"], srv)
     assert code == 0 and json.loads(out) == {"ok": True, "changed": True} and not srv.engine.expected
+    code, out, err = run_hk(["expected", "--undo", "hub", "security", "listen:tcp/9090:cockpit.socket"], srv)
+    assert (code, out) == (2, "")    # the first forgot it, until the item is seen again
+    assert err == "hk: no baseline item security on hub: listen:tcp/9090:cockpit.socket\n"
+    srv.engine.items.add(("security", "hub", "listen:tcp/9090:cockpit.socket"))    # seen again, not marked
     code, out, _ = run_hk(["expected", "--undo", "hub", "security", "listen:tcp/9090:cockpit.socket"], srv)
     assert code == 0 and "nothing to undo" in out
+    for slip in (["hubb", "security", "listen:tcp/9090:cockpit.socket"], ["hub", "security", "listen:tcp/909"]):
+        code, out, err = run_hk(["expected", *slip, "--undo"], srv)    # never "nothing to undo" for a name nobody knows
+        assert (code, out, err) == (2, "", "hk: no baseline item security on %s: %s\n" % (slip[0], slip[2]))
     # the old port-only form: housekeepd names the one item on that port, and hk prints its full key
     code, out, err = run_hk(["expected", "hub", "security", "listen:tcp/9090"], srv)
     assert (code, out, err) == (0, "hub security listen:tcp/9090:cockpit.socket: expected\n", "")
@@ -1688,6 +1755,25 @@ def test_a_turns_tap_with_no_case_number_is_refused_in_words_and_changes_nothing
             assert (code, out, err) == (2, "", "hk: %s\n" % cli.NO_TURN_CASE), argv
     assert book.case(note)["closed"] is None and srv.engine.calls == []
     assert run_hk(["show", str(note)], head=False, env=_as_agent(srv))[0] == 0    # a read needs no name
+
+
+def test_a_turns_hk_safe_is_told_in_the_turns_name(safe_srv):
+    agent = lambda case: {"HK_AGENT": "1", "HK_SOCKET": str(safe_srv.sock), "HK_TOKEN_FILE": str(safe_srv.config.cli_token),
+                          **({"HK_CASE": case} if case else {})}
+    offer = _offer(safe_srv)
+    code, out, err = run_hk(["safe", "approve", str(offer["id"])], head=False, env=agent(""))
+    assert (code, out, err) == (2, "", "hk: %s\n" % cli.NO_TURN_CASE) and safe_srv.store.entries() == []
+    code, out, err = run_hk(["safe", "approve", str(offer["id"])], head=False, env=agent("12"))
+    assert (code, err) == (0, "")
+    assert re.search(r"approved \S+ \S+ by Claude Code, working on case 12 · not run yet$", out.strip()), out
+    code, out, _ = run_hk(["safe", "pause", "1"], head=False, env=agent("12"))
+    assert code == 0 and out.rstrip().endswith(": paused by Claude Code, working on case 12")
+    assert "resumed" not in out
+    by = r" · resumed \d{4}-\d\d-\d\d \d\d:\d\d by Claude Code, working on case 12 · "
+    code, out, _ = run_hk(["safe", "resume", "1"], head=False, env=agent("12"))
+    assert code == 0 and re.search(r" approved [^·]+" + by, out), out
+    code, out, _ = run_hk(["safe"], head=False, env=agent(""))    # a read needs no name
+    assert code == 0 and re.search(by, out), out
 
 
 @pytest.mark.parametrize("env", [{}, {"HK_CASE": ""}, {"HK_CASE": "  "}, {"HK_CASE": "x"}, {"HK_CASE": "-1"},
@@ -2728,7 +2814,7 @@ def test_tool_takes_the_verb_and_the_name_in_either_order(cli_agent):
     assert cli_agent.store.tool_state("app")["why"] == "no feed"
     assert run_hk(["tool", "app", "ON"], cli_agent)[:2] == (0, "app is on\n")
     assert run_hk(["tool", "app", "disable", "--json"], cli_agent)[0] == 0
-    assert run_hk(["tool", "on", "off"], cli_agent)[:2] == (0, "off was not off\n")    # the verb first wins
+    assert run_hk(["tool", "on", "off"], cli_agent) == (2, "", "hk: unknown tool 'off'\n")    # the verb first wins
     assert cli_agent.store.tool_state("app") is not None
 
 
@@ -2899,6 +2985,7 @@ def test_tool_propose_sends_the_executable_files_and_prints_the_notes(cli_agent,
     assert code == 0 and "Note: helper.sh was sent executable, but only `run` is installed executable" in out
     assert "plain.txt" not in out and "Note: run" not in out    # `run` is meant to be
     case_out = run_hk(["case", "1"], cli_agent)[1]
+    assert "plain.txt (0644, 1 line):\n" in case_out
     assert "Note: helper.sh was sent executable" in case_out
 
 

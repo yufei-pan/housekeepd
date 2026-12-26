@@ -342,8 +342,8 @@ def test_tool_routes_for_names_they_cant_use(real_srv):
     install_tool(real_srv, "app")
     auth, sock = user(real_srv), real_srv.sock
     assert unix_request(sock, "POST", "/api/tools/nope/disable", {}, auth)[0] == 404
-    code, _, answer = unix_request(sock, "POST", "/api/tools/nope/enable", {}, auth)
-    assert (code, json.loads(answer)) == (200, {"ok": True, "changed": False})
+    code, _, answer = unix_request(sock, "POST", "/api/tools/nope/enable", {}, auth)    # a slip is told, on as off
+    assert code == 404 and json.loads(answer)["error"] == "unknown tool 'nope'"
     code, _, answer = unix_request(sock, "POST", "/api/tools/app/enable", {}, auth)    # installed, with no row
     assert (code, json.loads(answer)) == (200, {"ok": True, "changed": False})
     assert unix_request(sock, "POST", "/api/tools/app/nonsense", {}, auth)[0] == 400
@@ -559,7 +559,12 @@ def test_history_query(srv):
     assert get("metric=disk.used_pct&from=1793520000&to=1793523600")[0] == 400    # host needed: two hosts
     code, _, body = get("metric=disk.used_pct")
     assert code == 400 and "hub, vps" in json.loads(body)["error"]
-    assert get("metric=nothing.here")[0] == 404
+    for host in ("", "&host=vps", "&host=nohost"):    # a name no host has is no metric, whichever host is asked
+        code, _, body = get("metric=nothing.here" + host)
+        assert code == 404 and json.loads(body)["error"] == "no history for nothing.here: hk history lists the names"
+    e.history_result[("power.batt_v", "hub")] = []    # there, with no sample in that time: an answer
+    code, _, body = get("metric=power.batt_v&host=hub")
+    assert code == 200 and json.loads(body) == {"metric": "power.batt_v", "host": "hub", "points": []}
     assert get("")[0] == 400
     assert get("metric=power.batt_v&since=soon")[0] == 400
     assert get("metric=power.batt_v&from=yesterday")[0] == 400
@@ -570,23 +575,36 @@ def test_history_query(srv):
     for typed in ("web", "192.0.2.74", "root@WEB"):
         code, _, body = get("metric=disk.used_pct&host=" + typed)
         assert code == 200 and json.loads(body) == {"metric": "disk.used_pct", "host": "vps", "points": [[5, 1, 1, 1]]}
+    code, _, body = get("metric=disk.used_pct&host=vsp")
+    assert code == 404 and json.loads(body)["error"] == "no host named vsp (vps)"
+    code, _, body = get("metric=power.batt_v&host=vps")    # another host's metric: this one has no sample of it
+    assert code == 200 and json.loads(body)["points"] == []
+    assert get("metric=disk.used_pct&host=hub")[0] == 200    # a host that left the fleet keeps its history
 
 
-def test_api_metrics_needs_host_and_prefix(srv):
+def test_api_metrics_lists_the_names_of_a_host_or_of_every_host(srv):
     from hkcore.config import Host
     e = srv.engine
     e.hosts = [Host("hub", True, "hub", [], False, []), Host("vps", False, "vps", [], False, [])]
-    e.metric_names_result = {"vps": ["host.disk_pct.root", "host.disk_pct.srv", "host.cpu_pct"]}
+    e.metric_names_result = {"vps": ["host.disk_pct.root", "host.disk_pct.srv", "host.cpu_pct"],
+                             "hub": ["host.cpu_pct", "power.batt_v"], "gone": ["host.cpu_pct"]}
     get = lambda q: unix_request(srv.sock, "GET", "/api/metrics?" + q, headers=user(srv))
     code, _, body = get("host=VPS&prefix=host.disk_pct.")
-    assert code == 200 and json.loads(body) == {"host": "vps", "metrics": ["host.disk_pct.root", "host.disk_pct.srv"]}
+    assert code == 200 and json.loads(body) == {"host": "vps", "metrics": ["host.disk_pct.root", "host.disk_pct.srv"],
+                                                "hosts": {"host.disk_pct.root": ["vps"], "host.disk_pct.srv": ["vps"]}}
     assert e.calls[-1] == ("metric_names", "vps", "host.disk_pct.")
-    code, _, body = get("prefix=host.")
-    assert code == 400 and json.loads(body)["error"] == "host: required"
-    code, _, body = get("host=vps&prefix=")
-    assert code == 400 and json.loads(body)["error"] == "prefix: required"
-    assert get("")[0] == 400
-    assert json.loads(get("host=nohost&prefix=host.")[2]) == {"host": "nohost", "metrics": []}
+    for q in ("host=vps", "host=vps&prefix="):    # no prefix: every name
+        assert json.loads(get(q)[2])["metrics"] == ["host.cpu_pct", "host.disk_pct.root", "host.disk_pct.srv"]
+    assert json.loads(get("")[2]) == {
+        "host": "", "metrics": ["host.cpu_pct", "host.disk_pct.root", "host.disk_pct.srv", "power.batt_v"],
+        "hosts": {"host.cpu_pct": ["gone", "hub", "vps"], "host.disk_pct.root": ["vps"], "host.disk_pct.srv": ["vps"],
+                  "power.batt_v": ["hub"]}}
+    assert json.loads(get("prefix=power.")[2])["hosts"] == {"power.batt_v": ["hub"]}
+    assert json.loads(get("host=root@vps&prefix=x")[2]) == {"host": "vps", "metrics": [], "hosts": {}}
+    assert json.loads(get("host=gone")[2])["metrics"] == ["host.cpu_pct"]    # it left the fleet: its history is there
+    assert json.loads(get("host=GONE&prefix=zzz")[2]) == {"host": "gone", "metrics": [], "hosts": {}}    # in any case
+    code, _, body = get("host=nohost&prefix=host.")
+    assert code == 404 and json.loads(body)["error"] == "no host named nohost (hub, vps)"
     assert unix_request(srv.sock, "POST", "/api/metrics?host=vps&prefix=h", headers={**user(srv), **JSON}, body=b"{}")[0] == 405
     assert status_of(srv, "GET", "/api/metrics?host=vps&prefix=h") in (401, 403)
 
@@ -618,8 +636,26 @@ def test_api_metrics_since_lists_only_names_with_a_recent_sample(srv):
         code2, _, body2 = unix_request(srv.sock, "GET", "/api/history?metric=host.cpu_pct&since=" + bad, headers=user(srv))
         assert (code, json.loads(body)) == (code2, json.loads(body2)) and code == 400, bad
         assert json.loads(body)["error"].startswith("since: not a duration")
-    # host and prefix are still required first
-    assert json.loads(get("host=vps&since=6h")[2])["error"] == "prefix: required"
+    assert names("host=vps&since=1h") == ["host.cpu_pct", "host.disk_pct.root"]
+
+
+def test_api_metrics_knows_a_departed_host_by_any_of_its_history(srv):
+    """A host that left the fleet, its last sample older than the window asked: nothing to list, and still a host, as
+    /api/history reads it."""
+    from hkcore.config import Host
+    e = srv.engine
+    e.hosts = [Host("vps", False, "vps", [], False, [])]
+    e.metric_hosts_result = {"host.cpu_pct": ["OldBox"]}
+    e.metric_names_result = {"OldBox": {"host.cpu_pct": time.time() - 3 * 86400}}
+    get = lambda path: unix_request(srv.sock, "GET", path, headers=user(srv))
+    for typed in ("OldBox", "oldbox"):
+        code, _, body = get("/api/metrics?since=24h&host=" + typed)
+        assert (code, json.loads(body)) == (200, {"host": "OldBox", "metrics": [], "hosts": {}})
+        code, _, body = get("/api/metrics?since=7d&host=" + typed)
+        assert (code, json.loads(body)["metrics"]) == (200, ["host.cpu_pct"])
+        code, _, body = get("/api/history?metric=host.cpu_pct&since=7d&host=" + typed)
+        assert (code, json.loads(body)["host"]) == (200, "OldBox")
+    assert get("/api/metrics?since=24h&host=newbox")[0] == 404
 
 
 def test_static_files_and_traversal(srv):
@@ -1760,7 +1796,8 @@ def test_expected_via_api_closes_the_case_without_resolved(tool_srv):
     expected = get(tool_srv, "/api/notes")[1]["expected"]["hub"]
     assert sorted(i["key"] for i in expected) == ["listen:tcp/4444", "listen:tcp/9090"]
     assert post(tool_srv, "/api/expected", {**item, "expected": False}) == (200, {"ok": True, "changed": True})
-    assert post(tool_srv, "/api/expected", {**item, "expected": "no"}) == (200, {"ok": True, "changed": False})
+    status, said = post(tool_srv, "/api/expected", {**item, "expected": "no"})    # forgotten: until it is seen again, as a
+    assert (status, said["error"]) == (404, "no baseline item security on hub: listen:tcp/9090")    # name nobody knows
     assert post(tool_srv, "/api/expected", {**item, "key": "listen:tcp/1"})[0] == 404
     assert post(tool_srv, "/api/expected", {"host": "hub"})[0] == 400
 
@@ -1914,7 +1951,7 @@ def test_api_tell_answers_when_and_ignores_after_for_urgent(srv):
             assert status == 400 and why in body["error"], bad
         srv.engine.cases = CaseBook(store, srv.config, load_hosts(HOSTS_TOML))    # no triage key: triage off
         answer = post(srv, "/api/tell", {"text": "off", "urgent": True}, headers=cli, code=False)[1]
-        assert answer["triage"] == answer["gufo"] == "off"    # test_tell_json_with_triage_off_has_triage_and_its_gufo_alias
+        assert set(answer) == {"case", "when", "triage"} and answer["triage"] == "off"    # one name for it
         srv.engine.cases = CaseBook(store, dataclasses.replace(srv.config, triage_url="http://m:1/v1", triage_key="gk-test-key-1"),
                                     load_hosts(HOSTS_TOML))
         # a page caller sends the run code; without it nothing is told
@@ -2075,6 +2112,21 @@ def test_offer_approve_by_id_records_hk_for_cli(safe_srv):
     assert post(safe_srv, "/api/safe/offer/999/approve", headers=cli, code=False)[0] == 404
     assert post(safe_srv, "/api/safe/offer/x/approve", headers=cli, code=False)[0] == 404
     assert post(safe_srv, "/api/safe/offer/%d/frob" % o["id"], headers=cli, code=False)[0] == 400
+
+
+def test_a_turns_tap_on_the_safe_list_is_told_in_its_name(safe_srv):
+    """An approve, a resume or a pause that a Claude turn typed read "with hk", as the user's own."""
+    turn = "by Claude Code, working on case 12"
+    cli = {**user(safe_srv), **JSON}
+    o = offered(safe_srv)
+    status, body = post(safe_srv, "/api/safe/offer/%d/approve" % o["id"], {"case": "12"}, headers=cli, code=False)
+    assert status == 201 and body["entry"]["approved"] == {"via": turn, "device": "", "at": ANY}
+    path = "/api/safe/entry/%d/" % body["entry"]["id"]
+    assert post(safe_srv, path + "pause", {"case": 12}, headers=cli, code=False)[1]["entry"]["pause_reason"] == "paused " + turn
+    assert post(safe_srv, path + "resume", {"case": 12}, headers=cli, code=False)[1]["entry"]["resumed"]["via"] == turn
+    assert post(safe_srv, path + "pause", {"case": "x"}, headers=cli, code=False)[0] == 400    # no case's number
+    status, body = post(safe_srv, path + "pause", {"case": 12})    # a page is a person's, whatever its body says
+    assert status == 200 and body["entry"]["pause_reason"] == "paused on the page"
 
 
 def test_offer_approve_by_id_from_the_page_is_list(safe_srv):
@@ -3548,10 +3600,29 @@ def test_a_notes_save_edited_from_an_older_text_is_a_409_and_changes_nothing(age
     assert status == 409 and said["code"] == "stale" and said["error"].endswith("reload the notes")
     assert store.host_note("hub") == read + "\nappended by hk"
     read = notes_of(agent_srv)
-    agent_srv.config.tokens["later"] = "the pool sleeps"    # a secret known since the read changes how the notes read
-    assert page_post(agent_srv, "/api/notes/hub", {"text": "x", "read": read})[0] == 409
-    assert page_post(agent_srv, "/api/notes/hub", {"text": "x", "read": notes_of(agent_srv)})[0] == 200
+    agent_srv.config.tokens["later"] = "the pool sleeps"    # a secret known since the read is hidden in the read too
+    assert page_post(agent_srv, "/api/notes/hub", {"text": "x", "read": read})[0] == 200
     assert page_post(agent_srv, "/api/notes/hub", {"text": "all new"})[0] == 200 and store.host_note("hub") == "all new"    # no read
+
+
+def test_a_notes_save_after_a_lost_answer_is_taken_with_every_text_sent_in_its_read(agent_srv):
+    """A save landed and its answer was lost, and more was typed: the client holds neither the notes nor what it last
+    read of them, so it names every text it read or sent. Each is compared as the door shows it."""
+    store = agent_srv.store
+    first = "the pool sleeps\npassword: %s" % ("Hunter2" "pass9x")
+    shown = "the pool sleeps\npassword: [redacted]"
+    want = (200, {"ok": True, "notes": shown})
+    assert page_post(agent_srv, "/api/notes/hub", {"text": first, "read": [""]}) == want
+    assert page_post(agent_srv, "/api/notes/hub", {"text": first, "read": ["", first]}) == want    # the same, again
+    more = shown + "\nand wakes at 4"
+    for read in ([""], "", ["", "another text"], []):    # none of these is what the notes read now
+        assert page_post(agent_srv, "/api/notes/hub", {"text": more, "read": read})[0] == 409, read
+    assert page_post(agent_srv, "/api/notes/hub", {"text": more, "read": ["", first]})[0] == 200
+    assert store.host_note("hub") == more
+    assert call(agent_srv, "POST", "/api/notes/hub/append", {"text": "appended by hk"})[0] == 200    # someone else's
+    assert page_post(agent_srv, "/api/notes/hub", {"text": "x", "read": ["", first, more]})[0] == 409
+    for read in (5, [5], ["a", None], {"a": "b"}):
+        assert page_post(agent_srv, "/api/notes/hub", {"text": "x", "read": read})[0] == 400, read
 
 
 STREAM_KEY = "Pq4Ws8Ed2Rf6Tg0YhUj3"    # made up, key-shaped: a value the door knows

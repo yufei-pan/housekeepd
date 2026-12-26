@@ -466,16 +466,20 @@ class Proposals:
                              "turned it off" % (x, one_line(state["why"] or "no reason")[:200]))
         words += ["The repo tool %s stays off: this replaced it" % s["name"] for s in self.store.tool_states()
                   if s["replaced_by"] == name and s["name"] not in replaces]
-        words.append("A new tool" if new else "A new version of this tool")
-        here = _texts(folder)
+        here, old = _texts(folder), {} if base is None else _texts(self._frozen(base["id"]))
+        if new:
+            words.append("A new tool")
+        elif here and here == old:    # said: no diff and no word of why reads as a diff that was left out
+            words.append("A new version of this tool, with the same files as the approved one")
+        else:
+            words.append("A new version of this tool")
         tool = self._load(name, folder) if here else None
         if not here:
             words.append("Its frozen copy is gone: the files can't be shown")
         elif tool.error:    # its tool.toml read when it was proposed (a host it names has left since, say)
             words.insert(0, NO_LOAD % one_line(tool.error)[:200])
         texts = {path: text for path, (_, text) in here.items()}
-        old = {} if base is None else {p: t for p, (_, t) in _texts(self._frozen(base["id"])).items()}
-        diff, undiffed = ("", []) if new else _diff(old, texts)
+        diff, undiffed = ("", []) if new else _diff({path: text for path, (_, text) in old.items()}, texts)
         facts = self._facts(tool) if here and not tool.error else {}    # what is unread would stand as its default
         against = {x: self._replaced_diff(x, texts) for x in replaces}
         undiffed += [p for _, whole in against.values() for p in whole if p not in undiffed]

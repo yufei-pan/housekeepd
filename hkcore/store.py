@@ -248,26 +248,33 @@ class Store:
                            "ORDER BY host", (metric, metric))
         return [r[0] for r in rows]
 
-    def metric_names(self, host: str, prefix: str, since: float = None) -> list:
-        """The metrics of `host` whose names start with `prefix`, taken literally (no wildcards), sorted. With
-        `since`, only those with a sample (raw, or a rollup bucket) at or after it: the same `ts` that history()
-        reads, so every name listed has a point there."""
-        # a range on the primary key's leading column, not LIKE (case-blind for ASCII, needs escaping) and not
-        # substr (a full scan): text compares as UTF-8 bytes, which order like code points
-        where, args = "host=?", [host]
+    def metric_names(self, host: str | None, prefix: str = "", since: float = None) -> dict:
+        """{metric: the hosts that have it}, both sorted: the metrics of `host` (None: of every host) whose names start with
+        `prefix`, taken literally (no wildcards). With `since`, only those with a sample (raw, or a rollup bucket) at or
+        after it: the same `ts` that history() reads, so every name listed has a point there."""
+        # a prefix is a range on the primary key's leading column, not LIKE (case-blind for ASCII, needs escaping) and
+        # not substr (a full scan): text compares as UTF-8 bytes, which order like code points. With none, both tables
+        # are read whole
+        where, args = [], []
+        if host is not None:
+            where.append("host=?")
+            args.append(host)
         if prefix:
-            where += " AND metric >= ?"
+            where.append("metric >= ?")
             args.append(prefix)
             upper = _next_prefix(prefix)
             if upper is not None:
-                where += " AND metric < ?"
+                where.append("metric < ?")
                 args.append(upper)
         if since is not None:
-            where += " AND ts >= ?"
+            where.append("ts >= ?")
             args.append(since)
-        rows = self._query("SELECT metric FROM samples WHERE %s UNION SELECT metric FROM rollup WHERE %s ORDER BY 1"
-                           % (where, where), (*args, *args))
-        return [r[0] for r in rows]
+        where = " WHERE " + " AND ".join(where) if where else ""
+        out = {}
+        for metric, at in self._query("SELECT metric, host FROM samples%s UNION SELECT metric, host FROM rollup%s ORDER BY 1, 2"
+                                      % (where, where), (*args, *args)):
+            out.setdefault(metric, []).append(at)
+        return out
 
     def thin(self, now: float) -> None:
         """Fold raw samples older than RAW_KEEP_S into 5-minute buckets (whole buckets only) and drop what

@@ -892,17 +892,21 @@ def test_a_run_that_ends_while_scrolled_up_says_so_in_its_head_row():
     assert texts(long.frame(app, 40, 10))[0].endswith("… · running")    # the state is never cut
 
 
-def test_a_sixty_line_confirm_scrolls_and_its_typed_line_shows():
+def test_a_sixty_line_confirm_opens_at_its_top_and_typing_scrolls_to_its_line():
+    """Opened at its end, a long command showed its last lines alone, with nothing saying that its start stood above."""
     view = tui.confirm("\n".join("line %d" % i for i in range(1, 61)), lambda app: None)
     app = _app()
     first = texts(view.frame(app, 80, 24))
-    assert first[0] == "line 1" and first[-2:] == ["> _", tui.CONFIRM_KEYS] and "line 60" in first
+    assert first[:2] == ["line 1", "line 2"] and "> _" not in first and "line 60" not in first
+    assert re.fullmatch(r"… \d+ more lines", first[-2]) and first[-1] == tui.CONFIRM_KEYS
+    view.key(app, "y")    # typing takes the window to the line
+    typed = texts(view.frame(app, 80, 24))
+    assert typed[-2] == "> y_" and "line 60" in typed
     for _ in range(80):
         view.key(app, "up")
-    top = texts(view.frame(app, 80, 24))
-    assert "line 2" in top and re.fullmatch(r"… \d+ more lines", top[-2])
-    view.key(app, "y")    # typing takes the window back to the line
-    assert texts(view.frame(app, 80, 24))[-2] == "> y_"
+    assert "line 2" in texts(view.frame(app, 80, 24))
+    short = texts(tui.confirm("Restart smbd on hub?", lambda app: None).frame(app, 80, 24))
+    assert "> _" in short and not any("more lines" in t for t in short)    # a short question looks as it did
 
 
 def test_the_dashboard_view_is_what_hk_dashboard_draws_and_scrolls():
@@ -1055,7 +1059,7 @@ def test_only_enter_sends(monkeypatch, name):
         assert client.posts == [] and ran == [], (name, batches)
         assert len(app.frames) >= 1
     client = _Client(st, cases, tools)    # and Enter does send, where something is marked or typed
-    sent = {"finding": [["2"], ["enter"]], "case": [["1"], ["enter"]], "confirm": [["y"], ["enter"]],
+    sent = {"finding": [["2"], ["enter"]], "case": [["1"], ["enter"], ["y"], ["enter"]], "confirm": [["y"], ["enter"]],
             "reason": [["enter"]], "tools": [["enter"], ["enter"]], "form": [["enter"], ["y"], ["enter"]]}[name]
     _drive(client, views[name](), sent)
     assert client.posts, name
@@ -1108,11 +1112,14 @@ def test_enter_sends_only_a_tap_that_is_drawn_marked_in_the_window():
     assert client.posts == [] and "> [1] Allow prompt 31" in shown(app)    # back in the window, and not sent
     assert app.stack[-1].mark is not None
     client = read()
-    _drive(client, [tui.CaseView(24)], scroll + [["enter"], ["enter"]], size)
+    app = _drive(client, [tui.CaseView(24)], scroll + [["enter"], ["enter"]], size)
+    assert client.posts == [] and shown(app)[0] == "Allow prompt 31?"    # and an Allow asks first
+    client = read()
+    _drive(client, [tui.CaseView(24)], scroll + [["enter"], ["enter"]] + YES, size)
     assert client.posts == [("/api/prompts/31", {"allow": True})]
     client = read()    # the scroll and the Enter in one read: no frame between them, and still nothing is sent
-    _drive(client, [tui.CaseView(24)], [["1"], ["pgdn", "pgdn", "pgdn", "enter"]], size)
-    assert client.posts == []
+    app = _drive(client, [tui.CaseView(24)], [["1"], ["pgdn", "pgdn", "pgdn", "enter"]], size)
+    assert client.posts == [] and shown(app)[0] != "Allow prompt 31?"    # and no question either
 
 
 def _long_command():
@@ -1127,6 +1134,7 @@ def _drawn(app):
 
 
 ALLOW = ("/api/prompts/31", {"allow": True})
+YES = [["y"], ["enter"]]    # the answer to a confirm
 MARKED_ALLOW = "> [1] Allow prompt 31"
 
 
@@ -1146,12 +1154,12 @@ def test_enter_sends_nothing_when_the_window_shows_no_row_of_the_tap():
         assert posts == [] and not any("Allow prompt" in t for t in frame), reads    # never drawn, never sent
     posts, frame = _sent([["1"]], (100, 4))    # four rows: two window rows, the tap and the marker
     assert frame[1] == MARKED_ALLOW and posts == []
-    assert _sent([["1"], ["enter"]], (100, 4))[0] == [ALLOW]    # drawn marked: Enter sends
+    assert _sent([["1"], ["enter"]] + YES, (100, 4))[0] == [ALLOW]    # drawn marked: Enter sends
     posts, frame = _sent([["1"], [tui.Paste("x")]], (100, 4))    # a note of one row leaves the marker alone
     assert tui.PASTE_DROPPED in frame and not any("Allow prompt" in t for t in frame) and posts == []
     posts, frame = _sent([["1"], [tui.Paste("x")], ["enter"]], (100, 4))    # Enter takes the note away and the tap back
     assert posts == [] and frame[1] == MARKED_ALLOW
-    assert _sent([["1"], [tui.Paste("x")], ["enter"], ["enter"]], (100, 4))[0] == [ALLOW]
+    assert _sent([["1"], [tui.Paste("x")], ["enter"], ["enter"]] + YES, (100, 4))[0] == [ALLOW]
 
 
 def test_enter_sends_a_tap_only_while_its_row_is_above_the_marker():
@@ -1165,11 +1173,11 @@ def test_enter_sends_a_tap_only_while_its_row_is_above_the_marker():
     assert MARKED_ALLOW not in frame and re.fullmatch(r"… \d+ more lines", frame[-2])
     posts, frame = _sent([["1"], ["up"], ["enter"]], size)
     assert posts == [] and frame[-3] == MARKED_ALLOW    # sent nothing, and the tap is back in view
-    assert _sent([["1"], ["up"], ["enter"], ["enter"]], size)[0] == [ALLOW]
+    assert _sent([["1"], ["up"], ["enter"], ["enter"]] + YES, size)[0] == [ALLOW]
     posts, frame = _sent([["1"], ["down"]], size)
     assert MARKED_ALLOW in frame and posts == []
-    assert _sent([["1"], ["down"], ["enter"]], size)[0] == [ALLOW]
-    assert _sent([["1", "enter"]], size)[0] == [ALLOW]    # typed together: deliberate, at once
+    assert _sent([["1"], ["down"], ["enter"]] + YES, size)[0] == [ALLOW]
+    assert _sent([["1", "enter"]] + YES, size)[0] == [ALLOW]    # typed together: deliberate, at once
 
 
 def test_enter_sends_a_tap_the_window_was_scrolled_back_to_by_hand():
@@ -1177,8 +1185,9 @@ def test_enter_sends_a_tap_the_window_was_scrolled_back_to_by_hand():
     size, away = (100, 12), [["1"]] + [["pgdn"]] * 3
     n = next(n for n in range(1, 200) if MARKED_ALLOW in _sent(away + [["up"]] * n, size)[1])
     assert n > 1 and MARKED_ALLOW not in _sent(away, size)[1]    # the tap was out of the window, and several lines up
-    assert _sent(away + [["up"]] * n + [["enter"]], size)[0] == [ALLOW]
-    assert _sent(away + [["up"]] * (n - 1) + [["enter"]], size)[0] == []    # a line short of it: not drawn, not sent
+    assert _sent(away + [["up"]] * n + [["enter"]] + YES, size)[0] == [ALLOW]
+    posts, frame = _sent(away + [["up"]] * (n - 1) + [["enter"]], size)    # a line short of it: not drawn, not sent
+    assert posts == [] and frame[0] != "Allow prompt 31?"    # not asked either
 
 
 def test_a_number_after_a_scroll_brings_its_tap_into_view_drawn_marked():
@@ -1191,7 +1200,7 @@ def test_a_number_after_a_scroll_brings_its_tap_into_view_drawn_marked():
 def test_a_number_and_enter_typed_together_after_a_scroll_send_at_once():
     """The design's ruling: keys typed together are deliberate, so the pair sends though no frame drew the tap."""
     size, away = (100, 12), [["1"]] + [["pgdn"]] * 3
-    assert _sent(away + [["1", "enter"]], size)[0] == [ALLOW]
+    assert _sent(away + [["1", "enter"]] + YES, size)[0] == [ALLOW]
 
 
 def test_tab_after_a_scroll_brings_the_next_tap_into_view():
@@ -1363,6 +1372,12 @@ def _frames():
         view.text = text
         return view
 
+    def long_confirm(typed=""):    # a question opens at its top: the view names its typed line once a key is typed
+        view = tui.confirm("\n".join("line %d" % i for i in range(60)), lambda app: None)
+        if typed:
+            view.key(None, typed)
+        return view
+
     def tools_view(ts, index):
         view = tui.ToolsView()
         view.tools, view.index = ts, index
@@ -1397,8 +1412,8 @@ def _frames():
          tui.LINE_KEYS, "_"),
         ("confirm", lambda: tui.confirm("Restart smbd on hub?", lambda app: None), st, 1,
          clipped("Restart smbd on hub?"), tui.CONFIRM_KEYS, "> _"),
-        ("confirm long", lambda: tui.confirm("\n".join("line %d" % i for i in range(60)), lambda app: None), st, 1,
-         clipped("line 0"), tui.CONFIRM_KEYS, "> _"),
+        ("confirm long", long_confirm, st, 1, clipped("line 0"), tui.CONFIRM_KEYS, None),
+        ("confirm long, typed", lambda: long_confirm("y"), st, 1, clipped("line 0"), tui.CONFIRM_KEYS, "> y_"),
         ("run", lambda: run(2, {"exit": 0}), st, 1, run_head("done"), run_keys % "", "Done."),
         ("run long", lambda: run(200, None), st, 1, run_head("running"), run_keys % ", the run goes on", "out 199"),
         ("tools", lambda: tools_view([JOURNAL, CHANGES], 1), st, 1, clipped("Tools"), tools_keys, "> unit-restart"),
@@ -1824,6 +1839,52 @@ def test_a_scouts_dismiss_takes_an_optional_reason(api, screen):
     assert api.posts() == [("/api/cases/25/dismiss", {"reason": "not now q"})]
 
 
+def test_an_allow_and_an_accept_name_what_the_yes_is_for(api, screen):
+    """"1, Enter" is typed for the screen that was read; a refresh that comes between can put another prompt under the 1, and
+    a command nobody had read would run as root. The same with a suggestion's Accept."""
+    api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [PROMPT]})
+    t = screen()
+    t.until("2 things need you")
+    t.press("enter")
+    t.until("[1] Allow prompt 31")
+    other = dict(PROMPT, id=32, shown="set -e\nrm -rf /tmp/x   y")
+    with api.lock:    # 31 was answered on the phone, and Claude's next command waits
+        api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [other]})
+    t.until("[1] Allow prompt 32")
+    t.tap(1)
+    t.until("Allow prompt 32?")
+    assert all(line in t.frame() for line in ("Claude wants to run on hub:", "    set -e", "    rm -rf /tmp/x   y"))
+    t.press("enter")    # no
+    t.until("[1] Allow prompt 32")
+    assert api.posts() == []
+    t.tap(1)
+    t.until("Allow prompt 32?")
+    t.press("y", "enter")
+    t.until("Allowed.")
+    assert api.posts() == [("/api/prompts/32", {"allow": True})]
+
+
+def test_an_accept_asks_once_naming_the_suggestion_and_the_other_taps_do_not(api, screen):
+    api.cases[25] = case_detail(25, taps=["accept", "task", "dismiss"], title="Move the logs to the big disk")
+    t = screen()
+    t.until("2 things need you")
+    t.press(*["down"] * 8, "enter")
+    t.until("[1] Accept")
+    t.tap(1)
+    t.until("Accept case 25? Claude carries it out:")
+    assert "    Move the logs to the big disk" in t.frame()
+    t.press("esc")    # no
+    t.until("[1] Accept")
+    assert api.posts() == []
+    t.tap(1)
+    t.until("Accept case 25?")
+    t.press("y", "enter")
+    t.until("case 25: accepted")
+    t.tap(2)    # Make it a task: at once
+    t.until("case 25: kept as a task")
+    assert api.posts() == [("/api/cases/25/accept", {}), ("/api/cases/25/task", {})]
+
+
 def test_allow_and_deny_answer_a_waiting_prompt(api, screen):
     api.cases[24] = case_detail(24, agent={"state": "waiting", "prompts": [PROMPT]})
     t = screen()
@@ -1832,6 +1893,8 @@ def test_allow_and_deny_answer_a_waiting_prompt(api, screen):
     t.until("[2] Deny prompt 31")
     assert "  [1] Allow prompt 31" in t.frame() and "nvidia-smi -q" in t.frame()
     t.tap(1)
+    t.until("Allow prompt 31?")
+    t.press("y", "enter")
     t.until("Allowed.")
     t.tap(2)
     t.until("a reason, if you like")
@@ -1841,6 +1904,8 @@ def test_allow_and_deny_answer_a_waiting_prompt(api, screen):
                                                                                        "message": "use the log"})]
     api.answers["/api/prompts/31"] = (410, {"error": "this prompt was already answered or is no longer waiting"})
     t.tap(1)
+    t.until("Allow prompt 31?")
+    t.press("y", "enter")
     t.until("this prompt was already answered or is no longer waiting")    # the server's words, not a shorter guess
 
 
@@ -1854,6 +1919,8 @@ def test_each_prompt_has_its_own_taps(api, screen):
     t.until("[4] Deny prompt 32")
     assert "[3] Allow prompt 32" in t.frame() and "rm -rf /tmp/x" in t.frame()
     t.tap(3)
+    t.until("Allow prompt 32?")
+    t.press("y", "enter")
     t.until("Allowed.")
     assert api.posts() == [("/api/prompts/32", {"allow": True})]
 
@@ -1940,6 +2007,10 @@ def test_a_long_prompt_shows_whole_and_marking_allow_scrolls_to_its_end(api, scr
     t.until("line 1\r")
     t.press("pgdn")
     t.until(lambda f: "line 1\r" not in f and "line 21" in f)    # a page is the 21 rows the marker leaves
+    t.press("1", "enter")    # the question opens at the command's top, and says that more follows
+    t.until("Allow prompt 31?")
+    asked = t.frame()
+    assert "line 1\r" in asked and re.search(r"… \d+ more lines", asked) and "line 61" not in asked
     assert api.posts() == []
 
 

@@ -639,9 +639,10 @@ class _Handler(BaseHTTPRequestHandler):
             add = m.re is _NOTES_ADD
             if add and not text.strip():
                 raise _Reply(400, "text: nothing to add")
-            read = req.get("read")    # a whole save: the notes as the client read them, which the save was edited from
-            if not add and read is not None and not isinstance(read, str):
-                raise _Reply(400, "read: the notes as read, as text")
+            read = req.get("read")    # a whole save: the text, or the texts, that its client read or sent (set_notes)
+            read = [read] if isinstance(read, str) else read
+            if not add and read is not None and not (isinstance(read, list) and all(isinstance(r, str) for r in read)):
+                raise _Reply(400, "read: the notes as read: a text, or a list of texts")
             try:
                 stored = (srv.engine.append_notes(unquote(m.group(1)), text, now) if add
                           else srv.engine.set_notes(unquote(m.group(1)), text, now, read))
@@ -702,6 +703,15 @@ class _Handler(BaseHTTPRequestHandler):
             return True
         return None
 
+    def _safe_via(self, page, req, default=""):
+        """Where a tap on the safe list was made: on a page, where its body says (PAGE_VIAS), else `default`; with `hk`,
+        "hk", or by the Claude turn that typed it (`_by`)."""
+        if page:
+            via = str(req.get("via") or "").strip().lower()
+            return via if via in PAGE_VIAS else default
+        by = self._by(req)
+        return "hk" if by == USER else "by " + by
+
     def _safe_routes(self, method, path, who):
         """The safe list: its entries and open offers, approving an offer, and an entry's pause, resume and remove;
         None when `path` is none of them."""
@@ -723,11 +733,11 @@ class _Handler(BaseHTTPRequestHandler):
             verb = SAFE_VERBS.get(parts[1]) if parts else None
             if verb is None:
                 raise _Reply(400, "unknown action: use pause, resume or remove with an entry's id")
-            via = str(req.get("via") or "").strip().lower()    # a page says where it was tapped, as the code route's
-            via = (via if via in PAGE_VIAS else "list") if page else "hk"
+            via = self._safe_via(page, req, "list")
             try:
                 if verb == "pause":
-                    entry = safe.pause(parts[0], "paused on the page" if page else "paused with hk", now)
+                    where = "on the page" if page else "with hk" if via == "hk" else via
+                    entry = safe.pause(parts[0], "paused " + where, now)
                 elif verb == "resume":
                     entry = safe.resume(parts[0], via, device, now)
                 else:
@@ -740,13 +750,14 @@ class _Handler(BaseHTTPRequestHandler):
             return True
         if m := _SAFE_OFFER.fullmatch(path):
             self._method(method, "POST")
-            self._run_code(who, self._object())
+            req = self._object()
+            self._run_code(who, req)
             parts = _id_and_word(m.group(1), m.group(2))
             if parts is None:
                 raise _Reply(404, "no such offer")
             if parts[1] != "approve":
                 raise _Reply(400, "unknown action: use approve with an offer's id")
-            return self._approve(offer_id=parts[0], via="list" if page else "hk", device=device, now=now)
+            return self._approve(offer_id=parts[0], via="list" if page else self._safe_via(page, req), device=device, now=now)
         if m := _SAFE_CODE.fullmatch(path):
             self._method(method, "POST")
             raw = self._body()    # a body too big or badly framed answers as everywhere, and closes
@@ -755,9 +766,7 @@ class _Handler(BaseHTTPRequestHandler):
             except (ValueError, RecursionError):
                 req = {}
             req = req if isinstance(req, dict) else {}
-            via = str(req.get("via") or "").strip().lower()
-            via = (via if via in PAGE_VIAS else "push") if page else "hk"
-            return self._approve(code=unquote(m.group(1)), via=via, device=device, now=now)
+            return self._approve(code=unquote(m.group(1)), via=self._safe_via(page, req, "push"), device=device, now=now)
         return None
 
     def _agent_routes(self, method, path, who):
@@ -1040,7 +1049,7 @@ class _Handler(BaseHTTPRequestHandler):
         case = cases.store.case(cid)
         answer = {"case": cid, "when": "now" if case["urgent"] else "the daily look on or after %s" % case["after"]}
         if not cases.triage_on:    # nothing triages it: the CLI says what happens instead
-            answer["triage"] = answer["gufo"] = "off"    # "gufo" is the old name, kept for older clients
+            answer["triage"] = "off"
         if case["urgent"] and after is not None:
             answer["note"] = "--after ignored for an urgent note"
         return answer
@@ -1228,7 +1237,8 @@ class _Handler(BaseHTTPRequestHandler):
         return {"held": req["container"].strip(), "host": req["host"].strip(), "words": words}
 
     def _expected(self, req, now):
-        """{"host", "tool", "key", "expected"}: Expected by item (true, the default) or its Undo (false)."""
+        """{"host", "tool", "key", "expected"}: Expected by item (true, the default) or its Undo (false). 404 for no such
+        item, either way."""
         fields = {}
         for name in ("host", "tool", "key"):
             value = req.get(name)
@@ -1240,9 +1250,9 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError as e:
             raise _Reply(400, "expected: %s" % e)
         engine = self.server.engine
-        if not want:
-            return {"ok": True, "changed": engine.unexpect(fields["tool"], fields["host"], fields["key"])}
         try:
+            if not want:
+                return {"ok": True, "changed": engine.unexpect(fields["tool"], fields["host"], fields["key"])}
             key = engine.expect(fields["tool"], fields["host"], fields["key"], now)
         except LookupError as e:
             raise _Reply(404, str(e))
@@ -1281,13 +1291,16 @@ class _Handler(BaseHTTPRequestHandler):
         if not metric:
             raise _Reply(400, "metric: required")
         hosts = self.server.engine.metric_hosts(metric)
+        if not hosts:    # with a host too: "no data" is said of a metric that is there, never of a name no host has
+            raise _Reply(404, "no history for %s: hk history lists the names" % metric)
         if host:    # as a run takes it (a name, an alias, an address, user@): a chart asks with the word its run was typed with
-            host = getattr(find_host(self.server.engine.hosts, host), "name", host)
-            host = next((h for h in hosts if h.lower() == host.lower()), host)
+            named = find_host(self.server.engine.hosts, host)
+            name = named.name if named else next((h for h in hosts if h.lower() == host.lower()), None)
+            if name is None:
+                raise self._no_host(host)
+            host = name
         elif len(hosts) == 1:
             host = hosts[0]
-        elif not hosts:
-            raise _Reply(404, "no history for %s" % metric)
         else:
             raise _Reply(400, "host: required (%s has %s)" % (metric, ", ".join(hosts)))
         now = self.server.clock()
@@ -1321,19 +1334,29 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError as e:
             raise _Reply(400, "since: %s" % e)
 
+    def _no_host(self, text):
+        return _Reply(404, "no host named %s (%s)" % (text, ", ".join(h.name for h in self.server.engine.hosts)))
+
     def _metrics(self, query):
-        """{"host", "metrics"}: the host's metric names starting with `prefix` (taken literally). Both are required;
-        a host is matched to a configured one in any case. With `since` (a duration, as /api/history's), only the
-        names with a sample in the last that long: a caller that reads that window asks for no other."""
+        """{"host", "metrics", "hosts"}: the metric names of `host`, matched as /api/history's (none asked: of every host,
+        and `host` is ""), and in `hosts` who has each. `prefix` keeps those that start with it, taken literally. With
+        `since` (a duration, as /api/history's), only the names with a sample in the last that long: a caller that reads
+        that window asks for no other."""
         q = parse_qs(query, keep_blank_values=True)
         host, prefix, since = ((q.get(name) or [""])[0].strip() for name in ("host", "prefix", "since"))
-        for name, value in (("host", host), ("prefix", prefix)):
-            if not value:
-                raise _Reply(400, "%s: required" % name)
         since = self._ago(since, self.server.clock()) if since else None
-        names = [h.name for h in self.server.engine.hosts]
-        host = next((h for h in names if h.lower() == host.lower()), host)
-        return {"host": host, "metrics": self.server.engine.metric_names(host, prefix, since)}
+        engine = self.server.engine
+        named = find_host(engine.hosts, host)
+        if named:
+            host = named.name
+        elif host:    # one that left the fleet keeps its history: its name in any case, among all that is stored
+            stored = sorted({h for hosts in engine.metric_names(None, "").values() for h in hosts})
+            name = next((h for h in stored if h.lower() == host.lower()), None)
+            if name is None:
+                raise self._no_host(host)
+            host = name
+        found = engine.metric_names(host or None, prefix, since)
+        return {"host": host, "metrics": list(found), "hosts": found}
 
     def _inventory(self, query):
         """What the inventory tool stored: {"rows", "total", "capped", "counts"}, or with `changes` a window's

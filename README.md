@@ -332,8 +332,8 @@ timestamps, `> ` quotes, a colour code), in journalctl's JSON, verbose and expor
 end, and without its BEGIN line when its END line or a first line that marks a key (a DER or an OpenSSH key's) is there;
 each run of its base64 becomes `[redacted]`, and the text between them stays. So is a value or key split by colour codes
 (`grep --color` on a common letter, `bat`), or with only a terminal code between it and the word before it.
-Host notes are stored as they are shown: a secret typed into them is saved as `[redacted]`, and a save made after the notes
-changed is refused ("reload the notes"). With `hk notes HOST --set TEXT`, add `--read FILE` (the `hk notes HOST` output you
+Host notes are stored as they are shown: a secret typed into them is saved as `[redacted]`, and a save made after someone
+else changed the notes is refused ("reload the notes"). With `hk notes HOST --set TEXT`, add `--read FILE` (the `hk notes HOST` output you
 edited) so a change in between is refused too; `hk notes HOST --append` adds a line at the server. Both say when part of
 what they saved is hidden. A value under 8 characters in
 those files is left alone. A path that doesn't exist (yet) doesn't stop the start: the housekeepd card goes amber
@@ -438,12 +438,14 @@ and the open offers; an entry can be paused, resumed or removed (`/api/safe/entr
 can approve an open offer by its id (`/api/safe/offer/<id>/approve`): `hk safe` lists them, `hk safe pause 3`,
 `hk safe resume 3` and `hk safe remove 3` change entry 3, and `hk safe approve 5` approves offer 5. A paused entry's
 rule gets **Resume auto-fix** instead. There is no way to write an entry by hand. The page's **Safe list** (linked
-at the top and from the tools) shows each entry, its state, who approved it and when, its last run and its runs,
-with Pause, Resume and Remove (Remove asks once), and the open offers with Approve.
+at the top and from the tools) shows each entry, its state, who approved it and when (and who resumed it), its last
+run and its runs, with Pause, Resume and Remove (Remove asks once), and the open offers with Approve; `hk safe` says the
+same of each.
 
 **Auto-fixes.** An active entry runs its fix by itself, at once, without waiting for triage, when the same problem
 comes back: a new finding with that host, card and key, seen in two card runs in a row (a `warn` waits for that too),
-whose card's latest run shows exactly that button. One already open when you approved doesn't count. It runs at most
+whose card's latest run shows exactly that button. One already open when you approved or resumed it doesn't count: its
+own button fixes it. It runs at most
 once a day, and only one fix runs or is checked per host and key at a time, whichever entries or cards share it: the
 others wait, and their cases take the normal path. Its verdict comes from the finding: it worked when the finding
 clears by the check deadline, three card runs after the fix, but at least 5 and at most 30 minutes after it. A fix
@@ -457,13 +459,15 @@ different rule, not a comeback), or a fix that can't run (its tool is gone, brok
 no longer `auto`) sends one push at fail priority and pauses the entry until you resume or remove it. A host that is
 down when the fix should run is no run: it is tried at the next card run that still shows the problem, and a
 second time down in the same episode counts as a failed run (a fix that cuts its own ssh session). A flapping link
-can pause an entry that way though its fix never ran: Resume makes it active again (docs/limitations.md).
+can pause an entry that way though its fix never ran: Resume makes it active again, from the next time the problem
+appears (docs/limitations.md).
 While a fix runs or is checked, the `fail` push of that problem is held until the verdict, so it never pushes when
 the fix works, and pushes once, with the failure as its first line, when it doesn't; a `warn` gets a case of its own
 (`autofix`) for that push; either push still goes out if the problem has cleared by then. After a fix worked, the
 hold lasts until the slowest card that still shows the problem has had its check window, so that card's next run
 clears its case quietly. A tap on the problem's fix button while a fix runs or is checked is refused (409, "an
-auto-fix is running for this problem"). The home page marks a covered finding "(auto-fix on)" or "(auto-fix paused)".
+auto-fix is running for this problem"). The home page marks a finding "(auto-fix on)" when an entry will act on it, or
+"(auto-fix paused)".
 
 **Teaching the model.** Cases where the model decides get **Noise** and **Should have pushed** taps. A tap adds one
 line to that host's notes, which the model reads in every triage. On a process that kept the CPU or the memory busy the
@@ -663,10 +667,10 @@ text holds the path only to search for it or to say it is refused too, and the t
 a path without naming it (`find /`, `du /`, `ls /srv/*`) is stopped by no rule of ours: the turn's mode decides, and the
 agent's instructions tell the turn not to. What is yours alone,
 `hk` itself refuses a turn (its `HK_AGENT` is set), however the command writes it: `hk ask`,
-`prompt`, `prompts`, `tui`, `tool approve` and `tool reject`, and a `hk run` or a tap on a case with no case number in
-`HK_CASE`; a command that clears the whole environment is the approved "runs as root" limit. Everything else goes to the
-mode, the other `hk` commands among it; only the read verbs (`hk status`, `show`, `read`, `list` or `ls`, `history` or
-`hist`, `inventory` or `inv`), `hk settle` and
+`prompt`, `prompts`, `tui`, `tool approve` and `tool reject`, and a `hk run`, a tap on a case or a change of the safe
+list with no case number in `HK_CASE`; a command that clears the whole environment is the approved "runs as root" limit.
+Everything else goes to the mode, the other `hk` commands among it; only the read verbs (`hk status`, `show`, `read`,
+`list`, `ls` or `tools`, `history` or `hist`, `inventory` or `inv`), `hk settle` and
 Read on `/var/log`, `/etc`, `/proc`, `/sys` and `/usr` run by an allow rule. The classifier is given (`autoMode`) the
 instruction to block a change to housekeepd's standing decisions that your message didn't ask for (approving, pausing,
 resuming or removing a safe-list entry, Expected, accepting a suggestion (`hk case <id> accept`), teaching triage from a
@@ -900,8 +904,8 @@ marked seeded and not reviewed.
 
     hk                       the dashboard (also --watch, --no-gpu, --no-ai, --no-bak, [user@]host)
     hk status                the open findings (exit 1 when something needs you)
-    hk list                  the tools and their arguments; says "(agent)", "page only" and "off: why" (--json has
-                             layer, page_only and off)
+    hk list                  the tools and their arguments (also: hk tools); says "(agent)", "page only" and "off: why"
+                             (--json has layer, page_only and off)
     hk tool disable <name> [reason...]   turn a tool off (also: off; again with a new reason replaces it); the verdict's
                              next line and each digest say so
     hk tool enable <name>    turn it back on, due at once (also: on)
@@ -915,7 +919,8 @@ marked seeded and not reviewed.
     hk run <tool> [k=v ...]  run a tool now and stream its output; a terminal shows what the card's detail view on the
                              page shows but its metrics table, every line of a log included, and a pipe gets the markdown
                              as it is
-    hk history <metric>      a metric's history as a sparkline
+    hk history <metric>      a metric's history as a sparkline; a name no host has is refused
+    hk history [--host H]    the names of the metrics there are, each with its hosts
     hk inventory [HOST] [WORDS...] [--host H] [--kind K] [--changes 7d] [--limit N] [--json]   what the inventory tool
                              stored (also: inv): bare or with a host alone, the counts per host and every row but
                              packages (it says so; --kind package lists them); words search names and sources, and
@@ -959,8 +964,9 @@ marked seeded and not reviewed.
     hk prompt <id> allow|deny [reason...]   answer one (a reason goes with deny)
     hk prompt <id> answer [<label>...] [--other TEXT]...   answer a question, by its labels or in free text
     hk tui                   a full-screen view for a terminal: what needs you as a list kept up to date, the
-                             dashboard, an item with its taps (a number marks one, Enter sends it; a fix asks once:
-                             y, Enter), a command prompt's Allow and Deny, the tools, and a case's conversation
+                             dashboard, an item with its taps (a number marks one, Enter sends it; a fix, an Allow
+                             and an Accept ask once, naming what they are about to do: y, Enter), a command prompt's
+                             Allow and Deny, the tools, and a case's conversation
                              opened in a new zellij tab. Made for zellij's web client, and checked only there:
                              another terminal works if it happens to (docs/limitations.md)
     hk -h                    the rest
@@ -991,10 +997,11 @@ Claude Code's own `hk` has `HK_AGENT` set, and there `hk` refuses `ask`, `prompt
 `tool reject` (the verb as `hk tool` reads it, so `hk tool 7 approve` too): exit 2, with the reason, however the
 command writes them (in any case, quoted, after `--socket` or `--token-file`). Every other line runs as it does without
 `HK_AGENT` (a verb in any case, `--socket` before it, `hk tool <name> off`, `approve` as a reason or a `--replaces`
-value), but it refuses a run, and a tap on a case, with no case number in `HK_CASE`: the number says whose it is. What
-Claude Code taps itself (`hk case <id> accept|task|dismiss|resolve`, `hk resolve`, `hk dismiss --finding`) is told in its own
-name: the case's timeline says `dismissed by Claude Code, working on case 12: ...`, and a conversation that hears of it
-gets it as housekeepd's message, not as your words. On a note it works on,
+value), but it refuses a run, a tap on a case and a change of the safe list with no case number in `HK_CASE`: the
+number says whose it is. What Claude Code taps itself (`hk case <id> accept|task|dismiss|resolve`, `hk resolve`, `hk
+dismiss --finding`, `hk safe approve|resume|pause`) is told in its own name: the case's timeline says `dismissed by
+Claude Code, working on case 12: ...`, the safe list `approved by Claude Code, working on case 12`, and a conversation
+that hears of it gets it as housekeepd's message, not as your words. On a note it works on,
 `hk settle <answer>` (with `HK_CASE`; `-` reads stdin, `--` goes before an answer that starts with a dash) closes the
 note with its answer: one Inbox line in the digest and no push. In a conversation the reply itself is the answer, so
 `settle` is only for a note.

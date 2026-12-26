@@ -150,16 +150,20 @@ def test_only_cr_lf_and_crlf_split_lines():
     assert [s.kind for s in segs] == ["markdown", "log"] and "\u2028" in segs[0].body
 
 
-def test_settled_is_the_part_that_ends_outside_a_fence():
-    from hkcore.blocks import settled
-    assert settled("") == 0 and settled("no newline yet") == 0
-    assert settled("a\nb\npartial") == 4
-    text = "a\n```status\nok x\n"
-    assert settled(text) == 2                      # the fence is still open
-    assert settled(text + "```\nafter") == len(text) + 4
-    assert settled("````log\n```\nstill log\n```\n") == 0 and settled("````log\n```\n````\n") == 17
-    assert settled("~~~\n```\n") == 0 and settled("`not a fence` \nx\n") == 17
-    assert settled("a\r\nb\r\n```x\r") == 6
+def test_what_is_settled_is_what_stands_outside_an_open_fence():
+    from hkcore.blocks import Settler
+
+    def feed(*pieces):
+        s = Settler()
+        return [s.feed(piece) for piece in pieces] + [s.rest()]
+    assert feed("a\nb\n", "c\n") == ["a\nb\n", "c\n", ""]
+    assert feed("a\n```status\nok x\n", "warn y\n", "```\nafter\n") == [    # held from the line that opened it on
+        "a\n", "", "```status\nok x\nwarn y\n```\nafter\n", ""]
+    assert feed("````log\n```\n", "still log\n```\n") == ["", "", "````log\n```\nstill log\n```\n"]
+    assert feed("````log\n```\n````\n") == ["````log\n```\n````\n", ""]
+    assert feed("~~~\n```\n") == ["", "~~~\n```\n"] and feed("`not a fence` \nx\n") == ["`not a fence` \nx\n", ""]
+    assert feed("a\r\nb\r```x\r\n", "y\n") == ["a\r\nb\r", "", "```x\r\ny\n"]
+    assert feed("a\n", "the run's last line") == ["a\n", "", "the run's last line"]    # the one line that may lack its end
 
 
 def test_strip_spans_is_the_plain_text_of_a_colour_span():

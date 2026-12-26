@@ -2170,12 +2170,14 @@ class CaseBook:
 
     def set_notes(self, host, text, now, read=None):
         """The user's own edit of a host's notes (the host is a configured name), replaced whole; gives the notes as they
-        are stored, as the door shows them (_store_notes). `read` is the text the client was shown and edited: NotesStale
-        when the notes read otherwise now (a line added meanwhile, a new secret), so no save drops what its writer never
-        saw. A save with no `read` is taken as it is. TooLong over the limit."""
+        are stored, as the door shows them (_store_notes). `read` lists the texts the client read or sent since its last
+        answer: NotesStale unless the notes read as one of them, each as the door shows it, so no save drops what its
+        writer never saw. A save with no `read` is taken as it is. TooLong over the limit."""
         with self._locked():
-            if read is not None and str(read) != scrub.redact(self.store.host_note(host), self.config.secrets()):
-                raise NotesStale(NOTES_STALE)
+            if read is not None:
+                known = self.config.secrets()
+                if scrub.redact(self.store.host_note(host), known) not in [scrub.redact(r, known) for r in read]:
+                    raise NotesStale(NOTES_STALE)
             return self._store_notes(host, str(text), now)
 
     def append_notes(self, host, text, now):
@@ -2283,6 +2285,7 @@ class CaseBook:
         return {**row, **self.brief(case), "close_reason": self.shown(case["close_reason"]), "verdict": verdict,
                 "actions": _json_of(case.get("actions"), []), "lines": lines, "fix": fix, "no_verdict": no_verdict,
                 "taps": self.taps(case), "expected_words": self.expected_words(case), "triage_name": self.triage_name,
+                "zone": str(self.zone),
                 "resolve_check": self.resolve_check(case), "resolve_why": self.resolve_why(case),
                 "offer": offer, "safe": safe,
                 "autofix_running": self.held(case, now, running=True),

@@ -13,7 +13,7 @@
 // with the tool, host and arguments it will run (or, for a tool with a `label`, the server's filled-in label, the host
 // and the tool's description).
 import { bidiEscaped, confirmText, renderMarkdown, safeHref, Settler } from "./md.js";
-import { chartMetrics, makeLimiter, renderChart } from "./chart.js";
+import { chartMetrics, hourLabel, makeLimiter, renderChart, setZone, wall } from "./chart.js";
 
 const POLL_MS = 15000;
 const CHART_CACHE_MS = 60000;
@@ -844,8 +844,7 @@ async function streamRun(box, req, signal, { quietDone = false } = {}) {
       fresh = "";
       target = part;
     }
-    const held = settler.held.slice(0, settler.held.lastIndexOf("\n") + 1);    // whole lines only
-    tail.innerHTML = renderMarkdown(held, ctx());
+    tail.innerHTML = renderMarkdown(settler.held, ctx());
     target.querySelectorAll("details").forEach((d, i) => { if (open[i]) d.open = true; });
   };
   const schedule = () => {
@@ -1137,8 +1136,7 @@ function offerEl(o, via, after) {
           safeBusy--;
         }
         if (r.ok) {
-          setText(say, o.resume ? "Resumed: the auto-fix is on again."
-            : "Approved: housekeepd does this by itself from now on.");
+          setText(say, o.resume ? RESUMED : "Approved: housekeepd does this by itself from the next time it appears.");
           if (after) after(say.textContent);
         }
         return r;
@@ -1148,12 +1146,14 @@ function offerEl(o, via, after) {
     button ? el("div", { class: "actions" }, button) : null, say);
 }
 
+// A finding that is open already is not the rule's (safelist.py _open_before): its own button fixes it.
+const RESUMED = "Resumed: housekeepd does this by itself again, from the next time it appears.";
+
 // Pause, Resume and Remove for one entry (`id`, its rule's `words`); Remove asks once, as a destructive tap does.
 // `after(text)` runs when the server took it. `via` says where the tap was ("case"); without it the server reads the
 // safe list.
 function entryTap(id, verb, words, say, after, via) {
-  const [label, done] = { pause: ["Pause", "Paused."], resume: ["Resume", "Resumed: the auto-fix is on again."],
-    remove: ["Remove", "Removed."] }[verb];
+  const [label, done] = { pause: ["Pause", "Paused."], resume: ["Resume", RESUMED], remove: ["Remove", "Removed."] }[verb];
   const question = `Remove this auto-fix? It will not run by itself again.${words ? "\n" + words : ""}`;
   return tapButton(label, "tap", say, async () => {
     safeBusy++;
@@ -1192,7 +1192,7 @@ function metaEls(parts) {
 
 function whoWhen(verb, w, now) {
   if (!w || typeof w !== "object") return [];
-  const where = VIA[w.via] ?? String(w.via ?? "");    // an unknown via is shown as it is
+  const where = VIA[w.via] ?? String(w.via ?? "");    // any other as it is: a turn's is "by Claude Code, working on case 12"
   const text = `${verb} ${where}`.trimEnd();
   return typeof w.at === "number" ? [text + " ", ageEl(w.at, now)] : [text];
 }
@@ -1277,10 +1277,9 @@ async function drawSafe(signal, message = "", fromPoll = false) {
 // -- the case view --------------------------------------------------------------------------------------------
 
 function hhmm(ts, now) {
-  const d = new Date(ts * 1000);
+  const d = wall(ts);
   const pad = (n) => String(n).padStart(2, "0");
-  const t = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  return now - ts > DAY_S * 0.9 ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${t}` : t;
+  return now - ts > DAY_S * 0.9 ? `${pad(d.month)}-${pad(d.day)} ${hourLabel(d)}` : hourLabel(d);
 }
 
 const LINE_PREFIX = new Set(["opened", "closed", "resolved", "attention", "opened case", "no verdict", "fix dropped", "settled", "suggestions", "joined", "again", "withdrew"]);
@@ -1517,6 +1516,7 @@ async function drawCase(cid, signal, message = "") {
     return false;
   }
   if ((signal && signal.aborted) || caseShown !== cid || seq !== drawSeq) return false;
+  setZone(c.zone);    // here too: a case opened from a push can be drawn before the first status
   const now = serverNow();
   const view = viewOf(cid);
   const body = $("panel-body");
@@ -2376,11 +2376,10 @@ function refreshCase(cid, message) {
 
 // -- notes and expected items under a host --------------------------------------------------------------------
 
-// `draft`: the textarea's text to keep across a redraw (after Expected or Undo), saved or not, and the notes it was
-// edited from ({ text, read }). A save sends `read`, the notes as this page was shown them, so housekeepd can refuse one made
-// after the notes changed. A save's answer `notes` is the notes as they are stored (a secret in them as [redacted]): it
-// replaces the text and becomes the next `read`, unless the person typed meanwhile; then the old `read` stays, and the
-// next save is refused as stale.
+// `draft`: the textarea's text to keep across a redraw (after Expected or Undo), saved or not, and what was read of the
+// notes ({ text, read }). A save sends `read`, every text this page has read or sent since its last answer, so
+// housekeepd can refuse one made after the notes changed. A save's answer `notes` is the notes as they are stored (a
+// secret in them as [redacted]): it starts `read` anew, and replaces the text unless the person typed on meanwhile.
 async function drawHostNotes(box, host, signal, draft) {
   let data;
   try {
@@ -2396,19 +2395,19 @@ async function drawHostNotes(box, host, signal, draft) {
   const say = el("p", { class: "tap-say", role: "status" });
   const area = el("textarea", { class: "notes-text", rows: "5", "aria-label": `Notes for ${modelName()} about ${host}`,
     spellcheck: "false" });
-  let read = draft ? draft.read : (data.notes && typeof data.notes[host] === "string") ? data.notes[host] : "";
-  area.value = draft ? draft.text : read;
+  const read = draft ? draft.read : [(data.notes && typeof data.notes[host] === "string") ? data.notes[host] : ""];
+  area.value = draft ? draft.text : read[0];
   const save = tapButton("Save", "tap", say, async () => {
     const text = area.value;
     const r = await postJSON(`/api/notes/${encodeURIComponent(host)}`, { text, read });
     if (r.ok) {
-      if (r.body && typeof r.body.notes === "string" && area.value === text) {
-        area.value = r.body.notes;
-        read = r.body.notes;
+      if (r.body && typeof r.body.notes === "string") {
+        read.splice(0, read.length, r.body.notes);    // in place: a redraw meanwhile holds this list
+        if (area.value === text) area.value = r.body.notes;
       }
       save.disabled = false;
       setText(say, "Saved.");
-    }
+    } else read.push(text);    // it may be stored, with only its answer lost
     return r;
   });
   const redraw = () => drawHostNotes(box, host, signal, { text: area.value, read });
@@ -2416,7 +2415,7 @@ async function drawHostNotes(box, host, signal, draft) {
     el("span", { class: "item-text" }, el("code", {}, `${i.tool} ${i.key}`), i.text ? ` ${i.text}` : ""),
     tapButton(label, "tap small", say, async () => {
       const r = await postJSON("/api/expected", { tool: i.tool, host, key: i.key, expected });
-      if (r.ok) {
+      if (r.ok || r.status === 404) {    // gone already (undone elsewhere): the lists drawn again show it
         redraw();
         poll();
       }
@@ -2682,6 +2681,7 @@ async function poll() {
     const s = await res.json();
     lastStatus = s;
     lastAt = Date.now();
+    setZone(s.zone);
     if (s && typeof s.run_code === "string") runCode = s.run_code;
     const ids = new Set((s.open_cases || []).map((c) => c && c.id));
     await loadClosed([...openIds].some((id) => !ids.has(id)));    // a case closed since: list it at once

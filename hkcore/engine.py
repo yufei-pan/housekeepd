@@ -530,11 +530,14 @@ class Engine:
 
     def set_tool_on(self, name, now) -> bool:
         """Clears the row, installed or not, so a tool removed while off can still be cleared: True when there was
-        one. An installed tool is due at once, and one whose last run still goes runs again when it ends."""
+        one. An installed tool is due at once, and one whose last run still goes runs again when it ends. LookupError for a
+        name that is no tool's, here or off: a mistyped one never reads as on."""
         want = str(name).strip().lower()
         with self._lock:
             row = next((r for r in self.store.tool_states() if r["name"].lower() == want), None)
             if row is None:
+                if self._tool_named(name) is None:
+                    raise LookupError("unknown tool %r" % name)
                 return False
             self.store.clear_tool_off(row["name"])
             self._apply_tool_states()
@@ -1356,7 +1359,7 @@ class Engine:
                 return str(key).strip()
             keys = self._item_keys(tool_name, host_name, key)
             if not keys:
-                raise LookupError("no baseline item %s on %s: %s" % (tool_name, host_name, str(key).strip()[:100]))
+                raise self._no_item(tool_name, host_name, key)
             for k in keys:    # each in its own group: a carrier's members are its group
                 item = self.store.item(tool_name, host_name, k)
                 if any(i["key"] != item["key"] and i["state"] != "expected"
@@ -1383,6 +1386,10 @@ class Engine:
                 return hits
         return []
 
+    @staticmethod
+    def _no_item(tool, host, key):
+        return LookupError("no baseline item %s on %s: %s" % (tool, host, str(key).strip()[:100]))
+
     def _expect_item(self, item, now):
         self.store.set_item(item["tool"], item["host"], item["key"], "expected", item["text"], now)
         self._run_soon(item["tool"], item["host"], EXPECT_SETTLE_S)    # its card counts the item expected
@@ -1395,11 +1402,14 @@ class Engine:
     def unexpect(self, tool, host, key):
         """Undo of Expected: the expected item, or each expected member of a group, is forgotten, so its next sighting
         counts it again, as new unless its case still lists it. True when there was one. A known or seen item nobody marked expected stays as it is (forgetting it
-        would push a false "new"). The tool and host are matched in any case."""
+        would push a false "new"). The tool and host are matched in any case. LookupError when there is no such item, as
+        expect() answers it: a mistyped name never reads as undone."""
         tool_name, host_name = self._item_names(tool, host)
         with self._lock:
             members = self.store.group_items(tool_name, host_name, str(key).strip())
             keys = [i["key"] for i in members] or self._item_keys(tool_name, host_name, key, "expected")
+            if not keys and not self._item_keys(tool_name, host_name, key):
+                raise self._no_item(tool_name, host_name, key)
             gone = any([self.store.delete_item(tool_name, host_name, k, state="expected") for k in keys])
             if gone:
                 self._run_soon(tool_name, host_name, EXPECT_SETTLE_S)
@@ -2065,7 +2075,8 @@ class Engine:
                 a["fix_label"] = (toolspec.fix_label(tool, a["tool"], a["args"], cut=False) if tool and tool.label
                                   else None)
                 a["reads"] = toolspec.only_reads(tool)    # a look (a unit's Log): it runs at one tap, with no confirm
-            f["autofix"] = self.safe.coverage(f["host"], f["tool"], f["key"], f["actions"]) if f["actions"] else ""
+            f["autofix"] = (self.safe.coverage(f["host"], f["tool"], f["key"], f["actions"], f["since"])
+                            if f["actions"] else "")
             if f["quiet"]:
                 f["text"] += " (kept quiet by %s)" % self.cases.triage_name
             if f["autofix"]:
@@ -2109,7 +2120,7 @@ class Engine:
                 "open_cases": open_cases,
                 "hosts": [{"name": h.name, "address": h.address, "aliases": list(h.aliases)} for h in self.hosts],
                 "links": {"page": self.config.page_url, "zellij": self.config.zellij_url},
-                "triage_name": self.cases.triage_name,
+                "triage_name": self.cases.triage_name, "zone": str(self.zone),    # the page draws every time in it
                 "agent": agent, "scout": self.agent.scout_status(),
                 "claude": sessions.status_part(self.claude_dir, turns, {p["case"] for p in agent["prompts"]}, titles,
                                                zellij_url=self.config.zellij_url, proc=self.proc_root,
@@ -2218,8 +2229,8 @@ class Engine:
         return self.store.history(metric, host, since, until)
 
     def metric_names(self, host, prefix, since=None):
-        """The names of `host`'s metrics that start with `prefix` (literally), with a sample at or after `since`
-        (a time) when it is given."""
+        """{metric: its hosts}: the metrics of `host` (None: of every host) whose names start with `prefix` (literally),
+        with a sample at or after `since` (a time) when it is given."""
         return self.store.metric_names(host, prefix, since)
 
     def metric_hosts(self, metric):

@@ -52,9 +52,10 @@ A full-screen view of housekeepd for a terminal, kept up to date every 2 s:
                 cases). Up/Down or j/k move, Enter opens, d the dashboard (whole, and it scrolls), t the tools, q quits.
   an item       a finding: its line, its taps, then its card. A case: its conversation with the prompts that wait on
                 it, its taps, then what hk show prints. A number (1-9) or Tab marks a tap and Enter sends it: no other
-                key sends anything. A fix button, Expected and a tool that changes something ask once: type y, Enter.
-                A command prompt has an Allow and a Deny tap (Deny takes a reason; a question is answered with
-                hk prompt N answer). Open the conversation opens it in a new zellij tab, run by your own shell:
+                key sends anything. A fix button, Expected, an Allow, an Accept and a tool that changes something ask
+                once, naming what they are about to do: type y, Enter. A command prompt has an Allow and a Deny tap
+                (Deny takes a reason; a question is answered with hk prompt N answer). Open the conversation opens it
+                in a new zellij tab, run by your own shell:
                 between turns the page's resume command, during one `hk ask --case N`, which follows it (outside
                 zellij it shows the command). f unfolds a case's tool outputs. Up/Down and PgUp/PgDn scroll, Esc
                 goes back.
@@ -382,6 +383,19 @@ def prompt_taps(c):
             taps.append(Tap("Allow prompt %d" % p["id"], "allow", p["id"]))
         taps.append(Tap("Deny prompt %d" % p["id"], "deny", p["id"]))
     return taps
+
+
+def allow_words(p):
+    """The confirm of an Allow: the command it lets run, whole, its lines indented as the case shows them. A number is typed
+    for what was on the screen, and a refresh can have brought another prompt since."""
+    return "\n".join(["Allow prompt %d?" % p["id"], "%s:" % (p.get("say") or "Claude wants to run")]
+                     + ["    " + line for line in term.lines(str(p.get("shown") or ""))])
+
+
+def accept_words(c):
+    """The confirm of an Accept, naming the suggestion: the number may have been read as a prompt's tap, which turns
+    into Accept once that prompt is answered elsewhere."""
+    return "Accept case %d? Claude carries it out:\n    %s" % (c["id"], c.get("title") or "")
 
 
 def case_taps(c):
@@ -952,7 +966,8 @@ class CaseView(ItemView):
         if tap.kind == "open":
             self.note = self.open(tap.data)
         elif tap.kind == "allow":
-            self.answer(app, tap.data, {"allow": True}, "Allowed.")
+            p = next(p for p in self.c["agent"]["prompts"] if p.get("id") == tap.data)
+            app.push(confirm(allow_words(p), lambda app: self.answer(app, tap.data, {"allow": True}, "Allowed.")))
         elif tap.kind == "deny":
             app.push(AskView("Deny prompt %d: a reason, if you like (Claude reads it). Enter denies it." % tap.data,
                              lambda app, text: self.answer(app, tap.data, {
@@ -974,9 +989,9 @@ class CaseView(ItemView):
             self._said(app, cli.resolve_text(answer, c["id"], reason) if verb == "resolve"
                        else cli.tap_text(verb, answer, c["id"], reason))
 
-        if verb == "expected":
-            app.push(confirm(str(c.get("expected_words") or "Mark it expected?"),
-                             lambda app: app.post(self, path, {}, said)))
+        if verb in ("expected", "accept"):
+            words = accept_words(c) if verb == "accept" else str(c.get("expected_words") or "Mark it expected?")
+            app.push(confirm(words, lambda app: app.post(self, path, {}, said)))
         elif verb == "dismiss" and _reasoned(c):
             def dismiss(app, text):
                 reason = text.strip()
@@ -1030,8 +1045,11 @@ class AskView(View):
 
 def confirm(words, then):
     """A confirm, the page's one: `words` and a typed line. `y` or `yes` and Enter is `then(app)`; Enter on anything
-    else, or Esc, runs nothing."""
-    return AskView(words, lambda app, text: then(app) if text.strip().lower() in YES else None, CONFIRM_KEYS)
+    else, or Esc, runs nothing. It opens at its top, and typing takes the window to the line: opened at the line, a long
+    command showed its end alone, with nothing saying that more stood above it."""
+    view = AskView(words, lambda app, text: then(app) if text.strip().lower() in YES else None, CONFIRM_KEYS)
+    view.follow = False
+    return view
 
 
 class RunView(View):

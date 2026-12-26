@@ -118,53 +118,39 @@ export function segments(text) {
   return out;
 }
 
-// blocks.py Settler: feed() returns the part of the output so far that is whole lines outside any fence (it
-// renders the same alone as within the whole), and holds the rest -- a partial line, or a fence still open.
+// blocks.py Settler: fed the output as the server streams it, whole lines at a time, feed() returns what stands outside
+// any fence (it renders the same alone as within the whole), and `held` is the rest, from the line that opened a fence on.
 export class Settler {
   constructor() {
     this.held = "";
-    this.tail = "";    // its unfinished last line: with the piece that comes, all of it that is read again
     this.fence = null;
   }
 
   feed(piece) {
-    const data = this.tail + piece;
-    const base = this.held.length - this.tail.length;    // where data starts in held
-    this.held += piece;    // added unread: reading held at each piece would cost its whole length each time
-    const stop = data.endsWith("\r") ? data.length - 1 : data.length;    // "\r" may be half of "\r\n"
-    const re = /\r\n|\r|\n/g;
-    let start = 0;
-    let settled = 0;
-    let m;
-    while ((m = re.exec(data)) && m.index < stop) {
-      const line = data.slice(start, m.index);
+    let start = 0;    // of the line being read
+    let end = 0;    // of what is settled
+    for (const m of piece.matchAll(/\r\n|\r|\n/g)) {
+      const line = piece.slice(start, m.index);
       start = m.index + m[0].length;
       if (this.fence === null) {
         const o = OPEN.exec(line);
         if (o && !(o[1][0] === "`" && o[2].includes("`"))) this.fence = o[1];
-        else settled = base + start;
+        else end = start;
       } else {
         const c = CLOSE.exec(line);
         if (c && c[1][0] === this.fence[0] && c[1].length >= this.fence.length) {
           this.fence = null;
-          settled = base + start;
+          end = start;
         }
       }
     }
-    this.tail = data.slice(start);
-    if (!settled) return "";
-    const out = this.held.slice(0, settled);
-    this.held = this.held.slice(settled);
+    if (!end) {
+      this.held += piece;
+      return "";
+    }
+    const out = this.held + piece.slice(0, end);
+    this.held = piece.slice(end);
     return out;
-  }
-
-  // Everything still held (the stream ended).
-  rest() {
-    const h = this.held;
-    this.held = "";
-    this.tail = "";
-    this.fence = null;
-    return h;
   }
 }
 
@@ -239,27 +225,17 @@ function showsWhole(written, bang, label, target) {
     written.slice(written.indexOf("](") + 2).replace(/\s+/g, "") === `${target})`;
 }
 
-function linksAndText(s, ctx) {
-  let out = "";
-  let last = 0;
-  for (const m of s.matchAll(LINK)) {
-    out += inlineText(s.slice(last, m.index), ctx);
-    last = m.index + m[0].length;
-    const [, bang, label, target] = m;
-    if (ctx.textOnly && !showsWhole(m[0], bang, label, target)) {    // Claude gets all of it, so the person reads all of it
-      out += esc(m[0]);
-      continue;
-    }
-    if (bang) {
-      const src = imageSrc(target, ctx);
-      out += src ? `<img src="${escMarkup(src)}" alt="${esc(label)}" loading="lazy">` : inlineText(label, ctx);
-    } else {
-      const href = safeHref(target);
-      out += href ? `<a href="${escMarkup(href)}" target="_blank" rel="noopener noreferrer">${inlineText(label, ctx)}</a>`
-        : inlineText(label, ctx);
-    }
+// A link or an image, drawn.
+function linkHtml(written, bang, label, target, ctx) {
+  // text-only: Claude gets all of it, so the person reads all of it
+  if (ctx.textOnly && !showsWhole(written, bang, label, target)) return esc(written);
+  if (bang) {
+    const src = imageSrc(target, ctx);
+    return src ? `<img src="${escMarkup(src)}" alt="${esc(label)}" loading="lazy">` : inlineText(label, ctx);
   }
-  return out + inlineText(s.slice(last), ctx);
+  const href = safeHref(target);
+  return href ? `<a href="${escMarkup(href)}" target="_blank" rel="noopener noreferrer">${inlineText(label, ctx)}</a>`
+    : inlineText(label, ctx);
 }
 
 // Where the code spans of `s` are, as [start, text start, text end, end]: a run of backticks closes on the next run as
@@ -281,17 +257,28 @@ function codeSpans(s) {
   return out;
 }
 
-// Code spans first (their text is never parsed further), then links, images and emphasis around them.
+const HELD = "\ufdd0";    // stands for a part drawn already: a noncharacter, no text's own
+
+// Code spans first (their text is never parsed further), then the links and images between them. Each is drawn and held
+// aside while the emphasis is read, so bold words may hold one ("**Restart `smbd`**"), as agent._plain_line reads them.
 export function inline(s, ctx = {}) {
+  const held = [];
+  const hold = (html) => {
+    held.push(html);
+    return HELD;
+  };
+  const links = (t) => t.replace(LINK, (m, bang, label, target) => hold(linkHtml(m, bang, label, target, ctx)));
+  const text = s.replaceAll(HELD, "\ufffd");
   let out = "";
   let last = 0;
-  for (const [start, from, to, end] of codeSpans(s)) {
-    let code = s.slice(from, to);
+  for (const [start, from, to, end] of codeSpans(text)) {
+    let code = text.slice(from, to);
     if (code.startsWith(" ") && code.endsWith(" ") && /[^ ]/.test(code)) code = code.slice(1, -1);
-    out += linksAndText(s.slice(last, start), ctx) + `<code>${esc(code)}</code>`;
+    out += links(text.slice(last, start)) + hold(`<code>${esc(code)}</code>`);
     last = end;
   }
-  return out + linksAndText(s.slice(last), ctx);
+  let n = 0;
+  return inlineText(out + links(text.slice(last)), ctx).replaceAll(HELD, () => held[n++]);
 }
 
 // -- block markdown ---------------------------------------------------------------------------------------

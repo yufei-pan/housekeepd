@@ -1,4 +1,5 @@
 from datetime import date
+import dataclasses
 import errno
 import re
 
@@ -582,6 +583,25 @@ def test_fix_label_uncut_keeps_the_whole_argument_on_one_line(tmp_path):    # R2
     tree = ("/srv/" + "d" * 150 + "\n/more").replace("\n", " \n ")
     assert fix_label(t, "unit-restart", {"unit": tree}, cut=False) == "Restart /srv/" + "d" * 150 + " /more"
     assert fix_label(t, "unit-restart", {"unit": tree}).endswith("\u2026")    # pushes and offers keep the cut
+
+
+def test_a_confirm_names_each_given_argument_that_is_a_persons_word(tmp_path):
+    """Two held containers' buttons differ only in `release`, which the label has no place for: their confirms were the
+    same question."""
+    t = _restart_tool(tmp_path)
+    t.params["mode"] = dataclasses.replace(t.params["mode"], auto=False)
+    args = {"unit": "a.service", "MODE": " later\nthan now "}
+    assert fix_label(t, "unit-restart", args, cut=False) == "Restart a.service, mode later than now"
+    assert fix_label(t, "unit-restart", {"unit": "a.service", "mode": "{unit}" + "d" * 150}, cut=False).endswith(
+        ", mode {unit}" + "d" * 150)    # whole, and never read as a place
+    assert fix_label(t, "unit-restart", args) == "Restart a.service"    # a push and an offer keep the tool's own words
+    for blank in ({}, {"mode": " "}):    # not given: the tool's default runs, and nothing is overridden
+        assert fix_label(t, "unit-restart", {"unit": "a.service", **blank}, cut=False) == "Restart a.service"
+    t.label = "Restart {unit} {Mode}"    # the label names it already
+    assert fix_label(t, "unit-restart", {"unit": "a.service", "mode": "later"}, cut=False) == "Restart a.service later"
+    t.params["mode"] = dataclasses.replace(t.params["mode"], auto=True)
+    t.label = "Restart {unit}"    # a setting of the fix, not a person's word: the tool's label leaves it out on purpose
+    assert fix_label(t, "unit-restart", {"unit": "a.service", "mode": "later"}, cut=False) == "Restart a.service"
 
 
 def test_fix_label_reads_a_blank_argument_as_not_given(tmp_path):

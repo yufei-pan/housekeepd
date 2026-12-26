@@ -3383,3 +3383,77 @@ entries go last, in the same commit as the change:
   a read cut by the cap came back short of the number asked for and passed for the whole log. Its lines keep their colour
   codes too, which journalctl takes out. What "the same bounds" means is checked against what the second program really
   writes, and the stand-in for it in the tests writes it the same way.
+
+## 2026-12-26 "Nothing" is said only of a name that exists
+- Changed: `GET /api/history` answers 404 for a metric no host has when a host is named too (it was `points: []`), and for
+  a host nobody knows. `GET /api/metrics` takes no `host` and no `prefix` as well, answers who has each name in `hosts`,
+  and is a 404 for a host nobody knows (it was an empty list). `hk history` with no metric lists the names there are.
+- Why we had to change: `hk history <wrong name> --host <host>` said "no data", exit 0. Of the 292 reads Claude's turns
+  made, 45 named a metric no host has and were told that, and nothing said where the names come from.
+- Original design was wrong because: whether the name exists was asked only where the answer had to pick a host, so with a
+  host named an unknown metric and a quiet one gave the same empty list.
+- Lesson: an empty answer reads as "I looked, and there is nothing". A read that takes a name first checks that the name
+  exists, and refuses it otherwise, naming the command that lists the names there are.
+
+## 2026-12-26 An undo of a name nobody knows is refused, as the act it undoes is
+- Changed: `POST /api/expected` with `expected: false` and `POST /api/tools/<name>/enable` answer 404 for a name that is no
+  item's and no tool's (`hk expected ... --undo`, `hk tool on`: exit 2). Both said `changed: false`, exit 0. So an Undo
+  sent twice is a 404 the second time, until the item is seen again: the first forgot it.
+- Why we had to change: with the host, the port or the tool mistyped, `hk` said "nothing to undo" and "was not off", and
+  the item stayed silent or the tool off, though both help texts promised exit 2.
+- Original design was wrong because: the marking form had to find the item and so refused, while the undo only deleted
+  what matched, and "nothing matched" was taken for "it was undone before".
+- Lesson: an act and its undo check the name they are given by the same rule. "Nothing to do" is an answer about a thing
+  that was found.
+
+## 2026-12-26 A renamed field's old name goes with its last reader
+- Changed: the answer of `POST /api/tell` with triage off says so in `triage: "off"` alone; the same word under the field's
+  name of before 2026-11-03 is gone, and `hk tell` reads only the new one.
+- Why we had to change: it was kept "for older clients", and there is none: `hk` is installed with the daemon, in one step.
+- Original design was wrong because: the alias was kept without asking who still reads it, so nothing would ever end it.
+- Lesson: an accepted form stays accepted where someone may still send or read it (a config key, a stored text). Between
+  two programs that are installed as one there is no such someone: rename both ends in one change.
+
+## 2026-12-26 A tap on the safe list says whose it is
+- Changed: `POST /api/safe/offer/<id>/approve`, `/api/safe/entry/<id>/<verb>` and `/api/safe/<code>` take `case` from the
+  CLI token, as the taps on a case and a finding do ("A tap says whose it is", 2026-12-25). The entry's `approved.via` and
+  `resumed.via` are then `by Claude Code, working on case 12`, where they were `hk`, and its `pause_reason` says `paused
+  by ...`. `hk safe approve|resume|pause|remove` typed by a turn with no case number in `HK_CASE` is refused (exit 2).
+- Why we had to change: an approval a turn typed read "approved with hk", as the user's own.
+- Original design was wrong because: `via` answered which client asked, and there was one kind of actor behind each.
+- Lesson: when a field that says who acted gets its first new actor, look for every other route that keeps the same fact:
+  the day before, only the cases' and the findings' got it.
+
+## 2026-12-26 A yes names what it is for, where the screen can have moved
+- Changed: in `hk tui` an Allow and an Accept ask once more, and the question holds the command whole, or the suggestion's
+  title; they were posted at the Enter that sent the marked tap. No other tap got a question. Every question now opens
+  at its top: opened at its typed line, a long command showed its end alone, with nothing saying that more stood above
+  it.
+- Why we had to change: a refresh every 2 s can put another tap under a number between the reading and the "1, Enter"
+  (another prompt, or the case's Accept once a prompt is answered elsewhere), and the pair would then let a command run
+  as root that nobody had read. Found by reading the code, not seen to happen.
+- Original design was wrong because: a mark holds the tap's identity through a refresh, but a number is turned into a mark
+  only when it is typed, from the frame drawn last, and that frame can be newer than the one the person read.
+- Lesson: on a screen that redraws itself, a short key stands for what was read, not for what is there now. Where the act
+  can't be taken back, ask on a screen that no longer moves, and put what it acts on into the question.
+
+## 2026-12-26 Every time on the page is on the hub's clock
+- Changed: `/api/status` and `GET /api/cases/<id>` carry `zone`, the name of the time zone the server's words are in, and
+  the page draws the timeline's times and a chart's axis in it (`wall`, `setZone` in web/chart.js). They were in the
+  phone's own zone.
+- Why we had to change: beside a line that says "×3 since 14:05", written by the server, a phone in another zone showed
+  the same moment as 23:05.
+- Original design was wrong because: a browser's date functions give the device's zone unasked, and at home both agree.
+- Lesson: where a server writes some of the times on a screen and the client draws others, the server names the zone and
+  one function draws every time in it.
+
+## 2026-12-26 A save names every text its writer has seen
+- Changed: the `read` of `POST /api/notes/<host>` is one text or a list of texts, and the save is taken when the notes
+  read as one of them, each compared as the door shows it. The page sends every text it has read or sent since its last
+  answer; `hk notes --set` sends one. It replaces "a save whose text is what the notes read now is taken".
+- Why we had to change: a save that landed with its answer lost, then more typing, was a 409 on every later save until a
+  reload, which dropped the typed words.
+- Original design was wrong because: `read` named the one state the client knew of, and after a lost answer it can't
+  know which of two there is.
+- Lesson: a client whose write got no answer doesn't know what is stored. Let its next write name every state its own
+  writes could have left, and refuse only a state that is none of them.

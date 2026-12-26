@@ -14,7 +14,7 @@ import threading
 
 import pytest
 
-from hk_testlib import HK, FakeEngine, unix_request, wait_until
+from hk_testlib import HK, FakeEngine, as_streamed, unix_request, wait_until
 from hkcore import term, web
 from hkcore.blocks import KINDS, Parsed, Settler, _parse_status, segments
 from hkcore.config import Config
@@ -173,12 +173,9 @@ const out = texts.map((t) => segments(t).map((s) => {
   if (s.kind === "status") r.status = parseStatus(s.body);
   return r;
 }));
-const settled = settle.map(([t, n]) => {
+const settled = settle.map((pieces) => {
   const st = new Settler();
-  const parts = [];
-  for (let i = 0; i < t.length; i += n) parts.push(st.feed(t.slice(i, i + n)));
-  parts.push(st.rest());
-  return parts;
+  return [...pieces.map((p) => st.feed(p)), st.held];
 });
 process.stdout.write(JSON.stringify({ out, settled }));
 """
@@ -233,7 +230,7 @@ def test_md_js_reads_fences_and_status_like_blocks_py():
     if node is None:
         pytest.skip("node is not installed")
     texts = _parity_texts()
-    settle = [(t, n) for t in texts[::25] + texts[-40:] for n in (1, 5)]
+    settle = [as_streamed(t, n) for t in texts[::25] + texts[-40:] for n in (1, 40)]    # a line a piece, and several
     script = NODE_PARITY % (WEB / "md.js").as_uri()
     r = subprocess.run([node, "--input-type=module", "-e", script], input=json.dumps({"texts": texts, "settle": settle}),
                        capture_output=True, text=True, timeout=120)
@@ -251,10 +248,9 @@ def test_md_js_reads_fences_and_status_like_blocks_py():
                                   "bad": p.bad_lines, "unknown": p.unknown}
             want.append(item)
         assert js == want, repr(text)
-    for (text, n), js in zip(settle, got["settled"]):
+    for pieces, js in zip(settle, got["settled"]):
         st = Settler()
-        want = [st.feed(text[i:i + n]) for i in range(0, len(text), n)] + [st.rest()]
-        assert js == want, (repr(text), n)
+        assert js == [st.feed(piece) for piece in pieces] + [st.rest()], pieces
 
 
 def test_date_fields_are_not_prefilled_from_the_browser_clock():
@@ -386,6 +382,7 @@ BLOCKS = [
                "| a | b |\n|---|---|\n| 1 | 2 |\n```action\n" + BUTTONS + "```\n```metrics\nx 1\n```\n````detail\n*inner*\n"
                "```status\nfail [x] text, not a finding\n```\n````\n`````\n"),
     ("code", "~~~json\n{\"a\": [1, 2]}\n  | not | a table |\n```status\nfail [x] planted\n```\n~~~\n"),
+    ("markdown, code beside marks", "{{warn:disk `x`}} is full\n\nfind `src/**` and `lib/**` now\n"),
 ]
 NODE_DRAW = r"""
 import { renderMarkdown } from "%s";

@@ -14,7 +14,7 @@ import pytest
 
 from hk_testlib import HK, FakeEngine, load_run
 from hkcore import blocks, web
-from hkcore.config import Config
+from hkcore.config import Config, Host
 from hkcore.toolspec import parse_duration
 
 mod = load_run("disk-trend")
@@ -39,7 +39,8 @@ def gap(newest_age=60, minutes=30):
 
 class Api:
     def __init__(self, metrics, down=False, card_age=60, lists=("host.disk_pct.", "host.disk_gap.")):
-        """`card_age`: seconds since the host card's `host.cpu_pct` last sample; None for no sample at all. `lists`:
+        """`card_age`: seconds since the host card's `host.cpu_pct` last sample; None for no sample at all, "never" for a
+        metric that no host has, which the daemon refuses. `lists`:
         the metric lists the tool may ask for (/api/metrics' `prefix`)."""
         self.metrics, self.down, self.paths, self.failing, self.card_age = metrics, down, [], (), card_age
         self.lists = lists
@@ -62,6 +63,8 @@ class Api:
         assert u.path == "/api/history" and q["host"] == "hub"
         if q["metric"] == "host.cpu_pct":    # the host card's own heartbeat
             assert q["since"] == "1h"
+            if self.card_age == "never":
+                return 404, {"error": "no history for host.cpu_pct: hk history lists the names"}
             return 200, {"metric": q["metric"], "host": "hub",
                          "points": [] if self.card_age is None else [[NOW - self.card_age, 5, 5, 5]]}
         assert q["since"] == "6h" and q["metric"].startswith("host.disk_pct.")    # a gap's history is never read
@@ -120,6 +123,9 @@ def test_disk_trend_a_silent_api_or_card_is_incomplete():
     # the host card is silent for 16 min: no findings, even for a disk about to fill
     rc, text, p = go(Api({"host.disk_pct.root": series(85, 2.0, newest_age=16 * 60)}, card_age=16 * 60))
     assert rc == 3 and p.findings == [] and "15 min" in text
+    # no host has the card's metric yet (a new install): the API answered, and the card has said nothing
+    rc, text, p = go(Api({}, card_age="never"))
+    assert rc == 3 and p.findings == [] and "no host card sample" in text and "did not answer" not in text
     # the card could not be read: the API did not answer for it
     api = Api({"host.disk_pct.root": series(85, 2.0)})
     api.failing = ("metric=host.cpu_pct",)
@@ -381,6 +387,7 @@ def test_disk_trend_against_a_real_api(base):
     engine = FakeEngine()
     now = time.time()
     pts = [[now - 6 * 3600 + i * 600, 0, 80 + i * 2 / 6.0, 0] for i in range(37)]    # up to 92%, +2 points/h
+    engine.hosts = [Host("hub", True, "hub", [], False, [])]
     engine.metric_names_result = {"hub": ["host.disk_pct.root", "host.cpu_pct"]}
     engine.history_result = {("host.disk_pct.root", "hub"): pts, ("host.cpu_pct", "hub"): [[now - 30, 4, 5, 6]]}
     c = Config(socket=base / "run" / "web.sock", cli_token=base / "cli.token", web_dir=base / "web", out_dir=base / "out",
@@ -408,6 +415,7 @@ def test_disk_trend_against_a_real_api_asks_only_for_recent_names(base):
     engine = FakeEngine()
     now = time.time()
     pts = [[now - 6 * 3600 + i * 600, 0, 80 + i * 2 / 6.0, 0] for i in range(37)]
+    engine.hosts = [Host("hub", True, "hub", [], False, [])]
     engine.metric_names_result = {"hub": {"host.disk_pct.root": now - 30, "host.disk_pct.tmp_old": now - 86400,
                                           "host.cpu_pct": now - 30}}
     engine.history_result = {("host.disk_pct.root", "hub"): pts, ("host.cpu_pct", "hub"): [[now - 30, 4, 5, 6]]}

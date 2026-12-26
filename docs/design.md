@@ -1248,7 +1248,8 @@ fence, a `log` or another block, is text, as `segments()` reads it. A stream tha
 ends inside a fence (a killed or timed-out tool, or one cut off at the output cap) ends each block as it stands: an
 open inventory block keeps the rows read so far and is not whole, an open action fence passes less its refused
 buttons, an open image is dropped. The bad-rows line comes last, on a line of its own. The fence rule is written once
-for Python, in `blocks._opens` and `blocks._closes`, which `segments()`, `Settler` and the walker call; the page has
+for Python, in `blocks._opens` and `blocks._closes`, which `segments()`, `Settler` (what a live view may draw of a run that
+goes on: the stream brings whole lines, `web._LineDoor`, so only an open fence is held) and the walker call; the page has
 its own copy in `web/md.js`, held to Python's by the parity test (`tests/test_hk_web_page.py`).
 
 `renderMarkdown` has two narrower readings, for text that must not look like the page's own:
@@ -1257,7 +1258,8 @@ its own copy in `web/md.js`, held to Python's by the parity test (`tests/test_hk
   (`status`, `metrics`, `chart`, `log` and `action` alike), and `{{level:text}}` stays as written. A person answers,
   allows or accepts these words and Claude gets all of them, so none goes unseen: the words on a fence's first line stand
   over its code, an image, or a link with a title, no label or a target that isn't http(s), is drawn as it is written,
-  and `**` is the only emphasis drawn, since a glob or a name holds a single `*` or `_`, or `__`. An http(s) link stays a
+  and `**` is the only emphasis drawn, since a glob or a name holds a single `*` or `_`, or `__`. (In every reading the
+  bold words may hold a code span or a link: `inline()` draws those first and holds them aside.) An http(s) link stays a
   link (`safeHref`), whose address shows on a hover, and on a phone only on a long press. In every reading a numbered
   item keeps the number it was written with (`<li value>`); a number a browser would not draw as written, over two digits
   (the box's edge cuts a long one) or with a leading zero, starts no list.
@@ -1404,7 +1406,8 @@ rule would otherwise sit active and dead. Undoing the swap turns the card back o
 (`off` too, any case; `hk` takes the verb and the name in either order, an agent's `hk` too), and so
 does `POST /api/tools/<name>/disable` (the name is in the path). One reason is kept: disabling it again with new words
 replaces the reason (the date stays), with none changes nothing, and a replacement takes over. `enable` or `on`
-deletes the row, installed or not, and makes the tool due at once.
+deletes the row, installed or not, and makes the tool due at once; a name that is no tool's, here or off, is a 404 on
+either, so a slip never reads as "not off".
 
 **It is never quiet.** `status` builds `tools_off` (name, why, since) and `tools_off_line`, `Off: a (replaced by b), c
 (why)`, from the rows and never from a tool, so turning off the `housekeepd` card can't hide it. `hk` shows that line
@@ -1590,7 +1593,8 @@ the server's: a case's page and `hk` don't carry it.
 
 **Expected.** A tap on a security case stores its item as expected in the `items` table. The engine passes the
 host's expected keys to the tool in its `expected` param on every run, and the tool counts them like a line of its
-list. Undo removes the item. The case's alerts that still wait to go out (ntfy away, the window full) are cancelled
+list. Undo removes the item; of a name that is no item's it is a 404 as Expected is (`hk`: exit 2), and "nothing to undo"
+is said only of an item nobody marked. The case's alerts that still wait to go out (ntfy away, the window full) are cancelled
 (`CaseBook.expected`); what else the case pushed (Claude's question, a fix's result) still goes. On a group it marks every
 current member and closes the row and case quietly. A later new
 member is a new item: a new case and a push. Undo by the group's key forgets all its expected members. `hk expected`
@@ -2825,13 +2829,14 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   while an active entry has the rule, and an open one for the rule is shown again instead of a new one.
 - **Approving** makes an entry in `safe_entries` (its runs go in `safe_runs`, kept a year). It records the
   rule, its words, who proposed it (the case or run, and when) and who approved it: the channel (`push`, `case`,
-  `home`, `list` or `hk`, a label only), the device's tailnet address and the time. An entry is active or paused;
+  `home`, `list` or `hk`, a label only; for a Claude turn's `hk`, "by " and its name), the device's tailnet address and
+  the time. An entry is active or paused;
   a paused one records when and why, and a resume records who and when.
 - **The endpoints.** `POST /api/safe/<code>` approves (201 `{"entry"}`; 404 unknown, 410 used or expired; a page
   may say `{"via": "case" | "home" | "list"}`). `GET /api/safe` lists the entries and the open offers (codes only to
   page callers). `POST /api/safe/entry/<id>/<verb>` pauses, resumes (`unpause`) or removes (`rm`, `delete`) an
   entry, and `POST /api/safe/offer/<id>/approve` approves an offer by id; both take the run code from a page
-  caller and record the channel `hk` for the CLI token. For a page caller, the entry route records the `via` its
+  caller and record the channel `hk` for the CLI token, or the turn whose `case` the body names (`_safe_via`). For a page caller, the entry route records the `via` its
   body says when it is one of the page channels above (the case page's paused box sends `case`), else `list`; the
   offer-by-id route always records `list`. `/api/run`'s `for` never implies `confirm`: a
   `changes` tool needs it either way; with `for`, a run answers 409 "an auto-fix is running for this problem" while
@@ -2893,12 +2898,14 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   is 409 `an auto-fix is running for this problem`, and the code stays unused; the case page reads `autofix_running` the
   same way. A run the tool never reported on (cut by a restart) is worded "… ran, but … is still there", not
   "reported ok".
-- **Status.** Each finding in `/api/status` has `autofix`: `on` (an active entry covers it: its host, card, key and
-  one of its current buttons), `paused`, or `""`, and its text ends in " (auto-fix on)" or " (auto-fix paused)", built
+- **Status.** Each finding in `/api/status` has `autofix`: `on` (an active entry will act on it: its host, card, key and
+  one of its current buttons, and first seen since the entry was approved or resumed), `paused` (only a paused one has its
+  rule), or `""`, and its text ends in " (auto-fix on)" or " (auto-fix paused)", built
   once there for the page, `hk` and hwstat. Each of a finding's buttons has `fix_label`: its fix tool's `label`
-  filled in by `toolspec.fix_label(..., cut=False)` (each value one-lined but not cut to 80 characters, so the
-  confirm shows the whole argument; pushes and offers use the cut label), or null when the tool has none; the page's
-  confirm reads it. And each has `reads` (`toolspec.only_reads`: a known tool that loaded, with neither `changes` nor
+  filled in by `toolspec.fix_label(..., cut=False)` (each value one-lined but not cut to 80 characters, then each given
+  argument that is a person's word, `auto = false`, and has no place in the label: "Run the update steps again
+  (update.service), release web-db"; so two buttons that differ in it never ask the same, and pushes and offers use the cut
+  label), or null when the tool has none; the page's confirm reads it. And each has `reads` (`toolspec.only_reads`: a known tool that loaded, with neither `changes` nor
   `needs_confirm`; `/api/tools` gives each tool the same `reads`, and the page draws a button in a card's detail by it,
   whatever the run's own text claims),
   true for a look such as the Log of a failed or stopped unit or container (`journal`, from the host card): the page and `hk tui` run it at one tap,
@@ -3454,6 +3461,15 @@ names its address.
 callers. `hk` needs no code. The push button's `/api/fix/<code>` runs exactly one fix, once (409 while an auto-fix
 holds its problem, and the code is kept), and an offer's `/api/safe/<code>` approves exactly one offer, once.
 
+**A metric's history.** `GET /api/history?metric=&host=&since=<duration>` (or `from=&to=`; 24 h when neither is given)
+answers `{metric, host, points}`. A metric no host has is a 404, whether or not a host is asked, and so is a host
+nobody knows (neither configured nor with any history stored; a name is read in any case): `points: []`, "no data" in
+`hk`, is said only of a metric that is there and has no sample in that time. `GET /api/metrics?host=&prefix=&since=`
+lists the names, each of the three optional: `{host, metrics, hosts}`, `hosts` saying who has each. `hk history` with
+no metric prints that list for the last 24 hours, the time a read of one shows when it names none: the throwaway
+mounts of a year would bury the names in use (1,981 names against 189, measured 2026-12-26). Both prompts name it,
+since a turn that guessed a name took "no data" for an answer.
+
 **The inventory.** `GET /api/inventory?host=&kind=&q=&literal=&changes=<duration>&limit=` takes no tap and no code. It
 answers `{"rows", "total", "capped", "counts", "overview", "left_out", ...}`: the open rows (named columns: `host`,
 `kind`, `source`, `name`, `version`, `flags`, `first_seen`, `last_seen`), all of them, or at most `limit` when the reader asks for
@@ -3516,10 +3532,12 @@ shows them (`CaseBook._store_notes`: a save, an append and a Noise or Should hav
 what is stored, and a text that was read and edited is saved as it is; a secret typed into notes is not kept, only its
 `[redacted]` (the user, 2026-12-24, "Yes, part by part (Recommended)", to a question that said so). A whole save (`POST
 /api/notes/<host>`, the page's Save and `hk notes HOST --set`) carries `read`, the notes the client was shown, next to
-`text`. When the notes read otherwise now, the answer is a 409 `stale`, "the notes or a secret changed since you read
-them: reload the notes", so a line appended between the read and the save is never lost. The 200 answer carries `notes`,
-the notes as stored: the page replaces its text by it when the person didn't type meanwhile and takes it as its next
-`read`, and keeps the old `read` otherwise. A save with no `read` is taken as it is. `hk notes HOST --set TEXT --read
+`text`: one text, or a list of texts. The save is taken when the notes read as one of them, each as the door shows it;
+otherwise the answer is a 409 `stale`, "the notes or a secret changed since you read them: reload the notes", so a line
+appended between the read and the save is never lost. The page sends every text it has read or sent since its last
+answer, so after a save whose answer was lost the next one is taken, whatever was typed since. The 200 answer carries
+`notes`, the notes as stored: the page starts that list anew with it, and replaces its text by it when the person didn't
+type on meanwhile. A save with no `read` is taken as it is. `hk notes HOST --set TEXT --read
 FILE` sends the notes as `read` when FILE (`-` stdin) is what `hk notes HOST` prints for them now, and FILE itself
 otherwise (so a change since is a 409); without `--read` it sends the notes as they are now. `hk notes HOST --append`
 posts only the new line to `POST /api/notes/<host>/append`, added at the server, whose answer carries `notes` as a save's
@@ -3616,6 +3634,12 @@ is `Engine._dismisses`: `note_refused` for a row with no case, `CaseBook.dismiss
 posts the case route when the row has `cases`, else the finding route, and `hk status` prints ` [finding N]` and one line
 naming `hk dismiss --finding N` for a note with no case. A dismissed note can't be shown again before it changes or goes:
 Dismiss has no Undo, here as for a capture's note.
+
+**One clock.** Every time the page draws is on the hub's clock, since the server's own words are ("since 14:05", a
+verdict's "the 03:00 run"), and the phone may be in another zone: a time in the timeline and a chart's axis are read by
+one function (`wall`, web/chart.js, `Intl` in the zone the server names), and nothing asks the device's own zone. The
+status and a case's detail both carry `zone`, as a case opened from a push can be drawn before the first status. An age
+("2 h ago") needs no zone. `hk` runs on the hub.
 
 A fold: `engine.fold_notes` makes the event notes that take Dismiss and read the same (tool, host and the text as shown, which
 holds what became of each push) one row at the first one's place, its text ending ` ×N since 14:05` (the first note's
@@ -4030,17 +4054,20 @@ draw, another panel or a close ends the running poll: the panel's signal aborts,
 A send cut short (a body past what the route reads) is still read for the answer, in `Client.open`, for every route;
 no answer is "not answering".
 Its exit codes are part of its interface: 0 ok, 1 something needs you or an error answer, 2 a wrong command line,
-3 housekeepd not answering, and for `hk run` the tool's own exit. Started as `hwstat`, it is `hk dashboard` with
-that name's options. `term.py` draws the dashboard; it replaces every control character in tool output before
-drawing, so planted escape sequences never reach the terminal. A table costs the cells its rows have: no more of them are
-read than the terminal has columns (the last one read holds the rest of its row), and a column that would start past the
-terminal's width isn't lined up, so one wide cell widens no other row. A finding's line starts with a dot in its level's
-colour; without colour (a pipe, an agent's `hk`, `NO_COLOR`) the level's word follows the dot (`● warn: ...`), in the
-cards, the dashboard, `hk status` and a run's output. A wrapped finding, case or fold continues four
-spaces in, deeper than a button's `  → ` line, so words from outside never read as one. A chart whose numbers can't be
-scaled says `(no data)`. A card that can't be drawn says so in one line (`term.section_lines`, for the dashboard and `hk
-tui`), as on the page, and the others are drawn. A history chart asks for at most 8 metrics, in the terminal as on the page, and says how many it
-left out: each is a request to the daemon (`term.MAX_METRICS`, `web/chart.js`; the most a shipped chart asks for is 3).
+3 housekeepd not answering, and for `hk run` the tool's own exit. A line with no command word is the dashboard, its one
+word a host; with anything behind that word that the dashboard doesn't take (a second word, another option) it is told
+`no command named X`, and a command typed behind an option is told that options go after it. Started as `hwstat`, it is
+`hk dashboard` with that name's options. `term.py` draws the dashboard; it replaces every control character in tool
+output before drawing, so planted escape sequences never reach the terminal. A table costs the cells its rows have: no
+more of them are read than the terminal has columns (the last one read holds the rest of its row), and a column that
+would start past the terminal's width isn't lined up, so one wide cell widens no other row. A finding's line starts
+with a dot in its level's colour; without colour (a pipe, an agent's `hk`, `NO_COLOR`) the level's word follows the
+dot (`● warn: ...`), in the cards, the dashboard, `hk status` and a run's output. A wrapped finding, case or fold
+continues four spaces in, deeper than a button's `  → ` line, so words from outside never read as one. A chart whose
+numbers can't be scaled says `(no data)`. A card that can't be drawn says so in one line (`term.section_lines`, for
+the dashboard and `hk tui`), as on the page, and the others are drawn. A history chart asks for at most 8 metrics, in
+the terminal as on the page, and says how many it left out: each is a request to the daemon (`term.MAX_METRICS`,
+`web/chart.js`; the most a shipped chart asks for is 3).
 
 Three verbs exist so a permission rule can let them through with no tap: two only read, and the third only answers the
 agent's own note. `hk show` prints what `hk cases` and `hk case <id>` print (`cli.case_text`, which `hk tui` shows too: a
@@ -4188,7 +4215,9 @@ routes read it in one place (`_Handler._by`): `by` is `the user`, or `Claude Cod
 and it goes with the tap. The timeline says it: `accepted by ...`, `dismissed by ...`, `kept as a task by ...`, `resolved: by
 ...`, and `a check by ...` for a Resolve's check. So does a close reason: `resolved by Claude Code, working on case 12: <reason>`,
 and `dismissed: Claude Code, working on case 12: <reason>`, where a person's says `dismissed: <reason>`. A conversation is
-told it as housekeepd's own message, in the turn's name ("Whose words"). A tap at the page, in `hk tui` or by `hk` in a
+told it as housekeepd's own message, in the turn's name ("Whose words"). `hk safe approve|resume|pause` sends the same
+`case`: the entry keeps `by Claude Code, working on case 12` where a person's keeps the channel ("The safe list"), and the
+safe list says so on the page and in `hk`. A tap at the page, in `hk tui` or by `hk` in a
 person's terminal names no case, and its words are the user's. Noise, Should have pushed and Expected leave no name on the
 case, whoever taps.
 
@@ -4240,7 +4269,9 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   draw the tap (scrolled away, a note in the window's last rows, a window of one row, which shows only "… N more
   lines"), Enter takes the window back to it and sends nothing; a number and Enter typed together send at once. A
   confirm is a typed line under its words: `y` (or `yes`) and Enter goes ahead; Enter on anything else, or Esc, runs
-  nothing and goes back. Everything that sends is a tap: a case's Allow and Deny of each command prompt, and Open the
+  nothing and goes back. It opens at its top: long words end in "… N more lines" with the typed line below them, and
+  typing takes the window to the line (opened at the line, a long command showed its end alone, with nothing saying that
+  more stood above it). Everything that sends is a tap: a case's Allow and Deny of each command prompt, and Open the
   conversation. So no request that changes anything, and no `zellij action`, goes out on any key but Enter, and text
   with no line break in it can only mark, scroll, type, open a view or quit (a `q` outside a typed line quits; nothing
   is sent). That is what keeps a paste safe where the terminal sends it as keys: zellij's web client on a touch device
@@ -4273,20 +4304,26 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   "[label] (only on the page)", and is no tap. Look into it posts `/api/ask` `{finding}` and opens the case; a note's
   Dismiss posts `/api/cases/<ids>/dismiss` `{}`, or `/api/findings/<id>/dismiss` `{}` for a note with no case (said with
   `cli.finding_dismiss_text`); a case's taps are its `taps`, in the server's order and the page's
-  labels, posting `/api/cases/<id>/<verb>` `{}` (Expected after one confirm in `expected_words`; a Dismiss of what the
+  labels, posting `/api/cases/<id>/<verb>` `{}` (Expected after one confirm in `expected_words`, Accept after one that names
+  the suggestion's title; a Dismiss of what the
   scout filed with an optional `reason`; Resolve with no timeout, as `hk resolve`), and the server's answer is said in
   `hk`'s own words (`cli.tap_text`, `resolve_text`, `dismiss_text`, `run_end`: the text `hk case`, `hk resolve` and `hk
   run` print), not a third copy of the page's. A command prompt that waits on the case has its taps, "Allow prompt N"
-  and "Deny prompt N", posting `/api/prompts/<id>` `{allow: true}` or `{allow: false, message?}` (Deny takes a reason on
-  a typed line). Allow is left out where the server marks the prompt `cut` or gives an `allow_why` (what would run
-  differs). Allow does not wait until the whole command was shown, and that is a ruling, not a bug: the server alone
-  decides whether a prompt may be allowed, the case view shows the command whole (from the detail), a window too short
-  for it says so in its "… N more lines" row, and the command sits right above its taps, so marking Allow scrolls the
-  window to the command's last lines before Enter sends; the page's Allow does not wait for a scroll either. A question
-  is not answered here: it shows its text and `hk prompt <id> answer`. The Tools list says which tools only the page
-  runs ("page only") and opens no form for one; a form with no field to fill (no parameters, and one host) has no typed
-  line (`q` quits there, and the arrows scroll its description); the form posts `{tool, host, args, detail: true,
-  by_hand: true}`, each field as the page fills it (`initial_value`), trimmed and left out when empty, the host one of
+  and "Deny prompt N", posting `/api/prompts/<id>` `{allow: true}` (after one confirm that shows the command whole) or
+  `{allow: false, message?}` (Deny takes a reason on
+  a typed line). Allow and Accept ask, and no other tap of a case but Expected does: a number is typed for the screen that
+  was read, and a refresh in between can put another tap under it (another prompt, or the case's Accept once a prompt is
+  answered elsewhere), so "1, Enter" could let a command run that nobody had read. The confirm follows no refresh, and
+  names what the yes is for. Allow is left out where the server marks the prompt `cut` or gives an `allow_why` (what
+  would run differs). Allow does not wait until the whole command was shown, and that is a ruling, not a bug: the server
+  alone decides whether a prompt may be allowed, the case view shows the command whole (from the detail), a window too
+  short for it says so in its "… N more lines" row, and the command sits right above its taps, so marking Allow scrolls
+  the window to the command's last lines, while the question opens at its first; the page's Allow does not wait for a
+  scroll either. A question is not answered here: it shows its text and `hk prompt <id> answer`. The Tools list says
+  which tools only the page runs ("page only") and opens no form for one; a form with no field to fill (no parameters,
+  and one host) has no typed line (`q` quits there, and the arrows scroll its description); the form posts `{tool, host,
+  args, detail: true, by_hand: true}`, each field as the page fills it (`initial_value`), trimmed and left out when
+  empty, the host one of
   the names the server sends (a tool that runs on any host comes as the fleet's names), and `confirm: true` after its
   one confirm for a `changes` or `needs_confirm` tool. A refusal shows the server's words, a 410 on a prompt too. A
   run's output streams through `term.LiveStream` (its `render` keeps the lines, to fit them), and a run left with Esc

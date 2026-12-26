@@ -379,9 +379,20 @@ class FakeAgent:
         return self.scout_result
 
 
+def as_streamed(text, size):
+    """What a run's stream sends for `text` when it is read `size` characters at a time: the pieces of the server's own door
+    (web._LineDoor), whole lines each, the last one's end aside. Every live view is fed so."""
+    from hkcore.web import _LineDoor
+    door = _LineDoor(lambda: ())
+    out = [piece for i in range(0, len(text), size) for piece in door.feed(text[i:i + size])] + door.end()
+    assert "".join(out) == text and all(piece.endswith("\n") for piece in out[:-1])
+    return out
+
+
 class FakeEngine:
     """Stands in for hkcore.engine.Engine behind hkcore.web.make_servers: scripted answers, recorded calls.
-    Set status_result, inventory_result, self_result, metric_hosts_result {metric: [host]},
+    Set status_result, inventory_result, self_result, metric_hosts_result {metric: [host]} (else who has a metric is read
+    from the two below),
     history_result {(metric, host): [(ts, min, avg, max)]}, runs {tool: FakeRun} (tool_needs_code reads their
     `changes` and `needs_confirm`), installed_rows_result, installed_changes_result, installed_reads_result {host: (read, base)}. `run_cases` and
     `by_hand` hold each run_now's `case` and `by_hand`."""
@@ -460,7 +471,10 @@ class FakeEngine:
 
     def metric_hosts(self, metric):
         self._call("metric_hosts", metric)
-        return list(self.metric_hosts_result.get(metric, []))
+        if metric in self.metric_hosts_result:
+            return list(self.metric_hosts_result[metric])
+        return sorted({host for name, host in self.history_result if name == metric}
+                      | {host for host, names in self.metric_names_result.items() if metric in names})
 
     def history(self, metric, host, since, until):
         self._call("history", metric, host, since, until)
@@ -470,9 +484,13 @@ class FakeEngine:
         """`metric_names_result[host]` is a list of names, or a {name: time of its newest sample} dict, which `since`
         filters as the store does. A call without `since` is recorded as it always was."""
         self._call("metric_names", host, prefix, *(() if since is None else (since,)))
-        have = self.metric_names_result.get(host, [])
-        return sorted(m for m in have if m.startswith(prefix) and (since is None or not isinstance(have, dict)
-                                                                    or have[m] >= since))
+        out = {}
+        for at in sorted(self.metric_names_result) if host is None else [host]:
+            have = self.metric_names_result.get(at, [])
+            for m in have:
+                if m.startswith(prefix) and (since is None or not isinstance(have, dict) or have[m] >= since):
+                    out.setdefault(m, []).append(at)
+        return dict(sorted(out.items()))
 
     def notes(self):
         self._call("notes")
@@ -558,8 +576,12 @@ class FakeEngine:
 
     def unexpect(self, tool, host, key):
         self._call("unexpect", tool, host, key)
+        if (tool, host, key) not in self.items | self.expected:
+            raise LookupError("no baseline item %s on %s: %s" % (tool, host, key))
         gone = (tool, host, key) in self.expected
-        self.expected.discard((tool, host, key))
+        if gone:    # forgotten, as the engine does: until it is seen again, the name is nobody's
+            self.expected.discard((tool, host, key))
+            self.items.discard((tool, host, key))
         return gone
 
     def on_event(self, client, payload, now):

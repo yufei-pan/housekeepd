@@ -48,6 +48,7 @@ _MARKS = re.compile("[\ufdd0-\ufdef]")
 _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\ufdd0-\ufdef]")    # blocks.BIDI is written out before these
 _CONTROL_KEEP_LAYOUT = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\ufdd0-\ufdef]")    # all but \n and \t
 _TICKS = re.compile(r"`+")
+_HELD = "\uffff"    # stands for a code span held aside: a noncharacter outside the colour marks' own
 FINDING_INDENT = "    "    # a wrapped finding's other lines: deeper than a button's "  → ", so its words can't pass for one
 
 
@@ -96,22 +97,28 @@ def paint(text, style, color):
 
 
 def _mark(text):
-    """Safe text with its colour spans ({{level:text}}) turned into marks; code spans (`...`) stay as written, as on
-    the page (web/md.js reads code spans first)."""
-    def spans(part):
-        def one(m):
-            level = span_level(m.group(1))
-            i = SPAN_LEVELS.index(level) if level else None
-            return m.group(0) if i is None else chr(_MARK_OPEN + i) + m.group(2) + chr(_MARK_CLOSE + i)
-        return SPAN.sub(one, part)
+    """Safe text with its colour spans ({{level:text}}) turned into marks; a span may hold a code span (`...`), which
+    stays as written, as on the page."""
+    def one(m):
+        level = span_level(m.group(1))
+        i = SPAN_LEVELS.index(level) if level else None
+        return m.group(0) if i is None else chr(_MARK_OPEN + i) + m.group(2) + chr(_MARK_CLOSE + i)
     if "{{" not in text:
         return text
-    out, last = [], 0
+    return _beside_code(text, lambda rest: SPAN.sub(one, rest))
+
+
+def _beside_code(text, read):
+    """`read(text)` with each code span of `text` held aside, whole: a colour span or bold may hold one, and nothing
+    inside one is a mark, as on the page (web/md.js inline)."""
+    text = text.replace(_HELD, "\ufffd")
+    held, parts, last = [""], [], 0
     for start, end in _code_spans(text):
-        out += [spans(text[last:start]), text[start:end]]
+        parts.append(text[last:start])
+        held.append(text[start:end])
         last = end
-    out.append(spans(text[last:]))
-    return "".join(out)
+    words = read(_HELD.join(parts + [text[last:]])).split(_HELD)
+    return "".join(code + w for code, w in zip(held, words))
 
 
 def _code_spans(text):
@@ -314,10 +321,12 @@ def _emit(out, text, style, wrap_to, mode="wrap", indent="", spans=False, ready=
 
 
 def plain(text):
-    """Markdown prose without its **strong** / __strong__ markers."""
-    for strong in _STRONG:
-        text = strong.sub(lambda m: m.group(0) if m.group(2) is None else m.group(1) + m.group(2), text)
-    return text
+    """Markdown prose without its **strong** / __strong__ markers; a code span keeps its own."""
+    def unmarked(rest):
+        for strong in _STRONG:
+            rest = strong.sub(lambda m: m.group(0) if m.group(2) is None else m.group(1) + m.group(2), rest)
+        return rest
+    return _beside_code(text, unmarked)
 
 
 def _cells(line, most):
@@ -527,8 +536,8 @@ def _table_tail(text):
 
 
 class LiveStream:
-    """render_stream for output that arrives in pieces: `feed(piece)` returns what can be drawn now (whole lines
-    outside a fence, and not a table that may still grow), `finish()` the rest. The pieces together draw exactly
+    """render_stream for output as the server streams it, whole lines at a time: `feed(piece)` returns what can be drawn
+    now (what is outside a fence, and not a table that may still grow), `finish()` the rest. The pieces together draw exactly
     what render_stream draws for the whole. `render` (text to what is drawn, empty for "") takes render_stream's place:
     `hk tui` keeps the (text, style) lines of stream_lines, to fit them to its screen."""
 

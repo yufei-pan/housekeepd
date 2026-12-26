@@ -2,7 +2,7 @@
 of the home page. The same program: `hwstat` is `hk dashboard` with hwstat's own options.
 
     hk [dashboard] [--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] [--color[=auto|always|never]] [[user@]host]
-    hk status [--json]            hk list [--json]            hk history <metric> [--host H] [--since 24h] [--json]
+    hk status [--json]            hk list [--json]            hk history [<metric>] [--host H] [--since 24h] [--json]
     hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]
     hk cases [--open] [--json]    hk case <id> [--detail] [--json]    hk notes [HOST] [--set TEXT | --append TEXT]
     hk show [<id>] [--open] [--detail] [--json]    hk show --suggestions [--json]
@@ -43,7 +43,7 @@ from hkcore import term
 from hkcore.cases import HOST_NOTES_MAX, NOTE_MAX, RESOLVE_WORDS, TEXT_MAX, teach_verb
 from hkcore.config import parse_bool
 from hkcore.inventory import KINDS
-from hkcore.safelist import SAFE_VERBS
+from hkcore.safelist import SAFE_VERBS, VIAS
 from hkcore.toolspec import CONFIRM_REQUIRED, PROPOSAL_BYTES_MAX
 
 DEFAULT_SOCKET = "/run/housekeepd/web.sock"
@@ -54,7 +54,8 @@ GET_TIMEOUT_S = 15
 DASH_ARGS = "[--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] [--color=auto|always|never] [[user@]host]"
 RUN_USAGE = "Usage: hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]"
 READ_USAGE = "Usage: hk read <tool> [host] [--host H] [--detail [--fresh]] [--raw] [key=value | --key value ...]"
-HISTORY_USAGE = "Usage: hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]"
+HISTORY_USAGE = ("Usage: hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]   |   "
+                 "hk history [--host H] [--since 24h] [--json]")
 STATUS_USAGE = "Usage: hk status [--json]"
 LIST_USAGE = "Usage: hk list [--json]"
 CASES_USAGE = ("Usage: hk cases [--open] [--json]   |   hk case <id> [--detail] [--json]   |   "
@@ -96,7 +97,8 @@ Commands:
   dashboard   the verdict, what needs you, then a box per thing housekeepd watches (the default; this is
               also what the `hwstat` command shows).  hk dashboard -h  lists its options.
   status      the verdict and the findings; exit 1 when something needs you.  --json for the raw answer.
-  list        every tool: reads, changes or confirm, hosts, parameters, title (also: ls).  --json for the raw answer.
+  list        every tool: reads, changes, confirm or page only (or why it is off or broken), hosts, parameters, title
+              (also: ls, tools).  --json for the raw answer.
   run         run a tool and stream its output:
                 hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]
               exit = the tool's exit (3: incomplete, a source did not answer), 124 timed out,
@@ -107,6 +109,8 @@ Commands:
               --fresh runs it now
   history     a metric over time as a sparkline with min/avg/max (also: hist):
                 hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]
+              or, with no metric, the names there are:
+                hk history [--host H] [--since 24h] [--json]
   inventory   what the inventory tool stored of each host, or what changed in a window (also: inv):
                 hk inventory [HOST] [WORDS...] [--host H] [--kind K] [--changes 7d] [--limit N] [--json]
   cases       one line per case: id, state, host, kind, age, title — the triage model's why (also: case).
@@ -333,6 +337,7 @@ class DashOptions:
     color: str = "auto"
     host: object = None
     help: bool = False
+    bare: bool = False    # a line with no command word: what was typed there may be a mistyped command
 
 
 def dash_usage(name):
@@ -373,8 +378,8 @@ Exit: 0 shown, 2 wrong options, 3 housekeepd not answering."""
 def parse_dashboard(argv, prog="hk", usage_name=None):
     """The options of `hk dashboard` / `hwstat`, the way hwstat read them. UsageError for a wrong command line."""
     usage = dash_usage(usage_name or prog)
-    opts = DashOptions()
-    interval = None
+    opts = DashOptions(bare=usage_name == "hk")
+    interval = unknown = None
     positional = []
     args = list(argv)
     i = 0
@@ -383,7 +388,7 @@ def parse_dashboard(argv, prog="hk", usage_name=None):
         i += 1
         name, eq, value = a.partition("=") if a.startswith("--") else (a, "", "")
         low = name.lower() if a.startswith("--") else a
-        if a in ("-h", "--help"):
+        if a in ("-h", "--help") and not (opts.bare and positional):
             opts.help = True
             return opts
         if low == "--watch":
@@ -410,11 +415,18 @@ def parse_dashboard(argv, prog="hk", usage_name=None):
         elif a == "--":
             positional.extend(args[i:])
             break
-        elif a.startswith("-"):
-            raise UsageError("unknown option: %s" % a, usage)
+        elif a.startswith("-") and not (opts.bare and positional):    # behind a bare line's word, it is that word's own
+            unknown = unknown or a
         else:
             positional.append(a)
+    hint = "Usage: hk [command] [options]   (hk -h)"
+    if opts.bare and positional and positional[0].lower() in COMMANDS:    # an option was typed ahead of it
+        raise UsageError("%s is a command: options go after it" % positional[0].lower(), hint)
+    if unknown:
+        raise UsageError("unknown option: %s" % unknown, usage)
     if len(positional) > 1:
+        if opts.bare:
+            raise UsageError("no command named %s" % positional[0], hint)
         raise UsageError(None, usage)
     opts.host = positional[0] if positional else None
     if interval is not None:
@@ -573,7 +585,8 @@ def frame(client, opts, rows=None):
     status = client.get_json("/api/status")
     if opts.host is not None and term.resolve_host(status, opts.host) is None:
         known = ", ".join(h["name"] for h in status.get("hosts") or [])
-        raise Fail(2, "unknown host: %s (known: %s)" % (opts.host, known))
+        raise Fail(2, ("no command or host named %s (hk -h lists the commands; hosts: %s)" if opts.bare
+                       else "unknown host: %s (known: %s)") % (opts.host, known))
     know_tools(client)
     return term.render_dashboard(status, term_width(), want_color(opts.color), host=opts.host, hide=opts.hide,
                                  history=history_values(client), rows=rows)
@@ -788,8 +801,8 @@ def _turn_case():
 
 
 def _tap_body(reason=""):
-    """The body of a tap on a case or a finding: its reason, and the turn's own case when a Claude turn types it, whose tap
-    it then is, by name."""
+    """The body of a tap on a case, a finding or the safe list: its reason, and the turn's own case when a Claude turn types
+    it, whose tap it then is, by name."""
     case = _turn_case()
     if "HK_AGENT" in os.environ and not case:
         raise Fail(2, NO_TURN_CASE)
@@ -933,16 +946,37 @@ def _num(x):
     return ("%.2f" % x).rstrip("0").rstrip(".") or "0"
 
 
+def _metric_list(client, found):
+    """`hk history` with no metric: the names there are, those with a sample in the time a read of one would show."""
+    if found.get("--from") or found.get("--to"):
+        raise UsageError("--from and --to go with a metric: the list takes --since", HISTORY_USAGE)
+    since = found.get("--since") or "24h"
+    data = client.get_json("/api/metrics?" + urlencode({"since": since, "host": found.get("--host") or ""}))
+    if "--json" in found:
+        say(json.dumps(data) + "\n")
+        return 0
+    names, host = data.get("metrics") or [], data.get("host")
+    say(term.safe("%s · last %s · %s metric%s" % (host or "every host", since, len(names) or "no",
+                                                  "" if len(names) == 1 else "s")) + "\n")
+    if names:
+        say("".join(_table([[term.safe(m)] + ([] if host else [term.safe(", ".join(data["hosts"][m]))]) for m in names])))
+    return 0
+
+
 def cmd_history(client, argv):
     found, positional = split_options(argv, HISTORY_USAGE, flags=("--json",),
                                       valued=("--host", "--since", "--from", "--to"))
     if found.get("--help"):
         say(HISTORY_USAGE + "\n\nA sparkline of the metric with min/avg/max; --json for the points\n"
-            "([time, min, avg, max] each). --since takes 30m, 24h, 7d (default 24h); --from/--to take ISO times.\n")
+            "([time, min, avg, max] each). --since takes 30m, 24h, 7d (default 24h); --from/--to take ISO times.\n"
+            "With no metric: the names with a sample in that time, one a line, each with the hosts that have it\n"
+            "(--host H: that host's alone). A name no host has is refused (exit 2); \"no data\" is a metric that is\n"
+            "there, with no sample in that time.\n")
         return 0
-    if len(positional) != 1:
-        raise UsageError("one metric name is needed" if not positional else "unexpected argument: %s" % positional[1],
-                         HISTORY_USAGE)
+    if len(positional) > 1:
+        raise UsageError("unexpected argument: %s" % positional[1], HISTORY_USAGE)
+    if not positional:
+        return _metric_list(client, found)
     q = {"metric": positional[0]}
     for key in ("host", "since", "from", "to"):
         if found.get("--" + key):
@@ -1118,8 +1152,9 @@ TELL_HELP = """%s
 
 Leaves a note for housekeepd's agent (the triage model). The note opens a case (source inbox). It checks
 the note with its read-only tools and answers in the 08:00 digest ("Inbox:") or as a case. A note it cannot
-settle that way stays open under Needs you, marked for Claude Code. Use it for a follow-up check the
-user agreed to, something to look at later, or something urgent found outside your own task.
+settle that way goes to Claude Code, which starts on it by itself, once, where it is set up; until it is
+settled the note stays under Needs you. Use it for a follow-up check the user agreed to, something to look
+at later, or something urgent found outside your own task.
 With triage off, an urgent note pushes untriaged after 3 minutes, and a deferred one waits for
 Claude Code under Needs you.
 
@@ -1160,7 +1195,8 @@ Examples:
 
 CASES_HELP = """%s
 
-hk cases lists the cases, newest first (housekeepd keeps the last 200), one line each:
+hk cases lists the newest 200 cases, newest first; a closed one is kept for a year, and opens by its number when the
+list no longer shows it (hk case N). One line each:
   <id> <state> <host> <kind> <age> <title> — <the first line of the why, or "kept quiet by …">
 state is open, needs-claude (a note triage could not settle), claude-looked (such a note Claude has looked at) or
 closed. --open lists the open ones only. hk show --suggestions lists the suggestions waiting, then the tasks.
@@ -1183,9 +1219,11 @@ SAFE_HELP = """%s
 
 The safe list: each entry is a fix housekeepd runs by itself, at most once a day, when its card finds that problem
 again; an offer is a fix that worked once, waiting for your approval. With no action (or `list`, `ls`), one line per
-entry (its state, host, card, key and fix, when and how it was approved, its last run, and why it is paused or can't
-run), then the open offers (approve one with its id; the page and the push approve them too).
-  pause ENTRY      stop running it until resumed          resume ENTRY   run it again (also: unpause)
+entry (its state, host, card, key and fix, when and how it was approved and resumed, its last run,
+and why it is paused or can't run), then the open offers (approve one with its id; the page and the
+push approve them too).
+  pause ENTRY      stop running it until resumed
+  resume ENTRY     run it again, from the next time the problem appears (also: unpause)
   remove ENTRY     forget it (also: rm, delete)
   approve OFFER    make the offer an entry, or resume its entry (also: accept)
 The action and the id may come in either order; `12`, `'#12'` (an unquoted #12 is a shell comment) and `entry 12`
@@ -1677,7 +1715,7 @@ def _proposal_lines(p):
         out += ["\nAgainst the approved version:\n", _indented(p["diff"])]
     shown = set(p.get("undiffed") or [])    # too large to diff: shown whole
     for f in [f for f in p.get("files") or [] if p.get("new") or f.get("path") in shown]:
-        size = ", %s lines" % f["lines"] if isinstance(f.get("lines"), int) else ""
+        size = ", %d line%s" % (f["lines"], "" if f["lines"] == 1 else "s") if isinstance(f.get("lines"), int) else ""
         out += ["\n" + term.safe("%s (%s%s):" % (f.get("path"), f.get("mode"), size)) + "\n",
                 _indented(f.get("text") or "")]
     if p.get("state") == "open":
@@ -1807,7 +1845,7 @@ def cmd_tell(client, argv):
         say(json.dumps(answer) + "\n")
         return 0
     when = str(answer.get("when") or "")
-    if (answer.get("triage") or answer.get("gufo")) == "off":    # no triage ("gufo": an older daemon's name for it)
+    if answer.get("triage") == "off":
         what = "pushes in 3 min without a why (triage off)" if when == "now" else "waits for Claude Code (triage off)"
     else:
         what = "triaged now" if when == "now" else "waits for " + when
@@ -1876,7 +1914,7 @@ def cmd_notes(client, argv):
     if change is None:
         say(_shown(current))
         return 0
-    text = _stdin_text() if found[change] == "-" else found[change]
+    text = _stdin_text() if found[change] == "-" else _utf8(found[change])
     if change == "--append" and not text.strip():
         raise UsageError("--append needs text", NOTES_USAGE)
     if len(text.encode()) > HOST_NOTES_MAX:    # the server's limit and wording, checked before sending
@@ -1946,10 +1984,17 @@ def _left(ts):
     return term._age(ts - time.time()).removesuffix(" ago") if isinstance(ts, (int, float)) else "?"
 
 
+def _who_when(word, tap):
+    """`approved <when> via push`, `resumed <when> by Claude Code, working on case 12`: a tap on the safe list."""
+    via = str(tap.get("via"))
+    return "%s %s %s" % (word, _stamp(tap.get("at")), "via " + via if via in VIAS else via)
+
+
 def _safe_entry_line(e):
-    line = "#%s %s · %s · approved %s via %s" % (    # the rule's words, as the page shows them
-        e.get("id"), e.get("state"), e.get("words"),
-        _stamp((e.get("approved") or {}).get("at")), (e.get("approved") or {}).get("via"))
+    line = "#%s %s · %s · %s" % (    # the rule's words, as the page shows them
+        e.get("id"), e.get("state"), e.get("words"), _who_when("approved", e.get("approved") or {}))
+    if e.get("resumed"):
+        line += " · " + _who_when("resumed", e["resumed"])
     last = e.get("last_run")
     if isinstance(last, dict):
         runs = e.get("runs") or 0
@@ -1984,9 +2029,9 @@ def cmd_safe(client, argv):
     if action:
         verb, num = action
         if verb == "approve":
-            answer = client.post_json("/api/safe/offer/%d/approve" % num, {})
+            answer = client.post_json("/api/safe/offer/%d/approve" % num, _tap_body())
         else:
-            answer = client.post_json("/api/safe/entry/%d/%s" % (num, verb), {})
+            answer = client.post_json("/api/safe/entry/%d/%s" % (num, verb), _tap_body())
         if "--json" in found:
             say(json.dumps(answer) + "\n")
         elif isinstance(answer.get("entry"), dict):
@@ -2572,7 +2617,7 @@ def take_globals(argv):
     return rest, sock, token
 
 
-COMMANDS = {"dashboard": "dashboard", "status": "status", "list": "list", "ls": "list", "run": "run",
+COMMANDS = {"dashboard": "dashboard", "status": "status", "list": "list", "ls": "list", "tools": "list", "run": "run",
             "history": "history", "hist": "history", "cases": "cases", "case": "cases", "tell": "tell",
             "notes": "notes", "note": "notes", "expected": "expected", "expect": "expected",
             "safe": "safe", "safe-list": "safe", "safe_list": "safe", "safelist": "safe",

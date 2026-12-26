@@ -24,19 +24,22 @@ import time
 
 from hkcore import scrub, toolspec
 from hkcore.blocks import buttons_for, one_line, parse
-from hkcore.cases import EXCERPT_MAX
+from hkcore.cases import EXCERPT_MAX, TURN
 from hkcore.triage import refused_restart
 
 OFFER_TTL_S = 86400    # an offer lasts this long, whatever becomes of its case
-#   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works). Not
-#   measured: no offer made and no entry yet (2026-11-14); look again at the first offer
+#   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works). Of the four
+#   made by 2026-12-26 two were approved, 7 s and 10 s after they came, and two never
 OFFER_GONE = "this offer was already used or has expired"
 OFFER_BUTTON = "Do this automatically next time"
 RESUME_BUTTON = "Resume auto-fix"
 FINDING_TEXT_MAX = 120    # characters of the finding's text in the rule's words
+#   twice the longest of the four offers made by 2026-12-26 (59): a problem with a fix of its own is said in few words,
+#   and a longer text (half of all findings, up to 412) would hide the fix, which the line names after it
 SAFE_VERBS = {"pause": "pause", "resume": "resume", "unpause": "resume", "remove": "remove", "rm": "remove",
               "delete": "remove"}    # the words for an entry's action, in the page's routes and in `hk safe`
-VIAS = ("push", "case", "home", "list", "hk")    # approval channels: a label only, it never decides anything
+VIAS = ("push", "case", "home", "list", "hk")    # approval channels: a label only, it never decides anything. A Claude
+#   turn's `hk` has none: what is kept there is "by " and the turn's name (cases.turn_name), which reads the same way
 
 AGAIN_S = 26 * 3600    # a finding first seen within this of the entry's last run start "came back" (a day, plus slack)
 #   the user's pick "Once a day, then push" makes the day; 2 h of slack for a nightly job's start drifting
@@ -44,8 +47,9 @@ NEXT_NIGHT_S = 18 * 3600    # came back this long after or later: "again the nex
 #   a nightly job's next run lands about a day later: 18 h is past any rerun the same night
 CHECK_RUNS, CHECK_MIN_S, CHECK_MAX_S = 3, 300, 1800    # the check deadline: CHECK_RUNS card runs, clamped
 #   3 runs: a card finding closes 2 runs after its last sighting (60 s card p90 124 s, 5 min 602 s, 10 min 1,202 s,
-#   2026-11-02 to 11-14), so 3 is 1.5 times that; the 5 min floor is 2.4 times a 60 s card's closing time; the 30 min
-#   cap is 3 runs of a 10 min card; no safe-list run yet
+#   2026-11-02 to 11-14), so 3 is 1.5 times that; the 5 min floor is 2.4 times a 60 s card's closing time, and 4.6 times
+#   what the one safe-list run by 2026-12-26 took (its finding closed 65 s after its tool); the 30 min cap is 3 runs of a
+#   10 min card
 # results of a run whose tool started: they count for came back ("unchecked" ran too, and "at most once a day" counts it)
 RAN = ("running", "checking", "worked", "failed", "unchecked")
 AFTER_RESTART = "judged by the finding after a restart"
@@ -62,6 +66,11 @@ def rule_words(host, card_label, finding_text, label, known=()):
     if len(text) > FINDING_TEXT_MAX:
         text = scrub.head(text, FINDING_TEXT_MAX - 1, known) + "…"
     return "From now on, on %s: when the %s card finds `%s`, %s, at most once a day." % (host, card_label, text, label)
+
+
+def _via(via):
+    """The channel an approval or a resume is kept with: a word of VIAS, or a Claude turn's name behind "by "."""
+    return via if via in VIAS or str(via).startswith("by " + TURN) else "push"
 
 
 def _args_of(row):
@@ -207,8 +216,7 @@ class SafeList:
     def approve(self, *, code=None, offer_id=None, via, device, now):
         """Approves an offer, by its code (a button) or its id (`hk`, the list): the entry it makes, or the paused
         entry it resumes. LookupError for no such offer, PermissionError(OFFER_GONE) for one used or expired."""
-        via = via if via in VIAS else "push"
-        device = str(device or "")
+        via, device = _via(via), str(device or "")
         with self._lock():
             if code is not None:
                 row = self.store.fix_code(str(code))
@@ -301,7 +309,7 @@ class SafeList:
     def _set_active(self, entry_id, via, device, now):
         """Active again, with who and when; its open "Resume auto-fix" offers have nothing left to do."""
         self.store.update_entry(entry_id, state="active", paused_at=None, pause_reason=None, resumed_at=now,
-                                resumed_via=via if via in VIAS else "push", resumed_device=str(device or ""))
+                                resumed_via=_via(via), resumed_device=str(device or ""))
         self.store.void_entry_offers(entry_id, "resumed", now)
 
     def resume(self, entry_id, via, device, now):
@@ -350,19 +358,26 @@ class SafeList:
                 return a
         return None
 
-    def coverage(self, host, tool, key, actions):
-        """"on" when an active entry covers the finding (its host, card tool and key, and one of its current
-        buttons), "paused" when only a paused one does, else ""."""
+    @staticmethod
+    def _open_before(entry, first_seen):
+        """Whether a finding first seen then was open already when the entry was approved or last resumed: its rule starts
+        with the problem's next appearance, so it never runs for that one."""
+        return first_seen <= max(entry["approved_at"] or 0, entry["resumed_at"] or 0)
+
+    def coverage(self, host, tool, key, actions, first_seen):
+        """What a finding's row says of the safe list. "on" when an active entry will act on it (its host, card tool and
+        key, one of its current buttons, and first seen since the entry was approved or resumed), "paused" when only a
+        paused one has its rule, else ""."""
         states = {e["state"] for e in self.store.entries()
-                  if (e["host"], e["tool"], e["key"]) == (host, tool, key) and self._button(e, actions)}
+                  if (e["host"], e["tool"], e["key"]) == (host, tool, key) and self._button(e, actions)
+                  and (e["state"] != "active" or not self._open_before(e, first_seen))}
         return "on" if "active" in states else "paused" if "paused" in states else ""
 
     def _episode(self, entry, row):
         """The finding is a new episode for the entry (P14): first seen after the approval (or the resume), seen
         `debounce` times in a row, and no run for its host and key (from any entry; a host-down one aside) started
         since it was first seen."""
-        since = max(entry["approved_at"] or 0, entry["resumed_at"] or 0)
-        if row["first_seen"] <= since or row["seen_streak"] < self.debounce:
+        if self._open_before(entry, row["first_seen"]) or row["seen_streak"] < self.debounce:
             return False
         return not any(r["result"] != "host down"
                        for r in self.store.safe_runs(host=row["host"], key=row["ident"], since=row["first_seen"]))
