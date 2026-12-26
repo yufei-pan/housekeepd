@@ -2264,141 +2264,49 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   T` (`the weekly window` for a `seven_day` kind, `it` for a kind we don't know), or `near the limit` alone with no reset
   ahead: on bought credits the window named is the one used up, so the words don't say which of the two runs low. The status names the earliest next try of the `limited` cases, so it reads as
   theirs do. A time is `HH:MM`, with the weekday from a day ahead.
-- *Restart.* `start(stop)` runs after the sockets listen and before anything is served, so it runs alone, and a
-  continued turn's `hk` waits in the backlog for a moment. While the stop event is set, or after `close()`, the runner
-  spawns nothing, and a process's end leaves the row for the next start. What the next start reads is still written, by
-  the process's events, its end and a call during the stop: the words (the next sentences, with the frames that say
-  which of them a process took); the process's end saying its last turn had ended well (below); and the line of a tool
-  the stop cut, from its `tool_result`. A call from outside that lands in a stop (an `ask`, a Stop) writes its own lines
-  as at any time, and an `ask`'s words are held for the next start. Every exit asks whether the daemon is stopping
-  first, before the held words: the unit's SIGTERM can reach the child just before the daemon sees it, so a process that
-  didn't end by itself (no `result`, or a code other than the 0 or 1 of stdin's end) first waits up to `STOP_WAIT_S` for
-  the event. The words are still written: a message during a stop goes to `agent_held`, and so does what a dead
-  process's outbox holds, and what it was given that it may not have taken (`proc.unseen`, each with its mark, which a
-  word told to a scout's look never has). Once the process has said it started one of its lines (a
-  `command_lifecycle` frame, state `started`, for a uuid in `stamps`: probed on 2.1.326, 2026-11-16; undocumented as far
-  as we found), only the lines it started leave `unseen`, at the first `init` or `result` after their `started`: the
-  `init` of the turn a line begins, or the `result` of the turn it was folded into at a tool result. So a word queued at
-  a `result` stays (the CLI starts it next, as a turn of its own), and a background task's own `init` takes none unless
-  one of our started lines is still waiting for its own `init` or its turn's `result` (no run showed that). Until it
-  says it started one, the reader keeps a guess, the oldest at each `init` and all at a `result`, except where
-  the stream shows that no line of ours began. A `result` that ran no model turn (`num_turns` 0) takes none. Nor does an
-  `init` once the process has said `queued` for one of our lines (it has that line waiting): such a CLI says a line's
-  `started` before the `init` of the turn the line begins (the started-frame probe, 33 of 33 runs, and the
-  stop-and-resume probe's 25 below), so an `init` before any `started` begins a turn of the CLI's own, as the
-  empty turn a `--resume` can begin with (below) does. A process that sends no frame for our lines keeps that
-  guess at each `init`: the oldest leaves at every one, so a `--resume`'s empty turn (below) takes the note's entry
-  at its `init`, and the words told at start-up leave one per `init`, the oldest at the note's own; a `result`
-  that ran no model turn takes none from it either. From one that said `queued` and never `started`, each turn's
-  `result` takes the words, so a typed word runs once. No capability decides which rule: the first line's `queued`
-  comes before the process's first `init`, which is where `msg_lifecycle_v1` is listed, its `started` before the
-  `init` of the turn it begins (25 to 275 ms before it; 8 to 35 ms where a `--resume`'s empty turn came first),
-  and the listing doesn't promise a frame for every line (none was seen missing for a fresh uuid; a reused one
-  got a lone `completed` and no turn; a line it took with no `started`, in a process that has said `started`
-  for another line of ours, is not taken out by an `init` or a `result`, and goes again at the process's end
-  or the next restart: a repeat, never a loss). The first message has its place too, even with no words, so its `init`
-  takes that and not the next word; the spawn that replaces a `--resume` with no session carries every word the old
-  process was given in its one first line, so they are one entry. They are held because the
-  stop may have killed the CLI before it took them, and `started` says it took a line, not that it saved it: a line that
-  begins its own turn reaches the transcript 95 to 384 ms later (32 lines, in the runs with no kill or signal; 15, 17
-  and 60 ms in the three runs where a SIGTERM came at the line's `started` or `init`), one folded into a turn under way
-  80 to 95 ms later (9 of 10 lines; the tenth, 7 ms, had a SIGTERM at its `started`, and one of the nine had stdin
-  closed at its `started`; a line that began its own turn with stdin closed at its `started` took 100 ms), and a process
-  killed outright in that window loses it (docs/limitations.md). A graceful stop (SIGTERM to the group, as systemd sends
-  it) saved every line it reached at or after its `started` (4 runs, 2026-11-17), but a new session's first line before
-  its `init` (1 run), which is still held then; a line still queued is never saved, and goes again with the held words.
-  The same holds when a process dies on its own after a good or limited result and before its next `init`: words written
-  in between are held again, as a result older than they are proves nothing of them. The next start sends them again: a
-  repeat is better than a loss. A daemon killed outright (SIGKILL or an OOM kill) runs no exit, so the row has them
-  already: the same `_hold_words` writes what a stop would hold when a process is launched (the words that start it,
-  before its first line is written), each time a word is told to a `running` or `waiting` process (one store write per
-  message, before it is written to stdin) and each time an `init` or a `result` takes some of it. Such a row's
-  `agent_held` is only that copy, never words of its own (a message during a stop waits unwritten in the outbox), so the
-  process's end reads it as nothing held, and the close and a Stop take it away: a `closing` row holds only words for
-  after the close. A tool the stop cut gets its `claude-tool` line if its `tool_result` arrives, unless the store is
-  closed by then. An Allow or Deny during a stop is a `PromptGone`: the prompt is voided, with its line, at the next
-  start. A spawn the stop catches, before or just after its `Popen`, never ran, so it goes `queued` with its words. At
-  the next start every open prompt row is void, whatever its case's state: only the old daemon's memory could have
-  answered it, and a stale row keeps the next turn's stdin from closing. Each `running`, `waiting` or `closing` case
-  then goes one of three ways. If `agent_continued` is 0, it is set to 1 before the spawn, and a `--resume` goes
-  through `_admit` with `restart_message(held)`: through the slots, unless a typed word is among the words it carries
-  (their marks: *The typed mark*), which take no slot. If it is 1, the case goes `idle`/`failed` with a line and a push, and any
-  held words stay for the next message; but a `waiting` case, cut while it waited for an answer and not at its work, is
-  carried on whatever the count, which starts again at 0, so its question comes back after every restart (each costs
-  one more `--resume`, and one more push while nobody answers). A `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a Stop that
-  the exit never got to write (`stop_turn` writes that word early for this), or a good `result`, which the
-  process's end writes at a daemon's stop. It is never continued and never told it was cut off, and it goes `idle`, or
-  `queued` when words came after it; this comes before the no-command check, so a Stop is never reported as a failure.
-  Nothing writes `ok` while the process lives, `tick`'s close included: a live CLI can start another turn by itself (a
-  word queued at the result, a background task's own turn), and a row that called its turn over would drop that turn at
-  a restart. The reader keeps its last word on the turn in memory (`proc.over`): set at each `result` the reader handles
-  that ran a model turn (true only for a good one that left no background task running and saw none end since the turn's
-  `init`), and cleared at every `init`, ahead of the stop check where the `init`'s words are taken, so an `init` read
-  during the stop counts. A turn in which a background task ended doesn't have the last word either: the end comes
-  mid-turn (a `background_tasks_changed` list without the task, the frame that empties `proc.tasks`; a foreground call's
-  task, whose `task_notification` comes too, never entered that list in the probes), and unless a tool result of the
-  turn takes it in (a Bash call's, the only fold logged), Claude Code tells the model in a turn of its own 8 to 21 ms
-  after the turn's `result` (20 runs of the task-end probe, 2.1.330). A SIGTERM in the first ~1 ms of that gap ended
-  Claude Code with no `init`, and the task's turn never ran, not at a `--resume` either: that resume tells Claude the
-  task "didn't finish before the previous session ended" (the CLI's own `stopped` notice, ahead of the restart note a
-  carry-on sends), and the task's completion is never delivered (the session's launching call names the task's output
-  file). So the reader notes the end (`task_ended`, cleared at the next `init`, whichever turn that begins: it is one
-  turn's worth, not a count), and such a turn's `result` doesn't set `over`. At a daemon's stop the process's end, which
-  has read the pipe to its end, writes `closing`/`ok` after the held words when `over` is set and no Stop came
-  (`stop_at`, read under the runner's lock: `stop_turn` sets it where it writes `stopped`, and so does `_open_prompt`,
-  for a prompt that comes after the input closed, with no `stopped`). A `result` read during the stop doesn't count: the
-  text of its turn read during the stop never reached the case (only a tool the stop cut gets its line), so that turn is
-  carried on: the carry-on sends the restart note, and the case gets Claude's reply to it. A daemon killed outright
-  (SIGKILL, an OOM kill, a power loss) runs no end: one killed between a good `result` and its process's exit (about 1.3
-  to 2.7 s: the 1 s grace, which `tick` acts on once a second, so the close comes 1 to 2 s after the `result`, then 0.26
-  to 0.72 s to the exit after stdin's end in 47 runs of the event-order probe; up to `STOP_TERM_S` + `STOP_KILL_S` for
-  a CLI a hook holds open) leaves a row that says nothing of the turn, and the next start carries the finished turn on
-  once: a "restarted" line and one more `--resume` turn, never a lost one. An end whose write fails does the same, and
-  so does a good `result` that left a background task running, when the task then ends with no turn of its own (no probe
-  showed that: Claude Code started one in both runs of each of the five event-order probe shapes that ended a task:
-  p11, p24, p30, p31, p34): `over` stays unset, so a daemon's stop before the process's exit leaves a row that says
-  nothing of the turn. So does a turn in which a task ended during a foreground call: Claude Code folds that end
-  into the turn at the call's result and starts no turn of its own for it (both runs of p01 of the task-end probe),
-  but its end came mid-turn all the same. The logs do tell such an end from one with a turn still to come (an
-  end read before the turn's last tool result was folded in, 2 of 2; one read after that tool result got a turn
-  of its own in every run that let such a turn begin, 31: 20 of the task-end probe, with the end mid-turn, and
-  11 with the end between turns (p08 39 of the task-end probe and 10 of the event-order probe's); in the other 8
-  of the task-end probe, p05 and p07's termd_0 and termd_1, a SIGTERM ended Claude Code first), but the fold was
-  logged only at a Bash call's result, and a wrong guess there loses a turn, where the rule as written repeats
-  one, so the reader doesn't try. `agent_continued` counts for the turn under way alone. A good `result` the
-  reader handles (not one read during a daemon's stop) resets it, and so do typed words and every other end of the turn outside a daemon's stop (a failure, a Stop, the limit, a second
-  restart's own stop), so a later turn that a restart cuts, a tap's or the limit's retry, is never called cut twice. An
-  error `result` doesn't reset it, so a failed `--resume` that starts a new session keeps its count: that is still the turn
-  the restart cut. A `result` that ran no model turn (`num_turns` 0) does neither: every good one in the probes'
-  logs (27: the stop-and-resume probe's 25 and two of the task-end probe's) was the empty turn Claude Code runs
-  for the `stopped` notice below, which answers no word of ours, so the reader sets no `over` and resets no
-  `agent_continued` at it, and until the process has said `started` for a line of ours takes no word at it (after
-  that, any result takes the lines it started). When Claude Code dies by itself right after it, outside a daemon's
-  stop, the process's end still reads it as a good end, and the held words then start as a turn of their own (a
-  result without the key counts as a turn; the six error results with 0 were failed `--resume`s, which change
-  nothing either way). Every `--resume` after a stop that left a background task with no end in its transcript
-  begins with such a turn: the CLI's `stopped` notice for the task, the restart note's `queued`, an `init` and
-  that empty good result, then the note's own `started` 0 to 3 ms after that result and its `init` 9 to 38 ms
-  after it (the stop-and-resume probe, 25 of 25); no result of a turn that ran had 0 (185 such results in the
-  event-order, task-end and stop-and-resume probes' logs, besides the 33 with 0 above). Read as a turn's end, it
-  would reset the count before the note's own turn ran, so a second restart in that turn would carry on again,
-  and a second restart just before the note's `init` would read the turn as over and drop the note's turn with no
-  word. As it is, both are a second restart before the carried-on turn finished: the case stays stopped, with the line
-  and the push, unless words sent to the case since the carry-on began reset the count. From a process that says
-  `queued` for our lines, as the one probed does, the empty turn takes none of the words either, those the note carries
-  or a word told while the CLI started up (written at that `init` and queued behind the note): by the reader's rules
-  above, the note's own `init` takes the note's line, and a cut before Claude Code starts a word holds it for the next
-  start or message. A process that sends no frame keeps its guess at each `init`: the empty turn's `init` takes the
-  note's entry, so a cut after it holds none of the note's words, and the words told at start-up, written at that
-  `init`, leave one per `init` from the note's own on, so a cut holds only those still waiting; what was taken goes
-  with neither the next carry-on nor the next message. No such process is logged: the empty turn was seen only on
-  2.1.330 (the task-end and stop-and-resume probes), which sends the frames. Several orders above cost something only
-  when a daemon's stop lands within a few milliseconds after one frame (a SIGTERM in the first ~1 ms after a result
-  that a task's own turn follows is one): only a deploy or a restart landing in that window brings one, and each costs
-  what the text above says for it. A `queued` case starts its own text from `tick`, and a `limited` one keeps its
-  `agent_resume_at`. With no usable `command`, `running`, `waiting`, `closing` and `queued` cases go `idle`/`failed`
-  with a line saying why, and keep their words; a turn that was cut off also pushes. A `limited` one finds out at its
-  next try.
+- *Restart.* `start(stop)` runs after the sockets listen (a continued turn's `hk` waits in their backlog) and before
+  anything is served, so it runs alone. The orders of the real CLI that these rules rest on are in the header of
+  `tests/fake_claude.py`, and each rule's own beside its test in `tests/test_hk_agent.py`.
+  - *While the daemon stops* (`_stopping`: its stop event, or `close()`) nothing spawns, no prompt takes an answer
+    (`PromptGone`), and a process's end leaves its row for the next start. Still written, since the next start reads it:
+    the words, that the last turn was over, and the line of a tool the stop cut, when its `tool_result` comes. Every
+    exit asks first whether the daemon is stopping; a process that didn't end by itself waits `STOP_WAIT_S` for the
+    event, since systemd's SIGTERM can reach it sooner. A spawn the stop catches before its first line never ran: it
+    goes `queued` with its words.
+  - *The words* go to `agent_held`, each with its mark (`_hold_words`): what was told during the stop, the outbox, and
+    what the process was given and may not have taken (`proc.unseen`). They are sent again: a repeat is better than a
+    loss. A daemon killed outright runs no end, so the row of a live process always has the same copy, written at the
+    launch, at each word told and at each one taken. It is only a copy: the process's end reads it as nothing held
+    (`_own_row`), and the close and a Stop take it away, so a `closing` row holds only words for after the close.
+  - *When a word leaves `unseen`* (`_Process` has it in full). Once the process has said it started one of our lines (a
+    `command_lifecycle` frame, `started`, for a uuid in `stamps`), only the lines it started leave, at the next `init`
+    or `result`. Until then the reader guesses from the edges of the turns.
+  - *Whether the turn was over* is the reader's last word on it (`proc.over`): set by a good `result` that ran a model
+    turn, left no background task running and saw none end since the turn's `init`, and cleared at every `init`, one
+    read during the stop too. Only the process's end writes it to the row (`closing`/`ok`, unless a Stop came). Nothing
+    does while the process lives: Claude Code can start a turn by itself (a word queued at the result, a background
+    task's end), and a row that called the turn over would drop that one. Where nothing can say it was over, the next
+    start carries a finished turn on once, and never drops one: after a hard kill between the result and the exit
+    (docs/limitations.md, "A crash of housekeepd just after a turn ends ..."), a stop that begins before the result is
+    read (its text never reached the case), a write that fails at the end, or a background task that ended in the turn
+    or after its result and gets no turn of its own.
+  - *The next start* voids every open prompt, whatever its case's state: only the old daemon's memory could have
+    answered it. Then each `running`, `waiting` or `closing` case goes the first of these ways that fits:
+    1. `closing` with `agent_last` `stopped` or `ok`: its turn was over. It goes `idle`, or `queued` when words came
+       after it, and is never told that it was cut off.
+    2. Claude Code can't be run (`off_reason`): `idle`/`failed`, a line saying why, its words kept, and a push for a
+       turn that was cut. A `queued` case goes this way too, with no push; a `limited` one finds out at its next try.
+    3. `agent_continued` is 1, and the case wasn't `waiting`: `idle`/`failed` with a line and a push. Its words wait for
+       the next message.
+    4. Else a `--resume` with `restart_message(held)` carries it on, through the slots unless a typed word is among its
+       words. `agent_continued` is set to 1 before the spawn; for a `waiting` case, which was cut at no work of its own,
+       it goes to 0, so its question comes back after every restart, with a push again where *A prompt's push* gives it
+       one.
+  - *`agent_continued`* is about the turn under way alone. A good `result` that ran a model turn resets it (not one read
+    during a stop), and so do typed words and every other end of the turn outside a stop. An error `result` doesn't: a
+    failed `--resume` that starts a new session is still the turn the restart cut. Nor does one with `num_turns` 0: a
+    `--resume` after a stop that left a background task running begins with such an empty turn, before the note's own.
+    Read as an end, it would let a second restart carry the note's turn on again, or drop it as over.
 - *A spawn that can't start* (`Popen` fails, or no thread for the reader) is a failure line, `idle`/`failed`, and the
   words it was given and never answered (its own, and what reached its outbox, each with whether someone typed it) wait
   in `agent_held` for the next message; nothing retries. A new session that never began isn't kept. The same ending
