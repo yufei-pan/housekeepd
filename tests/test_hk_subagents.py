@@ -676,6 +676,9 @@ def test_a_case_says_which_subagents_its_turn_has_at_work_until_they_end_or_the_
         hook = lambda name, **more: subagents.hook(event(name, turn, **more), root, pid=703, proc=proc, claude=claude)
         for agent_id in (A2, A1):
             hook("SubagentStart", agent_id=agent_id, agent_type="general-purpose")
+        proc_entry(proc, 800)    # a session of the user's beside the turn, with a subagent of its own: none of the case's
+        record(claude, 800, "other", status="busy", sessionId=S1)
+        (root / rec(A3, 800, "5000")).write_text("")
         # in the order they began; the Bash call is no subagent; Claude's words are one line, with nothing drawn reversed
         assert (agent()["helpers"], chip()) == ("2 subagents at work: Read the \\u202eweb log · Check the DNS records", 2)
         (root / rec("a0000000000000000", 702, "5000")).write_text("")    # one the stream never named

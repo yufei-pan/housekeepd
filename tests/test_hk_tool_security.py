@@ -344,6 +344,9 @@ def test_a_host_whose_every_port_and_target_is_expected_has_nothing_to_read(monk
     assert tunnel_go(tunnel_host, app, expected_dir=seeded)[2].quiet is False    # the target's line
     nothing = lists(tmp_path, "tunnel 6543\n")
     assert tunnel_go(tunnel_host, ss(LOOPBACK_APP), expected_dir=nothing)[2].quiet is True    # no port at all is fine too
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "-"\nlocalPort = 6543\n')    # a target nobody can tell, Expected
+    _, text, parsed = tunnel_go(tunnel_host, app, ["expected=tunnel:unknown:tunneld"], lists(tmp_path, "tcp 6543 appd\n"))
+    assert not parsed.findings and not parsed.quiet and "Tunnel targets not known" in text
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: None)    # no list of tunnel programs, and that is Expected
     text = tunnel_go(tunnel_host, app, ["expected=tunnel:no-list"], lists(tmp_path, "tcp 6543 appd\n"))[1]
     assert not blocks.parse(text).findings and not blocks.parse(text).quiet and hkinv.TUNNEL_NO_LIST in text
