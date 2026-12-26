@@ -1147,9 +1147,9 @@ TELL_HELP = """%s
 
 Leaves a note for housekeepd's agent (the triage model). The note opens a case (source inbox). It checks
 the note with its read-only tools and answers in the 08:00 digest ("Inbox:") or as a case. A note it cannot
-settle that way goes to Claude Code, which starts on it by itself, once; one still open after that stays
-under Needs you. Use it for a follow-up check the user agreed to, something to look at later, or something
-urgent found outside your own task.
+settle that way goes to Claude Code, which starts on it by itself, once, where it is set up; until it is
+settled the note stays under Needs you. Use it for a follow-up check the user agreed to, something to look
+at later, or something urgent found outside your own task.
 With triage off, an urgent note pushes untriaged after 3 minutes, and a deferred one waits for
 Claude Code under Needs you.
 

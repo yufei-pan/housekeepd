@@ -2168,10 +2168,11 @@ class CaseBook:
         saw. One whose text is what they read now is no loss to anyone, whatever its `read`: the same save sent again, its
         answer lost on the way. A save with no `read` is taken as it is. TooLong over the limit."""
         with self._locked():
-            known = self.config.secrets()
-            if read is not None and scrub.redact(self.store.host_note(host), known) not in (str(read),
-                                                                                           scrub.redact(str(text), known)):
-                raise NotesStale(NOTES_STALE)
+            if read is not None:
+                known = self.config.secrets()
+                now_read = scrub.redact(self.store.host_note(host), known)
+                if now_read != str(read) and now_read != scrub.redact(str(text), known):
+                    raise NotesStale(NOTES_STALE)
             return self._store_notes(host, str(text), now)
 
     def append_notes(self, host, text, now):

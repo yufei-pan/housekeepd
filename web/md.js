@@ -227,7 +227,8 @@ function showsWhole(written, bang, label, target) {
 
 // A link or an image, drawn.
 function linkHtml(written, bang, label, target, ctx) {
-  if (ctx.textOnly && !showsWhole(written, bang, label, target)) return esc(written);    // Claude gets all of it, so the person reads all of it
+  // text-only: Claude gets all of it, so the person reads all of it
+  if (ctx.textOnly && !showsWhole(written, bang, label, target)) return esc(written);
   if (bang) {
     const src = imageSrc(target, ctx);
     return src ? `<img src="${escMarkup(src)}" alt="${esc(label)}" loading="lazy">` : inlineText(label, ctx);

@@ -735,7 +735,8 @@ class _Handler(BaseHTTPRequestHandler):
             via = self._safe_via(page, req, "list")
             try:
                 if verb == "pause":
-                    entry = safe.pause(parts[0], "paused " + ("on the page" if page else "with hk" if via == "hk" else via), now)
+                    where = "on the page" if page else "with hk" if via == "hk" else via
+                    entry = safe.pause(parts[0], "paused " + where, now)
                 elif verb == "resume":
                     entry = safe.resume(parts[0], via, device, now)
                 else:
