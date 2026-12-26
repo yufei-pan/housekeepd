@@ -692,6 +692,29 @@ def restarted(runner):
     return again
 
 
+@pytest.mark.parametrize("cut", [False, True], ids=["whole", "cut by a restart"])
+@pytest.mark.parametrize("who", ["a person", "the hour"])
+def test_a_long_look_pushes_its_end_only_to_the_person_who_started_it(runner, fake, clock, who, cut):
+    working = [{"text": "working"}, {"tool": "Bash", "input": {"command": "hk status"}, "seconds": 60}]
+    play(fake, *([working] if cut else []), GOOD)
+    if who == "a person":
+        runner.scout_now(clock.t)
+    else:
+        runner.maybe_scout(clock.t)
+    cid = the_scout(runner)
+    wait_until(lambda: len(texts(runner, cid, "claude")) >= 1)
+    clock.t += runner.TYPED_PUSH_S
+    runner.tick(clock.t)
+    again = restarted(runner) if cut else runner
+    try:
+        settle(again, clock, cid)
+        assert row(again, cid)["close_reason"] == "looked"
+        assert [args[2] for args in pushes(again, "Claude finished")] == (
+            ["Looked at the release notes."] if who == "a person" else [])
+    finally:
+        again.close()
+
+
 def test_a_word_typed_to_a_live_scout_stays_the_scouts_after_a_restart(runner, fake, clock):
     play(fake, [{"text": "working"}, {"tool": "Bash", "input": {"command": "hk status"}, "seconds": 60}], GOOD)
     runner.maybe_scout(clock.t)
@@ -839,7 +862,8 @@ def test_a_turn_cut_off_by_a_restart_continues_with_the_scout_notes_unreadable(r
     try:
         wait_until(lambda: len(fake.spawns()) == 2)
         settle(again, clock, cid)
-        assert row(again, cid)["agent_last"] == "ok" and again.notifier.pushes == []
+        assert row(again, cid)["agent_last"] == "ok"
+        assert [args[1] for args, _ in again.notifier.pushes] == ["hub: Claude finished: a question"]
     finally:
         again.close()
 
@@ -1088,7 +1112,8 @@ def test_a_reply_running_at_a_restart_runs_with_the_scout_notes_unreadable(build
         wait_until(lambda: len(fake.spawns()) == 3)
         settle(again, clock, cid)
         assert row(again, cid)["agent_last"] == "ok" and "scout.md" not in " ".join(texts(again, cid, "agent"))
-        assert again.notifier.pushes == before
+        assert [args[1:3] for args, _ in again.notifier.pushes[len(before):]] == [
+            ("hub: Claude finished: Scout: 2026-11-01", REPLY_SAID)]
     finally:
         again.close()
 

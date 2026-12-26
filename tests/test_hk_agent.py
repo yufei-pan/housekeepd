@@ -4650,7 +4650,8 @@ def test_a_limited_case_tries_again_every_hour_and_pushes_once(runner, fake, clo
     assert row(runner, cid)["agent_last"] == "ok" and not runner.limit_reached(clock.t)
     runner.ask(cid, "later", clock.t)    # a new episode pushes again
     settle(runner, clock, cid, "limited")
-    assert len(pushes(runner)) == 2
+    assert [p[1] for p in pushes(runner)] == ["hub: Claude is out of limit", "hub: Claude finished: go",    # it carried on
+                                              "hub: Claude is out of limit"]
 
 
 def test_the_reset_is_the_try_when_it_comes_before_the_hour(runner, fake, clock):
@@ -5850,7 +5851,7 @@ def test_restart_with_no_command_goes_idle_with_a_line(tmp_path, fake, clock, da
     assert len(fake.spawns()) == 1
 
 
-def test_no_store_write_after_close(tmp_path, fake, clock, daemon):
+def test_a_close_writes_whose_turn_it_cut_and_nothing_else(tmp_path, fake, clock, daemon):
     cid = mid_turn(daemon, fake)
     runner = daemon.runner
     wait_until(lambda: row(runner, cid)["agent_why"] == "working")    # the text's last write, after its line shows
@@ -5864,7 +5865,7 @@ def test_no_store_write_after_close(tmp_path, fake, clock, daemon):
     proc = reader_of(runner, cid)
     runner.close()
     proc.reader.join(5)
-    assert not proc.reader.is_alive() and wrote == []
+    assert not proc.reader.is_alive() and wrote == [("UPDATE cases SET agent_push_result=? WHERE id=?", (1, cid))]
     assert state(runner, cid) == "running"
 
 
@@ -6600,27 +6601,13 @@ def test_a_restart_withdraws_a_queued_prompt_push(tmp_path, fake, clock, daemon)
     assert runner.notifier.withdrawn == [push_id]
 
 
-def test_typed_turn_pushes_only_past_2_minutes(runner, fake, clock):
-    play(fake, [{"text": "short"}] + GOOD, [{"text": "long"}] + GOOD)
-    cid = runner.ask(None, "go", clock.t)
-    settle(runner, clock, cid)
-    assert not runner.notifier.pushes
-    assert runner.TYPED_PUSH_S == 120
-    other = runner.ask(None, "go", clock.t)
-    wait_until(lambda: "long" in texts(runner, other, "claude"))
-    clock.t += runner.TYPED_PUSH_S
-    runner.tick(clock.t)
-    settle(runner, clock, other)
-    assert last_push(runner)["body"] == "long" and row(runner, other)["agent_push_result"] == 0
-
-
-def test_a_quick_typed_reply_to_an_old_no_words_turn_doesnt_push(runner, fake, clock, gate):
+def test_a_quick_typed_reply_to_an_old_turn_nobody_asked_for_doesnt_push(runner, fake, clock, gate):
     """The reply waits in Claude Code's queue until the turn's result, then gets a turn of its own (r21 of the R31
     probe): the result doesn't cover it."""
     play(fake, [{"text": "working"}, {"wait_file": str(gate)}] + GOOD + [{"wait_user": True}, {"text": "ran the reply"}]
          + GOOD)
     cid = look_case(runner, clock)
-    runner.look(cid, clock.t)
+    pick(runner, cid, clock.t)
     wait_until(lambda: "working" in texts(runner, cid, "claude"))
     clock.t += runner.TYPED_PUSH_S + 30    # the process is old, the typed words are not
     runner.ask(cid, "a quick question", clock.t)
@@ -6679,25 +6666,225 @@ def test_a_failed_turn_doesnt_quote_an_older_turns_words(runner, fake, clock):
     assert push["body"] == "open the case"
 
 
-def test_a_long_no_words_turn_doesnt_push(runner, fake, clock):
-    play(fake, [{"text": "long"}] + GOOD)
+def its_end_is_due(runner, clock):
+    """Past TYPED_PUSH_S from now, with the tick that notes it."""
+    clock.t += runner.TYPED_PUSH_S
+    runner.tick(clock.t)
+
+
+def start_as(runner, clock, how):
+    """A turn a person asks for with no push of its own: typed words, a tap (Look into it), the tap of a tool's verdict."""
+    if how == "typed":
+        return runner.ask(None, "go", clock.t)
     cid = look_case(runner, clock)
-    runner.look(cid, clock.t)
+    if how == "tapped":
+        runner.look(cid, clock.t)
+    else:
+        runner.tell(cid, "The tool hk-x was approved.", clock.t, tapped=True)
+    return cid
+
+
+THEIRS = pytest.mark.parametrize("how", ["typed", "tapped", "a verdict tapped"])
+
+
+@THEIRS
+def test_a_turn_a_person_started_pushes_its_end_past_2_minutes_and_not_before(runner, fake, clock, how):
+    play(fake, [{"text": "short"}] + GOOD, [{"text": "long"}] + GOOD)
+    settle(runner, clock, start_as(runner, clock, how))
+    assert result_pushes(runner) == [] and runner.TYPED_PUSH_S == 120    # they still have the page open
+    cid = start_as(runner, clock, how)
     wait_until(lambda: "long" in texts(runner, cid, "claude"))
-    clock.t += runner.TYPED_PUSH_S
-    runner.tick(clock.t)
+    its_end_is_due(runner, clock)
     settle(runner, clock, cid)
-    assert not runner.notifier.pushes
+    assert [p[1:3] for p in result_pushes(runner)] == [("hub: Claude finished: %s" % row(runner, cid)["title"], "long")]
 
 
-def test_a_typed_turn_a_restart_carries_on_still_pushes(tmp_path, fake, clock, daemon):
-    cid = mid_turn(daemon, fake, [{"text": "carried on"}] + GOOD)
-    runner = daemon.runner
-    clock.t += runner.TYPED_PUSH_S
+def test_a_long_turn_nobody_asked_for_pushes_no_end(runner, fake, clock):
+    play(fake, [{"text": "long"}] + GOOD)
+    cid = stuck_note(runner, clock)
+    runner.tick(clock.t)    # a pick-up
+    wait_until(lambda: "long" in texts(runner, cid, "claude"))
+    its_end_is_due(runner, clock)
+    settle(runner, clock, cid)
+    assert result_pushes(runner) == []
+
+
+def test_a_pick_up_a_person_answered_pushes_its_end_2_minutes_after_the_answer(runner, fake, clock, gate):
+    """From their answer on, somebody waits for what comes of it."""
+    play(fake, [{"ask": BASH}, {"text": "on it"}, {"wait_file": str(gate)}] + GOOD)
+    cid = stuck_note(runner, clock)
     runner.tick(clock.t)
+    prompt = waiting_prompt(runner, clock, cid)
+    clock.t += 3600    # it waited an hour: that doesn't count
+    runner.answer(prompt_id=prompt["id"], allow=True, who="page", now=clock.t)
+    wait_until(lambda: "on it" in texts(runner, cid, "claude"))
+    runner.tick(clock.t)
+    assert row(runner, cid)["agent_push_result"] == 0
+    its_end_is_due(runner, clock)
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert [p[1:3] for p in result_pushes(runner)] == [("hub: Claude finished: a note", "on it")]
+
+
+@THEIRS
+@pytest.mark.parametrize("end", ["a restart", "a crash"])
+def test_a_persons_long_turn_a_restart_carries_on_still_pushes(tmp_path, fake, clock, daemon, how, end):
+    play(fake, WORKING, [{"text": "carried on"}] + GOOD)
+    runner = daemon.boot()
+    cid = start_as(runner, clock, how)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    its_end_is_due(runner, clock)
+    runner = daemon.boot() if end == "a restart" else daemon.crash()    # a crash writes nothing at its end
+    settle(runner, clock, cid)
+    assert [p[2] for p in result_pushes(runner)] == ["carried on"]
+
+
+# -- who asked for a turn doesn't change when a restart or the limit cuts it ------------------------------------------
+
+
+@THEIRS
+def test_a_turn_cut_by_a_restart_in_its_first_minutes_pushes_its_end(tmp_path, fake, clock, daemon, how):
+    play(fake, WORKING, [{"text": "carried on"}] + GOOD)
+    runner = daemon.boot()
+    cid = start_as(runner, clock, how)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    clock.t += 30
     runner = daemon.boot()
     settle(runner, clock, cid)
-    assert last_push(runner)["body"] == "carried on"
+    assert [p[2] for p in result_pushes(runner)] == ["carried on"] and row(runner, cid)["agent_push_result"] == 0
+
+
+@THEIRS
+def test_a_start_the_stop_caught_before_it_ran_stays_the_persons(tmp_path, fake, clock, daemon, how):
+    """The stop came between the tap and Claude Code's start: the case waits as `queued`, and its row says whose it is."""
+    play(fake, [{"exit": 3}])
+    runner = daemon.boot()
+    daemon.stop.set()
+    cid = start_as(runner, clock, how)
+    assert state(runner, cid) == "queued" and fake.spawns() == []
+    runner = daemon.boot()
+    runner.tick(clock.t)
+    settle(runner, clock, cid)
+    assert [p[1] for p in result_pushes(runner)] == ["hub: Claude failed: %s" % row(runner, cid)["title"]]
+    assert not runner._failing(clock.t)
+
+
+@THEIRS
+def test_a_turn_the_limit_refused_pushes_its_end_when_it_carries_on(runner, fake, clock, how):
+    reset = clock.t + 600
+    play(fake, out_of_limit(reset), [{"text": "carried on"}] + GOOD)
+    cid = start_as(runner, clock, how)
+    settle(runner, clock, cid, "limited")
+    clock.t = reset
+    settle(runner, clock, cid)
+    assert [(p[1].split(": ")[1], p[2]) for p in result_pushes(runner)] == [
+        ("Claude is out of limit", "carries on at %s" % hhmm(runner, reset)), ("Claude finished", "carried on")]
+
+
+@THEIRS
+@pytest.mark.parametrize("cut", ["the limit", "a restart"])
+def test_a_persons_carry_on_that_fails_says_so_and_is_no_outage(tmp_path, fake, clock, daemon, how, cut):
+    reset = clock.t + 600
+    play(fake, out_of_limit(reset) if cut == "the limit" else WORKING, [{"exit": 3}], GOOD)
+    runner = daemon.boot()
+    cid = start_as(runner, clock, how)
+    if cut == "the limit":
+        settle(runner, clock, cid, "limited")
+        clock.t = reset
+    else:
+        wait_until(lambda: "working" in texts(runner, cid, "claude"))
+        runner = daemon.boot()
+    settle(runner, clock, cid)
+    assert [p[1] for p in result_pushes(runner) if "out of limit" not in p[1]] == [
+        "hub: Claude failed: %s" % row(runner, cid)["title"]]
+    assert not runner._failing(clock.t)
+    waiting = stuck_note(runner, clock)
+    runner.tick(clock.t)    # no hour's wait for the next note
+    settle(runner, clock, waiting)
+    assert row(runner, waiting)["agent_last"] == "ok"
+
+
+@THEIRS
+@pytest.mark.parametrize("cut", ["the limit", "a restart"])
+def test_a_night_question_of_a_persons_turn_pushes_after_a_cut_too(tmp_path, fake, clock, daemon, how, cut):
+    clock.t = on_day_12(daemon.boot(), "01:30")
+    play(fake, out_of_limit(clock.t + 60) if cut == "the limit" else WORKING, [{"question": QUESTIONS}])
+    runner = daemon.runner
+    cid = start_as(runner, clock, how)
+    if cut == "the limit":
+        settle(runner, clock, cid, "limited")
+    else:
+        wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    clock.t += 60
+    if cut == "the limit":
+        runner.tick(clock.t)
+    else:
+        runner = daemon.boot()
+    waiting_prompt(runner, clock, cid)
+    assert [p[0] for p in pushes(runner) if p[0] == "prompt"] == ["prompt"]
+    assert runner.digest_parts() == {"prompt_lines": []}
+
+
+@pytest.mark.parametrize("cut", ["the limit", "a restart"])
+def test_a_turn_nobody_asked_for_stays_nobodys_after_a_cut(tmp_path, fake, clock, daemon, cut):
+    """No end pushed, its night question in the digest, and its failure an outage."""
+    clock.t = on_day_12(daemon.boot(), "01:30")
+    first = out_of_limit(clock.t + 60) if cut == "the limit" else WORKING
+    play(fake, first, [{"question": QUESTIONS}, {"exit": 3}])
+    runner = daemon.runner
+    cid = stuck_note(runner, clock)
+    runner.tick(clock.t)
+    if cut == "the limit":
+        settle(runner, clock, cid, "limited")
+    else:
+        wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    clock.t += 60
+    if cut == "the limit":
+        runner.tick(clock.t)
+    else:
+        runner = daemon.boot()
+    waiting_prompt(runner, clock, cid)
+    its_end_is_due(runner, clock)
+    assert "prompt" not in [p[0] for p in pushes(runner)] and row(runner, cid)["agent_push_result"] == 0
+    assert len(runner.digest_parts()["prompt_lines"]) == 1
+    os.killpg(runner._procs[cid].popen.pid, 15)    # the fake CLI this test started
+    settle(runner, clock, cid)
+    assert [p[1] for p in result_pushes(runner) if "out of limit" not in p[1]] == ["hub: Claude Code is failing"]
+    assert runner._failing(clock.t)
+
+
+def test_a_tapped_look_that_finds_its_session_gone_stays_the_persons(runner, fake, clock):
+    play(fake, GOOD, [], [{"text": "looked afresh"}] + GOOD)
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t)
+    settle(runner, clock, cid)
+    fake.forget_sessions()
+    runner.look(cid, clock.t)
+    wait_until(lambda: "looked afresh" in texts(runner, cid, "claude"))
+    its_end_is_due(runner, clock)
+    settle(runner, clock, cid)
+    assert len(fake.spawns()) == 3 and [p[2] for p in result_pushes(runner)] == ["looked afresh"]
+
+
+@pytest.mark.parametrize("waits", ["limited", "queued"])
+def test_a_verdict_tapped_on_a_case_that_waits_makes_its_turn_the_persons(one_slot, fake, clock, gate, waits):
+    """No process is there to be told whose it is, so the row is."""
+    runner = one_slot
+    reset = clock.t + 600
+    play(fake, out_of_limit(reset) if waits == "limited" else [{"wait_file": str(gate)}] + GOOD, [{"exit": 3}])
+    cid = note(runner, clock)
+    if waits == "limited":
+        pick(runner, cid, clock.t)
+        settle(runner, clock, cid, "limited")
+    else:
+        busy = note(runner, clock)
+        pick(runner, busy, clock.t)
+    runner.tell(cid, "The tool hk-x was approved.", clock.t, tapped=True)
+    assert state(runner, cid) == waits and row(runner, cid)["agent_push_result"] == 1
+    gate.write_text("")
+    clock.t = reset
+    settle(runner, clock, cid)
+    assert [p[1] for p in result_pushes(runner) if "out of limit" not in p[1]] == ["hub: Claude failed: a note"]
 
 
 def test_a_question_comes_back_after_every_restart(tmp_path, fake, clock, daemon):
@@ -7683,7 +7870,7 @@ def test_retries_in_an_episode_add_no_lines_and_a_typed_reply_starts_a_new_one(r
 def test_a_typed_reply_beside_an_untyped_turns_open_prompt_keeps_its_mark_across_a_restart(
         tmp_path, fake, clock, daemon, marks):
     """A reply typed to a running turn nobody typed is a person's word wherever it goes: written to the process, held
-    across the restart, and carried on typed (no slot, its result pushed past TYPED_PUSH_S)."""
+    across the restart, and carried on typed (no slot)."""
     play(fake, [{"ask": BASH}], GOOD)
     runner = daemon.boot()
     cid = look_case(runner, clock)
@@ -7735,8 +7922,8 @@ def test_a_typed_reply_that_cannot_be_written_keeps_its_mark_across_the_restart(
 
 
 def test_a_restart_that_fails_after_a_typed_reply_to_an_untyped_turn_is_no_outage(tmp_path, fake, clock, daemon, marks):
-    """The restart carries a person's word on typed, so its failure is not "a turn nobody typed failed": nothing pushes
-    that Claude Code is failing, and the next pick-up starts at once, with no hour's wait."""
+    """The restart carries a person's word on typed, so its failure is not "a turn nobody asked for failed": the push says
+    that this turn failed, not that Claude Code is failing, and the next pick-up starts at once, with no hour's wait."""
     play(fake, [{"ask": BASH}], [{"exit": 3}], GOOD)
     runner = daemon.boot()
     cid = look_case(runner, clock)
@@ -7748,7 +7935,7 @@ def test_a_restart_that_fails_after_a_typed_reply_to_an_untyped_turn_is_no_outag
     settle(runner, clock, cid)
     assert marks == [False, True] and row(runner, cid)["agent_last"] == "failed"
     assert runner.store.meta_get(agent_module.FAILING_KEY) is None and not runner._failing(clock.t)
-    assert result_pushes(runner) == []    # a person's turn failing is no outage: no push
+    assert [p[1] for p in result_pushes(runner)] == ["hub: Claude failed: something"]
     stuck = stuck_note(runner, clock)
     runner.tick(clock.t)
     wait_until(lambda: len(fake.spawns()) == 3)    # no hold: the pick-up starts on this tick
@@ -7852,7 +8039,8 @@ def test_a_retry_that_finishes_in_closing_and_is_caught_by_a_restart_ends_the_ep
     clock.t += 86400
     runner.look(cid, clock.t)    # a day later it is out of limit again: that is news, with its lines and push
     settle(runner, clock, cid, "limited")
-    assert len(pushes(runner)) == 1    # this daemon's first: the new episode's own
+    assert [p[1] for p in pushes(runner)] == [    # this daemon's: the retry's end, then the new episode's own
+        "hub: Claude finished: something", "hub: Claude is out of limit"]
     assert texts(runner, cid, "agent").count("started") == 2
 
 

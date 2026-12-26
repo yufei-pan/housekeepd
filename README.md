@@ -754,8 +754,9 @@ character in the command, at most 240 characters with no run of three spaces, an
 Anything else is a link, "Claude is waiting", and the page shows what would run. Answering takes back a push still
 queued. Every case's push gains an Ask Claude button when the agent is on and there is room, and so does a fix's result
 that didn't work: its code is one look at that case, for 24 hours, even after the case closes. A look from a push pushes
-its result when the turn ends, and so does a typed turn of 2 minutes or more; a restart in between doesn't lose this, and
-a Stop cancels it. With `fix_buttons = "view"` all of these buttons are links to the case.
+its result when the turn ends, and so does every turn of yours that ends 2 minutes or more after your first word or tap: one
+you typed or tapped for (Accept, Look into it, Look now, a tool's Approve or Reject), or one whose question you answered. A
+restart or the usage limit in between doesn't lose this (the end then pushes however soon it comes), and a Stop cancels it. With `fix_buttons = "view"` all of these buttons are links to the case.
 
 **Your Claude Code sessions.** The strip under the page's verdict lists the Claude Code sessions open on the hub, oldest
 first, so a chip never moves under your finger: its name (a link to its Remote Control page on claude.ai, when Remote
@@ -877,7 +878,7 @@ The scout looks once a day at `[scout] at`, taking a slot like any turn nobody a
 that, and needs no `at`. One runs at a time: one still on at the next `at` is replaced by the new one (its prompts denied, saying a newer run took over). A good turn closes its case, and its closing
 text is what the next run reads. A failed one stays open until the next `at`, which closes it and tries again; out of
 limit is `limited`, as anywhere. A failed look that nobody started or answered is the usual "Claude Code is failing" push; one you started with
-`hk scout` or the page, or whose prompt you answered, says so on its case alone.
+`hk scout` or the page, or whose prompt you answered, says so on its case, and past 2 minutes in a push of its own.
 
 The scout's turn runs in `[agent] turn_mode`, as every turn does, with an allow list of its own and every turn's
 asks and denies, and `Bash`, `Read`, `WebSearch` and `WebFetch` its only tools: it reads the fleet through `hk`, the web

@@ -2077,9 +2077,8 @@ in `Config.agent_cwd` (made at the first spawn: by default an empty folder `agen
 reads its working folder with no tap in any turn, and what is outside it goes to the mode (a tap in `default`); a typed turn
 reaches other paths by their full names) and in its own process group. A case has at most one process. Every turn runs
 in `[agent] turn_mode`, whatever started it: typed words, a look (also one on a finding), a `tell`, a pick-up, a
-carry-on, the scout's own turn. What started it decides no mode. It decides whether the turn takes a slot; whether a person typed
-into it, at its start or later, decides whether it pushes its result when it ends past TYPED_PUSH_S and whether its
-failure counts as a note outage (*The typed mark*, below). `typed_mode`,
+carry-on, the scout's own turn. What started it decides no mode. It decides whether the turn takes a slot, and whose it is
+(*Whose turn it is*, below). `typed_mode`,
 which set the mode of typed turns until 2026-12-13, is read as nothing. The mode, the settings, the system prompt and
 `--tools` go on every spawn. `--tools` is the built-in tools a turn has, whatever its rules (it names no MCP tool): `AGENT_TOOLS`, a list of what is wanted, or `SCOUT_TOOLS` for a scout's own turn.
 Every spawn also passes `DECLARED`, so a turn starts from what housekeepd hands it and the user's own `~/.claude` alone:
@@ -2147,12 +2146,19 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   exceptions: a word a scout's look takes is the look's (`_typed_to`; *What differs*, above), and words that a process
   may have read after its first `init`, when it ends with neither a good result nor a limit, go back untyped, behind a
   caution (`_unproved`). A turn a typed word starts begins at once and takes no
-  slot (`no_words`). A turn a person typed into (`typed_at`: set when it is claimed for a typed word, or when one is
-  written to it) pushes its result when it ends if it ran TYPED_PUSH_S from then, and its failure doesn't count as a note
-  outage (`_note_failure`); nor does that of a turn a person's tap started or reached.
+  slot (`no_words`). `typed_at` is when one started a process or was written to it.
   A look carried on by a restart or a limit's retry starts as the look's own, untyped, so it
-  takes a slot and its failure counts; a session gone at a `--resume` is the exception: the look it starts over keeps a
-  person's `typed_at`.
+  takes a slot; a session gone at a `--resume` is the exception: the look it starts over keeps a person's `typed_at`.
+- *Whose turn it is.* A turn is a person's from their first word or tap on (`person_at`): typed words, Look into it,
+  Accept, a push's Ask Claude, a look started now (`scout_now`), an Approve or a Reject it is told of, an answer to its
+  prompt. Until then it is nobody's (`_Process.nobodys`): a pick-up, the daily look, what a Claude turn's decision
+  starts. A person's turn pushes its end when that comes `TYPED_PUSH_S` or more after their first word or tap (a
+  quicker one they see where they asked; one a push's button asked for always pushes), its prompt pushes at night too, and
+  its failure is no outage (`_note_failure`). Who asked doesn't change when a turn is cut: at the daemon's stop and at the usage limit a person's turn
+  leaves `agent_push_result` 1 in its row (`_hold_words`, `_finish`), where all three rules read it, so what carries it on
+  is theirs, and its end pushes however soon it comes. An Approve or a Reject told to a case that waits for the limit or
+  for a slot, with no process to tell, leaves the same. A daemon killed outright writes nothing at its end; the row
+  then says so from `TYPED_PUSH_S` on, when `tick` wrote it.
 - *Slots.* `max_running` is not set by default, and then nothing waits for a slot (2026-11-07, the user: "No cap").
   When a config sets it, it counts live processes that neither a typed word nor a person's `look` started; that never
   changes for a process, so a typed reply to one doesn't free its slot. Typed words never wait and take no slot, and neither does a person's `look` (a tap
@@ -2954,9 +2960,8 @@ ends one of three ways: `hk settle`, one Inbox line and no push; a prompt, which
 between 01:00 and the digest, which then carries it (an urgent or security note's still pushes); or open,
 under Needs you, labelled `Claude looked` (`claude_label`: a session, and a last turn that didn't fail or hit the
 limit; a failed one reads `for Claude Code`, and the digest's "Needs Claude Code" counts the notes that label says, a
-failed pick-up's included). A failed turn nobody asked for (`_Process.nobodys`: a start of housekeepd's own that no typed
-word and no tap reached, the rule that also sends its prompt to the digest at night; `_note_failure`, in
-`_finish` and `_abandon`) stores its time
+failed pick-up's included). A failed turn nobody asked for (*Whose turn it is*, in *Running Claude Code*;
+`_note_failure`, in `_finish` and `_abandon`) stores its time
 in the `agent_failing` meta row, and no note is picked up for `LIMIT_RETRY_S` from it (checked again before each note,
 since a spawn that can't start fails at once), so one outage can't spend every waiting note's only try; then they go
 one at a time, none while one runs, so a long outage spends a note an hour. The row stays until a turn ends well: the
@@ -3158,8 +3163,7 @@ it; the scout reviews it, through `listeners:<host>`.
   to ntfy's limits (see Secrets below). `notify.shown_body()` is the one transform of a body, for the send and for the check below.
 - **A prompt's push** (`agent.prompt_push`, kind `prompt`) is queued by the runner's tick once a prompt has been open
   `PROMPT_PUSH_S`, so someone at the page isn't pinged. One asked between 01:00 (`NIGHT_FROM`) and `digest_at`, by a turn
-  nobody typed or tapped (an Approve or a Reject that the turn is told of, and an answer to one of its prompts, are taps:
-  `_Process.tapped`; an Approve a restart finishes is none) and whose result nobody waits for (`agent_push_result`, below: an urgent or security note's
+  that is nobody's (*Whose turn it is*, in *Running Claude Code*; an Approve a restart finishes is no tap) and whose result nobody waits for (`agent_push_result`, below: an urgent or security note's
   prompt pushes at any hour), has no push: the digest carries it (`AgentRunner.digest_parts`), and the page has it at
   once. The hour it was asked at decides, so it isn't pushed as well after the digest. Its `push_id` goes on the prompt's row. It is `security` for the
   notifier's purposes: never held by the cap. It never waits for the window, so it is never in a summary. Allow and Deny (`POST api/prompt/<code>/allow|deny`) need all of: kind `tool`, tool `Bash`, no
@@ -3188,9 +3192,9 @@ it; the scout reviews it, through `listeners:<host>`.
 - **A turn's result** pushes (kind `agent`, body `agent_why` or "open the case", title `Claude finished: <the case's
   title>` or `Claude failed: <...>`, `security` for a security note; `agent_why` is the first line of Claude's last words, as
   plain text: no marks of bold or code, what stands between backticks as written, cut at a word, `_why_of`) at the turn's end when the case's `agent_push_result` says to. A failed
-  turn's body is always "open the case", since `agent_why` may still hold an older turn's. The column is 1 when someone
-  asked (`look(push_result=True)`, also on a turn already running or waiting; the tick sets it for a process whose
-  typed words are `TYPED_PUSH_S` old) and 2 for a pick-up of an urgent or security note, which pushes only while the
+  turn's body is always "open the case", since `agent_why` may still hold an older turn's. The column is 1 when a person
+  waits for it (a tap on a push, `look(push_result=True)`, also on a turn already running or waiting; a person's turn once
+  it is `TYPED_PUSH_S` old, set by the tick, or once it is cut: *Whose turn it is*) and 2 for a pick-up of an urgent or security note, which pushes only while the
   note is still open: Claude settling it is "no push". It lives only in the row, so a restart keeps it and the
   continued turn's end pushes; a good turn a restart finds in `closing` pushes (and clears the column and the episode)
   at that start instead. It clears when it pushes. A `limited`, resuming or restarting case keeps it, since its turn

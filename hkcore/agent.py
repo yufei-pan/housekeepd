@@ -52,8 +52,8 @@ NIGHT_FROM = datetime.time(1, 0)    # from here to `digest_at` a prompt of a tur
 # enough for a person still up, and in time for the looks that start in the night
 PROMPT_PUSH_S = 20    # a prompt still open after this long pushes, so someone at the page isn't pinged: half of the
 # measured prompts were answered within 9.2 s and 36% were still open at 20 s (2026-11-07)
-TYPED_PUSH_S = 120    # a typed turn this long pushes its result when it ends: 79% of measured turns ended inside it,
-# so a person still at the page sees the result there (2026-11-07)
+TYPED_PUSH_S = 120    # a person's turn this long after their first word or tap pushes its result when it ends: 79% of
+# measured turns ended inside it, so a person still at the page sees the result there (2026-11-07)
 STOP_TERM_S = 10    # a stopped process with no exit after this long gets SIGTERM. 0 of 343 process starts (2026-11-05 to
 # 12-25) needed it after a good turn, which would have left a line on the case (`tick`); a user Stop that needs it leaves
 # none. 10 s is far past an interrupt's answer, so one still there ignored it
@@ -499,9 +499,9 @@ def _take_started(proc):
 
 
 def _wants_result(case):
-    """`agent_push_result`: 1, someone asked for this turn's result (a tap on a push, a typed turn past TYPED_PUSH_S);
-    2, a pick-up of an urgent or security note, which pushes only while the note is open: Claude settling it is "no
-    push" (a digest line instead)."""
+    """`agent_push_result`: 1, a person waits for this turn's result (a tap on a push, a turn of theirs past TYPED_PUSH_S
+    or one that was cut: `_Process.nobodys`); 2, a pick-up of an urgent or security note, which pushes only while the note
+    is open: Claude settling it is "no push" (a digest line instead)."""
     return case["agent_push_result"] == 1 or case["agent_push_result"] == 2 and case["closed"] is None
 
 
@@ -618,14 +618,22 @@ class _Process:
         self.cancelled = None    # the uuids the answer listed as cancelled; None when it listed none
         self.kept = False    # its row holds its copy of what it was told (`_hold_words`), to change as the CLI takes it
         self.typed_at = None    # when the first typed word reached it (None: nobody typed any): `_claim` and `_flush`
-        # A person's tap reached it (an Approve or a Reject it was told of, an answer to its prompt): someone is there
-        self.tapped = False
-        self.long_typed = False    # a typed turn passed TYPED_PUSH_S, and its row says to push the result
+        self.person_at = None    # when a person's first word or tap of any kind did (None: none): `reached`
+        self.long_theirs = False    # TYPED_PUSH_S have passed since, and its row says to push the result
 
-    def nobodys(self):
-        """Nobody asked for this turn or is at it: housekeepd started it (`no_words`), and no typed word or tap reached it.
-        Such a turn's prompt waits for the digest at night, and its failure is one nobody sees (`_note_failure`)."""
-        return self.no_words and self.typed_at is None and not self.tapped
+    def reached(self, at):
+        """A person's word or tap reached it at `at` (None: none did): the one that started it, a word typed later, an Approve
+        or a Reject it was told of, an answer to its prompt. The first one counts."""
+        if self.person_at is None:
+            self.person_at = at
+
+    def nobodys(self, case):
+        """Nobody asked for this turn or is at it: no person's word or tap reached this process, nor the turn it carries on,
+        which `case`, its row, says: when a restart or the limit cuts a person's turn, the row gets `agent_push_result` 1
+        (`_hold_words`, `_finish`), so whose it is outlives the process. The end of such a turn pushes nothing (but an urgent
+        or security note's: `_wants_result`), its prompt waits for the digest at night, and its failure is one nobody sees
+        (`_note_failure`)."""
+        return self.person_at is None and case["agent_push_result"] != 1
 
 
 class AgentRunner:
@@ -794,7 +802,7 @@ class AgentRunner:
 
     def tick(self, now):
         """Closes stdin of every process whose grace ran out, ends a stopped one that won't go and a finished one that
-        stays after stdin closed, pushes a prompt open for PROMPT_PUSH_S, notes a typed turn past TYPED_PUSH_S,
+        stays after stdin closed, pushes a prompt open for PROMPT_PUSH_S, notes a person's turn past TYPED_PUSH_S,
         and starts what waits for a slot: a `limited` case at its reset becomes a queued one, so one queue decides who is
         next, and a slot the queue leaves free picks up a note. The close writes `closing` and nothing of the turn: a
         live CLI can still start another by itself (a word queued at the result), so only the process's end says the
@@ -805,14 +813,14 @@ class AgentRunner:
         due, term, kill, lingering = [], [], [], []
         with self._lock:
             for proc in self._procs.values():
-                if proc.typed_at is not None and proc.stop_at is None and not proc.long_typed \
-                        and now - proc.typed_at >= self.TYPED_PUSH_S:
-                    try:    # in the row, so a turn a restart carries on still pushes
+                if proc.person_at is not None and proc.stop_at is None and not proc.long_theirs \
+                        and now - proc.person_at >= self.TYPED_PUSH_S:
+                    try:    # in the row, so a turn that a daemon killed outright leaves still pushes
                         self.store.update_case(proc.case_id, agent_push_result=1)
                     except Exception as e:
                         self._log("marking case %d's long turn" % proc.case_id, e)
                     else:
-                        proc.long_typed = True
+                        proc.long_theirs = True
                 if proc.close_at is not None and now >= proc.close_at:
                     fields = {"agent_state": "closing"}
                     if proc.kept:    # a `closing` row holds only words for after the close: the copy goes (`_hold_words`)
@@ -925,7 +933,7 @@ class AgentRunner:
         starts goes through the slots unless a typed reply held for the case goes along, and with no `you` line. Claude
         gets it as the person's (`_user_line`), or as housekeepd's own message where a Claude turn decided
         (`agentrules.turns_part` tells the two), so nothing else may come this way. `tapped`: a person's tap made these
-        words, so the turn that takes them pushes its questions at night too."""
+        words, so the turn that takes them is theirs (`_Process.nobodys`)."""
         self._require_on()
         self._deliver(self._case(case_id)["id"], str(text), False, now, tapped)
 
@@ -959,6 +967,7 @@ class AgentRunner:
             else:
                 proc = self._claim(case, words, typed=typed)
                 proc.no_words = False
+                proc.reached(proc.started)
         if proc is not None:
             self._launch(proc, now)
         return True
@@ -979,13 +988,13 @@ class AgentRunner:
         can outlive its process. Words for a live process are in the row before they are written (`_hold_words`), so a
         daemon killed outright still has them. While the daemon stops, a live process is about to die with whatever is
         written to it, so the words wait unwritten in its outbox, held for the restart; a spawn keeps its words the same
-        way."""
+        way. `tapped`: a person's tap made the words, which the process is told, or the row where none is there to tell."""
         send = spawn = None
         with self._lock:
             case = self._case(case_id)
             proc = self._procs.get(case_id)
             if proc is not None and tapped:
-                proc.tapped = True    # a closing one too: `_finish` hands it on to its successor
+                proc.reached(now)    # a closing one too: `_finish` hands it on to its successor
             if proc is not None and case["agent_state"] != "closing":
                 if not self._stopping():    # else it waits unwritten, and `_hold_words` holds it for the restart
                     if proc.saw_init:    # the word starts a turn, whose result closes again; before an init it is written
@@ -995,12 +1004,11 @@ class AgentRunner:
                 self._hold_words(proc, True)
             elif proc is not None or (not typed and case["agent_state"] in HOLDING_STATES):
                 held = _with_held(_held_of(case), text, typed, now)
-                self.store.update_case(case_id, agent_held=json.dumps(held))
+                self.store.update_case(case_id, agent_held=json.dumps(held),
+                                       **({"agent_push_result": 1} if tapped and proc is None else {}))
             else:
                 words, typed = _words_for(case, text, typed)    # what a failed spawn left waiting goes along
-                spawn = self._admit(case, words, typed, now)
-                if spawn is not None:
-                    spawn.tapped = tapped
+                spawn = self._admit(case, words, typed, now, now if tapped else None)
         if send is not None:
             self._flush(send)
         if spawn is not None:
@@ -1013,14 +1021,18 @@ class AgentRunner:
         cap = self.config.agent.max_running
         return 1 if cap is None else cap - sum(p.no_words for p in self._procs.values())
 
-    def _admit(self, case, words, typed, now):
+    def _admit(self, case, words, typed, now, person_at=None):
         """Under the lock: a claimed process, or None when a no-words start has to wait its turn. Typed words never
-        wait and take no slot. Someone already queued goes first, even with a slot just freed."""
+        wait and take no slot. Someone already queued goes first, even with a slot just freed. `person_at`: when a
+        person's word or tap made this turn theirs, which the process is told, or the row while it waits."""
         if typed or (self._free_slots() > 0 and not self.store.agent_cases(("queued",))):
-            return self._claim(case, words, typed=typed)
+            proc = self._claim(case, words, typed=typed)
+            proc.reached(person_at)
+            return proc
         at = (_held_of(case) or {}).get("at", now)
         self.store.update_case(case["id"], agent_state="queued", agent_resume_at=None,
-                               agent_held=json.dumps({"text": words, "typed": False, "at": at}))
+                               agent_held=json.dumps({"text": words, "typed": False, "at": at}),
+                               **({"agent_push_result": 1} if person_at is not None else {}))
         return None
 
     def _next_from_the_queue(self):
@@ -1049,11 +1061,12 @@ class AgentRunner:
         stored = self.store.meta_get(FAILING_KEY)
         return bool(stored) and now < float(stored) + self.LIMIT_RETRY_S
 
-    def _note_failure(self, proc, now):
-        """Under the lock: a turn failed. One nobody asked for (`nobodys`) may be an outage: the pick-ups wait. True the first
-        time in an outage (the row stays until a turn ends well), which is when the push goes. A person's turn, a tap's
-        too, says nothing here: they see its failure where they asked."""
-        if not proc.nobodys():
+    def _note_failure(self, proc, case, now):
+        """Under the lock: a turn failed; `case` is its row as the end found it. One nobody asked for (`nobodys`) may be an
+        outage: the pick-ups wait. True the first time in an outage (the row stays until a turn ends well), which is when
+        the push goes. A person's turn, a tap's too, says nothing here: they see its failure where they asked, and past
+        TYPED_PUSH_S or after a cut its own push says it."""
+        if not proc.nobodys(case):
             return False
         first = not self.store.meta_get(FAILING_KEY)
         self.store.meta_set(FAILING_KEY, repr(now))
@@ -1299,10 +1312,10 @@ class AgentRunner:
         by a turn that nobody typed or tapped (`_Process.nobodys`), and whose result nobody waits for either
         (`_wants_result`: an urgent or a security note's question pushes at any hour, as its result does). It is the hour it
         was asked at that counts, so it isn't pushed as well once the digest has gone."""
-        proc = asked["proc"]
+        case = self._case(asked["proc"].case_id)
         at = datetime.datetime.fromtimestamp(asked["opened"], self.config.zone).time()
-        return (NIGHT_FROM <= at < self.config.digest_at.replace(tzinfo=None) and proc.nobodys()
-                and not _wants_result(self._case(proc.case_id)))
+        return (NIGHT_FROM <= at < self.config.digest_at.replace(tzinfo=None) and asked["proc"].nobodys(case)
+                and not _wants_result(case))
 
     def digest_parts(self):
         """What the digest adds (Notifier.maybe_digest's `extras`): `prompt_lines`, `<host>: <what its push would say>`
@@ -1480,7 +1493,7 @@ class AgentRunner:
         if allow and row["kind"] != "question" and (row["differs"] or scrub.redact(asked["raw"], self.config.secrets())
                                                     != asked["raw"]):
             raise AllowRefused(ALLOW_WHY)    # at the source: an old page, the API and a typed allow read redacted text too
-        asked["proc"].tapped = True    # a person is answering: they are there for what it asks next
+        asked["proc"].reached(self.clock())    # a person is answering: they are there for what comes next
         if not allow:
             typed = str(message) if message is not None and str(message).strip() else ""
             seen = self._seen(typed)
@@ -1772,7 +1785,7 @@ class AgentRunner:
         session = "" if fresh else case["agent_session"]
         proc = _Process(case["id"], session or str(uuid.uuid4()), bool(session), words, typed)
         proc.started = self.clock()
-        proc.typed_at = proc.started if typed else None
+        proc.typed_at = proc.person_at = proc.started if typed else None
         proc.scout = self._scouts(case, typed) if scout is None else scout
         if proc.scout:
             proc.unseen = deque([(words, _typed_to(proc, typed))])
@@ -1916,7 +1929,8 @@ class AgentRunner:
         the row what a stop would. Only the few statements from `_claim` to `_launch` leave a spawn's words in memory alone. That copy is the whole of a `running` or `waiting` row's `agent_held`
         (`_own_row`): such a row holds no words of its own, and a close or a Stop takes the copy away. At the daemon's
         stop, a process that began leaves its state as it is, for the next start to continue, unless its end then writes
-        `closing`/`ok` (`_finish`: `over` set and no Stop). One that never did (`began` False) is no turn to
+        `closing`/`ok` (`_finish`: `over` set and no Stop), and a person's turn that isn't over says in the row that it
+        is theirs (`_Process.nobodys`). One that never did (`began` False) is no turn to
         continue: it leaves the table and its row goes back to `queued`, a new session that never began unkept, so the
         words start as themselves. A user's Stop in the same moment has dropped them. A store that fails costs the
         words, never the caller: this runs where a closed store is possible."""
@@ -1928,6 +1942,8 @@ class AgentRunner:
                     del self._procs[proc.case_id]
                 if proc.dropped:
                     return
+                if self._stopping() and proc.person_at is not None and not proc.over:
+                    self.store.update_case(proc.case_id, agent_push_result=1)
                 case = self._case(proc.case_id)
                 copy = case["agent_state"] in LIVE_STATES
                 outbox = tuple(proc.outbox)    # first: the reader and a flush change both under no lock of ours
@@ -1991,7 +2007,7 @@ class AgentRunner:
                 fields["agent_session"] = ""
             self._forget_push(proc.case_id)    # nothing is tried again: the episode, if any, is over
             self.store.update_case(proc.case_id, **fields)
-            outage = outage and self._note_failure(proc, self.clock())
+            outage = outage and self._note_failure(proc, case, self.clock())
         if _wants_result(case) and not proc.dropped:
             self._push_result(case, "failed")
         if outage:    # a different push: the first note to fail in an outage says that all the others wait
@@ -2041,6 +2057,7 @@ class AgentRunner:
                 proc.sent.append(text)
                 if typed and proc.typed_at is None:
                     proc.typed_at = self.clock()
+                    proc.reached(proc.typed_at)
 
     def _close_stdin(self, proc):
         """Write and then close loses nothing: the CLI still takes what was queued. Before the first `init` nothing is
@@ -2454,6 +2471,8 @@ class AgentRunner:
                 fields = {"agent_continued": 0}    # still the turn that the restart cut
                 if not (proc.resumed or proc.saw_init or proc.result):    # as `_abandon`: a session that never began is none
                     fields["agent_session"] = ""
+                if limited and proc.person_at is not None:    # its retry is another process's: the row says whose it is
+                    fields["agent_push_result"] = 1
                 self.store.update_case(proc.case_id, **fields)
             case = _own_row(self._case(proc.case_id))
             held = _held_of(case)
@@ -2473,8 +2492,9 @@ class AgentRunner:
                 carried = [u for u in (*proc.unseen, *spawn.unseen) if u[0]]
                 spawn.unseen = deque([(_joined(*(w for w, _ in carried)), any(t for _, t in carried))])
                 spawn.no_words = proc.no_words and not typed
+                spawn.reached(proc.person_at)
             elif told and (closed_a_turn or proc.outbox or held or limited):
-                spawn = self._admit(case, words, typed, now)
+                spawn = self._admit(case, words, typed, now, proc.person_at)    # the same conversation, going on
             elif limited:
                 self.store.update_case(proc.case_id, agent_state="limited", agent_last="limited",
                                        agent_resume_at=resume_at, agent_held=None)
@@ -2487,7 +2507,7 @@ class AgentRunner:
                 self._forget_push(proc.case_id)
                 if last == "ok" and self.store.meta_get(FAILING_KEY):
                     self.store.meta_set(FAILING_KEY, "")    # it works again
-                outage = last == "failed" and self._note_failure(proc, now)
+                outage = last == "failed" and self._note_failure(proc, case, now)
                 if _wants_result(case) and last != "stopped":    # a stop has said so already
                     result_of = (case, last)
         if kept:    # the words wait for the next message, and nothing else says so
@@ -2499,7 +2519,6 @@ class AgentRunner:
         if outage:
             self._push_failing(proc.case_id)
         if spawn is not None:
-            spawn.tapped = proc.tapped    # the same conversation, going on
             self._launch(spawn, now)
 
     # -- what the page and hk read -------------------------------------------------------------------------------

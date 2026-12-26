@@ -3367,3 +3367,20 @@ entries go last, in the same commit as the change:
   know, while the server's tool list, read for another reason just before, said it.
 - Lesson: a command shown to a person is one they can paste. Where a part of it is unknown, look for the answer that is
   already at hand before a placeholder goes in.
+
+## 2026-12-26 Who a piece of work is for is kept with the work
+- Changed: the end of a turn pushes when it comes 2 minutes or more after a person's first word or tap: typed words as
+  before, and now Accept, Look into it, a look started now, an Approve or a Reject, and an answer to the turn's question. A
+  turn that a restart or the usage limit cuts stays the person's (`agent_push_result` 1 in its row): its end pushes, its
+  question rings at night, and its failure is `Claude failed: <the case's title>`, never "A turn nobody asked for failed".
+  A turn that waits for an answer is carried on after every restart, where a second one gave it up.
+- Why we had to change: the user tapped Accept, put the phone away and heard nothing, though some of those turns had ended
+  by leaving them a step. A question asked again after a restart at night waited for the digest, though they had started
+  that turn a minute before. And a question that waited for them was gone after two restarts.
+- Original design was wrong because: whose turn it was lived in the process that ran it, as three marks (typed words, a
+  tap that reached it, a start by housekeepd), and each rule read some of them. The process ends before the turn does at
+  every restart and every limit, and a new one knows only the words it was handed.
+- Lesson: who a piece of work is for is a fact about the work, so keep it where the work is kept, and write it at every
+  point where whoever does the work can end before it is done (a restart, a limit, a queue). Then every rule that asks "does
+  somebody wait for this" reads that one answer. Ask what each way of asking (a word, a tap, an answer) should get, from
+  the start: a rule written for one of them misses the others in silence.
