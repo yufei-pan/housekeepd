@@ -553,7 +553,6 @@ class Engine:
             self.store.clear_tool_off(row["name"])
             self._apply_tool_states()
             self.due_now(row["name"])
-            self._close_departed()
             return True
 
     def due_now(self, name):
@@ -1089,7 +1088,7 @@ class Engine:
         elif grey is not None:
             self._close(grey, now)
         fixes = {(tool.name, host.name): _by_finding(parsed.actions)}    # read once, however many findings it printed
-        quick = tool.every is not None and tool.every >= NO_DEBOUNCE_EVERY_S
+        quick = tool.every >= NO_DEBOUNCE_EVERY_S    # what is applied has a schedule: its own run, its twin, a Resolve check
         for ident, f in current.items():
             self._observe(tool.name, host.name, ident, rows.get(ident), key=f.key, level=f.level, text=f.text,
                           now=now, kind=f.kind, hold=f.hold if f.kind == "hog" else None,
@@ -1267,8 +1266,8 @@ class Engine:
         return next((r for r in self.store.open_findings()
                      if r["tool"] == tool and r["host"] == host and r["ident"] == ident), None)
 
-    def _observe(self, tool, host, ident, prev, *, key, level, text, now, debounce=True, expires=None, kind="",
-                 hold=None, members=None, fixes=None):
+    def _observe(self, tool, host, ident, prev, *, key, level, text, now, debounce, kind="", hold=None, members=None,
+                 fixes=None):
         """One sighting of a finding. The streak counts consecutive sightings at the same level, so a
         finding that turns `fail` after a long `warn` still needs DEBOUNCE_RUNS sightings to push. `fixes` is the
         buttons of the run that shows it, as `_actions` caches them; without it they are read from the card's stored
@@ -1289,7 +1288,7 @@ class Engine:
 
         seen = prev["seen_streak"] + 1 if prev and prev["level"] == level else 1
         fid = self.store.upsert_finding(tool, host, ident, key=key, level=level, text=text, now=now,
-                                        seen_streak=seen, missing_streak=0, expires=expires, kind=kind, hold=hold)
+                                        seen_streak=seen, missing_streak=0, expires=None, kind=kind, hold=hold)
         if prev and (prev["text"] != text or prev["level"] != level) and self.cases.note_dismissed(prev):
             # a dismissed note in other words, or at another level, is a new one: shown again, and counted
             self.store.set_finding_case(fid, None)
@@ -1305,7 +1304,7 @@ class Engine:
         case_kind = None
         fresh = []
         if kind == "hog":
-            case_kind = "hog" if now - since >= (hold or 0) and self._hog_due(fid, host, tool, ident, now) else None
+            case_kind = "hog" if now - since >= (hold or 0) and self._hog_due(host, tool, ident, now) else None
         elif kind == "security":    # pushes once, however its case closes: never again once the item is seen
             lines = [(m.ident, m.text) for m in members] if members else [(ident, text)]
             fresh = [(k, t) for k, t in lines if self.store.item(tool, host, k) is None]
@@ -1332,13 +1331,9 @@ class Engine:
             if self._resolve(prev, tool, host, text, since):
                 self.store.set_pushed(fid, 0)
 
-    def _hog_due(self, fid, host, tool, ident, now):
-        """A hog past its hold opens a case unless it has one, or one closed less than HOG_AGAIN_S ago. A tap's `finding`
-        case doesn't count: it gives way (open_for_finding)."""
-        row = self.store.finding(fid)
-        case = self.store.case(row["case_id"]) if row["case_id"] is not None else None
-        if case is not None and case["closed"] is None and case["kind"] != FINDING_CASE:
-            return False
+    def _hog_due(self, host, tool, ident, now):
+        """A hog past its hold opens a case unless one closed less than HOG_AGAIN_S ago (open_for_finding finds its open
+        one)."""
         last = self.store.last_closed_case(host, "hog", "%s/%s" % (tool, ident))
         return last is None or now - last["closed"] >= HOG_AGAIN_S
 
@@ -1412,11 +1407,8 @@ class Engine:
             return named
         if tool == CVE_TOOL and key.startswith("cve:kev:"):
             return [k for k in mine if every_carrier(k) == key]
-        if any(key.startswith(p) and ":" not in key[len(p):] for p in OLD_KEYS):
-            hits = [k for k in mine if old_key(k) == key]
-            if len(hits) == 1:
-                return hits
-        return []
+        hits = [k for k in mine if old_key(k) == key]
+        return hits if len(hits) == 1 else []
 
     @staticmethod
     def _no_item(tool, host, key):
@@ -1571,7 +1563,7 @@ class Engine:
                     except Exception as e:    # the result push goes out whatever became of its button
                         self._log("offering Ask Claude on case %d" % cid, e)
                     else:
-                        actions = [*(actions or ()), ask] if ask else actions
+                        actions = [ask] if ask else None    # no offer beside it: only a fix that worked has one
                 self.notifier.queue("fixresult", "%s: %s" % (row["host"], text), "\n".join(body),
                                     PRIORITY["fixresult"], click=page + "#case/%d" % cid if page else None,
                                     actions=actions, case_id=cid)
@@ -1849,9 +1841,7 @@ class Engine:
                 refused = note_refused(row)
                 if refused:
                     raise ValueError(refused)
-                latest = {(row["tool"], row["host"]): self.store.latest(row["tool"], row["host"]) or {}}
-                cid = self.cases.open_for_finding(row, FINDING_CASE, now, card=self._card_title(row["tool"], row["host"]),
-                                                  actions=self._actions(row, latest, {}))
+                cid = self.cases.open_for_finding(row, FINDING_CASE, now, card=self._card_title(row["tool"], row["host"]))
         return cid, bool(self.dismiss_cases([cid], now, reason, by))
 
     def dismiss_cases(self, case_ids, now, reason="", by=USER):
@@ -2015,7 +2005,7 @@ class Engine:
             if gone and not self._close(row, now):    # its Resolved push could not be queued: the next run tries again
                 words += "; the case closes at its next run (its Resolved push could not be queued)"
             case = self.store.case(case_id)
-            own = not held and state != "fixed" and case["closed"] is None and self.cases.own_look(case) is not None
+            own = state != "fixed" and self.cases.own_look(case) is not None
             word = held or own    # closes by the person's word
             if word:
                 self.cases.resolve(case_id, now, by=by)    # its reason is on the check line, and joins the close reason below

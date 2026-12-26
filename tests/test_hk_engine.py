@@ -1079,6 +1079,20 @@ def test_one_watchs_silence_is_not_anothers(watches):
     assert {r["tool"]: r["level"] for r in open_rows(watches)} == {"security": "fail", "logins": "warn"}
 
 
+def test_a_silent_watchs_case_has_the_button_its_last_good_run_gave_for_it(watches):
+    """A tool may give a button for its own silence: the row on the page has it, and so have the case and the push."""
+    fix = {"unit": "exporter.service"}
+    feed(watches, "security", "router", [], extra=button("exporter.service", "hk:grey"))
+    for _ in range(14):
+        watch_run(watches, "security", **BOOM)
+    [row] = findings(watches)
+    assert row["key"] == "hk:grey" and [a["args"] for a in row["actions"]] == [fix]
+    wait(watches)
+    assert watches.cases.detail(row["case"], watches.clock.t)["fix"]["args"] == fix
+    [push] = watches.notifier.extras
+    assert [a["label"] for a in push["actions"]] == ["Run: unit-restart exporter.service"]
+
+
 # -- the CVE watch: a day in which no run could ask what it is for -----------------------------------------------------
 
 SIX_H = 6 * 3600
@@ -3967,8 +3981,9 @@ def test_hog_hidden_until_hold_then_one_case_a_day(engine):
         feed_kind(engine, "host", "vps", HOG, [BUSY])
     assert len(engine.store.cases(limit=10)) == 1 and [f["key"] for f in findings(engine)] == ["hog:cpu:sd-cli"]
     engine.clock.t = engine.store.case(case["id"])["closed"] + 86400
-    feed_kind(engine, "host", "vps", HOG, [BUSY])
-    assert len(engine.store.cases(limit=10)) == 2
+    for _ in range(3):    # a day after that one closed: one case, however many runs find it open
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+        assert len(engine.store.cases(limit=10)) == 2 and engine.store.cases(limit=10)[0]["closed"] is None
 
 
 def test_a_hog_is_a_note_whatever_its_tool_says(engine):
