@@ -1019,6 +1019,16 @@ entries go last, in the same commit as the change:
   and checked in a desktop WebKit and Chromium, which have no iOS glass and no keyboard and passed both times. The panel
   was never what was drawn there; the second page, the home page, was, behind a panel that covers the whole screen on a
   phone, where nothing of it is wanted. The fix removed that state (nothing drawn behind) instead of guarding it.
+- The bar, settled in the same rounds: on a phone Resolve and what a tap said stick to the panel's bottom edge (the
+  user's pick, after a long case's Resolve sat 1 to 4.5 phone screens down). A browser that scrolls a focused field into
+  view takes no account of a sticky bar (the reply box ended 0 to 140 px under it in both engines), and round 1's script
+  moved the field above the bar a turn after the focus. On the iPhone that ran before the keyboard opened, and the bar
+  covered the box again: hence the user's next pick, "Hide Resolve while typing", by CSS alone.
+- Checked where: on the iPhone, with a fixture page of made-up cases, that nothing of the home page shows behind the
+  panel, that the box and Send share a row with the keyboard up, and that the bar is hidden then. Not seen there: the
+  bar's return when the keyboard closes, a tap on Send with the keyboard up, and Safari's collapsed or floating toolbar
+  over the bar's bottom edge. The rest was measured in Playwright's Chromium and WebKit on Linux, where a shorter window
+  stands in for the keyboard.
 - Lesson: the band under iOS's glass shows the document, not fixed boxes: a fixed box stops at the visible edge, so no size
   or place given to a full-screen overlay covers it. Draw nothing behind the overlay on a phone and give what is behind it
   the overlay's colour. Put a button on its field's row, so the browser's scroll to the focused field takes it along, and

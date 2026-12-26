@@ -3817,76 +3817,42 @@ are more than an 844 px screen, so Claude's words before and after them never sh
 the count, the newest call and the live `Running:` line keep a turn's progress in sight. A run of one would be the same
 row plus a tap, which is the only boundary.
 
-**The case's taps** are the server's `taps`, grouped by role: Noise and Should have pushed (feedback about the push; they
-close nothing) under `Tell <triage name>:`; then what closes the case without a fix (Expected, Dismiss or Done, Make it a
-task); then the main action, filled and last (Resolve green, Accept blue). A desktop row has the feedback on the left and
-the rest at the right edge, the main action rightmost; at 600 px or less each group takes the width and the closing
-taps share a row. A case's Resolve is not in that row: it is in `.taps-bar`, after everything else, with `say`, the line the
-taps' words go to (`caseEls`; a reply's go under its own box). A case with no Resolve has no bar and its `say` stays last,
-except while a closed case's draw carries a message: a tap that closes the case (Resolve does) draws it again with no
-Resolve, and the answer would drop to the case's end, out of view, so the bar stays with just the words until the next
-plain draw. On an open case with Resolve the words of any tap (Look into it, Noise's Done., a fix's Started) go in the bar,
-above Resolve (as built with the bar; the user's pick, 2026-11-13, "Sticky bar above Resolve", kept it); a case with no
-Resolve has no bar, and its taps' words are the panel's last line. At
-`max-width: 600px` the bar is `position: sticky` at the panel body's bottom edge (`bottom: -16px` and a -16px bottom
-margin take back the body's padding, which a sticky bottom otherwise keeps under it; measured), full width, 69 px with
-no words, so Resolve and what a tap said are on screen at every scroll position (the user's pick, 2026-11-12, after a
-long case's Resolve sat 1 to 4.5 phone screens down); the content scrolls under it. The bar grows with the words, up to 4
-lines (`max-height: 4lh`, 147 px with Resolve, 17% of an 844 px screen); the rest scrolls inside them. Why 4: a Resolve
-check answers `<tool> on <host> still shows it: <level> <finding text>.` (`Engine.resolve_case`), and the finding texts
-in one fleet's store had a 95th percentile of 192 characters (longest 201), so about 227 characters with the rest,
-which is 4 lines at 390 px and at 430 px in WebKit and Chromium; the longest answer, the superseded-run wording
-around the longest finding (310 characters), is 5. Uncapped, the answer of a long finding made the bar 235 px, 28% of a
-390x844 screen. A check's whole words are also the case's timeline `check` line. A browser's scroll-into-view ignores a
-sticky bar, so a text field that took focus partly under the bar stayed covered (round 1 measured it in both engines, the
-reply box 0 to 140 px under it). Round 1's script for it scrolled the field above the bar a turn after the focus; on a real
-iPhone (2026-11-12) that ran before the keyboard opened, Safari scrolled again afterwards, and the bar covered the box
-again. So, the user's pick ("Hide Resolve while typing"), the bar is hidden while a text field in the panel has focus:
-`.panel-body:has(textarea:focus, input:not([type="checkbox"]):focus) .taps-bar { display: none; }` in the phone block
-(`:has()` is iOS 15.4+). The field and its Send get the bar's room, and it comes back when the field loses focus. No script
-runs, so there is no race with the keyboard; a checkbox or a button taking focus is no keyboard and keeps the bar. A
-desktop's bar is in the flow and stays.
-**Nothing is drawn behind the panel on a phone.** At `max-width: 600px` `dialog.panel` is the screen (`width: 100vw`,
-`height: 100dvh`, no radius or border). While it is open `html:has(dialog.panel[open]) body > :not(dialog)` is
-`visibility: hidden` (the home page keeps its layout, so it is where it was when the panel closes, with no script), and
-`body` and `dialog.panel::backdrop` take the panel's colour (`var(--surface)`). Why, from a real iPhone (checked
-2026-11-12; its controls are iOS 26's, the compact address pill and the floating form controls, and the exact version
-wasn't recorded): with the keyboard open the panel ended at the same place whether it was
-`100dvh` or sized from `visualViewport` (both were tried), and below it, in the band that holds iOS's floating field
-arrows, the check mark and the address pill, the home page showed, with its own Allow, Deny and reason fields; its lines
-also showed behind the clock above the panel, with no keyboard. The working explanation, from the screenshots (no WebKit
-documentation or web report was found that covers the keyboard's band): Safari draws the document below the visible area,
-under its translucent controls; a `position: fixed` box, which
-a modal dialog and its backdrop are, stops at the visible edge, so no size or place given to the panel reaches that band.
-What can be changed is what the document draws there: on a phone nothing of the page is wanted behind a full-screen
-panel, so nothing is drawn and the band is the panel's colour. `100dvh` equalled the visible height on that phone (the
-panel's edge was the same with the keyboard up as in round 1), so the panel needs no sizing from the visual viewport and the
-page has none: a panel taller than the visible part (an older iOS) is harmless once nothing else shows, and the browser
-scrolls a focused field inside the panel's own scroll box. A desktop is unchanged: the page stays, dimmed, around the
-panel. On a desktop the bar is in the flow: Resolve on its own row at the right, under the other taps, the words above it.
-A suggestion's Accept stays with its taps under its body. The bar is part of the draw like the rest: a redraw builds it
-again, and Resolve is drawn at work while `view.checking` is set, as before. The page doesn't
-ask to draw under a phone's home indicator (no `viewport-fit=cover`), so the safe-area insets are 0 and the bar has no
-safe-area padding. **What was checked where:** the home page's absence, the box and Send on one row with the keyboard up, and
-the hidden bar were seen on a real iPhone on 2026-11-12 (a fixture page with made-up cases; the user's screenshots). Not
-recorded there: the bar's return when the keyboard closes, a tap on Send with the keyboard up, and Safari's collapsed or
-floating toolbar over the bar's bottom edge. The rest was measured in Playwright's Chromium and WebKit on Linux, which is
-not Safari and has no keyboard or glass: a shorter window stands in for the keyboard. Taps stay 20 px apart, and so do the
-groups.
-Look into it and Send start Claude's work, so they wear a blue outline (`tap-go`) and the case keeps one filled main
-action; Send sits under its box at the right edge on a desktop, and on a phone it stands on the box's row, 64 px
-wide at the right of the box: a browser scrolls the focused box above the keyboard and takes what is on its row along,
-and under the box Send was cut at the panel's edge (a real iPhone, 2026-11-12). The case's reply box and the home page's
-ask box are the one `.words` box, so both do it (`.words` in the phone block of style.css; a reason's send button was
-already on its field's row). A Resolve check at work stays disabled when the case is opened again. A case with no Resolve
-says why in a dim line where it would be (`resolve_why`: a login case; it names Expected only when the case has
-that tap, `expectable_items`). Resolve reads `Resolve: check now` when `resolve_check` names a check, says `Checking…` and `Running
-<tool> on <host>…` while the request runs, then the server's `words` (amber when the check found it still there or could
-not tell, kept through the redraw by `view.sayTone`; where the case closed on the person's word all the same, their
-own look or a finding the check could not look at, `Closed: <how>.` follows). While a check runs `view.checking` is
-set, so a redraw (a poll, coming back to the page) draws the button at work (`Checking…`, disabled) and a second tap
-starts nothing; the answer redraws the case with its words. The fix button, Allow and Approve keep their amber edge:
-they run something on a host.
+**The case's taps** are the server's `taps`, grouped by role: Noise and Should have pushed (feedback about the push;
+they close nothing) under `Tell <triage name>:`; then what closes the case without a fix (Expected, Dismiss or Done,
+Make it a task); then the main action, filled and last (Resolve green, in its bar; a suggestion's Accept blue, with its
+other taps under its body). A desktop's row has the feedback on the left and the rest at the right edge; on a phone each
+group takes the width. What starts Claude's work (Look into it, Send) wears a blue outline (`tap-go`), so a case keeps
+one filled main action, and what runs something on a host (the fix button, Allow, Approve) an amber edge.
+
+**Resolve's bar** (`.taps-bar`, built in `caseEls`) stands after everything else and holds Resolve and `say`, the line
+that any tap's words go to (a reply's go under its own box).
+- A case with no Resolve has no bar, and its `say` is its last line. One exception: a tap that closes the case draws it
+  again with no Resolve, so while a closed case's draw carries a message the bar stays with just the words, or the
+  answer would drop out of view.
+- On a phone (600 px or less) the bar sticks to the bottom edge of the panel's body, on screen at every scroll position,
+  and grows with its words to four lines (the user's picks, 2026-11-12 and "Sticky bar above Resolve", 2026-11-13; the
+  reason for each number is in `style.css`).
+- It is hidden while a text field in the panel has the focus (the user's pick, "Hide Resolve while typing"), by CSS
+  alone (`:has(textarea:focus, ...)`): a browser that scrolls a field into view takes no account of a sticky bar, and a
+  script at the focus runs before a phone's keyboard opens and loses to the browser's later scroll. A checkbox or a
+  button is no keyboard and keeps the bar.
+
+**Resolve's button** (`resolveTap`) reads `Resolve: check now` when `resolve_check` names a check, else `Resolve`.
+- While the request runs it is disabled and the bar says what runs (`Checking…`, `Running <tool> on <host>…`). The
+  case's view holds that (`view.checking`), so a redraw, or the case opened again, draws it at work and a second tap
+  starts nothing.
+- Then it says the server's `words`, in amber when the check found the thing still there or could not tell
+  (`view.sayTone` keeps the colour through the redraw), and `Closed: <how>.` after them where the case closed, on the
+  person's word too.
+- A case with no Resolve says why in a dim line where the button would be (`resolve_why`, the server's).
+
+**Nothing is drawn behind the panel on a phone.** At 600 px or less `dialog.panel` is the whole screen (`100dvh`). While
+it is open the page's own content is `visibility: hidden`, so it keeps its layout and is where it was when the panel
+closes, and `body` and the backdrop take the panel's colour. An iPhone draws the document, never a fixed box, in the
+bands under its glass (around the keyboard, behind the clock), so no size or place given to the panel covers what shows
+there, and no script sizes it (docs/lessons.md, 2026-11-12). Send stands on its box's row on a phone: the browser
+scrolls the focused box above the keyboard and takes that row along, where under the box Send was cut off. The page
+doesn't ask to draw under the home indicator (no `viewport-fit=cover`), so the bar needs no safe-area padding.
 
 A log line in which our own code names another case links to it, in the forms below, so a case that counts a problem leads
 to each repeat, and one a daily look raised or closed to that look. In the kinds `again`, `repeats`, `withdrew` and `opened case`
@@ -3904,34 +3870,35 @@ is more than a Stop button. A case
 with no `no_verdict` from the server draws no "No verdict yet", and `claude_label` is the only source of `for Claude
 Code` and `Claude looked`.
 
-`pollCase` runs by `setTimeout` for whatever case is on the page, open or closed: every 1.5 s in `queued`, `running`,
-`waiting` and `closing` and after a tapped fix until its own line is in, and every 15 s otherwise (`CASE_IDLE_MS`, the home
-page's own pace), with `after` set to the highest line id seen; a detail with `after` carries no `evidence` (up to 64 KB,
-read by nobody polling) and cut prompts. It appends new lines and replaces the live and prompt regions only. Each new
-prompt id, cut or not, is shown from one fetch of the case without `after`, kept by id until the poll stops listing
-it: a poll's own copy is never drawn as a command, and a fetch that fails is tried at the next poll with nothing drawn
-till then. When the state's kind, the session, `enabled`, `limit_text` or any field of the case itself changes (`pollKey`: the
-verdict, the fix, an offer, the taps, how it closed; not its lines, nor what a turn writes as it goes, `why` and `agent_*`,
-nor the evidence and the review, which a poll leaves out: `hk tui`'s rule too), it draws the case once, which starts the
-next poll, and a draw that fails leaves the page as it is and the poll goes on. So a verdict that comes after the push that
-opened the page (306 of 586 pushed cases in one store, the median 6 minutes later), a fix's result, an auto-fix, a close
-and a turn started elsewhere all land on a page that is only being read. Coming back to the
-page (`visibilitychange`) draws the shown case again at once. With the
-agent off in the middle of a turn the case page keeps Stop, the live text and the prompts (`stop_turn` doesn't need
-the agent on) and offers no reply box or Look. A case opens at the bottom when a turn is going or a prompt waits:
-`drawCase` sets the scroll after `drawLive` and `takePrompts` have filled the live line and the prompts, which on a first
-open (a push's link, a tap on the list) are new then; set before them, it landed a prompt's height short of the end
-(264 px for a 4-line command). Each box keeps its draft in `sessionStorage` (`hk-draft:ask`, `hk-draft:case:<id>`;
-every access in a try/catch), so a
-reload brings it back, and a successful send clears it. The reply box and the live and prompt regions belong to a
-per-case view (`caseViews`) and stay in the panel through a draw (`syncChildren`), so the draft, focus and caret are
-never touched; the scroll position and open folds (`data-fold`, by line id) are put back. New text is followed only
-for a reader at the bottom of the panel (within 40 px) who had scrolled there, or while a turn runs (`following`): one
-who scrolled up to read keeps the scroll, a page that fits its panel is not scrolled past its why when the verdict
-lands, and a poll that brings nothing moves nothing. After a tapped fix the bar over the taps says `Started: …` until
-the fix's own line is in the timeline, and then that line, a failure's too (`hearFix`: a fix line after the tap that is
-none of `fix started`, `fix offered` and `fix changed`). A newer
-draw, another panel or a close ends the running poll: the panel's signal aborts, or `view.run` moved on.
+**The case page's polling.** `pollCase` runs by `setTimeout` for whatever case is on the page, open or closed: every 1.5
+s in `queued`, `running`, `waiting` and `closing` and after a tapped fix until its own line is in, else every 15 s
+(`CASE_IDLE_MS`, the home page's own pace). A newer draw, another panel or a close ends it: the panel's signal aborts,
+or `view.run` moved on.
+- *A poll* asks for what is newer than the highest line id seen (`after`), appends the lines and replaces the live and
+  prompt regions, nothing else. With `after` a detail has no `evidence` (up to 64 KB, read by nobody polling) and its
+  prompts are cut, so each new prompt id, cut or not, is shown from one fetch of the case without `after`, kept by id
+  until the poll stops listing it. A poll's own copy is never drawn as a command, and a fetch that fails is tried at the
+  next poll with nothing drawn till then.
+- *A draw* follows when the state's kind, the session, `enabled`, `limit_text` or any field of the case itself changes
+  (`pollKey`: the verdict, the fix, an offer, the taps, how it closed; not its lines, nor what a turn writes as it goes,
+  `why` and `agent_*`, nor what a poll leaves out: `hk tui`'s rule too). It starts the next poll; one that fails leaves
+  the page as it is, and the poll goes on. So a verdict that comes after the push that opened the page (306 of 586
+  pushed cases in one store, the median 6 minutes later), a fix's result, an auto-fix, a close and a turn started
+  elsewhere all land on a page that is only being read. Coming back to the page (`visibilitychange`) draws the shown
+  case again at once.
+- *What stays through a draw:* the reply box and the live and prompt regions belong to a per-case view (`caseViews`,
+  `syncChildren`), so the draft, the focus and the caret are never touched, and the scroll position and open folds
+  (`data-fold`, by line id) are put back. Each box keeps its draft in `sessionStorage` too (`hk-draft:ask`,
+  `hk-draft:case:<id>`; every access in a try/catch), so a reload brings it back; a send that succeeds clears it.
+- *The scroll.* A case opens at the bottom when a turn is going or a prompt waits. `drawCase` sets that after `drawLive`
+  and `takePrompts` have filled their regions, which on a first open are new then; set before them it landed a prompt's
+  height short of the end. New text is followed only for a reader at the bottom of the panel (within 40 px) who had
+  scrolled there, or while a turn runs (`following`): one who scrolled up to read keeps the scroll, a page that fits its
+  panel is not scrolled past its why when the verdict lands, and a poll that brings nothing moves nothing.
+- *With the agent off* in the middle of a turn the page keeps Stop, the live text and the prompts (`stop_turn` doesn't
+  need the agent on) and offers no reply box or Look.
+- *After a tapped fix* the taps' words say `Started: …` until the fix's own line is in the timeline, and then that line,
+  a failure's too (`hearFix`: a fix line after the tap that is none of `fix started`, `fix offered` and `fix changed`).
 
 ## hk and hwstat
 

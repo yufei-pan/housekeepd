@@ -471,7 +471,7 @@ details.tl-fold > .md, details.tl-fold > .dim { margin: 4px 0 6px; }
 .tl-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 4px 0 4px 14px; }
 .ev-fold { margin-top: 12px; }
 .ev-fold > summary { color: var(--muted); font-size: 13px; }
-/* The case's taps by role (docs/design.md, The page): feedback about the push on the left, what closes the case on the
+/* The case's taps by role (docs/design.md, The case's taps): feedback about the push on the left, what closes the case on the
    right with the main action last. 20 px between taps, and between the groups: a thumb lands on one. */
 .actions.taps { margin-top: 16px; gap: 20px; align-items: center; }
 .tap-group { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; min-width: 0; }
