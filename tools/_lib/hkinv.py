@@ -1638,8 +1638,8 @@ SOCKETS_LIMIT = 16 << 20
 
 def listens(pid, proc="/proc"):
     """Whether a process holds a listening TCP or an unconnected UDP socket, as `ss -l` lists them, in its own network
-    namespace, be it the host's or a container's, which `ss` on the host doesn't see: /proc/<pid>/net lists that namespace's sockets,
-    its fds name its own. One that calls out over TCP or connected UDP doesn't listen."""
+    namespace, be it the host's or a container's, which `ss` on the host doesn't see: /proc/<pid>/net lists that
+    namespace's sockets, its fds name its own. One that calls out over TCP or connected UDP doesn't listen."""
     inodes = {t[8:-1] for _, t in _fd_targets(pid, proc) if t.startswith("socket:[")}
     for name, state in _LISTENING.items() if inodes else ():
         for line in _text(_proc_text("%s/%s/net/%s" % (proc, pid, name), SOCKETS_LIMIT)).splitlines()[1:]:

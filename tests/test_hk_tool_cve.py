@@ -401,16 +401,26 @@ def test_the_finding_names_the_program_that_holds_the_file(tool, host, fake):
     assert f.head == "CVEs known exploited: openssl (seen in rsync)"
 
 
-def test_three_programs_are_named_and_the_rest_counted_and_a_script_by_its_own_name(tool, host, fake):
+def test_three_programs_are_named_and_the_rest_counted(tool, host, fake):
     openssl_on_kev(host, fake, fixed="3.0-2")
-    libssl = ["/usr/lib/libssl.so.3"]
-    host.running(50, "/usr/bin/python3.13", "python3.13", argv=["python3", "/srv/board/serve.py"], maps=libssl)
-    host.running(51, "/usr/bin/perl", "perl", argv=["pveproxy worker"], maps=libssl)    # it rewrote its argv: `ps` has its name
-    (host.root / "proc/51/comm").write_text("pveproxy worker\n")
-    for pid, name in enumerate(("webd", "webd", "sshd", "zed"), 52):    # one name once
-        host.running(pid, "/usr/sbin/" + name, name, maps=libssl)
+    for pid, name in enumerate(("webd", "webd", "sshd", "crond", "zed"), 50):    # one name once
+        host.running(pid, "/usr/sbin/" + name, name, maps=["/usr/lib/libssl.so.3"])
     assert go(tool, host, fake).findings[kev_key("openssl")].text.endswith(
-        "openssl 3.0-1 (seen in pveproxy worker, serve.py, sshd and 2 more); fixed in 3.0-2")
+        "openssl 3.0-1 (seen in crond, sshd, webd and 1 more); fixed in 3.0-2")
+
+
+@pytest.mark.parametrize("exe, comm, argv, name", [
+    ("/usr/bin/python3.13", "python3", ["python3", "/srv/board/serve.py", "/data"], "serve.py"),
+    ("/usr/bin/python3.13", "python3", ["python3", "-m", "http.server"], "python3"),
+    ("/usr/bin/php8.4", "php", ["php", "-S", "127.0.0.1:8080", "/app/index.php"], "php"),    # an option's value is no script
+    ("/usr/bin/perl", "pveproxy worker", ["pveproxy worker"], "pveproxy worker"),    # it rewrote its command line
+    ("/usr/bin/busybox", "crond", ["crond", "-f"], "crond"),
+    ("/opt/docs/docservice", "MainThread", ["/opt/docs/docservice"], "docservice"),    # Node built into the program
+    ("/usr/bin/node", "node-MainThread", ["node", "server.js"], "node")])
+def test_a_finding_calls_a_process_by_the_name_a_person_knows(tool, host, exe, comm, argv, name):
+    host.proc(80, exe, comm=comm, argv=argv)
+    [p] = [p for p in hkinv.processes(str(host.root / "proc")) if p.pid == 80]
+    assert tool.program_of(p) == name
 
 
 def test_the_longest_line_a_push_is_likely_to_carry_keeps_its_fix(tool):

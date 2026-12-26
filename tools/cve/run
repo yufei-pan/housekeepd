@@ -859,11 +859,11 @@ def in_use(procs, maps, proc, listed):
 
 
 def program_of(p):
-    """What a finding calls a process: an interpreter by its script (`serve.mjs`, not `node`), the rest by the name `ps`
-    shows."""
-    program = os.path.basename(p.exe)
-    script = hkinv.script_of(program, p.argv)
-    return script if script not in ("", "inline") else p.comm or program
+    """What a finding calls a process: an interpreter by the script it was started with, where that is a path (`serve.mjs`,
+    not `node`; `php -S 127.0.0.1:80` names none), any other by the name `ps` shows, or by its file where that is the one
+    Node gives its main thread."""
+    script = os.path.basename(hkinv.script_path(p.exe, p.argv))
+    return script or (p.comm if p.comm and "MainThread" not in p.comm else os.path.basename(p.exe))
 
 
 def container_runs(r, name, wanted):

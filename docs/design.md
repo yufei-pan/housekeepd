@@ -3068,9 +3068,9 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   headers and its body, however slowly they come: a timer then shuts the socket, and the triage fails as `timeout`. With
   no `triage_model`, each chat first asks `/models` for the name to use, in the same time (`LLM.model_id`; answered in
   milliseconds). It is never kept: while it was, a model served under a new name was asked for by the old one, and triage
-  stood still until a restart of housekeepd. The probe that asks whether a model is back counts an answer over 1 MiB as one (a long model list is a server that
-  answers), and a `triage_url` with no host connects nowhere (`unreachable`), where `http.client` alone would dial this
-  machine.
+  stood still until a restart of housekeepd. The probe that asks whether a model is back counts an answer over 1 MiB as
+  one (a long model list is a server that answers), and a `triage_url` with no host connects nowhere (`unreachable`),
+  where `http.client` alone would dial this machine.
 - **The model never receives a secret.** `Triage._redacted` is the one door: every message is redacted of
   `Config.secrets()` and the token patterns as it is sent, whatever built it (title, evidence, a daily look's read,
   the host's notes, tool output), so a path added later is covered too. A tool's output is also redacted before it is
