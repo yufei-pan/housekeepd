@@ -2184,48 +2184,30 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   while anyone is queued, goes `queued` with `agent_held`, and so do untyped words held for a process's exit when no
   slot is free. `tick` starts the oldest by `held.at`. A queued case that closed meanwhile still starts: a turn on a closed
   case goes on.
-- *Stop* (`stop_turn`, called under no lock). `queued` or `limited`: `idle`, `stopped`, what it held is dropped, and the
-  line names it. The line names every word a Stop drops, live process or not (the user's pick 2026-11-14, "Name them"):
-  `stopped: <why>; dropped what was waiting: <words>`, in the order told, then the row's own held words (a `closing`
-  row's; a live row's copy reads as nothing, so nothing is named twice). A word written to Claude Code waits
-  in its own queue, where forgetting it drops nothing: a plain interrupt ends the turn and the CLI then runs what was
-  queued, even with stdin closed at once (probed on 2.1.325, 2026-11-14). So when this process's `init` listed
-  `interrupt_cancel_queued_v1` (`CANCELS`: in the Agent SDK's docs, 2.1.219 on), the interrupt says `cancel_queued:
-  true`; the CLI then drops what waits and answers `{"still_queued": [], "cancelled": [<uuids>]}`, and no queued turn runs (the user's
-  pick 2026-11-14, "Cancel queued words"). Nothing but the first message is written before the first `init`
-  (`_flush`), so before it nothing has listed the capability and the interrupt goes plain: it aborts the first
-  message's turn before any model call (probed, 2.1.325), which is the stopped turn's, and the CLI ends with its
-  stdin. Words told meanwhile wait in the outbox and are dropped unwritten. `_stop_process` sorts the process's words
-  under its write lock, where no flush is half-way, so each is in one place: never written (the outbox, and a first
-  message the Stop beat) or listed as `cancelled` is dropped and named. A listed word is found by its uuid in `stamps`,
-  the words in the order written, not in `unseen`: from a CLI that says nothing of what it started, a turn's `result`
-  clears that, and a word the turn did not fold in is still queued in the CLI then. A written word the answer doesn't list was taken by a turn that has ended or by the stopped one (a
-  word the CLI folded into it, or the first message just started), so it isn't named. With no answer read (no cancel asked, as with
-  an older CLI, or none within `CANCEL_WAIT_S`) and a follow-up line ever written, nothing says which of the sent words
-  still wait, and any list would be a guess (three reviews each found a wrong one): the line names none of the sent words, and adds
-  `Claude Code didn't confirm the cancel: what it was already sent may still run`. The condition is not narrowed by
-  whether the interrupt could be written: stdin shut says nothing of what waits. `stop_turn` waits up to `CANCEL_WAIT_S`
-  (1 s; 2.1.325 answered 6 of 6 probes within 9 ms, five during a running Bash tool and one during model output) for
-  the answer, when the process's `init` listed the capability, the interrupt went out and a follow-up line was ever
-  written to it. The first Stop, or one with no live process, with nothing waiting says `stopped: <why>` alone; a
-  repeat Stop writes a line only for what was held since the first, so with nothing new it writes none. The sentence's
-  known limitation is in `docs/limitations.md` (decided on the user's behalf, 2026-11-15). The words are the
-  person's and the agent's own: `agentrules.without_notes` takes housekeepd's own notes off the start of each
-  (the carry-on's, the restart's, the caution's `_unproved` adds), as `_finish` keeps the carry-on out of what it
-  holds, so a Stop during a carry-on's start-up or a retry's names the words behind the note, or none (round 1 of a
-  review).
-  A live process: `stop_at` is set and the state goes `closing` in the same lock block that drops the
-  held words, so a message landing meanwhile is held for the resume, not sent and then voided; `stop_at` makes the
-  interrupt's error `result` no failure; prompts are voided through the one path that also forgets their raw input and
-  their tool, so a `control_cancel_request` and a cut `tool_result` add no line; unwritten words are dropped;
-  `interrupt` goes in, and stdin closes when the interrupt's `result` comes, or at once when no turn is running
-  (SIGTERM is the backstop). Only the answer to that interrupt is read of the `control_response`s; of the
-  `command_lifecycle` frames uuid-stamped lines bring, only the states the held words' rules name are read (*Restart*). `tick` sends SIGTERM to the group 10 s after `stop_at`, SIGKILL 5 s after that. A stop
-  beats a missing session and a limit, also one that lands while the exit's lines are being written (`_finish` looks
-  again under its last lock). A message after a Stop is new intent: it is held, and starts `--resume` at exit. A Stop
-  during the `Popen` sends no first message. No process is stopped for its age (the 6-hour stop went on 2026-11-07:
-  the longest real turn took 1.75 h and none hung; Claude Code bounds its own tool calls, a person can Stop any turn,
-  and the scout's, which nobody watches, is replaced by the next day's).
+- *Stop* (`stop_turn`, called under no lock). A message after a Stop is new intent: it is held, and starts a `--resume`
+  at the exit. A `queued` or `limited` case goes `idle`, `stopped`, and what it held is dropped.
+  - *What it drops is named* (the user's pick of 2026-11-14, "Name them"): `stopped: <why>; dropped what was waiting:
+    <words>`, in the order told, the row's own held words last. They are the person's and the agent's words alone
+    (`agentrules.without_notes` takes housekeepd's notes off). A repeat Stop writes a line only for what was held since
+    the first.
+  - *A word written to Claude Code waits in its queue,* where forgetting it drops nothing: after a plain interrupt the
+    CLI runs it. So when the process's `init` listed `CANCELS`, the interrupt says `cancel_queued: true` (the user's
+    pick of 2026-11-14, "Cancel queued words"), and its answer lists the uuids it cancelled. Before the first `init`
+    only the first message is written (`_flush`), whose turn a plain interrupt aborts.
+  - *So `_stop_process` names* what was never written (the outbox, a first message the Stop beat) and what the answer
+    lists, found by uuid in `stamps`: `unseen` may have lost it at a `result`. It sorts them under the write lock, where
+    no flush is half-way. A written word the answer doesn't list was taken by a turn, and isn't named.
+  - *With no answer* within `CANCEL_WAIT_S`, or none asked for, and a follow-up ever written, nothing says which sent
+    words still wait. The line names none of them and adds `Claude Code didn't confirm the cancel: what it was already
+    sent may still run` (docs/limitations.md, "A Stop that gets no answer to its cancel names none of the words it
+    sent").
+  - *A live process.* `stop_at` and `closing` are written in the lock block that drops the held words, so a message
+    landing meanwhile is held for the resume. `stop_at` makes the interrupt's error `result` no failure, and beats a
+    missing session and a limit, also when it lands while the exit's lines are written. Its prompts are voided. Stdin
+    closes when the interrupt's `result` comes, or at once with no turn running; `tick` sends SIGTERM to the group 10 s
+    after `stop_at` and SIGKILL 5 s after that. A Stop during the `Popen` sends no first message.
+  - No process is stopped for its age: Claude Code bounds its own tool calls, a person can Stop any turn, and the
+    scout's, which nobody watches, is replaced by the next day's.
 - *Out of limit.* Each `rate_limit_event` goes to meta `agent_limit` as `{status, resets_at, kind, at}`, so a restart keeps
   it. Only `rate_limit_info.status == "rejected"` plus a failed turn makes a case `limited`, with one exception, the
   CLI's own: a `rejected` event with `isUsingOverage` true is a turn running on bought credits, and is kept as `allowed`
