@@ -1853,7 +1853,8 @@ def test_many_closes_stay_one_line_and_take_none_of_the_looks_own_eight(store, b
 
 def test_a_morning_as_full_as_a_real_one_still_brings_the_phone_what_the_looks_raised_and_closed(store, book):
     """Two dozen open findings alone near fill the body, and every other section has lines of its own, so the digest
-    cuts all it may. What a look says needs the user, and what it closed, had no push: the pushed body holds both."""
+    is cut. What a look says needs the user, and what it closed, had no push: the pushed body holds both. The notes make
+    room for the looks' own lines, the inbox and the suggestions, and no open fail or warn goes for them."""
     from hkcore.notify import BODY_MAX, Notifier
     look = look_of(store, book, "vps", NOW)
     book.verdict(look["id"], Verdict(["x"], attention=[{"title": "Reboot pending on vps"}]), None, NOW + 60)
@@ -1883,9 +1884,12 @@ def test_a_morning_as_full_as_a_real_one_still_brings_the_phone_what_the_looks_r
     assert len(body.encode()) <= BODY_MAX
     assert lines[:2] == ["kvm: needs you: kvm's root login keys hold one nobody added",
                          "Closed by the daily look: 1 (vps: Reboot pending on vps)"]
-    at = lines.index("Daily look:")    # the looks' own lines are cut, every one here
-    assert lines[at + 1] == "… %d more on the page" % (3 * len(HOSTS))
-    assert any(l.startswith("note hub: open finding") for l in lines)
+    assert sum(l.startswith(("fail hub: open finding", "warn hub: open finding")) for l in lines) == 8
+    notes = sum(l.startswith("note hub: open finding") for l in lines)
+    assert 0 < notes < 16 and lines[10 + notes] == "... and %d more on the page" % (16 - notes)
+    at = lines.index("Daily look:")
+    assert lines[at + 9] == "… %d more on the page" % (3 * len(HOSTS) - 8)    # its own eight lines are all there
+    assert sum(l.startswith(("a note: ", "an idea ", "web1: unit new")) for l in lines) == 8
 
 
 def test_detail_lists_the_taps_the_server_takes(store, book):    # the page and hk read these

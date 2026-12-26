@@ -967,6 +967,27 @@ def test_digest_trims_cleared_then_look_then_inbox_then_findings(ntfy):
     assert 0 < shown < 8 and "… %d more on the page" % (8 - shown) in lines
 
 
+@pytest.mark.parametrize("wide", [80, 400])    # a look's line: all eight fit once some notes went; not even with none left
+def test_digest_trims_plain_notes_before_what_a_person_can_act_on(wide):
+    """A morning's digest held 13 plain notes and three lines of the look, with 16 more on the page."""
+    warns = [{"tool": "t", "host": "web1", "key": "w%d" % i, "level": level, "text": "u%d failed" % i}
+             for i, level in enumerate(("warn", "fail", "warn"))]
+    plain = [{"tool": "t", "host": "hub", "key": "n%d" % i, "level": "note", "text": "%d " % i + "n" * 200}
+             for i in range(13)]
+    extras = dict(EXTRAS, look_lines=["vps: " + "l" * (wide - 5)] * 8, inbox_lines=["asked: " + "i" * 190] * 3,
+                  suggestion_lines=["idea: " + "s" * 190] * 3)
+    cleared = [{"level": "warn", "host": "h9", "text": "over", "first_seen": T - 600, "closed": T}]
+    _, body = digest_text(dict(STATUS, findings=plain + warns), {}, 0, PAGE, cleared=cleared, extras=extras)
+    assert len(body.encode()) <= BODY_MAX and "warn h9: over" not in body    # what is over still goes first
+    lines = body.splitlines()
+    assert lines[:3] == ["fail web1: u1 failed", "warn web1: u0 failed", "warn web1: u2 failed"]
+    kept = sum(l.startswith("note hub: ") for l in lines)
+    assert lines[3 + kept] == "... and %d more on the page" % (13 - kept)    # still true: each hidden one is counted
+    look = sum(l.startswith("vps: ") for l in lines)
+    assert (0 < kept < 13 and look == 8) if wide == 80 else (kept == 0 and 0 < look < 8), (kept, look)
+    assert sum(l.startswith("asked: ") for l in lines) == sum(l.startswith("idea: ") for l in lines) == 3
+
+
 def test_digest_counts_quiet_captures_and_hogs_with_link(ntfy, store):
     OWL = dict(GOOD, triage_name="owl")    # the name as written, never capitalised
     for quiet, want in (({"capture": 4, "hog": 1}, "owl kept 4 captures and 1 hog alert quiet: https://page/#cases"),

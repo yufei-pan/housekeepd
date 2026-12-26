@@ -237,7 +237,8 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     every Auto-fix paused, the notes needing Claude Code, what triage kept quiet, and the scout's and Monday's tasks
     lines; then the warn and fail findings `cleared` since the last digest (closed store rows: host,
     text, first seen, how long it lasted), the 24 h numbers and the page link. Over BODY_MAX bytes, cleared lines go
-    first, then the look lines, the fixed ones, the host lines, the suggestions, the inbox lines, then open ones; what
+    first (they are over), then the open notes, which a person can only know, then the look lines, the fixed ones, the
+    host lines, the suggestions, the inbox lines, and last the open warn and fail lines; what
     Claude waits on never goes (it had no push), nor a `look_first` line (nothing a look says pushes), nor a paused
     line (a pause is never forgotten), the scout's line, the
     tasks line and the `Off:` line of each tool that's off. A finding in `extras["autofixed_findings"]` (the ids of the
@@ -316,8 +317,10 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     # no section tries more lines than BODY_MAX can fit (each costs a byte or more and its line end)
     counts = [min(n, BODY_MAX) for n in (len(lines), min(len(looks), LOOK_LINES_MAX), len(inbox), len(fixed),
                                          min(len(gone), CLEARED_MAX), len(fresh), len(ideas))]
-    for i in (4, 1, 3, 5, 6, 2, 0):    # what goes first: cleared, look, fixed, host lines, suggestions, inbox, open findings
-        while counts[i] > 0 and len(build(*counts).encode()) > BODY_MAX:
+    urgent = sum(f["level"] != "note" for f in rows)    # of `lines`, the first ones
+    # what goes first: cleared, open notes, look, fixed, host lines, suggestions, inbox, open warn and fail lines
+    for i, keep in ((4, 0), (0, urgent), (1, 0), (3, 0), (5, 0), (6, 0), (2, 0), (0, 0)):
+        while counts[i] > keep and len(build(*counts).encode()) > BODY_MAX:
             counts[i] -= 1
     return "housekeepd: " + status["verdict"]["text"], build(*counts)
 

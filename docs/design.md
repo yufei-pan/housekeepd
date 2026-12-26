@@ -3200,8 +3200,8 @@ it; the scout reviews it, through `listeners:<host>`.
   `see the page` when not; then `Claude waits for your answer:`, one line per prompt that had no push (above). Then open
   warnings, the daily look's own digest lines (`Daily look:`, host order, at most 8, then `… N more on the page`), inbox
   answers, the notes waiting for a person, the counts of what the local model kept quiet, and what cleared since the last
-  digest. Until 2026-12-24 a look's `needs you` lines stood in the `Daily look:` section, which the size cut takes before any
-  open finding: with two dozen findings open, none of its lines was left (the digests of 12-22 to 12-25 showed none). From
+  digest. Until 2026-12-24 a look's `needs you` lines stood in the `Daily look:` section, which the size cut then took before
+  any open finding: with two dozen findings open, none of its lines was left (the digests of 12-22 to 12-25 showed none). From
   the safe list
   (`SafeList.digest_parts`): "Fixed automatically", one line per run judged worked since the last digest
   (`safe_runs.judged`, the verdict time: the finding closing while the tool is still running is judged when the
@@ -3231,9 +3231,10 @@ it; the scout reviews it, through `listeners:<host>`.
   `max_waiting` set and reached it starts `it has stopped filing: n are waiting`, whether or not there was a look; then
 `withdrew n suggestions`, those closed `withdrawn` since the last digest. On a local
   Monday, `Tasks: n waiting`. A CVE has no line of its own here: it shows as an open finding. Over the size limit,
-  cleared lines go first, then the look's, the fixed ones, the host lines, the suggestions, the inbox's, then the open
-  findings; a paused line, the `Off:` lines and the `Scout:` and `Tasks:` lines are never dropped. No line is cut by a
-  count of its own: each is whole or gone, with the count of what went. A host line's cut says no
+  cleared lines go first, then the open notes, then the look's, the fixed ones, the host lines, the suggestions, the
+  inbox's, and last the open warn and fail lines: what a person can act on stays longer than what they can only know (a
+  digest once kept 13 notes and cut the look to three lines); a paused line, the `Off:` lines and the `Scout:` and
+  `Tasks:` lines are never dropped. No line is cut by a count of its own: each is whole or gone, with the count of what went. A host line's cut says no
   number (`… more in hk inventory --changes 1d`), since the list may end in a count of its own. `send_ntfy` makes the
   last cut of every push with `cut_marked` at `BODY_MAX`, so a digest whose never-dropped lines pass it alone ends in `…`.
 
