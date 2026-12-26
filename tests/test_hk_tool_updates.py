@@ -1128,16 +1128,24 @@ def test_whole_tool_on_python_39(tmp_path):
 
 def test_the_program_itself_reads_its_arguments_and_exits_as_main_says(tmp_path):
     """Every other test calls main() with arguments of its own; here the file runs, with the host's commands from its PATH."""
+    def stub(name, text):
+        (tmp_path / name).write_text("#!/bin/sh\n%s\n" % text)
+        (tmp_path / name).chmod(0o755)
     for name, text in (("dnf", "exit 0"), ("journalctl", "echo '!! node failed'"),
                        ("systemctl", "echo Result=exit-code; echo 'ExecMainExitTimestamp=%s'; echo LoadState=not-found; "
                                      "echo InvocationID=%s" % (GPU1_WHEN, INVOCATION))):
-        (tmp_path / name).write_text("#!/bin/sh\n%s\n" % text)
-        (tmp_path / name).chmod(0o755)
+        stub(name, text)
     env = {"PATH": str(tmp_path), "PYTHONPATH": str(HK / "tools" / "_lib"), "HK_HOST": "vps"}
-    r = subprocess.run([sys.executable, str(HK / "tools" / "updates" / "run"), "--detail"], capture_output=True, text=True,
-                       env=env, timeout=60)
+
+    def start():
+        return subprocess.run([sys.executable, str(HK / "tools" / "updates" / "run"), "--detail"], capture_output=True,
+                              text=True, env=env, timeout=60)
+    r = start()
     assert r.returncode == 0, r.stderr
     assert "daily update failed at node (dnf-automatic.service" in r.stdout and "```log" in r.stdout
+    stub("systemctl", "exit 1")    # nothing about the unit is read: the run failed, and its exit says so
+    r = start()
+    assert r.returncode == 1, r.stderr
 
 
 def test_state_words_are_coloured():

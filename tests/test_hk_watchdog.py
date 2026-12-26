@@ -835,6 +835,8 @@ def test_unreadable_or_bad_conf_is_a_start_error_naming_the_file(env, capsys):
 
 
 def test_topic_only_file_needs_no_section_header(env):
+    env.conf.write_text("; mine\n[watchdog]\nntfy_url = %s\n" % env.ntfy.url)    # a `;` comment first: no second header is added
+    assert load_module().load_config([str(env.site), str(env.conf)])["ntfy_url"] == env.ntfy.url
     env.conf.write_text("\n# the topic\n\n; mine\nntfy_url = %s\nstate = %s\ntimeout = 2\n" % (env.ntfy.url, env.state))
     cfg = load_module().load_config([str(env.site), str(env.conf)])
     assert cfg["ntfy_url"] == env.ntfy.url and cfg["timeout"] == 2

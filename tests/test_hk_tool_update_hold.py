@@ -380,6 +380,8 @@ def test_the_program_itself_reads_its_arguments_and_the_clock(tmp_path):
                         (["container=bot-core", "reason=r", "weigh_start=tonight"], "weigh_start= must be")):
         rc, out, err = start(*args)
         assert (rc, out) == (2, "") and err.startswith("update-hold: " + words), args
+    rc, out, err = start("container=bot-core", "reason=r", "weigh_start=%d" % (time.time() - 2 * DAY))
+    assert rc == 0 and "would already have ended" in out, err    # a clock that reads too small calls this the future
     rc, out, err = start("container=bot-core", "reason=r", "weigh_start=%d" % (time.time() + DAY))
     assert rc == 0 and "fail [hold:bad_start]" in out and "is in the future" in out, err
 

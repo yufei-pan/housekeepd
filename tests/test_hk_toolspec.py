@@ -1,7 +1,9 @@
 from datetime import date
 import dataclasses
 import errno
+import io
 import re
+import tarfile
 
 import pytest
 
@@ -12,6 +14,7 @@ import shutil
 
 from hkcore import toolspec
 from hkcore.config import Config
+from hkcore.runner import bundle
 from hkcore.toolspec import (TAMPERED, UNAPPROVED, ArgError, NO_HOST, canonical_args, fix_label, folder_digest, inventory,
                              load_agent_tools, load_all, load_folder, load_tools as _load_tools, overlay_file,
                              overlay_files, overlay_summary, parse_duration, present_dirs, resolve_args, tool_files)
@@ -729,6 +732,8 @@ def test_a_link_to_a_folder_is_a_link_in_the_digest_and_in_what_a_run_ships(tmp_
     (other / "later").write_text("x")
     assert folder_digest(folder) == before
     assert sorted(overlay_files([folder])) == ["data", "run", "tool.toml", "up"]
+    with tarfile.open(fileobj=io.BytesIO(bundle(overlay_files([folder]), {}, [], "hub"))) as tar:
+        assert tar.getmember("data").issym() and tar.getmember("up").issym()
 
 
 def test_digest_tells_a_file_from_its_name_and_bytes_shifted(tmp_path):
