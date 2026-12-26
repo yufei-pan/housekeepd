@@ -892,17 +892,21 @@ def test_a_run_that_ends_while_scrolled_up_says_so_in_its_head_row():
     assert texts(long.frame(app, 40, 10))[0].endswith("… · running")    # the state is never cut
 
 
-def test_a_sixty_line_confirm_scrolls_and_its_typed_line_shows():
+def test_a_sixty_line_confirm_opens_at_its_top_and_typing_scrolls_to_its_line():
+    """Opened at its end, a long command showed its last lines alone, with nothing saying that its start stood above."""
     view = tui.confirm("\n".join("line %d" % i for i in range(1, 61)), lambda app: None)
     app = _app()
     first = texts(view.frame(app, 80, 24))
-    assert first[0] == "line 1" and first[-2:] == ["> _", tui.CONFIRM_KEYS] and "line 60" in first
+    assert first[:2] == ["line 1", "line 2"] and "> _" not in first and "line 60" not in first
+    assert re.fullmatch(r"… \d+ more lines", first[-2]) and first[-1] == tui.CONFIRM_KEYS
+    view.key(app, "y")    # typing takes the window to the line
+    typed = texts(view.frame(app, 80, 24))
+    assert typed[-2] == "> y_" and "line 60" in typed
     for _ in range(80):
         view.key(app, "up")
-    top = texts(view.frame(app, 80, 24))
-    assert "line 2" in top and re.fullmatch(r"… \d+ more lines", top[-2])
-    view.key(app, "y")    # typing takes the window back to the line
-    assert texts(view.frame(app, 80, 24))[-2] == "> y_"
+    assert "line 2" in texts(view.frame(app, 80, 24))
+    short = texts(tui.confirm("Restart smbd on hub?", lambda app: None).frame(app, 80, 24))
+    assert "> _" in short and not any("more lines" in t for t in short)    # a short question looks as it did
 
 
 def test_the_dashboard_view_is_what_hk_dashboard_draws_and_scrolls():
@@ -1114,8 +1118,8 @@ def test_enter_sends_only_a_tap_that_is_drawn_marked_in_the_window():
     _drive(client, [tui.CaseView(24)], scroll + [["enter"], ["enter"]] + YES, size)
     assert client.posts == [("/api/prompts/31", {"allow": True})]
     client = read()    # the scroll and the Enter in one read: no frame between them, and still nothing is sent
-    _drive(client, [tui.CaseView(24)], [["1"], ["pgdn", "pgdn", "pgdn", "enter"]], size)
-    assert client.posts == []
+    app = _drive(client, [tui.CaseView(24)], [["1"], ["pgdn", "pgdn", "pgdn", "enter"]], size)
+    assert client.posts == [] and shown(app)[0] != "Allow prompt 31?"    # and no question either
 
 
 def _long_command():
@@ -1182,7 +1186,8 @@ def test_enter_sends_a_tap_the_window_was_scrolled_back_to_by_hand():
     n = next(n for n in range(1, 200) if MARKED_ALLOW in _sent(away + [["up"]] * n, size)[1])
     assert n > 1 and MARKED_ALLOW not in _sent(away, size)[1]    # the tap was out of the window, and several lines up
     assert _sent(away + [["up"]] * n + [["enter"]] + YES, size)[0] == [ALLOW]
-    assert _sent(away + [["up"]] * (n - 1) + [["enter"]], size)[0] == []    # a line short of it: not drawn, not sent
+    posts, frame = _sent(away + [["up"]] * (n - 1) + [["enter"]], size)    # a line short of it: not drawn, not sent
+    assert posts == [] and frame[0] != "Allow prompt 31?"    # not asked either
 
 
 def test_a_number_after_a_scroll_brings_its_tap_into_view_drawn_marked():
@@ -1367,6 +1372,12 @@ def _frames():
         view.text = text
         return view
 
+    def long_confirm(typed=""):    # a question opens at its top: the view names its typed line once a key is typed
+        view = tui.confirm("\n".join("line %d" % i for i in range(60)), lambda app: None)
+        if typed:
+            view.key(None, typed)
+        return view
+
     def tools_view(ts, index):
         view = tui.ToolsView()
         view.tools, view.index = ts, index
@@ -1401,8 +1412,8 @@ def _frames():
          tui.LINE_KEYS, "_"),
         ("confirm", lambda: tui.confirm("Restart smbd on hub?", lambda app: None), st, 1,
          clipped("Restart smbd on hub?"), tui.CONFIRM_KEYS, "> _"),
-        ("confirm long", lambda: tui.confirm("\n".join("line %d" % i for i in range(60)), lambda app: None), st, 1,
-         clipped("line 0"), tui.CONFIRM_KEYS, "> _"),
+        ("confirm long", long_confirm, st, 1, clipped("line 0"), tui.CONFIRM_KEYS, None),
+        ("confirm long, typed", lambda: long_confirm("y"), st, 1, clipped("line 0"), tui.CONFIRM_KEYS, "> y_"),
         ("run", lambda: run(2, {"exit": 0}), st, 1, run_head("done"), run_keys % "", "Done."),
         ("run long", lambda: run(200, None), st, 1, run_head("running"), run_keys % ", the run goes on", "out 199"),
         ("tools", lambda: tools_view([JOURNAL, CHANGES], 1), st, 1, clipped("Tools"), tools_keys, "> unit-restart"),
@@ -1996,6 +2007,10 @@ def test_a_long_prompt_shows_whole_and_marking_allow_scrolls_to_its_end(api, scr
     t.until("line 1\r")
     t.press("pgdn")
     t.until(lambda f: "line 1\r" not in f and "line 21" in f)    # a page is the 21 rows the marker leaves
+    t.press("1", "enter")    # the question opens at the command's top, and says that more follows
+    t.until("Allow prompt 31?")
+    asked = t.frame()
+    assert "line 1\r" in asked and re.search(r"… \d+ more lines", asked) and "line 61" not in asked
     assert api.posts() == []
 
 

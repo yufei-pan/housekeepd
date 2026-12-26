@@ -393,7 +393,8 @@ def allow_words(p):
 
 
 def accept_words(c):
-    """The confirm of an Accept: the suggestion's title, for the same reason."""
+    """The confirm of an Accept, naming the suggestion: the number may have been read as a prompt's tap, which turns
+    into Accept once that prompt is answered elsewhere."""
     return "Accept case %d? Claude carries it out:\n    %s" % (c["id"], c.get("title") or "")
 
 
@@ -1044,8 +1045,11 @@ class AskView(View):
 
 def confirm(words, then):
     """A confirm, the page's one: `words` and a typed line. `y` or `yes` and Enter is `then(app)`; Enter on anything
-    else, or Esc, runs nothing."""
-    return AskView(words, lambda app, text: then(app) if text.strip().lower() in YES else None, CONFIRM_KEYS)
+    else, or Esc, runs nothing. It opens at its top, and typing takes the window to the line: opened at the line, a long
+    command showed its end alone, with nothing saying that more stood above it."""
+    view = AskView(words, lambda app, text: then(app) if text.strip().lower() in YES else None, CONFIRM_KEYS)
+    view.follow = False
+    return view
 
 
 class RunView(View):

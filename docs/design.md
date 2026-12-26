@@ -4261,7 +4261,9 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   draw the tap (scrolled away, a note in the window's last rows, a window of one row, which shows only "… N more
   lines"), Enter takes the window back to it and sends nothing; a number and Enter typed together send at once. A
   confirm is a typed line under its words: `y` (or `yes`) and Enter goes ahead; Enter on anything else, or Esc, runs
-  nothing and goes back. Everything that sends is a tap: a case's Allow and Deny of each command prompt, and Open the
+  nothing and goes back. It opens at its top: long words end in "… N more lines" with the typed line below them, and
+  typing takes the window to the line (opened at the line, a long command showed its end alone, with nothing saying that
+  more stood above it). Everything that sends is a tap: a case's Allow and Deny of each command prompt, and Open the
   conversation. So no request that changes anything, and no `zellij action`, goes out on any key but Enter, and text
   with no line break in it can only mark, scroll, type, open a view or quit (a `q` outside a typed line quits; nothing
   is sent). That is what keeps a paste safe where the terminal sends it as keys: zellij's web client on a touch device
@@ -4302,17 +4304,18 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   and "Deny prompt N", posting `/api/prompts/<id>` `{allow: true}` (after one confirm that shows the command whole) or
   `{allow: false, message?}` (Deny takes a reason on
   a typed line). Allow and Accept ask, and no other tap of a case but Expected does: a number is typed for the screen that
-  was read, and a refresh in between can put another prompt, or another suggestion, under it, so "1, Enter" could let a
-  command run that nobody had read. The confirm follows no refresh, and names what the yes is for. Allow is left out where the server marks the prompt `cut` or gives an `allow_why` (what would run
-  differs). Allow does not wait until the whole command was shown, and that is a ruling, not a bug: the server alone
-  decides whether a prompt may be allowed, the case view shows the command whole (from the detail), a window too short
-  for it says so in its "… N more lines" row, and the command sits right above its taps, so marking Allow scrolls the
-  window to the command's last lines, as the confirm's window stands on them; the page's Allow does not wait for a scroll
-  either. A question
-  is not answered here: it shows its text and `hk prompt <id> answer`. The Tools list says which tools only the page
-  runs ("page only") and opens no form for one; a form with no field to fill (no parameters, and one host) has no typed
-  line (`q` quits there, and the arrows scroll its description); the form posts `{tool, host, args, detail: true,
-  by_hand: true}`, each field as the page fills it (`initial_value`), trimmed and left out when empty, the host one of
+  was read, and a refresh in between can put another tap under it (another prompt, or the case's Accept once a prompt is
+  answered elsewhere), so "1, Enter" could let a command run that nobody had read. The confirm follows no refresh, and
+  names what the yes is for. Allow is left out where the server marks the prompt `cut` or gives an `allow_why` (what
+  would run differs). Allow does not wait until the whole command was shown, and that is a ruling, not a bug: the server
+  alone decides whether a prompt may be allowed, the case view shows the command whole (from the detail), a window too
+  short for it says so in its "… N more lines" row, and the command sits right above its taps, so marking Allow scrolls
+  the window to the command's last lines, while the question opens at its first; the page's Allow does not wait for a
+  scroll either. A question is not answered here: it shows its text and `hk prompt <id> answer`. The Tools list says
+  which tools only the page runs ("page only") and opens no form for one; a form with no field to fill (no parameters,
+  and one host) has no typed line (`q` quits there, and the arrows scroll its description); the form posts `{tool, host,
+  args, detail: true, by_hand: true}`, each field as the page fills it (`initial_value`), trimmed and left out when
+  empty, the host one of
   the names the server sends (a tool that runs on any host comes as the fleet's names), and `confirm: true` after its
   one confirm for a `changes` or `needs_confirm` tool. A refusal shows the server's words, a 410 on a prompt too. A
   run's output streams through `term.LiveStream` (its `render` keeps the lines, to fit them), and a run left with Esc
