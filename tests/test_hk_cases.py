@@ -1436,6 +1436,7 @@ def test_look_once_per_local_day_on_dst_days(store, notifier):
             assert book.maybe_look(local(day + later)) is False
         for c in store.triage_rows(("queued",)):    # the looks ran
             book.verdict(c["id"], Verdict(["fine"]), None, local(day + "T07:40:00"))
+        assert store.triage_rows(("queued",)) == [] and book.maybe_look(local(day + "T12:01:00")) is False    # the day's mark
     looks = [c for c in store.cases(limit=100) if c["kind"] == "look"]
     assert len(looks) == 2 * len(HOSTS)
     assert local("2026-11-01T07:30:00") - local("2026-11-01T00:30:00") == 8 * 3600    # the hour repeated
@@ -2908,7 +2909,10 @@ def _an_ask(store, book):
 
 
 def _a_rule_case(store, book):
-    return open_fail(store, book)[0]
+    cid = open_fail(store, book)[0]
+    book.tick(NOW + WAIT_S)
+    assert store.case(cid)["decided"] == "push"    # as a capture that counts: it is refused for its kind
+    return cid
 
 
 def _a_quiet_capture(store, book):

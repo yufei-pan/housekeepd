@@ -6431,21 +6431,25 @@ def test_a_tool_an_hour_apart_is_slow_and_one_under_it_is_quick(tmp_path):
         engine.store.close()
 
 
-def test_close_waits_for_both_pools(tmp_path):
-    runner = HeldRunner(Clock(NOW), "a-quick", "a-slow")
-    engine = pools_engine(tmp_path, runner, ("a-quick", "60s"), ("a-slow", "6h"), ("b-slow", "6h"))
+@pytest.mark.parametrize("held", [("a-quick", "a-slow"), ("a-quick",), ("a-slow",)], ids=" and ".join)
+def test_close_waits_for_both_pools(tmp_path, held):
+    """For each alone too: with a run held on both, waiting for either one would look the same."""
+    runner = HeldRunner(Clock(NOW), *held)
+    engine = pools_engine(tmp_path, runner, ("a-quick", "60s"), ("b-quick", "60s"), ("a-slow", "6h"), ("b-slow", "6h"))
+    queued = {name.replace("a-", "b-") for name in held}    # each pool has one worker
+    rest = {"a-quick", "b-quick", "a-slow", "b-slow"} - queued
     closer = threading.Thread(target=engine.close, daemon=True)
     try:
         engine.tick(NOW)
-        wait_until(lambda: {"a-quick", "a-slow"} <= set(runner.entered))
+        wait_until(lambda: set(runner.entered) == rest and set(runner.finished) == rest - set(held))
         closer.start()
-        wait_until(lambda: engine._pool._shutdown and engine._slow_pool._shutdown)    # told at once, with both still running
-        assert closer.is_alive() and runner.finished == []
+        wait_until(lambda: engine._pool._shutdown and engine._slow_pool._shutdown)    # told at once, with a run still going
+        closer.join(0.3)    # a close that waits for nothing is over well before
+        assert closer.is_alive()
     finally:
         runner.release.set()
     closer.join(30)
-    assert not closer.is_alive() and sorted(runner.finished) == ["a-quick", "a-slow"]    # b-slow queued: it never starts
-    assert "b-slow" not in runner.entered
+    assert not closer.is_alive() and set(runner.finished) == set(runner.entered) == rest    # what was queued never starts
     assert engine.store._query("SELECT count(*) FROM runs WHERE ended IS NULL")[0][0] == 0
     engine.store.close()
 
