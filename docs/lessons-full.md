@@ -2889,9 +2889,10 @@ entries go last, in the same commit as the change:
 - Changed: every spawn of the CLI passes `agentrules.DECLARED` (`--strict-mcp-config`, `--setting-sources user`,
   `--system-prompt-snapshot off`), and the settings it gets say `autoMemoryEnabled` false. A turn has no MCP server; a
   site gives one back in the script its `[agent] command` names. Claude Code 2.1.267 is the oldest that knows the flags.
-  And every user line says what it is: `client_composed`, then `origin` human for what a person typed or tapped, or
-  `isSynthetic` for housekeepd's own text and what it quotes; a spawn with both sends two lines. A person's `/name` or
-  `@file` reaches Claude as text.
+  And every user line says what it is: `origin` human for what a person typed or tapped, or `isSynthetic` for
+  housekeepd's own text and what it quotes; a spawn with both sends two lines. `client_composed` is on housekeepd's own,
+  and on a person's only where they hold a `/name` or an `@file`, which then reach Claude as text (2026-12-25; it was on
+  every line at first, and Claude Code's own description of it says content the user did not type).
 - Why we had to change: a turn runs unattended and carries words that others wrote, so what it starts from, and whose
   words each message holds, are for housekeepd to say and not for the program to find. Nothing in use is lost: general
   turns had made 10 MCP calls in about 10,000, and none of the 93 messages typed so far used `/` or `@/`.
@@ -3061,3 +3062,17 @@ entries go last, in the same commit as the change:
   new side by side over all stored text, the made-up secrets and fresh keys, and keep the counts. Supersedes 2026-11-08 "A
   stream sends what it held as the door would", and in part 2026-11-07 "A secret is known by its value, at the door to its
   reader".
+
+## 2026-12-25 A frame on one message reaches as far as its reader takes it
+- Changed: where a person's words follow ours in one start, our message ends with a line that says so
+  (`agentrules.OURS_END`), and `agent-system.md` says that the mark on our message covers our part alone and that what
+  follows with no mark is the user's.
+- Why we had to change: Claude Code makes our message and the person's one, and puts a line over ours saying that it is
+  no user input. Nothing says where that ends, and our own prompt added that such a message is never the user asking: a
+  turn asked for a yes before it did what the person had just typed. Told in a prompt how far the line over ours reaches,
+  the same ask was done at once.
+- Original design was wrong because: it said who speaks in each message's own fields and took the reader to keep the two
+  apart as the fields do. The reader gets one message with one frame at its head.
+- Lesson: a mark or a frame that another program puts on one message reaches as far as that program's reader takes it.
+  Say where your part ends, in words the reader sees, and read what the program really sends before you rely on it to
+  keep two speakers apart.

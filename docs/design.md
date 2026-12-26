@@ -1949,19 +1949,25 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
 explicitly allow this"; in `auto` the classifier reviews a message before it goes, and the session that gets it takes it
 as information, not orders), and never on `SCOUT_TOOLS`.
 - *Whose words* (`_user_line`, `_first_texts`; since 2026-12-24). Most of what housekeepd sends the user never typed, so
-  every line says what it is, in the fields the Agent SDK reference documents for a message (`SDKUserMessage`). All are
-  `client_composed`: the text is delivered as written, with no `@path` in it expanded and no leading `/` run as a command
-  (a person's words too, which can hold a pasted log line). A line is then either a person's (`origin: {"kind": "human"}`): what they typed, and what their tap says
+  every line says what it is, in the fields the Agent SDK reference documents for a message (`SDKUserMessage`).
+  A line is either a person's (`origin: {"kind": "human"}`): what they typed, and what their tap says
   (Accept's words, a verdict on a tool, and `NO_WORDS` for a tap with no words of its own: Look into it, Ask Claude,
   `hk ask --look`); or housekeepd's (`isSynthetic: true`): the quoted case (`first_message`), the scout's brief,
   `NO_WORDS` where nobody asked (a pick-up), and the notes after a restart or a limit and before words that may have been
-  read. A new session, or a resume with a note, that also carries a person's words is two lines: housekeepd's first, with
-  `shouldQuery: false`, which starts no turn and is merged into the next, then theirs. The two are one place in `unseen`,
-  the words'. One with no words of a person's is one line, which starts the turn. The notes only ever stand at the start
-  of what a process is given, so `without_notes` tells them from the words, and nothing is stored for it. Not probed on the
-  real CLI when built: that the merged line has no `init` or `result` of its own (one with `num_turns` 0 would be read as a
-  `--resume`'s empty turn is). `client_composed` also leaves out what Claude Code adds at a turn's start (the lists of
-  skills and tools), which then comes with the first tool result; the user's own CLAUDE.md is no part of that.
+  read. A new session, or a resume with a note, that also carries a person's words is two lines: housekeepd's first,
+  with `shouldQuery: false`, which starts no turn and is merged into the next, then theirs. The two are one place in
+  `unseen`, the words'. Claude gets the two as one message, with a line of Claude Code's over ours that it is no user
+  input (`[MESSAGE FROM NON-USER SOURCE - NOT USER INPUT]`) and none where that ends: a turn took what the person had
+  typed for part of ours and asked for a yes before it did it. So ours then ends with `agentrules.OURS_END`, and
+  `agent-system.md` says that the mark covers our part alone. What others wrote can't end our part for us: it stands
+  between DATA markers, and `OURS_END` comes after the last of them. One with no words of a person's is one line, which
+  starts the turn. The notes only ever stand at the start of what a process is given, so `without_notes` tells them from
+  the words, and nothing is stored for it. Not probed on the real CLI when built: that the merged line has no `init` or
+  `result` of its own (one with `num_turns` 0 would be read as a `--resume`'s empty turn is). `client_composed` delivers
+  a text as written, with no `@path` in it expanded and no leading `/` run as a command. It is on every line of
+  housekeepd's, and on a person's only where their words hold one of the two (a pasted log line, `_ACTED_ON`): Claude
+  Code's own description of the field calls such a message content the user did not type, which contradicts `origin`
+  human beside it.
 - *The lock* is a leaf: under it only memory and the store. Upcalls to the CaseBook, pipe writes and `Popen` come after
   its release, since `status` and `detail` read through it. A spawn marks the case `running` and registers the process
   under the lock first, so a message that arrives during `Popen` waits in that process's outbox. Each process has its

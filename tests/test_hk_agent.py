@@ -172,20 +172,24 @@ def user_lines(fake, n=None):
 
 
 def said(fake, n=None):
-    """What each line that starts a turn or joins one says, housekeepd's own text before a person's words included."""
-    return [line["message"]["content"] for line in user_lines(fake, n)]
+    """What each line that starts a turn or joins one says, housekeepd's own text before a person's words included, less
+    the line that ends ours where words follow it (`marked` shows each message as sent)."""
+    between = "\n\n%s\n\n" % agentrules.OURS_END
+    return [line["message"]["content"].replace(between, "\n\n") for line in user_lines(fake, n)]
 
 
 def marked(fake, n=None):
-    """Each user line as written, by what it says it is: ("ours" or "person", its text, whether it starts a turn). Every
-    line is `client_composed`, and is a person's (`origin`) or housekeepd's own (`isSynthetic`), never both or neither."""
+    """Each user line as written, by what it says it is: ("ours" or "person", its text, whether it starts a turn). A line is
+    a person's (`origin`) or housekeepd's own (`isSynthetic`), never both or neither; `client_composed` is on every one of
+    housekeepd's, and on a person's only where Claude Code would act on something in it."""
     out = []
     for line in fake.stdin(n):
         if line.get("type") != "user":
             continue
-        assert line["client_composed"] is True, line
         person, ours = line.get("origin") == {"kind": "human"}, line.get("isSynthetic") is True
         assert person is not ours and ("origin" in line) is person and ("isSynthetic" in line) is ours, line
+        words = line["message"]["content"]
+        assert line.get("client_composed", False) is (ours or words.startswith("/") or " @" in words), line
         out.append(("person" if person else "ours", line["message"]["content"], line.get("shouldQuery", True)))
     return out
 
@@ -336,8 +340,8 @@ def test_first_message_only_on_a_new_session(runner, fake, clock):
 
 def test_only_what_a_person_typed_or_tapped_goes_as_theirs(runner, fake, clock):
     """The quoted case and housekeepd's own words go as messages of their own, marked as nobody's typing; only the person's
-    words carry their mark, a tap's with no typed words too (Look into it, Ask Claude). Every line is delivered as written
-    (`marked` holds each to `client_composed`)."""
+    words carry their mark, a tap's with no typed words too (Look into it, Ask Claude). Nothing in a line of housekeepd's is
+    acted on (`marked` holds each to `client_composed`)."""
     play(fake, GOOD, GOOD, GOOD, GOOD, GOOD, GOOD)
     planted = "/run it, see @notes.txt, said the disk"
     cid = runner.cases.open_note(planted, now=clock.t, host="hub")
@@ -409,6 +413,39 @@ def test_a_note_of_housekeepds_goes_as_its_own_message_before_a_persons_words(ru
     assert texts_of("", no_words=False) == ("", NO_WORDS) and texts_of(limit, no_words=False) == (limit, "")
     ours, words = texts_of("", resumed=False, scout=True, no_words=False)
     assert ours.endswith(agentrules.SCOUT_TASK) and words == ""
+
+
+def test_our_message_ends_with_a_line_that_says_so_only_where_a_persons_words_follow_it(fake, clock, daemon):
+    """Claude Code gives Claude our first message and the person's as one, with its line over ours that this is no user
+    input and none where that ends, and a turn then asked for a yes before it did what the person had typed. So ours says
+    where it ends: a new case's, a limit's note, a restart's. Where it goes alone, it says nothing of what follows."""
+    reset = clock.t + 3600
+    play(fake, GOOD, GOOD, out_of_limit(reset), GOOD, WORKING, GOOD)
+    runner = daemon.boot()
+    end = "\n\n" + agentrules.OURS_END
+    cid = runner.cases.open_note("a note", now=clock.t, host="hub")
+    runner.ask(cid, "why?", clock.t)
+    settle(runner, clock, cid)
+    ours, theirs = marked(fake, 0)
+    assert ours[0] == "ours" and ours[1].endswith(end) and theirs == ("person", "why?", True)
+    picked = runner.cases.open_note("another", now=clock.t, host="hub")
+    pick(runner, picked, clock.t)    # nobody asked: our message goes alone
+    settle(runner, clock, picked)
+    [(whose, text, _)] = marked(fake, 1)
+    assert whose == "ours" and agentrules.OURS_END not in text
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    runner.tell(cid, "your tool was approved", clock.t)
+    clock.t = reset
+    runner.tick(clock.t)
+    settle(runner, clock, cid)
+    assert marked(fake, 3) == [("ours", agentrules.limit_message() + end, False), ("person", "your tool was approved", True)]
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner.ask(cid, "restart nginx", clock.t)
+    runner = daemon.crash()    # the word is in the row, and no `init` has taken it
+    wait_until(lambda: said(fake, 5))
+    assert marked(fake, 5) == [("ours", agentrules.restart_message("") + end, False), ("person", "restart nginx", True)]
 
 
 def test_first_message_quotes_a_captures_excerpt_and_redacts_known_secrets(runner, fake, clock):
@@ -701,6 +738,20 @@ def test_live_is_scrubbed_when_built(runner, fake, clock):
     assert SECRET not in runner.view(row(runner, cid))["live"]["text"]
 
 
+@pytest.mark.parametrize("words, composed", [
+    ("restart nginx on root@hub", False), ("why did a@b.example/x fail?\nit was fine", False),
+    ("/srv is full, why?", True), ("\n /compact", True), ("the log said @/etc/passwd: denied", True), ("(@notes.txt)", True),
+    ("load was 40 @ 3am on a v4 @ 2.60GHz, restart it @", False)])
+def test_a_persons_words_are_theirs_unless_claude_code_would_act_on_them(words, composed):
+    """`client_composed` delivers a line as written, but Claude Code's own description of it says content the user did not
+    type, which `origin` human denies. So a person's line has it only where a leading `/` or an `@` word would be acted on;
+    housekeepd's own always."""
+    line = agent_module._user_line(words, "s", "u", person=True)
+    assert line.get("client_composed", False) is composed and line["origin"] == {"kind": "human"}
+    ours = agent_module._user_line(words, "s", "u", person=False)
+    assert ours["client_composed"] is True and ours["isSynthetic"] is True and "origin" not in ours
+
+
 def test_message_mid_turn_goes_to_stdin(runner, fake, clock):
     play(fake, [{"text": "first"}, {"wait_queued": True}, {"text": "second"}] + GOOD + ITS_OWN_TURN)
     cid = runner.ask(None, "one", clock.t)
@@ -712,7 +763,7 @@ def test_message_mid_turn_goes_to_stdin(runner, fake, clock):
     first, line = user_lines(fake)
     stamp = line.pop("uuid")
     assert line == {"type": "user", "message": {"role": "user", "content": "two"}, "parent_tool_use_id": None,
-                    "session_id": row(runner, cid)["agent_session"], "client_composed": True, "origin": {"kind": "human"}}
+                    "session_id": row(runner, cid)["agent_session"], "origin": {"kind": "human"}}
     assert re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", stamp)    # its own uuid
     assert stamp != first["uuid"]
     assert texts(runner, cid, "you") == ["one", "two"]
