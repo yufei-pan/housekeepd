@@ -553,19 +553,76 @@ def test_a_container_with_no_hit_on_the_list_has_its_loads_left_unread(tool, hos
     assert not go(tool, host, fake).findings and read == []
 
 
-@pytest.mark.parametrize("how", ["not known", "on the host's root"])
-def test_a_container_whose_main_process_cannot_be_told_counts_as_running_what_it_holds(tool, host, fake, how):
+def test_a_container_on_the_hosts_root_counts_as_running_what_it_holds(tool, host, fake):
+    """Its processes can't be told from the host's."""
     docker(host, [ctr("db", pid=70)])
-    if how == "not known":    # gone from the process list: its exe can't be read
-        kept(host, "c", 70, maps=(LOCALE,))
-        os.unlink(str(host.root / "proc/70/exe"))
-        libc_on_kev(fake)
-    else:
-        host.put("var/lib/dpkg/status", "Package: libc6\nStatus: install ok installed\nVersion: 2.36-9\n\n")
-        host.proc(70, "/usr/bin/server")
-        hit(fake, record("DEBIAN-" + A, name="libc6"), name="libc6", version="2.36-9")
-        fake.add_kev(A, "GNU", "glibc")
+    host.put("var/lib/dpkg/status", "Package: libc6\nStatus: install ok installed\nVersion: 2.36-9\n\n")
+    host.proc(70, "/usr/bin/server")
+    hit(fake, record("DEBIAN-" + A, name="libc6"), name="libc6", version="2.36-9")
+    fake.add_kev(A, "GNU", "glibc")
     assert go(tool, host, fake).findings[kev_key("container/db")].text.endswith(" in container db" + UNREAD)
+
+
+CAME_OR_WENT = {"cve:kev/container/db": "container db was not asked about: it started or stopped while the watch ran"}
+
+
+def once_asked(tool, monkeypatch, change):
+    """`change` runs once the feeds have answered, before what runs is judged."""
+    real = tool.ask_osv
+
+    def ask(*args):
+        real(*args)
+        change()
+    monkeypatch.setattr(tool, "ask_osv", ask)
+
+
+@pytest.mark.parametrize("when", ["after the processes were read", "before it was judged"])
+def test_a_container_that_starts_or_stops_while_the_watch_runs_is_unknown_and_raises_nothing(tool, host, fake, monkeypatch,
+                                                                                               when):
+    """After a reboot the watch starts while the containers do. The list's flaw is in a library that nothing in `db`
+    loads; judged by a main process that wasn't there yet, or is gone by now, all it holds counted as live."""
+    docker(host, [ctr("db", pid=70)])
+    kept(host, "c", 70, maps=(LOCALE,))
+    libc_on_kev(fake)
+    assert not go(tool, host, fake).findings
+    if when == "after the processes were read":
+        real = hkinv.read_procs
+        monkeypatch.setattr(hkinv, "read_procs", lambda *a: tuple(
+            [p for p in x if p.pid != 70] if isinstance(x, list) else x for x in real(*a)))
+    else:
+        once_asked(tool, monkeypatch, lambda: shutil.rmtree(str(host.root / "proc/70")))
+    r = go(tool, host, fake, ["--detail"])
+    assert r.rc == 0 and not r.findings and r.parsed.unknown == CAME_OR_WENT
+    assert "started or stopped while the watch ran: db" in r.not_asked() and "; 2 more not asked; " in r.card[0]
+    assert "not read whole" not in r.text    # its file lists were not the trouble
+
+
+def test_a_restarted_container_keeps_its_open_finding(tool, host, fake, watch, monkeypatch):
+    """Through the real Engine: the CVE is live in `db`, whose main process goes while the watch runs, run after run. Its
+    finding neither closes nor pushes again."""
+    def run():
+        r = go(tool, host, fake)
+        assert r.rc == 0
+        feed(watch, "cve", "hub", [], extra=r.text, step=SIX_H)
+        return r
+
+    docker(host, [])
+    run()    # the baseline
+    docker(host, [ctr("db", pid=70)])
+    kept(host, "c", 70)
+    libc_on_kev(fake)
+    run()
+    wait(watch)
+    assert kinds(watch) == ["security"]
+    with monkeypatch.context() as m:
+        def restart():
+            shutil.rmtree(str(host.root / "proc/70"), ignore_errors=True)
+        once_asked(tool, m, restart)
+        for _ in range(3):
+            assert run().parsed.unknown == CAME_OR_WENT
+            host.proc(70, "/usr/bin/server", root=host.root / "containers/c")
+            write_maps(host, 70, [LIBC])
+    assert open_idents(watch) == {"cve:kev/container/db"} and kinds(watch) == ["security"]
 
 
 @pytest.mark.parametrize("how", ["its exe", "its script", "an open file", "a setuid file"])
@@ -634,6 +691,8 @@ def test_a_container_name_two_engines_share_counts_as_running_what_it_holds(tool
 
 @pytest.mark.parametrize("gone, perms, warns", [
     ("/usr/lib/x86_64-linux-gnu/libz.so.1.2.13", "r-xp", True),    # upgraded in place
+    ("/lib/x86_64-linux-gnu/libz.so.1.2.13", "r-xp", True),    # the same, on an image whose /lib is no link
+    ("/tmp/libnetty_transport_native_epoll.so", "r-xp", False),    # a program's own, unpacked, loaded and deleted
     ("/usr/share/app/app.jar", "r-xp", False),    # a package still lists it
     ("/var/lib/db/metrics/data", "r--s", False),    # data, no code
     ("/[aio]", "rw-s", False)])    # native AIO's ring

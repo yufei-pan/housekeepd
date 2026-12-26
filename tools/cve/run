@@ -41,7 +41,8 @@ A hit Debian rates `unimportant` (in OSV's record) still pushes, and the card sa
 
 The host's own packages, programs and tools are asked in one question, and then each kept container's packages in one of
 its own, so what a container holds can cost no one else an answer. A kept container whose packages can't be asked about
-(its package list isn't there or can't be read, no feed covers its OS, or its question failed) is Not asked, and prints `unknown` for its key: its CVEs are not known, not gone, so an open
+(its package list isn't there or can't be read, no feed covers its OS, or its question failed), or that started or
+stopped while the watch ran, is Not asked, and prints `unknown` for its key: its CVEs are not known, not gone, so an open
 finding on it holds with every CVE of it, though another's question may put some of them on the card.
 
 Exit 3, with the note `cve:not-asked`, when anything else didn't answer: an absence counts only when it was asked and
@@ -238,6 +239,7 @@ class Run:
         self.no_list = []    # kept containers whose package list isn't there or can't be read
         self.no_feed = []    # kept containers on an OS OSV had nothing for
         self.unanswered = {}    # kept containers whose own question failed: why
+        self.passing = []    # kept containers that started after the processes were read, or were gone before they were judged
         self.members = {}    # a kept container's name: (its pid, its processes), or None when they can't be told
         self.lists_unread = []    # kept containers whose file lists didn't read whole: all they hold counts as live
         self.packages_unread = set()    # host packages whose file lists didn't read: each counts as live
@@ -675,12 +677,17 @@ def tool_subjects(r, tools, host_procs, serving):
 def container_subjects(r, ctrs, procs, host_key):
     """Each kept running container's OS packages, from its own database: one patched in place differs from its image.
     Containers holding the same package at the same version share its subject, so OSV is asked once. `Run.members` gets
-    each one's processes, for `container_runs`."""
+    each one's processes, for `container_runs`. One whose main process isn't among `procs` started after they were read:
+    what it runs is not known, so it is not asked about (`Run.passing`)."""
     known = {p.pid: p for p in procs}
     throwaway = sum(c.throwaway for c in ctrs)
     stopped = sum(not c.throwaway and not c.pid for c in ctrs)
     for c in ctrs:
         if not c.pid or c.throwaway:
+            continue
+        main = known.get(c.pid)
+        if main is None:
+            r.passing.append(c.name)
             continue
         read = hkinv.container_packages(at(r.root, "/proc/%d/root" % c.pid))
         if read is None or not read[0]:
@@ -692,8 +699,7 @@ def container_subjects(r, ctrs, procs, host_key):
         for source, version in packages:
             if source != "linux":    # the image's headers: it runs on the host's kernel, which is asked as the host's
                 r.subject(ecosystem, source, version).containers.add(c.name)
-        main = known.get(c.pid)
-        if main is None or main.root_key == host_key or c.name in r.members:    # a name docker and podman both use can't
+        if main.root_key == host_key or c.name in r.members:    # a name docker and podman both use can't
             r.members[c.name] = None    #   say whose processes load what
         else:
             r.members[c.name] = (c.pid, [p for p in procs if p.root_key == main.root_key])
@@ -859,7 +865,8 @@ def container_runs(r, name, wanted):
     source all of whose binary packages there are architecture-independent (scripts, jars, PHP: interpreters read them
     and never map them), or one of whose files there is script code (`hkinv.holds_script`: a binding beside a library),
     is live held at all (SCRIPTS). All of `wanted` count (UNREAD) when that can't be told: its processes not known, none of
-    their maps read, a deleted exe or code mapping no package lists (a library upgraded in place), or the packages' file
+    their maps read, a deleted exe or code mapping under /usr that no package lists (a library upgraded in place; packages
+    keep theirs there, while one that a program unpacks to /tmp, loads and deletes is its own), or the packages' file
     lists not read whole."""
     unread = dict.fromkeys(wanted, (UNREAD, ()))
     if r.members[name] is None:
@@ -875,6 +882,7 @@ def container_runs(r, name, wanted):
         if counted and not any(m.read for m in maps.values()):
             return unread, True
         used, gone = in_use(counted, maps, r.proc, listed)
+        gone = {path for path in gone if hkinv.usr_merged(path).startswith("/usr/")}
         owners, ok = hkinv.container_file_owners(root, sorted(gone)) if gone else ({}, True)
         if ok and gone - set(owners):
             return unread, True
@@ -887,7 +895,8 @@ def container_runs(r, name, wanted):
 
 def judge_loaded(r, kev):
     """In which of the kept containers that hold it each package hit by the list is live, and how that is known
-    (`Subject.why`). Read only for those."""
+    (`Subject.why`). Read only for those. One whose main process is gone by then stopped or restarted meanwhile, and what
+    was read of it says nothing (`Run.passing`)."""
     hits = {}
     for s in r.subjects.values():
         if s.containers and any(k in kev for k in s.vulns):
@@ -895,6 +904,9 @@ def judge_loaded(r, kev):
                 hits.setdefault(c, []).append(s)
     for c, subjects in hits.items():
         live, whole = container_runs(r, c, {(s.name, s.version) for s in subjects})
+        if r.members[c] and not hkinv.read_exe(r.members[c][0], r.proc):
+            r.passing.append(c)
+            continue
         if not whole:
             r.lists_unread.append(c)
         for s in subjects:
@@ -953,10 +965,12 @@ def not_asked_lines(r):
     if no_feed:
         labels.append("no feed for the OS of: " + ", ".join(no_feed))
     labels += ["OSV did not answer about %s (%s)" % item for item in sorted(r.unanswered.items())]
+    if r.passing:
+        labels.append("started or stopped while the watch ran: " + ", ".join(sorted(r.passing)))
     paths = sorted(set(r.paths))
     counts = sorted([*r.counted.items(), *r.others.items()], key=lambda item: item[1], reverse=True)    # most first
     rows = [plural(n, one, many) for (one, many), n in counts] + labels + paths + r.tails
-    return rows, sum(r.others.values()) + sum(r.named.values()) + len(no_feed) + len(r.unanswered) + len(paths)
+    return rows, sum(r.others.values()) + sum(r.named.values()) + len(no_feed) + len(r.unanswered) + len(r.passing) + len(paths)
 
 
 def gather(os_info, feeds, run, root="/"):
@@ -1032,7 +1046,8 @@ def gather(os_info, feeds, run, root="/"):
     facts.replaced = replaced_programs(host_procs, maps)
     facts.subjects = list(r.subjects.values())
     unasked = {**dict.fromkeys(r.no_feed, "no feed for its OS"), **dict.fromkeys(r.no_list, "no package list"),
-               **{name: "OSV did not answer (%s)" % why for name, why in r.unanswered.items()}}
+               **{name: "OSV did not answer (%s)" % why for name, why in r.unanswered.items()},
+               **dict.fromkeys(r.passing, "it started or stopped while the watch ran")}
     facts.unasked.update((carrier(name, CONTAINER), "container %s was not asked about: %s" % (cell(name, NAME_MAX), why))
                          for name, why in unasked.items())
     facts.lists_unread = sorted(set(r.lists_unread))

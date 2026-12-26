@@ -565,9 +565,10 @@ change takes it. Reviewers read this first and don't raise these again.
   the hooks for the crash reporter, the debugger and the packaging checker under `/usr/share/apport`, `/usr/share/gdb`,
   `/usr/share/gcc*` and `/usr/share/lintian`, which no service runs and which Ubuntu ships for most sources. A
   container counts as having everything it holds live, as before, when that can't be told (the push says "what runs it
-  couldn't be read"): its main process unknown (or on the host's root), a name both docker and podman use, none of its counted
+  couldn't be read"): its main process on the host's root, a name both docker and podman use, none of its counted
   processes' maps read, or its hit packages' file lists not read whole (the card's summary counts such a container in `N
-  file lists not read whole`, and its detail names it). Two more ways it can push for a package nothing uses
+  file lists not read whole`, and its detail names it). One that starts or stops while the watch runs is not judged that
+  time: an open finding on it stays, and nothing new is pushed. Two more ways it can push for a package nothing uses
   have entries of their own: "A file held open when the watch runs counts its package as in use" and "A replaced library
   in a container makes its known-exploited hits push".
 - Why: every package on an image's disk counted as running, so any listed CVE in a library nothing loads pushed: on
@@ -627,7 +628,9 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: when a process in a kept container still maps a library file that an upgrade inside the
   container replaced, the watch can't tell which package that code came from, so every known-exploited hit in that
-  container pushes, marked "what runs it couldn't be read", used or not. Restarting the container clears it. Hosts don't work this way.
+  container pushes, marked "what runs it couldn't be read", used or not. Restarting the container clears it. Only code
+  under `/usr` counts, where packages keep theirs: a library that a program unpacks to `/tmp`, loads and deletes does not.
+  Hosts don't work this way.
 - Why: the replaced file is no longer in any package's list, and ignoring it could miss a hit whose code is exactly
   that file. Containers are rarely upgraded in place, and this fails toward a push.
 - Revisit when: it pushes falsely.

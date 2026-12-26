@@ -693,7 +693,11 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   (`CONTAINERS_S`), the shortest list first. Its release silent beside a control that answers is `no feed for the OS of:
   <name>`; anything else that fails there (its answer too big, the time up, OSV not answering, both canaries silent) is
   `OSV did not answer about <name> (<why>)`, unless other containers' questions told all of it. Both are Not asked, and so
-  is a container whose package list isn't there or can't be read (`no package list: <name>`): the run goes on and stays whole, with an `unknown` line for the container's group key
+  is a container whose package list isn't there or can't be read (`no package list: <name>`), or one that came or went
+  under the watch (`started or stopped while the watch ran: <name>`; `Run.passing`): its main process isn't among those
+  read at the start, or is gone by the time it is judged. What it runs isn't known then, and counting all it holds as live
+  raised a false finding for each listed flaw in it, most likely after a reboot, when the watch starts while the
+  containers do. In each case the run goes on and stays whole, with an `unknown` line for the container's group key
   (**Groups**, below) on every run, so an open finding on it holds: a CVE that was not asked about is not one that went.
   When the batch of the host's own question wasn't answered no container is asked: the run is incomplete already. A
   record of the host's that didn't read costs the containers nothing. An
@@ -836,8 +840,10 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   package's files and machines come from one read of the container's own database (`hkinv.container_package_files`). Each kept container's packages are read from its own database, since one patched in
   place differs from its image; containers at the same version share a subject, so OSV is asked once. Read only for a
   container package hit by the list (`judge_loaded`). A container counts as running all it holds when that can't be
-  told: its main process unknown or on the host's root, its name used by two containers (docker's and podman's), none of
-  its counted processes' maps read, a deleted exe or code mapping no package of it lists (a library upgraded in place),
+  told: its main process on the host's root, its name used by two containers (docker's and podman's), none of
+  its counted processes' maps read, a deleted exe or code mapping under `/usr` that no package of it lists (a library
+  upgraded in place; packages keep theirs there, while a library that a program carries itself, unpacks to `/tmp`, loads
+  and deletes says nothing of the packages),
   or the hit packages' file lists not read whole (the card's summary counts it and `--detail` names it: "File lists not read whole, so all
   they hold counts as live"). On the list with no service running it and no container running it is
   a card count, and `--detail` names the containers that hold it. Its text
