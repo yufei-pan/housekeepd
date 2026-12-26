@@ -100,11 +100,8 @@ def when_text(when, short=False):
 def parse_when(when):
     """Epoch seconds of systemd's local-time stamp (`Sun 2026-11-01 04:01:34 PST`), or None. The zone name is
     dropped and the time read in the host's own zone, which is the zone systemd printed it in."""
-    parts = (when or "").split()
-    if len(parts) < 3:
-        return None
     try:
-        return time.mktime(time.strptime(" ".join(parts[1:3]), "%Y-%m-%d %H:%M:%S"))
+        return time.mktime(time.strptime(" ".join((when or "").split()[1:3]), "%Y-%m-%d %H:%M:%S"))
     except (ValueError, OverflowError):
         return None
 
@@ -191,7 +188,7 @@ def last_run(run, unit, boot_stamp=None):
         if found:
             last = LastRun(found[0], found[1], found[2], False)
     if not last.when:
-        timer = unit[:-len(".service")] + ".timer" if unit.endswith(".service") else unit + ".timer"
+        timer = unit[:-len(".service")] + ".timer"
         t = show(run, timer, "LoadState", "LastTriggerUSec")
         when = t.get("LastTriggerUSec", "")
         last = last._replace(when="" if when == "n/a" else when, timer=t.get("LoadState") == "loaded")
@@ -206,7 +203,7 @@ def boot_time_text(now, uptime):
 
 # -- judges ----------------------------------------------------------------------------------------------
 
-def held_text(name, holds, unread=""):
+def held_text(name, holds, unread):
     """The words of a held container's finding, from its line in the hold file (the file's last line for the name:
     update-hold keeps one line a name): `<name> not updated by the last run, held (night <n> of <N>): <reason>`. `holds`
     are the file's Holds and `unread` why it could not be read ("" when it was). The reason is outside text: one
@@ -382,7 +379,7 @@ def card(argv, run, has, now, release, out, retry_file, paths, hold_file=HOLD_FI
     journals, logged, unread = {}, [], False
     for r in rows:
         failed = r.result != "success"
-        stale = r.when and r.age is not None and r.age > STALE
+        stale = r.age is not None and r.age > STALE
         shown = failed or (stale and hktool.detail(argv))    # the rows whose journal --detail shows
         if shown or (r.unit == NOTES_UNIT and r.when):    # and update.service's last run on every run, for its notes
             try:
@@ -400,7 +397,6 @@ def card(argv, run, has, now, release, out, retry_file, paths, hold_file=HOLD_FI
                 # the notes alone: print what was read, and exit 3, so no note closes for being missing
                 sys.stderr.write("notes of %s not read: %s gave no answer\n" % (r.unit, e))
                 unread = True
-                continue
             if shown:
                 logged.append(r.unit)
     holds, unread_holds = ([], "")
