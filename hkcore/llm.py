@@ -33,7 +33,8 @@ def _shut(sock):
 
 class LLM:
     def __init__(self, url, key, model="", *, timeout, extra=None):
-        """`extra`: fields for this one server (the config's `triage_extra`), sent with every chat. The client's own win."""
+        """`extra`: fields for this one server (the config's `triage_extra`), sent with every chat. They win over the
+        client's own, all but `model`, `messages` and `stream`, which what is sent and read here depends on."""
         self.url = str(url).rstrip("/")
         self._key = key
         self.model = model or ""
@@ -115,13 +116,13 @@ class LLM:
         `max_tokens` 32768: the user's figure for a reasoning model, enough for almost anything; the largest replayed
         xhigh call used 7,334 reasoning tokens (8,952 in all), and a server that preallocates KV cache per request can
         still run several requests at this size."""
-        body = {**self.extra, "model": self.model_id(), "messages": messages, "max_tokens": int(max_tokens),
-                "temperature": 0.2, "reasoning_effort": effort, "stream": False}
+        body = {"max_tokens": int(max_tokens), "temperature": 0.2, "reasoning_effort": effort, **self.extra,
+                "model": self.model_id(), "messages": messages, "stream": False}
         answer = self._request("POST", "/chat/completions", body)
         try:
             choice = answer["choices"][0]
             if isinstance(choice, dict) and choice.get("finish_reason") == "length":
-                raise LLMError("reply cut at the token limit (%d tokens)" % int(max_tokens), answered=True)
+                raise LLMError("reply cut at the token limit (%s tokens)" % body["max_tokens"], answered=True)
             content = choice["message"]["content"]
         except (KeyError, IndexError, TypeError):
             raise LLMError("bad answer", answered=True) from None

@@ -528,8 +528,8 @@ key wins when both are set.
 `triage_extra` is a table of fields that go into every request beside the standard ones, for a server that knows more of
 them. Triage reads each prompt a few times within minutes and never again, so a server that saves its prompt cache to disk
 does that for nothing: `triage_extra = { cache_persist = false }` stops it where the server knows that field. A server that
-knows none of them may refuse the request, so it is empty by default. The fields housekeepd sends itself (the model, the
-messages, `max_tokens`, `temperature`, `reasoning_effort`, `stream`) can't be changed here.
+knows none of them may refuse the request, so it is empty by default. A field here of the same name as one housekeepd sends
+(`max_tokens`, `temperature`, `reasoning_effort`) takes its place; `model`, `messages` and `stream` stay housekeepd's.
 
 The model gets one case at a time and may run only read-only tools: the cards with `--detail`, `journal` and
 `unit-status`. Everything it reads is quoted as untrusted, and its answer is checked strictly: a fix must name an

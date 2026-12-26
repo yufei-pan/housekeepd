@@ -25,15 +25,15 @@ def test_chat_sends_key_effort_and_returns_content(fake_llm):
                                 "temperature": 0.2, "reasoning_effort": "low", "stream": False}
 
 
-def test_the_operators_own_fields_go_with_every_chat_and_never_over_the_clients(fake_llm):
-    fake_llm.replies = ["a", "b"]
-    g = LLM(fake_llm.url, KEY, "m1", timeout=5, extra={"cache_persist": False, "stream": True, "model": "other",
-                                                       "options": {"n": 1}})
-    g.chat([], effort="low")
-    g.chat([], effort="low")
-    for body in fake_llm.bodies():
-        assert (body["cache_persist"], body["options"]) == (False, {"n": 1})
-        assert (body["stream"], body["model"]) == (False, "m1")
+def test_the_operators_own_fields_go_with_every_chat_and_win_over_all_but_what_the_client_depends_on(fake_llm):
+    fake_llm.replies = ["a", "b", {"choices": [{"message": {"content": "{"}, "finish_reason": "length"}]}]
+    own = {"cache_persist": False, "options": {"n": 1}, "temperature": 1, "max_tokens": 100, "reasoning_effort": "high"}
+    g = LLM(fake_llm.url, KEY, "m1", timeout=5, extra={**own, "stream": True, "model": "other", "messages": []})
+    asked = [{"role": "user", "content": "hi"}]
+    assert g.chat(asked, effort="low") == "a" and g.chat(asked, effort="low") == "b"
+    assert fake_llm.bodies() == [{**own, "model": "m1", "messages": asked, "stream": False}] * 2
+    with pytest.raises(LLMError, match=r"the token limit \(100 tokens\)"):    # the limit that was sent
+        g.chat(asked, effort="low")
 
 
 def test_model_from_models_when_unset(fake_llm):

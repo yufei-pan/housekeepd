@@ -3061,16 +3061,19 @@ entries go last, in the same commit as the change:
   reader".
 
 ## 2026-12-25 A client for any server keeps one place for what one server knows
-- Changed: housekeepd.toml takes `triage_extra`, a table whose fields go into every triage request under the client's own
-  (`llm.LLM`'s `extra`). It is empty by default, and a value that JSON can't hold stops the start.
+- Changed: housekeepd.toml takes `triage_extra`, a table whose fields go into every triage request (`llm.LLM`'s `extra`)
+  and win over the client's own, all but the model, the messages and whether the reply streams. It is empty by default, and a
+  value that JSON can't hold stops the start.
 - Why we had to change: the model server one operator runs saves each prompt's cache to its disk, and in a week triage's came to
   591 GB of writes, of which 129,000 tokens were ever read back (88 s of reading). The server has a field for it
   (`cache_persist`), and housekeepd had no way to send one.
 - Original design was wrong because: the client's body was a fixed set of fields, the ones every server of the API's kind
   takes. That kept the core free of any one server, and left its operator no door but a change of the core.
-- Lesson: a client for any server of a kind takes, from its config, one table of fields passed through as they are, and its own
-  fields win over them. The core then names no server, and what one server can do needs no release. Check at the start that
-  the table can be sent at all, or its mistake shows as every request failing.
+- Lesson: a client for any server of a kind takes, from its config, one table of fields passed through as they are, and the
+  table wins over the client's own defaults: a field that is silently dropped is one the operator believes is set. Only what
+  the client's own reading depends on (the model, the messages, whether the reply streams) stays the client's. The core then
+  names no server, and what one server can do needs no release. Check at the start that the table can be sent at all, or its
+  mistake shows as every request failing.
 
 ## 2026-12-25 A storm is one question, joined by what its reports can't help sharing
 - Changed: an event no longer always opens a case and a note. A capture whose excerpt holds the same whole kernel trace as a

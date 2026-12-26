@@ -57,6 +57,8 @@ def test_example_config_has_the_triage_keys_and_loads():
     assert "Its API key; never print or paste it" in comment and "gufo_key" in comment
     for alias in ("gufo_url", "gufo_model"):    # each alias is named next to its key
         assert alias in text, alias
+    # no commented-out assignment beside the live one: uncommented, the key stands twice and the daemon does not start
+    assert not [ln for ln in lines if ln.lstrip("# ").startswith("triage_extra =") and ln.startswith("#")]
     c = load_config(HK / "housekeepd.toml.example")
     assert c == load_config(None)
     assert (c.triage_url, c.triage_key, c.triage_model, c.triage_name, c.fix_buttons) == ("", "", "", "the model",
