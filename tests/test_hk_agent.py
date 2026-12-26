@@ -6789,6 +6789,28 @@ def test_a_verdict_makes_the_turn_a_persons_only_when_a_person_tapped_it(one_slo
         "hub: Claude failed: a note" if tapped else "hub: Claude Code is failing"]
 
 
+@pytest.mark.parametrize("does", ["a verdict tapped with no slot free", "a look tapped on a queued case"])
+def test_a_tap_counts_where_the_case_queues_or_waits_queued(one_slot, fake, clock, gate, does):
+    runner, held = one_slot, [{"wait_file": str(gate)}] + GOOD
+    play(fake, held, held)
+    busy, cid = note(runner, clock, "the busy one"), note(runner, clock, "the tapped one")
+    pick(runner, busy, clock.t)    # it has the one slot
+    wait_until(lambda: len(fake.spawns()) == 1)    # the fake numbers a spawn as it starts
+    if does == "a verdict tapped with no slot free":
+        runner.tell(cid, "The tool hk-x was approved.", clock.t, tapped=True)
+        assert state(runner, cid) == "queued"
+    else:
+        pick(runner, cid, clock.t)    # nobody asked
+        assert state(runner, cid) == "queued" and row(runner, cid)["agent_asked_at"] is None
+        runner.look(cid, clock.t)    # it starts now
+        wait_until(lambda: len(fake.spawns()) == 2)
+    clock.t += runner.TYPED_PUSH_S
+    gate.write_text("")
+    settle(runner, clock, busy)
+    settle(runner, clock, cid)
+    assert [p[1] for p in result_pushes(runner)] == ["hub: Claude finished: the tapped one"]
+
+
 @pytest.mark.parametrize("ends", ["done", "stopped", "stopped while limited", "stopped, then a restart",
                                   "stopped, tapped as it leaves, then a restart", "given up at a second restart"])
 def test_whose_a_turn_was_goes_with_its_end_and_with_a_stop(tmp_path, fake, clock, daemon, gate, ends):
@@ -6822,6 +6844,21 @@ def test_whose_a_turn_was_goes_with_its_end_and_with_a_stop(tmp_path, fake, cloc
     gate.write_text("")
     settle(runner, clock, cid)
     assert [p for p in result_pushes(runner) if "out of limit" not in p[1] and "cut off" not in p[1]] == []
+
+
+def test_a_tap_whose_start_fails_leaves_the_next_turn_nobodys(runner, fake, clock, monkeypatch, gate):
+    play(fake, [{"text": "by itself"}, {"wait_file": str(gate)}] + GOOD)
+    cid = stuck_note(runner, clock)
+    with monkeypatch.context() as patch:
+        patch.setattr(agent_module.subprocess, "Popen", mock.Mock(side_effect=OSError("no")))
+        runner.look(cid, clock.t)
+    assert state(runner, cid) == "idle" and row(runner, cid)["agent_asked_at"] is None
+    runner.tell(cid, "The tool hk-x was approved.", clock.t)    # untapped
+    wait_until(lambda: "by itself" in texts(runner, cid, "claude"))
+    clock.t += runner.TYPED_PUSH_S
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert result_pushes(runner) == []
 
 
 def test_typed_words_that_a_claude_turns_decision_takes_along_keep_the_turn_theirs(runner, fake, clock, monkeypatch):
@@ -6888,6 +6925,18 @@ def test_an_end_that_the_daemons_stop_caught_is_told_once_by_the_next_start(tmp_
         told += [p[1:3] for p in result_pushes(runner)]
     assert told == ([("hub: Claude finished: go", "all done")] if long else [])
     assert state(runner, cid) == "idle" and row(runner, cid)["agent_asked_at"] is None and len(fake.spawns()) == 1
+
+
+def test_an_end_with_words_waiting_behind_it_leaves_the_push_to_the_next_turn(tmp_path, fake, clock, daemon, gate):
+    play(fake, closing_run(gate), [{"text": "and two"}] + GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "one", clock.t)
+    in_closing(runner, clock, cid)
+    runner.ask(cid, "two", clock.t)
+    clock.t += runner.TYPED_PUSH_S
+    runner = daemon.boot()
+    settle(runner, clock, cid)
+    assert [p[2] for p in result_pushes(runner)] == ["and two"]
 
 
 @THEIRS
@@ -7151,6 +7200,22 @@ def test_a_question_that_rang_before_the_turn_was_theirs_waits_for_the_digest_to
         runner.look(cid, clock.t, push_result=does != "taps a look")
     assert row(runner, cid)["agent_asked_at"] == clock.t
     clock.t = on_day_12(runner, "01:50")
+    runner = daemon.boot()
+    waiting_prompt(runner, clock, cid)
+    assert pushes(runner) == [] and runner.digest_parts() == {"prompt_lines": ["hub: Claude is waiting: Which color?"]}
+
+
+@pytest.mark.parametrize("how", ["urgent", "security"])
+def test_an_urgent_or_security_notes_question_rings_once_a_night(tmp_path, fake, clock, daemon, how):
+    asks = [{"question": QUESTIONS}]
+    play(fake, asks, asks)
+    runner = daemon.boot()
+    clock.t = on_day_12(runner, "01:10")
+    cid = stuck_note(runner, clock, **{how: True})
+    runner.tick(clock.t)
+    waiting_prompt(runner, clock, cid)
+    assert [p[0] for p in pushes(runner)] == ["prompt"]
+    clock.t = on_day_12(runner, "02:00")
     runner = daemon.boot()
     waiting_prompt(runner, clock, cid)
     assert pushes(runner) == [] and runner.digest_parts() == {"prompt_lines": ["hub: Claude is waiting: Which color?"]}

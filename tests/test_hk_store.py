@@ -1736,6 +1736,7 @@ def test_a_question_that_rang_unanswered(store):
         prompt(NOW + 4 + n / 10, push=status)
     assert store.rang_unanswered(cid, 0) is False
     prompt(NOW + 10)
+    prompt(NOW + 11, state="allowed", case_id=cid + 1)    # an answer on another case says nothing of this one
     assert store.rang_unanswered(cid, 0) is True
     assert store.rang_unanswered(cid, NOW + 12) is True    # it ended in this turn, however long before it was asked
     assert store.rang_unanswered(cid, NOW + 15) is True
