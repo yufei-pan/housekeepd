@@ -2733,7 +2733,9 @@ in every triage. A Claude turn's `hk notes --set` or `--append` matches no rule 
 given the standing change (`STANDING_CHANGES`), stands between a turn and them; in `default` a tap does.
 
 **The inbox.** `POST /api/tell` (`hk tell`) stores a note of at most 4 KB as a case. An urgent note is triaged
-now; a deferred one waits for the first daily look on or after its date. A security note always pushes.
+now; a deferred one waits for the first daily look on or after its date, and until then its case is a `note` (blue, not
+amber: nothing is asked of the user yet, `level_of`). A security note always pushes. Its title is its first line, at most
+80 characters (`NOTE_TITLE`), a longer one cut at a word with `…` (`_note_title`, a conversation's too).
 The triage model marks a note `settled` only when what it asks was answered or checked with its read-only tools; a request
 they can't carry out (a shell command, a file read) is `settled: false`, and the note goes to `needs_claude`. A security
 note is never the model's to settle, as it is never Claude's (`hk settle`, below): the model isn't asked for `settled` on

@@ -22,7 +22,7 @@ import urllib.parse
 from hkcore import scrub
 from hkcore.blocks import _BIDI_CHARS, one_line, strip_spans
 from hkcore.config import find_host
-from hkcore.notify import ACTIONS_MAX, BODY_MAX, LINE_MAX, PRIORITY, clean_text, cut_marked
+from hkcore.notify import ACTIONS_MAX, BODY_MAX, LINE_MAX, PRIORITY, clean_text, cut_marked, cut_words
 from hkcore.store import IDEA_PREFIX, MODEL
 from hkcore.toolspec import canonical_args, expected_list, fix_label, overlay_file
 from hkcore.triage import cap_output, decides_push, find_tool, refused_restart
@@ -217,6 +217,13 @@ def quoted_title(title, known=()):
     if len(text) <= TITLE_IN_NOTE:
         return text
     return scrub.head(text, TITLE_IN_NOTE - 1, known).rstrip() + "…"
+
+
+def _note_title(text, known):
+    """A typed text's first line as its case's title: at most NOTE_TITLE characters, a longer one redacted with the `known`
+    values first (so no part of a secret survives the cut), then cut at a word and marked."""
+    line = one_line(text.splitlines()[0])
+    return line if len(line) <= NOTE_TITLE else cut_words(scrub.redact(line, known), NOTE_TITLE)
 
 
 def _first_paragraph(text):
@@ -614,8 +621,7 @@ class CaseBook:
             name = h.name
         urgent = bool(urgent or security)
         known = self.config.secrets()
-        title = one_line(body.splitlines()[0])
-        title = scrub.head(title, NOTE_TITLE, known)
+        title = _note_title(body, known)
         sender = one_line(clean_text(str(sender or "")))
         sender = scrub.head(sender, 60, known)
         if urgent:
@@ -646,7 +652,7 @@ class CaseBook:
             raise ValueError("an ask needs text")
         with self._lock:
             cid = self.store.add_case(host=self._home_host(), source="ask", kind="ask",
-                                      title=one_line(body.splitlines()[0])[:NOTE_TITLE],
+                                      title=_note_title(body, self.config.secrets()),
                                       ident="ask:" + secrets.token_hex(8), opened=now, decided="none", decided_at=now,
                                       triage="off")
             self.store.add_line(cid, now, "opened", "ask")
@@ -2093,14 +2099,15 @@ class CaseBook:
         """The case's colour as a finding level, the one source for the page and hk: the level of its open finding
         when it has one (a security listener is amber, like its card); without one a security case is `fail` and
         any other `warn`; a case kept quiet is `note`, a closed one `ok`. A conversation or a written tool is `note`
-        unless a prompt waits (`warn`). One only the user's word ends (_yours) is `warn`."""
+        unless a prompt waits (`warn`), and so is an inbox note that waits for its day: nothing is asked of the user yet.
+        One only the user's word ends (_yours) is `warn`."""
         if self._yours(case):
             return "warn"
         if case["kind"] in CONVERSATION_KINDS:
             if case["closed"] is not None:
                 return "ok"
             return "warn" if case.get("agent_state") == "waiting" else "note"
-        if case["decided"] == "quiet":
+        if case["decided"] == "quiet" or (case["triage"] == "waiting" and case["closed"] is None):
             return "note"
         if case["closed"] is not None:
             return "ok"

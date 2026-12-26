@@ -2091,13 +2091,29 @@ def test_idle_close_is_for_asks_only(store, book):
     assert store.case(cid)["closed"] is None
 
 
+def test_a_typed_text_is_titled_by_its_first_line_cut_at_a_word_and_marked(store, book):
+    words = "For Claude Code: count the taps on the phone's push buttons since the 25th (tap lines in the store)"
+    for cid in (book.open_note(words + "\nmore", now=NOW), book.open_note(words, urgent=True, now=NOW), book.open_ask(words, NOW)):
+        assert store.case(cid)["title"] == "For Claude Code: count the taps on the phone's push buttons since the 25th…"
+    assert store.case(book.open_note("short enough", now=NOW))["title"] == "short enough"
+
+
+def test_a_note_that_waits_for_its_day_is_blue_and_amber_once_it_is_due(store, book):
+    cid = book.open_note("look at the certificate", after=datetime.date(2099, 1, 1), now=NOW)
+    assert book.brief(store.case(cid))["level"] == "note"    # nothing is asked of the user yet
+    store.update_case(cid, triage="queued")    # its day came (maybe_look)
+    assert book.brief(store.case(cid))["level"] == "warn"
+    store.update_case(cid, triage="waiting", closed=NOW, close_reason="dismissed")
+    assert book.brief(store.case(cid))["level"] == "ok"
+
+
 def test_ask_title_is_cut_and_redacted(store, book):
     long = store.case(book.open_ask("a" * 100 + "\nsecond line", NOW))
-    assert long["title"] == "a" * 80
+    assert long["title"] == "a" * 79 + "…"
     secret = store.case(book.open_ask("  \n the key gk-test-key-1 leaked\nsecond line", NOW))
     assert secret["title"] == "the key [redacted] leaked"
     across = store.case(book.open_ask("b" * 75 + " gk-test-key-1", NOW))    # redacted before the cut: no half a key
-    assert "gk-t" not in across["title"] and len(across["title"]) == 80
+    assert "gk-t" not in across["title"] and across["title"] == "b" * 75 + "…"
 
 
 def test_dismiss_closes_an_ask(store, book):
