@@ -7,10 +7,10 @@ import stat
 import pytest
 
 from hk_testlib import make_fake_claude, make_tool, record_syncs, tree_paths, wait_until
-from hkcore import toolspec
+from hkcore import proposals, toolspec
 from hkcore.agentrules import tool_verdict_message
 from hkcore.config import AgentConfig
-from hkcore.proposals import KEEP_S, PROPOSAL_GONE, ProposalRefused
+from hkcore.proposals import KEEP_S, PROPOSAL_GONE, ProposalRefused, _schedule
 from hkcore.store import CASES_KEEP_S
 from hkcore.toolspec import ToolOff, folder_digest
 from hkcore.cases import WAIT_S, turn_name
@@ -90,6 +90,10 @@ def _nul_text(e):
     return ("mine", {**FILES, "bad": "a\0b"}, (), "bad")
 
 
+def _no_text(e):
+    return ("mine", {**FILES, "bad": 5}, (), "bad: expected its text")
+
+
 def _fffd_text(e):
     return ("mine", {**FILES, "bad": "a�b"}, (), "bad")
 
@@ -155,7 +159,7 @@ def _replaces_agent_tool(e):
     return ("mine", FILES, ("other",), "other")
 
 
-@pytest.mark.parametrize("bad", [_name_upper, _name_lib, _repo_name, _too_many_files, _too_big, _nul_text, _fffd_text,
+@pytest.mark.parametrize("bad", [_name_upper, _name_lib, _repo_name, _too_many_files, _too_big, _nul_text, _no_text, _fffd_text,
                                  _abs_path, _dotdot, _dot_name, _backslash, _empty_part, _unprintable_path,
                                  _lookalike_path, _space_path, _hosts_name, _file_and_folder, _no_run, _no_toml, _bad_toml, _unknown_replaces,
                                  _replaces_agent_tool])
@@ -224,7 +228,7 @@ def test_a_cookie_after_line_two_is_just_a_comment(engine):    # Python reads it
 
 def test_ordinary_text_still_goes_through(engine):
     text = "#!/bin/sh\n    echo caf\\303\\251 \\xe2\\x9c\\x93 ~ !\n\n"    # spaces, newline and escapes are plain to the eye
-    made = propose(engine, files={**FILES, "run": text, "lib/help.txt": "plain\n"})
+    made = propose(engine, files={**FILES, "run": text, "lib/help.txt": "\nplain\n"})
     assert {f["path"]: f["text"] for f in review_of(engine, made)["files"]}["run"] == text
 
 
@@ -322,6 +326,11 @@ def test_a_tool_that_changes_things_or_has_no_schedule_says_when_it_runs(engine)
     assert not any("only when someone" in t for t in got)
 
 
+def test_the_review_says_how_often_a_tool_runs_by_itself():
+    assert [_schedule(s) for s in (None, 45, 90, 300, 5400, 7200, 86400)] == [    # 90 s is no minute
+        "only when run", "every 45 s", "every 90 s", "every 5 min", "every 90 min", "every 2 h", "every 1 d"]
+
+
 def test_a_needs_confirm_tool_says_a_run_takes_a_confirm_and_hk_read_refuses_it(engine):
     got = _words(engine, 'title = "Mine"\nneeds_confirm = true\nhost = "hub"\n')
     assert got["A run takes a confirm, and `hk read` refuses it"] is False
@@ -401,6 +410,19 @@ def test_approve_installs_exactly_what_was_reviewed(engine):
     case = engine.store.case(made["case"])
     assert case["closed"] == NOW + 5 and case["close_reason"] == "approved"
     assert sorted(p.name for p in engine.config.agent_tools_dir.iterdir()) == ["mine"]    # no .new or .old left
+    assert copies(engine) == [str(made["proposal"])]    # no marker: the next start would finish it once more, and say so
+
+
+def test_a_tools_modes_are_the_same_under_any_umask(engine):
+    """A tool that runs as another user must be able to read what root installed."""
+    old = os.umask(0o077)
+    try:
+        made = approved(engine)
+    finally:
+        os.umask(old)
+    for folder in (frozen(engine, made), installed(engine)):
+        modes = {p.name: stat.S_IMODE(p.stat().st_mode) for p in folder.rglob("*")}
+        assert modes == {"run": 0o755, "tool.toml": 0o644, "lib": 0o755, "help.txt": 0o644}
 
 
 def test_a_re_approved_tool_is_due_at_once(engine):
@@ -721,6 +743,20 @@ def test_an_install_that_fails_leaves_the_old_version_and_the_proposal_open(engi
     assert sorted(p.name for p in engine.config.agent_tools_dir.iterdir()) == ["mine"]
 
 
+def test_an_approve_that_cant_write_records_nothing(engine, monkeypatch):
+    """On a full disk: a row that says approved, with nothing installed, and what it replaces turned off."""
+    made = propose(engine, replaces=["updates"])
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(proposals.durable, "sync", full)
+    with pytest.raises(ProposalRefused, match="can't approve mine: .*No space left"):
+        engine.proposals.approve(made["proposal"], "page", NOW)
+    assert engine.store.proposal(made["proposal"])["state"] == "open" and engine.store.agent_tool("mine") is None
+    assert not installed(engine).exists() and engine.tools["updates"].off == ""
+    assert copies(engine) == [str(made["proposal"])]    # and no marker
+
+
 # -- what the review says when a file changed with no visible hunk
 
 def test_an_added_empty_file_and_a_dropped_final_newline_say_what_changed(engine):
@@ -801,6 +837,20 @@ def test_a_swap_over_a_repo_file_too_large_to_diff_lists_the_proposals_file_to_b
     assert "big" in review["undiffed"] and "too large to diff" in review["replaces"][0]["diff"]
 
 
+def test_the_review_compares_with_every_layer_of_the_replaced_tool_and_does_without_one_that_left(engine, tmp_path):
+    """A site's own files are in the tool that goes. A folder, or the tool, gone since the propose never takes the page
+    with it."""
+    made, tool, site = propose(engine, replaces=["updates"]), engine.tools["updates"], tmp_path / "site-updates"
+    site.mkdir()
+    (site / "rules.txt").write_text("a site's rule\n")
+    tool.layers = (*tool.layers, site)
+    assert "-a site's rule" in review_of(engine, made)["replaces"][0]["diff"]
+    shutil.rmtree(site)
+    assert review_of(engine, made)["replaces"][0]["diff"].startswith("(updates can't be read: ")
+    del engine.tools["updates"]
+    assert review_of(engine, made)["replaces"] == [{"name": "updates", "diff": ""}]
+
+
 # -- the swap
 
 def test_swap_turns_off_and_runs_as_one_step(engine):
@@ -879,6 +929,14 @@ def test_a_swap_of_the_security_tool_leaves_its_unreviewed_case_open_and_the_rev
     assert engine.status(engine.clock.t)["verdict"]["need_you"] == 0
 
 
+def test_the_review_names_a_security_finding_only_of_the_tool_that_goes(engine):
+    _pushed_new_listener(engine)
+    feed(engine, "updates", "hub", ["warn [kernel] a newer kernel waits"])
+    said = lambda made: [line for line in review_of(engine, made)["follows"] if "security finding" in line]
+    assert said(propose(engine, replaces=["updates"])) == []
+    assert len(said(propose(engine, "sec2", replaces=["security"]))) == 1
+
+
 def test_a_swap_of_the_security_tool_pushes_a_case_that_had_not_pushed_yet(engine):
     feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])
     for _ in range(2):
@@ -928,6 +986,19 @@ def test_a_new_version_with_the_same_files_says_so(engine):
     assert review["diff"] == "" and review["undiffed"] == []
     changed = review_of(engine, propose(engine, files={**FILES, "extra": "more\n"}))
     assert changed["words"] == ["A new version of this tool"] and "+more" in changed["diff"]
+
+
+def test_a_decided_proposals_page_still_says_what_was_decided(engine):
+    """Its case is read after the decision too."""
+    approved(engine)
+    changed, new = approved(engine, files={**FILES, "extra": "more\n"}), approved(engine, "other")
+    review = review_of(engine, changed)
+    assert review["words"] == ["A new version of this tool"] and "+more" in review["diff"]
+    review = review_of(engine, new)
+    assert (review["words"], review["diff"]) == (["A new tool"], "")
+    made = propose(engine, "third")
+    engine.proposals.reject(made["proposal"], "not for this host", "page", NOW)
+    assert review_of(engine, made)["reason"] == "not for this host"
 
 
 FIX = {"run": RUN, "tool.toml": 'title = "Fix it"\nchanges = true\nauto = true\nhost = "any"\n'}
@@ -1040,9 +1111,12 @@ def test_a_swap_its_own_earlier_version_made_isnt_called_already_off(engine):
 
 
 def test_a_new_version_that_leaves_out_replaces_says_what_stays_off(engine):
+    engine.set_tool_off("power", "too noisy", "cli", NOW)    # nothing to do with this tool
     approved(engine, replaces=["updates"])
+    stays = lambda made: [w for w in review_of(engine, made)["words"] if "stays off" in w]
+    assert stays(propose(engine, replaces=["updates"])) == []
     made = propose(engine, files={**FILES, "extra": "x\n"})
-    assert review_of(engine, made)["words"][0] == "The repo tool updates stays off: this replaced it"
+    assert stays(made) == ["The repo tool updates stays off: this replaced it"]
     engine.proposals.approve(made["proposal"], "page", NOW)
     assert engine.tools["updates"].off == "replaced by mine"
 
@@ -1084,10 +1158,11 @@ def test_a_helper_is_told_its_own_interpreter(engine):
 def test_a_file_that_runs_by_name_is_noted(engine):
     files = {**FILES, "sitecustomize.py": "x = 1\n", "json.py": "x = 1\n", "helper/__init__.py": "x = 1\n",
              "string/__init__.py": "x = 1\n", "mine.py": "x = 1\n", "os": "data\n", "lib/json.py": "x = 1\n",
-             "pipes.py": "x = 1\n", "imp/__init__.py": "x = 1\n"}    # gone since 3.9: a watched host still has them
+             "pipes.py": "x = 1\n", "imp/__init__.py": "x = 1\n",    # gone since 3.9: a watched host still has them
+             "parser.py": "x = 1\n"}    # gone in 3.10 already, so from whatever Python runs these tests
     made = propose(engine, files=files)
-    assert [n.split(" ")[0] for n in made["notes"]] == ["imp", "json.py", "pipes.py", "sitecustomize.py", "string"]
-    assert "runs when any Python in this tool starts" in made["notes"][3]
+    assert [n.split(" ")[0] for n in made["notes"]] == ["imp", "json.py", "parser.py", "pipes.py", "sitecustomize.py", "string"]
+    assert "runs when any Python in this tool starts" in made["notes"][4]
     assert "standard library's json module" in made["notes"][1]
     assert review_of(engine, made)["notes"] == made["notes"]
 
@@ -1152,8 +1227,46 @@ def test_remove_of_a_repo_tool_is_refused(engine):
     assert "power" in engine.tools
     with pytest.raises(LookupError):
         engine.proposals.remove("nope", "page", NOW)
+
+
+@pytest.mark.parametrize("name", ["", ".", "..", "../keep", "mine/../../keep"])
+def test_a_removal_never_leaves_the_agent_tools_folder(engine, tmp_path, name):
+    """The name comes from a URL, and what it names is deleted whole, as root. Each of these is a folder that is there."""
+    made = approved(engine)
+    (tmp_path / "keep").mkdir()
     with pytest.raises(LookupError):
-        engine.proposals.remove("../../etc", "page", NOW)
+        engine.proposals.remove(name, "page", NOW)
+    assert (tmp_path / "keep").exists() and (installed(engine) / "run").exists() and frozen(engine, made).exists()
+
+
+def test_removing_a_linked_folder_takes_the_link_and_never_what_it_points_to(engine, tmp_path):
+    target = tmp_path / "work"
+    target.mkdir()
+    (target / "run").write_text("mine\n")
+    engine.config.agent_tools_dir.mkdir()
+    installed(engine, "linked").symlink_to(target)
+    assert engine.proposals.remove(" Linked ", "cli", NOW)["tool"] == "linked"
+    assert not os.path.lexists(installed(engine, "linked")) and (target / "run").read_text() == "mine\n"
+
+
+def test_a_tool_that_cant_be_deleted_keeps_its_approval(engine, monkeypatch):
+    """The row gone and the folder there reads as "never approved: nobody reviewed this folder"."""
+    approved(engine)
+
+    def busy(path):
+        raise OSError(16, "Device or resource busy")
+    monkeypatch.setattr(proposals, "_remove", busy)
+    with pytest.raises(ProposalRefused, match="can't delete mine: .*busy"):
+        engine.proposals.remove("mine", "cli", NOW)
+    assert engine.store.agent_tool("mine") is not None and engine.tools["mine"].error is None
+
+
+def test_a_removal_whose_reload_fails_still_turns_on_what_the_tool_replaced(engine, monkeypatch):
+    """Else the repo tool stays off until the next start, and what it watches with it."""
+    approved(engine, replaces=["updates"])
+    assert engine.tools["updates"].off
+    monkeypatch.setattr(engine, "reload_tools", lambda: {"ok": False, "note": "the tools folder went away"})
+    assert engine.proposals.remove("mine", "cli", NOW)["on"] == ["updates"] and engine.tools["updates"].off == ""
 
 
 def test_remove_after_folding_into_the_repo(engine, tmp_path):
@@ -1298,6 +1411,21 @@ def test_a_copy_that_cant_be_frozen_leaves_no_open_proposal(engine, monkeypatch)
     with pytest.raises(ProposalRefused):
         propose(engine)
     assert [p["state"] for p in engine.store.proposals()] == ["replaced"] and engine.store.cases(limit=10) == []
+
+
+def test_a_propose_with_no_place_for_the_copy_says_so(engine):
+    engine.config.proposals_dir.write_text("a file where the folder should be\n")
+    with pytest.raises(ProposalRefused, match="can't freeze mine: "):
+        propose(engine)
+
+
+def test_an_old_copy_under_a_number_given_again_is_replaced(engine):
+    """A database restored from a backup counts on from a number whose folder is still there."""
+    old = engine.config.proposals_dir / "1" / "lib"
+    old.mkdir(parents=True)
+    (old / "old").write_text("an old one's\n")
+    made = propose(engine)
+    assert made["proposal"] == 1 and sorted(f["path"] for f in review_of(engine, made)["files"]) == sorted(FILES)
 
 
 def test_recover_gives_back_the_old_version_and_leaves_the_proposal_open_when_the_crash_was_between_the_renames(engine):
