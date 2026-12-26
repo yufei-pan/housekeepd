@@ -474,12 +474,13 @@ function cachedCase(where, c, now, seen) {
 }
 
 // The cases section below the cards: the open cases not already listed above (a note still in triage, say),
-// then the ones closed in the last 24 h.
+// then the ones closed in the last 24 h, folded: they are the day's record, and nothing to do.
 function renderCases(rows, now, seen) {
   syncChildren($("cases-open"), rows.map((c) => cachedCase("row", c, now, seen)));
   $("cases-open").hidden = !rows.length;
   const ids = new Set(rows.map((c) => c.id));
   const closed = closedCases.filter((c) => c && caseId(c.id) && c.closed && !ids.has(c.id) && c.closed >= now - DAY_S);
+  setText($("closed-title"), `Closed in the last 24 h (${closed.length})`);
   if (!closed.length && !$("cases-closed").querySelector(".empty")) {
     $("cases-closed").replaceChildren(el("li", { class: "dim empty" }, "None."));
   } else if (closed.length) {
@@ -2393,7 +2394,10 @@ export function route() {
     else routeWaits = true;    // a page opened at this address knows its cards with its first status, which routes again
   } else {    // the address left the panel behind (a phone's Back, say): so does the screen
     closePanel();
-    if (hash === "#cases") $("cases").scrollIntoView?.({ block: "start" });
+    if (hash === "#cases") {    // the digest's link, for what was kept quiet: closed by then
+      $("closed").open = true;
+      $("cases").scrollIntoView?.({ block: "start" });
+    }
   }
 }
 

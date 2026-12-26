@@ -4965,6 +4965,32 @@ test("a card has an address, for the whole card or one host of it, and a page op
   assert.equal(panel.open, false);
 });
 
+test("the cases closed in a day are one folded line with their count, which the digest's link opens", async () => {
+  const day = [1, 2, 3].map((n) => ({ ...CASE, id: 520 + n, closed: T - 100 * n, close_reason: "settled", decided: "quiet", quiet: true }));
+  const fold = document.getElementById("closed");
+  fold.open = false;
+  const shows = async (list) => {
+    closedList = list;
+    statuses.length = 0;
+    statuses.push({ ...status(T, []), run_code: "code-9", open_cases: [{ ...CASE, id: 529 }] });
+    await poll();
+    statuses.push({ ...status(T, []), run_code: "code-9", open_cases: [] });    // one closed since: the list is fetched at once
+    await poll();
+    await settle();
+  };
+  await shows(day);
+  assert.equal(document.getElementById("closed-title").textContent, "Closed in the last 24 h (3)");
+  assert.equal(document.getElementById("cases-closed").children.length, 3);
+  assert.equal(fold.open, false);    // a poll opens nothing
+  await goTo("#cases");
+  assert.equal(fold.open, true);
+  await goTo("");
+  await shows([]);
+  assert.equal(document.getElementById("closed-title").textContent, "Closed in the last 24 h (0)");
+  assert.equal(fold.open, true);    // nor closes what a person opened
+  fold.open = false;
+});
+
 // The last test of the file: the module it loads takes over the page's listeners from the first.
 test("a page opened at a card's address opens it once its first status is in", async () => {
   statuses.length = 0;

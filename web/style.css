@@ -388,13 +388,12 @@ a.caselink:hover { color: var(--blue); text-decoration-color: currentColor; }
 .finding.lvl-ok { border-left-color: var(--green); }
 .fwhy { grid-column: 2; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .cases h2 { font-size: 1.15em; margin: 16px 0 8px; }
-.cases h3.sub { font-size: 13px; font-weight: 600; color: var(--muted); margin: 12px 0 6px; }
 .flist .empty { padding: 2px 4px; }
 /* The scout's suggestions under the notes: the list, the folded tasks, its line and Look now. */
 .ideas { margin: 0 0 16px; }
 .ideas h2 { font-size: 1.15em; margin: 16px 0 8px; }
-.tasks > summary { cursor: pointer; color: var(--muted); padding: 4px 0; }
-.tasks > .flist { margin-top: 4px; }
+.fold > summary { cursor: pointer; color: var(--muted); padding: 4px 0; }    /* the tasks, the cases closed in a day */
+.fold > .flist { margin-top: 4px; }
 .scout-line { font-size: 13px; margin: 6px 0 0; overflow-wrap: anywhere; }
 .scout-line:empty { display: none; }
 .idea-body { margin: 8px 0; }
@@ -748,9 +747,9 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
      scrolls a focused field into view but ignores a sticky bar, and a script that moved the field above the bar ran before
      the iPhone's keyboard opened, so Safari scrolled it under the bar again. A checkbox or a button is no keyboard. */
   .panel-body:has(textarea:focus, input:not([type="checkbox"]):focus) .taps-bar { display: none; }
-  details.tool > summary, .tasks > summary { min-height: 44px; }
+  details.tool > summary, .fold > summary { min-height: 44px; }
   button.kept-run { min-height: 44px; }
-  .tasks > summary { padding: 12px 0; }
+  .fold > summary { padding: 12px 0; }
   /* The panel fills the screen (100dvh: on an iPhone it ended at the same place as the visual viewport does, with the
      keyboard up too, 2026-11-12). While it is open nothing is drawn behind it and all that is behind has its colour:
      on an iPhone whose controls are iOS 26's, Safari showed the document, not the dialog or its backdrop, through its

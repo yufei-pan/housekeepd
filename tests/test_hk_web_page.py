@@ -380,6 +380,7 @@ def test_every_text_the_page_writes_itself_goes_through_set_text_and_every_confi
 
 def test_the_page_has_the_cases_section_and_no_text_under_13px():
     html = (WEB / "index.html").read_text()
+    assert '<details id="closed" class="fold">' in html    # the longest part of the page after the cards, and nothing to do
     for ident in ("cases", "cases-open", "cases-closed"):
         assert 'id="%s"' % ident in html, ident    # #cases lands on the list, even before app.js runs
     css = _without_comments("style.css", (WEB / "style.css").read_text())

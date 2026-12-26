@@ -3475,7 +3475,9 @@ about 300 px (`style.css`, the phone block).
 **The home page's rows.** A row is its dot, its text with the muted tool and age at the right end of the first line
 (`rowMeta`, a float, so a long text runs on under it: a column of its own left a phone's text 194 of 390 px all the way
 down), the why, and its buttons: under the text, and from 900 px at the row's right end, where they take no line of their
-own. A finding's row that is new, or has moved (the one above it was dismissed and it slid up under the
+own. The cases closed in the last 24 h are one folded line with their count (`#closed`; 37 of them took 6.6 phone screens
+between the cards and the Tools); `#cases`, the digest's link for what was kept quiet, opens it. A finding's row that is
+new, or has moved (the one above it was dismissed and it slid up under the
 thumb), takes no tap for `INERT_MS`, as a prompt does (`findingEls`): a note's Dismiss can't be taken back. A drag that
 selects text in a card ends in a click as well, which opens nothing and closes no panel (`selecting`).
 
