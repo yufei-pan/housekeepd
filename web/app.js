@@ -340,6 +340,15 @@ function setIcon(tone) {
 
 function renderSummary(s, now) {
   const findings = s.findings || [];
+// The page can't tell how things are (a poll failed, or the last answer is old): the tab, the logo and the verdict say so,
+// not only the banner, so an old "All good" is never read as today's. The next good poll sets all three again.
+function noStatus() {
+  setIcon("grey");
+  $("verdict").className = "verdict";    // no tone: a grey dot and muted words
+  if (!lastStatus) setText($("verdict-text"), "No status");
+  document.title = bidiEscaped("No status · Housekeeping");
+}
+
   const need = findings.filter((f) => f.level === "warn" || f.level === "fail");
   const notes = findings.filter((f) => f.level === "note");
   const open = (s.open_cases || []).filter((c) => c && caseId(c.id));
@@ -619,7 +628,7 @@ function updateAges() {
   if (lastStatus) {
     const late = Date.now() - lastAt > 2 * POLL_MS + 5000;
     setText($("fresh"), late ? `last update ${ago((Date.now() - lastAt) / 1000)}` : "");
-    if (late) setIcon("grey");
+    if (late) noStatus();
   }
 }
 
@@ -2564,8 +2573,7 @@ async function poll() {
   } catch (e) {
     const age = lastStatus ? ` Showing what it said ${ago((Date.now() - lastAt) / 1000)}.` : "";
     banner(`Status unavailable (${e.message}).${age}`);
-    setIcon("grey");
-    if (!lastStatus) setText($("verdict-text"), "No status");
+    noStatus();
   } finally {
     polling = false;
     updateAges();

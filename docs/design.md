@@ -3462,7 +3462,11 @@ confirm names what it turns on again, from the tool's `replaces`, and says so on
 did not load says the server's `note`), and a tool
 that's off shows `off` and has no Run form. `tools_off_line` is one line under the verdict, as the server wrote it.
 
-**The logo** is an h that is also a house, with a light at its top right (`web/icon-*.svg`). `setIcon` gives the tab and the header the light the verdict's tone has, and grey before the first status, after a failed poll and when status is late. A home screen icon can't change, so `web/apple-touch-icon.png` is fixed at green.
+**The logo** is an h that is also a house, with a light at its top right (`web/icon-*.svg`). `setIcon` gives the tab and the header the light the verdict's tone has, and grey before the first status, after a failed poll and when status is late (`noStatus`): then the tab's title reads `No status · Housekeeping` and the verdict's words are muted under a grey dot too, so an old "All good" is never read as today's. A home screen icon can't change, so `web/apple-touch-icon.png` is fixed at green.
+
+**The home page's rows.** A finding's row that is new, or has moved (the one above it was dismissed and it slid up under the
+thumb), takes no tap for `INERT_MS`, as a prompt does (`findingEls`): a note's Dismiss can't be taken back. A drag that
+selects text in a card ends in a click as well, which opens nothing and closes no panel (`selecting`).
 
 **The page** (`web/`) is static files under a strict CSP: no inline script or style. It polls `/api/status`, draws
 cards from the markdown with `md.js` and charts with `chart.js`, and streams a tool run's output from `/api/run`.

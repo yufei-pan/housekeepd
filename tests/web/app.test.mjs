@@ -2918,12 +2918,33 @@ test("the logo's light follows the verdict, and goes grey when the page can't te
   await says([NOTE], "blue");
   await says([], "green");
   statuses.push(null);    // a status that can't be read: the last colour would be a claim nobody can back
+  assert.equal(document.title, "1 thing needs you · Housekeeping");    // the server's words
+  const cantTell = () => {
+    assert.equal(icon.getAttribute("href"), "/static/icon-grey.svg");
+    assert.equal(brand.getAttribute("src"), "/static/icon-grey.svg");
+    assert.equal(document.title, "No status · Housekeeping");    // a laptop's tab strip shows only this
+    assert.equal(document.getElementById("verdict").className, "verdict");
+  };
   poll();
   await settle();
-  assert.equal(icon.getAttribute("href"), "/static/icon-grey.svg");
-  assert.equal(brand.getAttribute("src"), "/static/icon-grey.svg");
+  cantTell();
   await says([], "green");    // and it comes back
 });
+  assert.equal(document.title, "1 thing needs you · Housekeeping");
+  const realNow = Date.now;    // a request that never answers: no error, only a status that grows old
+  try {
+    const at = realNow();
+    Date.now = () => at + 60000;
+    intervals.find((i) => i.ms === 30000).fn();
+  } finally {
+    Date.now = realNow;
+  }
+  cantTell();
+  await says([], "green");
+});
+
+test("a verdict with no tone is muted: words nobody can back now", () => {
+  assert.match(CSS, /\.verdict:not\(\[class\*="t-"\]\) \{ color: var\(--muted\); \}/);
 
 test("a finding the server marks look has Look into it on its row, which goes to its case; its fix button stays first", async () => {
   const look = { ...SMBD, id: 7, key: "unit:look", look: true, level: "warn", text: "a failed unit" };

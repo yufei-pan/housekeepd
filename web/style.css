@@ -173,6 +173,7 @@ main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
   margin: 8px 0 12px;
 }
 .verdict .dot { width: 0.55em; height: 0.55em; }
+.verdict:not([class*="t-"]) { color: var(--muted); }    /* no tone: the page can't tell (app.js noStatus) */
 
 /* One line per finding: dot, text (it wraps only when it is too long itself), then the muted "tool · age" at the
    right. A finding with fix buttons has them on a row of their own under its text, lined up with it, so a button
