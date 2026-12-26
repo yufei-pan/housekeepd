@@ -2245,8 +2245,8 @@ class CaseBook:
             args = _json_of(code["args"], {})
             tool = self.tools.get(code["tool"])    # the confirm's words: the whole argument, never cut like a push's
             this = _fix_key(code["tool"], code["host"], args)
-            own = next((a["label"] for a in _json_of(case.get("actions"), []) if isinstance(a, dict) and a.get("label")
-                        and _fix_key(a.get("tool"), a.get("host") or case["host"], a.get("args") or {}) == this), None)
+            own = next((a["label"] for a in _json_of(case.get("actions"), [])
+                        if _fix_key(a["tool"], a["host"], a["args"]) == this), None)
             fix = {"label": own or code["label"], "tool": code["tool"], "host": code["host"], "args": args,
                    "confirm_label": fix_label(tool, code["tool"], args, cut=False) if tool and tool.label else None,
                    **({"code": code["code"]} if with_code else {})}

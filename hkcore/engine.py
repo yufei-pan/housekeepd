@@ -1814,11 +1814,11 @@ class Engine:
         A finding whose case is open goes through that case, whose own rule answers (dismiss_cases: a refusal comes back as
         its ValueError), as does one whose closed case still stands for the note (a second tap: `already`). A finding with
         no case, or a closed one of another way, asks cases.note_refused, and a tool's note gets the `finding` case a Look
-        into it would open (open_for_finding: decided, no triage, it never pushes), closed at once by the Dismiss. Either
-        way the closed case stays linked to the note, which then leaves the page, the counts and the digest until it goes
-        (CaseBook.note_dismissed). A warn's or a fail's row has none, as the status's `dismiss` says (_dismisses),
-        whatever its case takes: a person's own look at it is dismissed on the case, and the finding stays.
-        LookupError: no such finding, or it has closed. ValueError: no Dismiss takes it, why."""
+        into it would open (open_for_finding: decided, no triage, it never pushes; here with no buttons), closed at once
+        by the Dismiss. Either way the closed case stays linked to the note, which then leaves the page, the counts and
+        the digest until it goes (CaseBook.note_dismissed). A warn's or a fail's row has none, as the status's
+        `dismiss` says (_dismisses), whatever its case takes: a person's own look at it is dismissed on the case, and
+        the finding stays. LookupError: no such finding, or it has closed. ValueError: no Dismiss takes it, why."""
         with self._lock:
             row = self.store.finding(finding_id)
             if row is None:
