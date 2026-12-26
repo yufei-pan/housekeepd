@@ -863,7 +863,9 @@ marked seeded and not reviewed.
                              case's: `hk case <case>` shows the review and says which)
     hk tool reject <proposal> [reason...]   say no; Claude Code is told not to propose it again unless asked
     hk tool rm <name>        delete an approved tool (also: remove, delete); what it replaced turns back on
-    hk run <tool> [k=v ...]  run a tool now and stream its output
+    hk run <tool> [k=v ...]  run a tool now and stream its output; a terminal shows what the card's detail view on the
+                             page shows but its metrics table, every line of a log included, and a pipe gets the markdown
+                             as it is
     hk history <metric>      a metric's history as a sparkline
     hk inventory [HOST] [WORDS...] [--host H] [--kind K] [--changes 7d] [--limit N] [--json]   what the inventory tool
                              stored (also: inv): bare or with a host alone, the counts per host and every row but
@@ -913,12 +915,14 @@ marked seeded and not reviewed.
                              another terminal works if it happens to (docs/limitations.md)
     hk -h                    the rest
 
-`hwstat` is the same program as `hk`. Run under that name, it is the dashboard with its own options. The dashboard is
+`hwstat` is the same program as `hk`. Run under that name, it is the dashboard with its own options. A finding's dot has
+its level's colour; where there is no colour (a pipe, `NO_COLOR`) its line says the level: `● warn: hub: ...`. The dashboard is
 fitted to the terminal's width; with `--watch` or `-n` it fits the height too, so the verdict and what needs you stay at
-the top. When it doesn't fit, the head gives way to the cards, but is not shortened below half the rows: the `→` button
-lines go first, then the notes become a count (only when they take more than one line), then the cases list is cut to
-`+N more cases`. The verdict, the Claude line (see Claude Code), the findings, the prompts and the suggestions line are
-never cut that way, so the head can be longer. The tallest boxes are cut first, each keeping at least its header lines
+the top. When it doesn't fit, the notes become a count first (only when they take more than one line), so that the rows go
+to the cards. Then the head gives way while it has more than half the rows: the `→` button lines go, then the cases list is
+cut to `+N more cases`. Where dropping those buttons makes room for the notes too, the notes stay whole. The verdict, the
+Claude line (see Claude Code), the findings, the prompts and the suggestions line are never cut that way, so the head can
+be longer. The tallest boxes are cut first, each keeping at least its header lines
 and one more, and ending `… N more lines: run without -n`. A terminal too short for the verdict and the findings shows their top and a last line saying how
 many lines are cut. The same note on several cases is one entry naming them all, wrapped onto more lines when it is
 long. `hk` talks to the daemon over its root-only socket, so it runs as root on the hub. Most commands take `--json`.
@@ -1231,8 +1235,8 @@ and `mounts`, one value a line, each after a fixed word or two:
   without a pull. `created` is the image's own time; `version`, `revision` and `source` are its OCI labels
   (`org.opencontainers.image.version`, `.revision`, `.source`). A label the image does not have reads `(no label)`,
   and an image with no `created` (the OCI image spec makes it optional) reads `(no time)`.
-- `mount` is a mount's path inside the container, one a line, or `mount (none)`, in a block of their own: a terminal
-  shows a log block's last 20 lines, so a container with many mounts keeps its first block whole. A mount's host
+- `mount` is a mount's path inside the container, one a line, or `mount (none)`, in a block of their own: the page folds
+  all but a log block's last 20 lines, so a container with many mounts keeps its first block whole. A mount's host
   folder, the container's environment and compose's folder label (the one that names the project's folder) are never
   read, so they can't be printed; its compose project and service labels are read and printed.
 - Every value is the image author's or the container's text: what can't print becomes a space and a run of spaces one,

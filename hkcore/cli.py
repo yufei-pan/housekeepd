@@ -28,6 +28,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -48,8 +49,8 @@ from hkcore.toolspec import CONFIRM_REQUIRED, PROPOSAL_BYTES_MAX
 DEFAULT_SOCKET = "/run/housekeepd/web.sock"
 DEFAULT_TOKEN = "/run/housekeepd/cli.token"
 GET_TIMEOUT_S = 15
-#   15 s: 36 times the slowest GET measured (0.42 s, a case with 498 KB of timeline; typical reads 0.06 to 0.15 s;
-#   2026-11-14 on a host at load 150)
+#   15 s: 20 times the slowest GET measured (0.74 s, a closed case of 600 KB read whole; typical reads 0.06 to 0.15 s;
+#   2026-12-24 on a host at load 117)
 DASH_ARGS = "[--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] [--color=auto|always|never] [[user@]host]"
 RUN_USAGE = "Usage: hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]"
 READ_USAGE = "Usage: hk read <tool> [host] [--host H] [--detail [--fresh]] [--raw] [key=value | --key value ...]"
@@ -345,22 +346,25 @@ The verdict, what needs you, then a box per thing housekeepd watches, fitted to 
 are one line each: the first 8 of what needs you, then "+N more (hk status)"; the same note on
 several cases is one entry naming them all, wrapped onto more lines when it is long.
 With --watch or -n the view also fits the terminal's height (LINES, or the tty, default 24), so
-the top shows. When it doesn't fit, the head gives way to the cards, but is not shortened below
-half the rows: the "→" button lines go first, then the notes become a count (only when they take
-more than one line), then the cases list is cut to "+N more cases". The verdict, the findings, the
-prompts and the suggestions line are never cut that way, so the head can be longer. The tallest
-boxes are cut first, each keeping at least its header lines and one more, and ending "… N more
+the top shows. When it doesn't fit, the notes become a count first (only when they take more than
+one line). Then the head gives way to the cards while it has more than half the rows: the "→"
+button lines go, then the cases list is cut to "+N more cases". Where dropping those buttons
+makes room for the notes too, the notes stay whole. The verdict, the findings, the prompts and
+the suggestions line are never cut that way, so the head can be longer. The tallest boxes are
+cut first, each keeping at least its header lines and one more, and ending "… N more
 lines: run without -n". A terminal too short for the verdict and the findings shows their top and
 a last line saying how many lines are cut. Without --watch or -n the whole view is printed.
 
 Options:
-  --watch                 Redraw every 2 s (or -n).
+  --watch                 Redraw every 2 s (or -n). While housekeepd doesn't answer, the last view stays with a line
+                          under it that says so.
   -n|--interval SEC       Seconds between redraws (implies --watch).
   --no-gpu                Hide the GPUs and models card.
   --no-ai                 Hide the AI accounts card.
   --no-bak                Hide the Backups card.
   --color=auto|always|never, --no-color
                           Colour is on for a terminal, or when the parent is watch(1); NO_COLOR turns it off.
+                          Without it a finding's line says its level: "● warn: ..."
   [user@]host             Only that host's findings and cards.
 
 Exit: 0 shown, 2 wrong options, 3 housekeepd not answering."""
@@ -442,12 +446,13 @@ def take_color(argv, usage):
     return mode, rest
 
 
-def split_options(argv, usage, *, flags=(), valued=(), repeated=(), words_from=None):
+def split_options(argv, usage, *, flags=(), valued=(), repeated=(), words_from=None, words=False):
     """({'--name': True | value}, positionals). `--name=value` and `--name value` both work; names are not case
     sensitive; anything else starting with a dash is an unknown option. A `repeated` option keeps a list of its values.
     With `words_from` N, the first positional after N others starts the words: from there on everything is a
     positional, so free text keeps its dashes (`--` does the same earlier). A function in its place says, from the
-    positionals so far, whether they have started."""
+    positionals so far, whether they have started. `words`: the positionals are free text that options may stand among, so
+    only `--` keeps its dashes, and the refusal of an unknown option says so."""
     started = words_from if callable(words_from) else lambda words: words_from is not None and len(words) > words_from
     found, positional = {}, []
     args = list(argv)
@@ -489,7 +494,7 @@ def split_options(argv, usage, *, flags=(), valued=(), repeated=(), words_from=N
                 found[low] = value
         else:
             raise UsageError("unknown option: %s%s" % (a, " (put -- before words that start with a dash)"
-                                                       if words_from is not None else ""), usage)
+                                                       if words or words_from is not None else ""), usage)
     return found, positional
 
 
@@ -593,6 +598,14 @@ def _stop_with_the_terminal_back(signum, frame):
     put(WATCH_ON)
 
 
+def kept_frame(text, why, rows, color):
+    """The last frame drawn, `text`, and under it why the read after it failed: a restart of housekeepd leaves the last
+    answer on screen. A frame that fills the terminal's `rows` gives its last line up for it."""
+    lines = text.rstrip("\n").split("\n")[:max(0, rows - 2)]
+    why = term.clip(term.safe("hk: %s (trying again)" % why), term_width())
+    return "\n".join(lines + [term.paint(why, "yellow", color)]) + "\n"
+
+
 def cmd_dashboard(client, opts, usage_name):
     if opts.help:
         say(DASH_HELP % dash_usage(usage_name) + "\n")
@@ -606,17 +619,16 @@ def cmd_dashboard(client, opts, usage_name):
     if tty:
         signal.signal(signal.SIGTSTP, _stop_with_the_terminal_back)
         say(WATCH_ON)
-    drawn = False
+    last = ""
     try:
         while True:
             started = time.monotonic()
             try:
-                text = frame(client, opts, term_rows())    # read each frame: a resized window refits
-                drawn = True
+                text = last = frame(client, opts, term_rows())    # read each frame: a resized window refits
             except Fail as e:
-                if not drawn or e.code == 2:
+                if not last or e.code == 2:
                     raise
-                text = "hk: %s\n" % e.message    # a blip once it is running: keep trying
+                text = kept_frame(last, e.message, term_rows(), want_color(opts.color))    # a blip: keep trying
             say("\x1b[H\x1b[2J" + text)
             time.sleep(max(0.0, opts.interval - (time.monotonic() - started)))
     finally:
@@ -757,6 +769,7 @@ def parse_run(argv, usage=RUN_USAGE, host_word=False):
     return tool, host, args, detail, raw, fresh
 
 
+PARAM_HELP = "Write a value with an = in it as grep=a=b or --grep=a=b: --grep a=b reads as two, grep=true and a=b.\n"
 RUN_CUT = "housekeepd closed the connection before the run finished"    # a run's stream ended with no `done`
 # Why `hk run` won't run for Claude Code's own `hk` (HK_AGENT set) with no case in HK_CASE: the server takes a run that
 # names no case as the user's typed command, so it would reach the door as by hand
@@ -776,7 +789,8 @@ def cmd_run(client, argv):
         say(RUN_USAGE + "\n\nRuns the tool on housekeepd and streams its output (rendered on a terminal, raw markdown\n"
             "otherwise or with --raw). A tool that changes something or takes a confirm is run: typing the command is the confirmation,\n"
             "except for a tool only the page runs (hk list says \"page only\"): that one is refused here.\n"
-            "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument or a tool only the page runs.\n")
+            + PARAM_HELP
+            + "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument or a tool only the page runs.\n")
         return 0
     tool, host, args, detail, raw, _ = parsed
     if "HK_AGENT" in os.environ and not _turn_case():
@@ -796,7 +810,8 @@ def cmd_read(client, argv):
             "with no confirmation, so a tool that takes a confirm is refused. The word after the tool is the host.\n"
             "--detail of a tool that keeps its detail (keep_detail in its tool.toml) prints the detail of its last\n"
             "run at once, and says first, on stderr, how old it is; --fresh, or any key=value, runs it now instead.\n"
-            "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument or such a tool.\n")
+            + PARAM_HELP
+            + "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument or such a tool.\n")
         return 0
     tool, host, args, detail, raw, fresh = parsed
     if detail and not args and not fresh:
@@ -858,8 +873,7 @@ def _stream_tool(client, payload, host, raw):
     live = None
     if tty and not raw:
         know_page_only(client)
-        # the stream does not say which host a run with no host typed went to: a button's line then says where to put it
-        live = term.LiveStream(term_width(), want_color("auto"), history_values(client), host=host or "<host>")
+        live = term.LiveStream(term_width(), want_color("auto"), history_values(client), host=host)
     done = None
     try:
         for event in client.stream_run(payload):
@@ -1226,6 +1240,7 @@ def cmd_show(client, argv):
         if positional:
             raise UsageError("--suggestions lists them all: it takes no case id", SHOW_USAGE)
         return _show_suggestions(client, "--json" in found)
+    positional = _joined(positional)
     if len(positional) > 1:
         raise UsageError("one case id at most: hk show only reads (hk case %s taps it)" % " ".join(positional),
                          SHOW_USAGE)
@@ -1588,7 +1603,8 @@ def case_text(c, detail=False, unfold="--detail"):
         items = v.get(key)
         if isinstance(items, list) and items:
             out.append("\n%s:\n" % name)
-            out += [_indented(bullet + str(x)) for x in items]
+            for x in items:
+                out += _suggested(x) if isinstance(x, dict) else [_indented(bullet + str(x))]
     if c.get("no_verdict") and not (isinstance(v.get("why"), list) and v["why"]):
         out.append("\n" + term.safe("No verdict yet: %s" % c["no_verdict"]) + "\n")
     out += _proposal_lines(c.get("proposal"))
@@ -1605,7 +1621,9 @@ def case_text(c, detail=False, unfold="--detail"):
         what = "%s: %s" % (kind, text[0]) if kind and not once else text[0]
         out.append(term.safe("  %s  %s" % (_stamp(ln.get("ts"), "%m-%d %H:%M"), what)) + "\n")
         out += [_indented(t, " " * 15) for t in text[1:]]
-        if ln.get("detail"):
+        if ln.get("gone"):    # an output dropped since: never read as a tool that printed nothing
+            out.append(" " * 15 + "▸ " + term.safe(ln["gone"]) + "\n")
+        elif ln.get("detail"):
             if detail:
                 out.append(_indented(ln["detail"], " " * 15))
             else:
@@ -1613,6 +1631,17 @@ def case_text(c, detail=False, unfold="--detail"):
                 out.append(" " * 15 + "▸ %d line%s of output folded (%s shows them)\n"
                            % (n, "" if n == 1 else "s", unfold))
     return "".join(out)
+
+
+def _suggested(s):
+    """A Security review's suggestion as the page draws it (app.js suggestionsEl): the item and the words, then, where the
+    item is one Expected can mark (`expected`: {"tool", "host", "key"}), its tap's command."""
+    out = [_indented("- %s: %s" % (s.get("item"), s.get("suggestion")))]
+    ex = s.get("expected")
+    if isinstance(ex, dict):
+        out.append("    → " + term.safe(shlex.join(["hk", "expected", str(ex.get("host")), str(ex.get("tool")),
+                                                    str(ex.get("key"))])) + "\n")
+    return out
 
 
 def _proposal_lines(p):
@@ -1742,7 +1771,7 @@ def cmd_hold(client, argv):
 
 def cmd_tell(client, argv):
     found, words = split_options(argv, TELL_USAGE, flags=("--urgent", "--security", "--json"),
-                                 valued=("--after", "--host", "--from", "--sender"))
+                                 valued=("--after", "--host", "--from", "--sender"), words=True)
     if found.get("--help"):
         say(TELL_HELP % TELL_USAGE + "\n")
         return 0
@@ -2021,7 +2050,9 @@ def _line_text(line, cid):
     who = line.get("kind") or "?"
     out = [term.safe("%s: %s" % (ASK_WHO.get(who, who), words[0])) + "\n"]
     out += [("    " + term.safe(w)).rstrip() + "\n" for w in words[1:]]
-    if line.get("detail"):
+    if line.get("gone"):
+        out.append("    ▸ " + term.safe(line["gone"]) + "\n")
+    elif line.get("detail"):
         n = len(term.lines(str(line["detail"])))
         out.append("    ▸ %d line%s of output (hk case %d --detail)\n" % (n, "" if n == 1 else "s", cid))
     return "".join(out)
@@ -2045,6 +2076,31 @@ def _poll_case(client, path):
         time.sleep(ASK_POLL_S)
 
 
+def _after(lines, after=0):
+    """The highest line id of `lines`, or `after`: what the next poll asks from. It only ever moves up, since a clock
+    stepping back can reorder the lines."""
+    return max([after] + [line.get("id") or 0 for line in lines])
+
+
+def case_news(get, cid, after, whole):
+    """What is new on case `cid` for a client that keeps up with it (`hk ask`, `hk tui`): its detail since line `after`
+    (`?after=`), a few KB however long the case is. A prompt that comes cut is replaced by its whole, read once with the
+    case: `whole` ({prompt id: prompt}) keeps those from one poll to the next. `get(path)` is the client's own read."""
+    case = get("/api/cases/%d?after=%d" % (cid, after))
+    agent = case.get("agent") if isinstance(case.get("agent"), dict) else {}
+    prompts = agent.get("prompts") or []
+    if any(p.get("cut") and p.get("id") not in whole for p in prompts):
+        whole.update(whole_prompts(get("/api/cases/%d" % cid)))
+    case["agent"] = {**agent, "prompts": [whole.get(p.get("id"), p) if p.get("cut") else p for p in prompts]}
+    return case
+
+
+def whole_prompts(case):
+    """{prompt id: prompt} of a case read whole."""
+    agent = case.get("agent") if isinstance(case.get("agent"), dict) else {}
+    return {p.get("id"): p for p in agent.get("prompts") or []}
+
+
 def _ask_exit(agent, asked):
     """`last` once the turn has ended. A case followed with nothing typed may never have had a conversation."""
     if not asked and not agent.get("state"):
@@ -2053,24 +2109,20 @@ def _ask_exit(agent, asked):
 
 
 def _follow(client, cid, after, wait, as_json, asked):
-    """Prints what is new on the case, and with `wait` goes on until its turn ends; the exit code. `after` only ever
-    moves to the highest line id seen, since a clock stepping back can reorder the lines. One more poll once the turn
-    has ended: a line can land between the lines and the state of one answer."""
-    printed, ended, running, said, quiet = set(), False, None, False, 0
+    """Prints what is new on the case (case_news), and with `wait` goes on until its turn ends; the exit code. One more
+    poll once the turn has ended: a line can land between the lines and the state of one answer."""
+    printed, whole, ended, running, said, quiet = set(), {}, False, None, False, 0
     while True:
-        case = _poll_case(client, "/api/cases/%d?after=%d" % (cid, after))
-        agent = case.get("agent") if isinstance(case.get("agent"), dict) else {}
-        for line in case.get("lines") or []:
-            after = max(after, line.get("id") or 0)
+        case = case_news(lambda path: _poll_case(client, path), cid, after, whole)
+        agent, lines = case["agent"], case.get("lines") or []
+        after = _after(lines, after)
+        for line in lines:
             said, quiet = False, 0
             say(json.dumps({"line": line}) + "\n" if as_json else _line_text(line, cid))
-        for p in agent.get("prompts") or []:
+        for p in agent["prompts"]:
             if p.get("id") not in printed:
                 printed.add(p.get("id"))
                 said, quiet = False, 0
-                if p.get("cut"):    # a poll with `after` carries a cut copy; the whole is fetched where it is read
-                    whole = _poll_case(client, "/api/cases/%d" % cid).get("agent")
-                    p = next((w for w in (whole or {}).get("prompts") or [] if w.get("id") == p.get("id")), p)
                 say(json.dumps({"prompt": p}) + "\n" if as_json else "".join(w + "\n" for w in term.prompt_block(p)))
         tool = (agent.get("live") or {}).get("tool") if isinstance(agent.get("live"), dict) else None
         if not isinstance(tool, dict):
@@ -2135,7 +2187,7 @@ def cmd_ask(client, argv):
     body = {"text": text, **finding} if words else {"look": True, **finding} if "--look" in found or finding else None
     if cid is not None:    # no such case is a refusal; and with words, only what comes after them is new
         lines = client.get_json("/api/cases/%d" % cid).get("lines") or []
-        after = max((line.get("id") or 0 for line in lines), default=0) if body else 0
+        after = _after(lines) if body else 0
     if body is not None:
         reply = client.post_json("/api/ask", {**body, **({"case": cid} if cid is not None else {})})
         cid = reply["case"]

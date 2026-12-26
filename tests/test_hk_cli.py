@@ -287,9 +287,10 @@ def test_watch_survives_a_daemon_blip_once_it_has_drawn(srv, tmp_path):
     reader.start()
 
     def kind(f):    # a blip: hk finds no token, or the server's read of it comes after the unlink and refuses the one
-        # hk sent (a restart's fresh token does that too)
-        blip = f.startswith(("hk: housekeepd is not answering", "hk: housekeepd refused the token"))
-        return "blip" if blip else "ok" if "2 things need you" in f else "?"
+        # hk sent (a restart's fresh token does that too). The last answer stays on screen above its line
+        lines = f.splitlines()
+        blip = lines[-1].startswith(("hk: housekeepd is not answering", "hk: housekeepd refused the token"))
+        return "?" if lines[0] != "2 things need you · 1 note" else "blip" if blip else "ok"
 
     def until(want, deadline=60):
         end = time.monotonic() + deadline
@@ -326,7 +327,7 @@ def test_watch_survives_a_daemon_blip_once_it_has_drawn(srv, tmp_path):
 def test_status_exit_codes(srv):
     code, out, _ = run_hk(["status"], srv, env={"COLUMNS": "100"})
     assert code == 1 and out.splitlines()[0] == "2 things need you · 1 note" and "╭" not in out
-    assert "● gpu1: daily update failed" in out
+    assert "● warn: gpu1: daily update failed" in out
     st = host_status()
     st["findings"] = [f for f in st["findings"] if f["level"] == "note"]
     st["verdict"] = {"text": "All good · 1 note", "need_you": 0, "notes": 1}
@@ -418,7 +419,7 @@ def test_run_renders_on_a_tty_unless_raw(srv):
     srv.engine.runs["pack"] = FakeRun(lines=[md[:20], md[20:]], exit=0)
     base = ["--socket", srv.sock, "--token-file", srv.token_file]
     out = tty_run(base + ["run", "pack"], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n")
-    assert "\x1b[1m## Pack\x1b[0m" in out and "● pack low" in out and "metrics" not in out and "```" not in out
+    assert "\x1b[1m## Pack\x1b[0m" in out and "● pack low" in out and "v 1" not in out and "```" not in out
     out = tty_run(base + ["run", "pack", "--raw"], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n")
     assert out == md
 
@@ -433,6 +434,10 @@ def test_run_chart_fetches_history_from_the_daemon(srv):
     assert "Pack: ▁▂▃▄▅▆▇█" in out
     call = next(c for c in srv.engine.calls if c[0] == "history")
     assert call[1:3] == ("power.pack_v", "hub") and abs((call[4] - call[3]) - 6 * 3600) < 60
+    srv.engine.metric_hosts_result["power.pack_v"] = ["hub", "vps"]    # a metric of two hosts: the run's own is asked for
+    srv.engine.history_result[("power.pack_v", "vps")] = [(NOW + i, 8 - i, 8 - i, 8 - i) for i in range(8)]
+    out = tty_run(base + ["run", "c", "--host", "vps"], {"COLUMNS": "80", "TERM": "dumb"})
+    assert "Pack: █▇▆▅▄▃▂▁" in out
 
 
 def test_history_sparkline_and_json(srv):
@@ -634,7 +639,7 @@ def test_a_cut_stream_still_draws_what_arrived(monkeypatch):
     monkeypatch.setenv("TERM", "dumb")
     with pytest.raises(cli.Fail):
         cli.cmd_run(Cut(), ["t"])
-    assert tty.text == "## Half\n● still open\n"    # the line that was settled, then the unfinished block
+    assert tty.text == "## Half\n● warn: still open\n"    # the line that was settled, then the unfinished block
 
 
 def test_list_widths_ignore_a_broken_tools_error(srv):
@@ -681,6 +686,10 @@ def test_run_arguments_are_read_tolerantly():
     assert cli.parse_run(["--dry", "--mode=fast", "unit-restart", "--unit", "smbd", "--flag"]) == (
         "unit-restart", None, {"dry": "true", "mode": "fast", "unit": "smbd", "flag": "true"}, False, False, False)
     assert cli.parse_run(["--host", "hub", "--dry", "unit-restart"])[:3] == ("unit-restart", "hub", {"dry": "true"})
+    # a word with an = is a parameter of its own, which is how `--dry unit=x` works: the help says how a value holds one
+    assert cli.parse_run(["t", "--grep", "code=exited"])[2] == {"grep": "true", "code": "exited"}
+    assert cli.parse_run(["t", "--grep=code=exited"])[2] == cli.parse_run(["t", "grep=code=exited"])[2] == {
+        "grep": "code=exited"}
     with pytest.raises(cli.UsageError) as e:
         cli.parse_run(["t", "--detail=maybe"])
     assert e.value.message.startswith("--detail: expected true or false")
@@ -804,8 +813,7 @@ def test_hk_tell_400_exits_2_with_reason(srv, book):
 def _rule_case(book, **kw):
     fields = dict(host="hub", source="finding", kind="rule", title="restic backup failed", ident="k1",
                   evidence="fail Backups: restic backup failed", opened=time.time() - 720, priority=0, triage="done",
-                  verdict=json.dumps({"why": ["restic could not lock the repo:", "a stale lock from the 03:00 run"],
-                                      "suggestions": ["unlock it"]}))
+                  verdict=json.dumps({"why": ["restic could not lock the repo:", "a stale lock from the 03:00 run"]}))
     fields.update(kw)
     return book.add_case(**fields)
 
@@ -861,7 +869,7 @@ def test_hk_case_folds_tool_output(srv, book):
     assert out.splitlines()[0].startswith("case %d · hub · rule · open · opened " % cid)
     assert "restic backup failed" in out.splitlines()[1]
     for text in ("fail Backups: restic backup failed", "Why (owl):", "  restic could not lock the repo:",
-                 "  a stale lock from the 03:00 run", "  - unlock it", "Fix: Run: unit-restart restic",
+                 "  a stale lock from the 03:00 run", "Fix: Run: unit-restart restic",
                  "journal unit=restic.service", "▸ 3 lines of output folded (--detail shows them)"):
         assert text in out, text
     assert "l2" not in out and "SECRETFIXCODE123" not in out and "\x1b" not in out
@@ -875,6 +883,47 @@ def test_hk_case_folds_tool_output(srv, book):
     assert code == 2 and "no case" in err.lower()
     code, out, err = run_hk(["case", "abc"], srv)
     assert code == 2 and err.splitlines()[-1].startswith("Usage: hk case")
+
+
+def test_hk_case_draws_a_reviews_suggestions_as_the_page_does(srv, book):
+    """As the server stores them (triage._suggestions, then CaseBook._after_verdict's `expected`): the item and the words,
+    and the command of the Expected tap the page gives an item it can mark."""
+    cid = _rule_case(book, source="look", kind="review", title="Security review: vps", ident="review:security,setuid",
+                     host="vps", verdict=json.dumps({"why": ["Two entries are worth a look."], "suggestions": [
+                         {"item": "listen:tcp/9090:cockpit.socket", "suggestion": "Expected: the admin page of this host.",
+                          "expected": {"tool": "security", "host": "vps", "key": "listen:tcp/9090:cockpit.socket"}},
+                         {"item": "setuid:/opt/a b/run", "suggestion": "Ask who put it there. \x1b[31m",
+                          "expected": {"tool": "setuid", "host": "vps", "key": "setuid:/opt/a b/run"}},
+                         {"item": "listen:tcp/8080", "suggestion": "Not a baseline item: look at it."}]}))
+    code, out, err = run_hk(["case", str(cid)], srv)
+    assert code == 0 and err == "" and "{" not in out
+    assert ("\nSuggestions:\n"
+            "  - listen:tcp/9090:cockpit.socket: Expected: the admin page of this host.\n"
+            "    → hk expected vps security listen:tcp/9090:cockpit.socket\n"
+            "  - setuid:/opt/a b/run: Ask who put it there. \ufffd[31m\n"
+            "    → hk expected vps setuid 'setuid:/opt/a b/run'\n"
+            "  - listen:tcp/8080: Not a baseline item: look at it.\n") in out
+    assert run_hk(["show", str(cid)], srv)[1].count("→ hk expected") == 2
+
+
+def test_hk_case_and_hk_ask_say_that_an_output_is_no_longer_kept(srv, book):
+    """After 30 days the line stays and its output is dropped: with nothing under it, it read as a tool that printed
+    nothing. The words are the server's (`gone`), as the page's."""
+    cid = _rule_case(book)
+    old = time.time() - 31 * 86400
+    book.add_line(cid, old, "tool", "journal on hub", detail="l1\nl2")
+    book.add_line(cid, old, "claude-tool", "Bash: df -h", detail="50%")
+    book.add_line(cid, time.time() - 60, "claude-tool", "Bash: true", detail="")
+    book.thin(time.time())
+    for argv in (["case", str(cid)], ["case", str(cid), "--detail"], ["show", str(cid), "--detail"]):
+        lines = run_hk(argv, srv)[1].splitlines()
+        at = [i for i, l in enumerate(lines) if l == " " * 15 + "▸ output no longer kept (30 days)"]
+        assert len(at) == 2 and "journal on hub" in lines[at[0] - 1] and "Bash: df -h" in lines[at[1] - 1], argv
+        assert "Bash: true" in lines[at[1] + 1] and not any("folded" in l for l in lines), argv
+    detail = json.loads(run_hk(["case", str(cid), "--json"], srv)[1])
+    said = [cli._line_text(ln, cid) for ln in detail["lines"]]
+    assert said == ["tool: journal on hub\n    ▸ output no longer kept (30 days)\n",
+                    "tool: Bash: df -h\n    ▸ output no longer kept (30 days)\n", "tool: Bash: true\n"]
 
 
 def test_hk_case_says_why_there_is_no_why_and_lists_its_taps(srv, book):
@@ -1344,6 +1393,8 @@ def test_show_lists_and_shows_one_and_never_taps(srv, book):
     code, out, _ = run_hk(["show", "#%d" % cid, "--detail"], srv)
     assert code == 0 and out == run_hk(["case", str(cid), "--detail"], srv)[1] and out.startswith("case %d " % cid)
     assert json.loads(run_hk(["show", str(cid), "--json"], srv)[1])["id"] == cid
+    for tag in (["[case", "%d]" % cid], ["case", str(cid)], ["[case %d]" % cid]):    # hk's own tag pasted, as hk case takes it
+        assert run_hk(["show", *tag], srv)[:2] == run_hk(["case", *tag], srv)[:2] != (2, ""), tag
     for argv in (["show", str(cid), "dismiss"], ["show", "dismiss", str(cid)], ["show", "7", "expected"],
                  ["show", "--", str(cid), "dismiss"]):
         code, _, err = run_hk(argv, srv)
@@ -2925,6 +2976,23 @@ def test_ask_help_has_the_options_sentence_and_tell_help_does_not(srv):
     assert "Options go before the words" not in run_hk(["tell", "-h"], srv)[1]
 
 
+def test_the_help_of_run_and_read_says_how_a_value_holds_an_equals_sign(srv):
+    for verb in ("run", "read"):
+        code, out, _ = run_hk([verb, "-h"], srv)
+        assert code == 0 and "as grep=a=b or --grep=a=b: --grep a=b reads as two, grep=true and a=b.\nExit: " in out
+
+
+def test_hk_tell_names_the_cure_for_a_word_that_starts_with_a_dash(srv, book):
+    """Its options may stand among its words, so a word with a dash is refused as an option: the refusal names `--`."""
+    code, out, err = run_hk(["tell", "check", "why", "rsync", "--delete", "ran"], srv)
+    assert code == 2 and out == "" and not book.cases(limit=10)
+    assert err.splitlines()[0] == "hk: unknown option: --delete (put -- before words that start with a dash)"
+    assert run_hk(["tell", "--", "check", "why", "rsync", "--delete", "ran"], srv)[0] == 0
+    assert book.cases(limit=10)[0]["title"] == "check why rsync --delete ran"
+    assert run_hk(["cases", "--bogus"], srv)[2].splitlines()[0].endswith("(put -- before words that start with a dash)")
+    assert run_hk(["stop", "--bogus"], srv)[2].splitlines()[0] == "hk: unknown option: --bogus"    # a verb that takes no words
+
+
 def _a_finding(srv, level="warn"):
     return srv.store.upsert_finding("host", "hub", "unit:smbd", key="unit:smbd", level=level, text="smbd.service failed",
                                     now=time.time(), seen_streak=1, missing_streak=0, expires=None)
@@ -3738,6 +3806,41 @@ def test_watch_reads_the_rows_each_frame_and_one_shot_passes_none(monkeypatch):
     sizes = iter([(120, 30)] * 4)
     assert cli.cmd_dashboard(client, cli.parse_dashboard(["--no-color"], prog="hwstat"), "hwstat") == 0
     assert seen == [None] and len(out[0].splitlines()) > 30 and "more lines" not in out[0]
+
+
+def test_a_read_that_fails_under_watch_leaves_the_last_frame_with_a_line_why(monkeypatch):
+    """As the page and hk tui do: a restart of housekeepd used to clear the screen to one line. The frame filled the
+    terminal: its last line gives way, so the verdict isn't scrolled off the top."""
+    from test_hk_term import tall_status
+    down = []
+
+    def get_json(path):
+        if path != "/api/status":
+            return []
+        if down:
+            raise cli.Fail(3, "housekeepd is not answering on /run/hk.sock " + "x" * 200)
+        return tall_status()
+    monkeypatch.setattr(cli.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(cli, "_leave_on_ctrl_c", lambda *a, **k: None)
+    monkeypatch.setattr(cli.shutil, "get_terminal_size", lambda fallback=None: os.terminal_size((120, 30)))
+    frames = []
+
+    class Done(Exception):
+        pass
+
+    def say(text, file=None):
+        frames.append(text.removeprefix("\x1b[H\x1b[2J").splitlines())
+        down[:] = [1] if len(frames) in (1, 2) else []
+        if len(frames) == 4:
+            raise Done
+    monkeypatch.setattr(cli, "say", say)
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    with pytest.raises(Done):
+        cli.cmd_dashboard(SimpleNamespace(get_json=get_json), cli.parse_dashboard(["-n", "1", "--no-color"]), "hk")
+    first, blip, again, back = frames
+    assert len(first) == 29 and first[0] == "2 things need you · 1 note" and back == first
+    assert blip == again and blip[:28] == first[:28] and len(blip) == 29    # no taller than a frame, twice alike
+    assert blip[28].startswith("hk: housekeepd is not answering on /run/hk.sock xxx") and len(blip[28]) == 120
 
 
 def test_watch_turns_autowrap_off_with_the_cursor_and_puts_both_back(monkeypatch):

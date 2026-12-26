@@ -565,6 +565,11 @@ def test_history_query(srv):
     assert get("metric=power.batt_v&from=yesterday")[0] == 400
     assert get("metric=disk.used_pct&host=vps&from=1793520000&to=1793523600")[0] == 200
     assert e.calls[-1][3:] == (1793520000.0, 1793523600.0)
+    from hkcore.config import Host    # a host as a run takes it: a chart asks with the word its run was typed with
+    e.hosts = [Host("vps", False, "192.0.2.74", [], False, ["web"])]
+    for typed in ("web", "192.0.2.74", "root@WEB"):
+        code, _, body = get("metric=disk.used_pct&host=" + typed)
+        assert code == 200 and json.loads(body) == {"metric": "disk.used_pct", "host": "vps", "points": [[5, 1, 1, 1]]}
 
 
 def test_api_metrics_needs_host_and_prefix(srv):

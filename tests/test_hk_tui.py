@@ -24,6 +24,7 @@ import pytest
 
 from hk_testlib import HK
 from hkcore import cli, sessions, term, tui
+from hkcore.agent import SHOWN_MAX
 from hkcore.blocks import BIDI
 from hkcore.tui import App    # by name: the private leak gate reads the module's name and this one as a domain
 from test_hk_term import NOW, ODD, ODD_SHOWN, host_status, written_out
@@ -101,6 +102,18 @@ def case_detail(cid, **kw):
             "sender": "", "close_reason": "", "triage_name": "the model", "agent": agent, **kw}
 
 
+def answer(case, path):
+    """What GET `path` of a case answers (web.py, CaseBook.detail): the whole, or with `?after=` only the lines added since,
+    with no evidence and no review, and each prompt cut as the status's are. A copy, as one read is no part of the next."""
+    case, after = json.loads(json.dumps(case)), re.search(r"\?after=(\d+)", path)
+    if after is None:
+        return case
+    case["lines"] = [ln for ln in case["lines"] if ln["id"] > int(after.group(1))]
+    for p in case["agent"]["prompts"]:
+        p.update(shown=p["shown"][:SHOWN_MAX], cut=p["cut"] or len(p["shown"]) > SHOWN_MAX)
+    return {k: v for k, v in case.items() if k not in ("evidence", "proposal")}
+
+
 def plain(text):
     return ANSI.sub("", text)
 
@@ -164,7 +177,7 @@ def test_list_numbers_the_rows_marks_the_cursor_and_fits_the_screen():
     assert lines[0] == "2 things need you · 1 note"
     assert "Needs you:" in lines and "Notes:" in lines and "housekeepd's agent:" in lines and "Other open cases:" in lines
     assert "  1 prompt 31: Claude wants to run on hub · case 24 on gpu1: why is gpu1 slow" in lines
-    assert "> 3 ● gpu1: daily update failed [case 21]" in lines    # the cursor's row
+    assert "> 3 ● warn: gpu1: daily update failed [case 21]" in lines    # the cursor's row
     assert "  4 case 23 hub: disk sectors" in lines
     assert "  7 case 26 working: a turn at work" in lines and "  8 case 24 waiting for you: why is gpu1 slow" in lines
     assert "  9 case 25 hub: an idea from the scout · idea" in lines
@@ -219,7 +232,7 @@ def test_a_list_of_ten_numbers_its_rows_to_the_width_of_the_last():
     st["findings"] += [dict(st["findings"][3], key="event:%d" % i, id=100 + i, case=None, cases=[], dismiss=False)
                        for i in range(100, 200)]    # 110 rows: the numbers take three columns, as the last takes
     lines = _list(st, 0, 100, 60)
-    assert any(t.startswith(">   1 prompt 31:") for t in lines) and any(t.startswith("   10 ● hub") for t in lines)
+    assert any(t.startswith(">   1 prompt 31:") for t in lines) and any(t.startswith("   10 ● note: hub") for t in lines)
 
 
 def test_a_cut_body_says_how_many_lines_it_hides():
@@ -288,7 +301,7 @@ def test_the_cursor_follows_the_item_across_a_refresh_that_reorders_the_list():
     st2["agent"]["prompts"] = []    # and the prompt row goes
     app.status = st2
     lines = texts(view.frame(app, 100, 30))
-    assert view.rows[view.index].key == "f:updates|gpu1|k1" and "> 1 ● gpu1: daily update failed [case 21]" in lines
+    assert view.rows[view.index].key == "f:updates|gpu1|k1" and "> 1 ● warn: gpu1: daily update failed [case 21]" in lines
 
 
 # -- an item ---------------------------------------------------------------------------------------------
@@ -878,11 +891,28 @@ def test_a_sixty_line_confirm_scrolls_and_its_typed_line_shows():
     assert texts(view.frame(app, 80, 24))[-2] == "> y_"
 
 
-def test_the_dashboard_view_is_what_hk_dashboard_draws():
+def test_the_dashboard_view_is_what_hk_dashboard_draws_and_scrolls():
+    """Whole, as `hk dashboard` prints it: fitted to the window it cut its boxes and said "run without -n", where there is
+    no -n, and no key showed the rest."""
     st = status()
-    lines = texts(tui.DashView().frame(_app(st), 120, 30))
-    drawn = term.render_dashboard(st, 120, False, rows=30).rstrip("\n").split("\n")
-    assert lines[:len(drawn)] == drawn and lines[-1] == "Esc back · q quit" and len(lines) == 30
+    st["cards"][0]["sections"][0]["markdown"] = "\n".join("- reading %d" % i for i in range(60))
+    drawn = term.render_dashboard(st, 120, False).rstrip("\n").split("\n")
+    assert len(drawn) > 60
+    view, app = tui.DashView(), _app(st)
+    lines = texts(view.frame(app, 120, 30))
+    assert lines == drawn[:28] + ["… %d more lines" % (len(drawn) - 28), "↑↓ scroll · Esc back · q quit"]
+    seen = set(lines)
+    for _ in range(len(drawn) // 28 + 1):
+        view.key(app, "pgdn")
+        seen |= set(texts(view.frame(app, 120, 30)))
+    assert set(drawn) <= seen and texts(view.frame(app, 120, 30))[-2] == drawn[-1]
+    top = view.top
+    app.status = json.loads(json.dumps(st))    # a refresh keeps the place
+    view.frame(app, 120, 30)
+    view.key(app, "k")
+    assert view.top == top - 1 and "run without -n" not in "".join(seen)
+    view.key(app, "home")
+    assert texts(view.frame(app, 120, 30)) == lines
 
 
 # -- the loop, driven with scripted keys ---------------------------------------------------------------
@@ -894,16 +924,17 @@ class _Client:
         self.st = st or status()
         self.cases = {cid: case_detail(cid) for cid in (21, 22, 23, 24, 25, 26)}
         self.cases.update(cases or {})
-        self.tools, self.posts, self.lock = list(tools), [], threading.Lock()
+        self.tools, self.posts, self.reads, self.lock = list(tools), [], [], threading.Lock()
 
     def get_json(self, path, timeout=None):
+        self.reads.append(path)
         if path == "/api/status":
             return self.st
         if path == "/api/tools":
             return self.tools
         if path.startswith("/api/history"):
             return {"points": []}
-        return self.cases[int(re.fullmatch(r"/api/cases/(\d+)", path).group(1))]
+        return answer(self.cases[int(re.fullmatch(r"/api/cases/(\d+)(\?after=\d+)?", path).group(1))], path)
 
     def post_json(self, path, body, timeout=None):
         with self.lock:
@@ -1205,6 +1236,63 @@ def test_the_conversation_tap_runs_zellij_only_on_enter(monkeypatch):
     assert ran[-1][5:8] == ["--", "/bin/sh", "-ic"] and ran[-1][-1] == RESUME
 
 
+def test_an_open_case_is_read_whole_once_and_then_polled_for_what_is_new():
+    """As `hk ask` polls (cli.case_news): a case read whole at every refresh held the keys for as long as the read took. A
+    turn's lines, state and waiting prompt come with the poll, and so do the row's own fields that the server moves with
+    them (`why` is Claude's last words, `agent_*` the turn's state), and the prompt is still shown whole. A rule case:
+    a prompt waiting on a conversation case moves its `level` too, a field beside them."""
+    lines = [{"id": i, "ts": NOW - 60 + i, "kind": "claude", "text": "line %d" % i} for i in (1, 2)]
+    case = case_detail(21, lines=lines, evidence="what it rests on", agent_state="running", agent_why="line 2",
+                       why="line 2", agent_last="", agent={"state": "running"})
+    client = _Client(cases={21: case})
+    app, view = _app(client=client), tui.CaseView(21)
+
+    def refresh(times=1):
+        client.reads.clear()
+        for _ in range(times):
+            view.refresh(app)
+        return client.reads
+
+    assert refresh(2) == ["/api/cases/21", "/api/cases/21?after=2"]
+    case["lines"] += [{"id": 3, "ts": NOW, "kind": "claude", "text": "line 3"}]    # Claude says something
+    case.update(agent_why="line 3", why="line 3")
+    assert refresh() == ["/api/cases/21?after=2"] and view.c["why"] == view.c["agent_why"] == "line 3"
+    long = "printf %s " + "x" * 900    # a tool call, then a prompt that waits
+    case["lines"] += [{"id": 4, "ts": NOW, "kind": "claude-tool", "text": "Bash: ls", "detail": "a"}]
+    case.update(agent_state="waiting")
+    case["agent"].update(state="waiting", prompts=[dict(PROMPT, shown=long)])
+    assert refresh(2) == ["/api/cases/21?after=3", "/api/cases/21", "/api/cases/21?after=4"]    # the prompt's whole, once
+    assert view.c["agent_state"] == "waiting"
+    drawn = "\n".join(texts(view.frame(app, 1200, 60)))
+    assert "line 1" in drawn and drawn.count("Bash: ls") == 1 and long in drawn and "what it rests on" in drawn
+    assert "Allow prompt 31" in drawn and "Claude Code: waiting" in drawn
+    case.update(agent_state="idle", agent_last="ok")    # the turn ends
+    case["agent"].update(state="idle", prompts=[], last="ok")
+    assert refresh() == ["/api/cases/21?after=4"] and view.c["agent_last"] == "ok"
+    drawn = "\n".join(texts(view.frame(app, 1200, 60)))
+    assert "Claude Code: idle" in drawn and "Allow prompt" not in drawn and "what it rests on" in drawn
+
+
+def test_an_open_case_is_read_whole_again_when_more_than_its_conversation_moved():
+    """A poll leaves the evidence and a tool's review out: they move with the title (a group that grew) or the end."""
+    client = _Client(cases={23: case_detail(23, evidence="two listeners")})
+    app, view = _app(client=client), tui.CaseView(23)
+    view.refresh(app)
+    client.cases[23].update(title="disk sectors, 3 now", evidence="three listeners")
+    client.reads.clear()
+    view.refresh(app)
+    assert client.reads == ["/api/cases/23?after=1", "/api/cases/23"]
+    drawn = "\n".join(texts(view.frame(app, 100, 40)))
+    assert "three listeners" in drawn and "disk sectors, 3 now" in drawn
+
+    def down(path):
+        raise cli.Fail(3, "housekeepd is not answering")
+    client.get_json = down    # a read that fails leaves what was read on screen, and says why
+    view.refresh(app)
+    lines = texts(view.frame(app, 100, 40))
+    assert "hk: housekeepd is not answering (trying again)" in lines and "  three listeners" in lines
+
+
 def test_a_note_is_cleared_by_the_next_key():
     client = _Client()
     app = _drive(client, [], [[tui.Paste("x")]])
@@ -1281,8 +1369,8 @@ def _frames():
     return [
         ("list", lambda: lst(st, 0), st, 1, verdict, tui.LIST_KEYS, "> 1 "),
         ("list long", lambda: lst(many, 40), many, 2, verdict, tui.LIST_KEYS, "> 41 "),
-        ("dashboard", tui.DashView, st, 0, None, "Esc back · q quit", None),
-        ("dashboard long", tui.DashView, many, 0, None, "Esc back · q quit", None),
+        ("dashboard", tui.DashView, st, 0, None, "↑↓ scroll · Esc back · q quit", None),
+        ("dashboard long", tui.DashView, many, 0, None, "↑↓ scroll · Esc back · q quit", None),
         ("finding", lambda: item(tui.FindingView(st["findings"][1]), st), st, 1, clipped("finding · gpu1 · updates"),
          tui.ITEM_KEYS, None),
         ("finding long", lambda: item(tui.FindingView(long_f), with_long, mark="2"), with_long, 1,
@@ -1403,6 +1491,7 @@ class _Handler(BaseHTTPRequestHandler):
             answers = {"/api/status": srv.status, "/api/tools": srv.tools, "/api/history": {"points": []}}
             m = re.fullmatch(r"/api/cases/(\d+)", path)
             value = srv.cases.get(int(m.group(1))) if m else answers.get(path)
+            value = answer(value, self.path) if m and value is not None else value
         time.sleep(srv.delays.get(path, 0))    # a slow read: the view is blocked in it, and keys pile up
         self._send(404, {"error": "not found"}) if value is None else self._send(200, value)
 
@@ -1456,7 +1545,7 @@ class FakeAPI(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
     def gets(self, path):
         with self.lock:
-            return sum(1 for m, p, _ in self.requests if m == "GET" and p == path)
+            return sum(1 for m, p, _ in self.requests if m == "GET" and p.split("?")[0] == path)
 
 
 @pytest.fixture
@@ -1662,7 +1751,7 @@ def test_a_refresh_that_reorders_the_list_keeps_the_key_on_its_item(api, screen)
     t = screen()
     t.until("2 things need you")
     t.press("down")    # the fail finding, second
-    t.until("> 2 ● hub: smbd.service failed")
+    t.until("> 2 ● fail: hub: smbd.service failed")
     st = status()
     other = {"id": 15, "tool": "host", "host": "gpu1", "key": "k9", "level": "fail", "text": "nfsd.service failed",
              "since": NOW - 5, "actions": [{"label": "Restart nfsd", "tool": "unit-restart", "host": "gpu1",
@@ -1671,8 +1760,8 @@ def test_a_refresh_that_reorders_the_list_keeps_the_key_on_its_item(api, screen)
     st["findings"].insert(0, other)    # a new fail goes first: the old second row is now third
     with api.lock:
         api.status = st
-    t.until(">  3 ● hub: smbd.service failed")    # the refresh moved the cursor with its item
-    assert "   2 ● gpu1: nfsd.service failed" in t.frame()
+    t.until(">  3 ● fail: hub: smbd.service failed")    # the refresh moved the cursor with its item
+    assert "   2 ● fail: gpu1: nfsd.service failed" in t.frame()
     t.press("enter")
     t.until("[1] Restart smbd")
     t.tap(1)
@@ -1768,11 +1857,23 @@ def test_a_finding_cards_heading_is_wrapped_with_the_rest_and_keeps_the_host_and
 RESTART_BUTTON = '```action\n{"label": "Restart x", "tool": "unit-restart", "args": {"unit": "x"}}\n```\n'
 
 
-def test_a_buttons_line_in_a_card_names_the_host_of_its_section():
+def test_a_findings_card_draws_no_button_and_every_line_of_a_log():
+    """The view's taps are the finding's own buttons, and the page draws none in a card; its window scrolls, so a log is
+    whole."""
     st = status()
-    next(c for c in st["cards"] if c["id"] == "host@hub")["sections"][0]["markdown"] = RESTART_BUTTON
-    text = "\n".join(t for t, _ in tui.card_lines(st["findings"][0], st, 80))
-    assert "[Restart x] hk run unit-restart --host hub unit=x" in text
+    log = "```log hub, warnings\n%s\n```\n" % "\n".join("entry %d" % i for i in range(45))
+    next(c for c in st["cards"] if c["id"] == "host@hub")["sections"][0]["markdown"] = RESTART_BUTTON + log
+    lines = [t for t, _ in tui.card_lines(st["findings"][0], st, 80)]
+    assert lines[1:] == ["hub, warnings"] + ["entry %d" % i for i in range(45)]    # under the card's heading
+
+
+def test_a_card_that_cannot_be_drawn_is_a_line_in_its_findings_view(monkeypatch):
+    def broken(*args, **kw):
+        raise ValueError("odd text")
+    monkeypatch.setattr(term, "stream_lines", broken)
+    st = status()
+    lines = texts(tui.FindingView(st["findings"][0]).frame(_app(st), 100, 30))
+    assert "This card could not be drawn: odd text" in lines and "  [1] Restart smbd" in lines
 
 
 def test_a_buttons_line_in_a_runs_output_names_the_host_of_the_run():

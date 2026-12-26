@@ -1,6 +1,7 @@
 """The web page (housekeepd/web): its renderer tests under node, its CSP-clean markup, and the page served
 through make_servers with a FakeEngine on a temp socket. No real daemon, no real hosts."""
 import http.client
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
@@ -14,8 +15,8 @@ import threading
 import pytest
 
 from hk_testlib import HK, FakeEngine, unix_request, wait_until
-from hkcore import web
-from hkcore.blocks import Parsed, Settler, _parse_status, segments
+from hkcore import term, web
+from hkcore.blocks import KINDS, Parsed, Settler, _parse_status, segments
 from hkcore.config import Config
 
 WEB = HK / "web"
@@ -351,6 +352,136 @@ def test_md_js_writes_out_every_bidi_character_exactly_as_blocks_py_does():
         assert js.isascii() and js != c, c.encode("unicode_escape")
     for c, js in zip(neighbours, got[len(members):]):
         assert js == c, c.encode("unicode_escape")
+
+
+# -- the page and the terminal draw the same of a tool's output -------------------------------------------------------
+
+LOG_40 = ["Nov 02 03:%02d:07 hub app[%d]:\t%s" % (i, 900 + i, "retry \x1b[31mfailed\x1b[0m" if i % 9 == 4 else "ok | `x` ** {{ok:y}}")
+          for i in range(40)]
+BUTTONS = ('{"label": "Restart smbd", "tool": "unit-restart", "args": {"unit": "smbd.service", "host": "gpu1"}, "for": "k"}\n'
+           '\n{"label": "Retry, with a note", "tool": "update-retry", "args": {"steps": "[\\"a b\\"]", "n": 2, "dry": true}}\n'
+           'not json {\n')
+# one sample of each block kind of a tool's output, as messy as the real thing: (name, text)
+BLOCKS = [
+    ("markdown", "Kernel 6.8.12 · up 12 d\n**Pack** 51.2 V, {{warn:4 °C under the cutoff}} \u202eabc\n\n## Filesystems\n"
+                 "- `/srv/data` 91 % {{fail:fills in about 3 h}}\n- `{{ok:as written}}` {{pink:too}}\n3. third\n\n"
+                 "| Mount | Used | |\n|---|---:|---|\n| /srv/a\\|b | **91 %** | {{warn:+1.4 %/h}} |\n| / |\n|\n| | |\n\nafter\n"),
+    ("status", "```status security hold=5m again=notify\nfail [disk:/srv] /srv 99 % full \x1b[2J\nWARNING [k2] seen \u2066twice\u2069\n"
+               "crit: no key\nunknown [k3] could not look\nnot a finding at all\n\nok [k4]\ninfo a note\n```\n"),
+    ("metrics", "```metrics\ncpu.load1 3.25\ndisk_pct.srv-1a2b3c4d 91\n\nthree words here\nmem.pct\t45\n```\n"),
+    ("chart, history", '```chart\n{"title": "Pack", "metrics": ["power.pack_v", "power.soc"], "since": "24h"}\n```\n'),
+    ("chart, another host's", '```chart\n{"title": "Load", "metric": "cpu.load1", "host": "gpu1"}\n```\n'),
+    ("chart, its own numbers", '```chart\n{"title": "Watts", "series": {"grid": [1, 5, 3], "sun": [0, 2]}}\n```\n'),
+    ("chart, not JSON", '```chart\n{"title": "Pack",\n "metric": \n```\n'),
+    ("log", "````log smbd.service, last 40 journal lines\n" + "\n".join(LOG_40) + "\n\n```action\n" + BUTTONS + "```\n\n````\n"),
+    ("log, no title, no end", "```LOG\nonly line: a panic\n"),
+    ("log, empty", "```log not checked\n\n```\n"),
+    ("action", "```action\n" + BUTTONS + "```\n"),
+    ("detail", "`````detail\n**Listeners**\n```status\nwarn [d] one more than expected\n```\n"
+               "````log listeners beyond loopback\n" + "\n".join(LOG_40) + "\n````\n"
+               "| a | b |\n|---|---|\n| 1 | 2 |\n```action\n" + BUTTONS + "```\n```metrics\nx 1\n```\n````detail\n*inner*\n"
+               "```status\nfail [x] text, not a finding\n```\n````\n`````\n"),
+    ("code", "~~~json\n{\"a\": [1, 2]}\n  | not | a table |\n```status\nfail [x] planted\n```\n~~~\n"),
+]
+NODE_DRAW = r"""
+import { renderMarkdown } from "%s";
+let input = "";
+process.stdin.setEncoding("utf8");
+for await (const chunk of process.stdin) input += chunk;
+process.stdout.write(JSON.stringify(JSON.parse(input).map((t) =>
+  [renderMarkdown(t, { runId: 7, host: "vps" }), renderMarkdown(t, { runId: 7, host: "vps", card: true })])));
+"""
+
+
+class _PageWords(HTMLParser):
+    """What the page's markup draws, as the words a terminal writes for the same thing: a finding behind its dot and level,
+    a button as its `hk run` line on the host it runs on, a chart as its title and series (`asked`: the history it asks
+    for), code in its backticks. Two things are the page's alone: the fold over a log's earlier lines, and a run's metrics
+    table (a terminal shows what was printed last, and a hundred names there push the report off the screen)."""
+
+    def __init__(self, html):
+        super().__init__(convert_charrefs=True)
+        self.text, self.asked, self.skip, self.red = [], [], 0, []
+        html = re.sub(r'<table class="metrics">.*?</table>', "", html, flags=re.S)
+        self.feed(html)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        put = self.text.append
+        if tag in ("button", "figure", "summary"):
+            self.skip += 1
+        if tag == "li" and (a.get("class") or "").startswith("lvl-"):
+            put("\n● %s: " % a["class"][len("lvl-"):])
+        elif tag == "li":
+            put("\n" if "class" in a else "\n%s " % (a["value"] + "." if "value" in a else "-"))
+        elif tag == "button":
+            b = json.loads(a["data-action"])
+            put("\n[%s] %s" % (b["label"], term.run_command(b["tool"], b["host"], b["args"])))
+        elif tag == "figure":
+            spec = json.loads(a["data-spec"])
+            names = list(spec["series"]) if "series" in spec else spec.get("metrics") or [spec["metric"]]
+            self.asked += [] if "series" in spec else [(name, spec["host"]) for name in names]
+            put("\n" + (spec["title"] if len(names) == 1 else "%s\n%s" % (spec["title"], "\n".join(names))))
+        elif re.fullmatch(r"h\d", tag):
+            put("\n#")
+        elif tag == "code" and "code" not in self._open:
+            put("`")
+        elif tag == "span" and a.get("class") == "err":
+            self.red.append("")
+        if tag in ("td", "th", "p", "tr", "pre", "div", "br", "h3", "h4"):
+            put(" ")
+        self._open = a.get("class") or ""
+
+    _open = ""    # the class of the tag opened last: the <code> of a code block follows its <pre class="code">
+
+    def handle_endtag(self, tag):
+        self.skip -= tag in ("button", "figure", "summary")
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.text.append(data)
+            if self.red and self.red[-1] == "":
+                self.red[-1] = data
+
+
+def _words(text):
+    """The words of a drawing: a table row's and a line's layout are each client's own, and so are the backticks and
+    hashes of its markdown."""
+    return re.sub(r"[`#]", " ", text).split()
+
+
+def test_the_page_and_the_terminal_draw_the_same_of_every_block_kind():
+    """One sample of each block kind through both renderers' own entry points (md.js renderMarkdown; term.render_stream for
+    a run's output, term.section_lines for a card's section): the same words in the same order, the same lines of a log
+    red, the same history asked for the same host. What one draws and the other doesn't is a person who reads less."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    r = subprocess.run([node, "--input-type=module", "-e", NODE_DRAW % (WEB / "md.js").as_uri()],
+                       input=json.dumps([text for _, text in BLOCKS]), capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    kinds = {seg.kind for _, text in BLOCKS for seg in segments(text)}
+    assert kinds == {"markdown", "code", *KINDS}    # a new kind needs its sample here
+    pages = json.loads(r.stdout)
+    for card in (False, True):
+        for (name, text), html in zip(BLOCKS, (page[card] for page in pages)):
+            page, asked = _PageWords(html), []
+            history = lambda metric, spec: asked.append((metric, spec.get("host"))) or [1, 2, 3]
+            if card:
+                drawn = term.section_lines({"host": "vps", "markdown": text}, 200, history, False)
+                drawn = "".join(term.unmark(line) + "\n" for line, _ in drawn)
+            else:
+                drawn = term.render_stream(text, 200, False, history, host="vps")
+            # a sparkline is the terminal's own picture, behind its series' name
+            words = _words(re.sub(r": [▁▂▃▄▅▆▇█]+$", "", drawn, flags=re.M))
+            assert words == _words("".join(page.text)), (name, card)
+            assert asked == page.asked, (name, card)
+            nothing = name == "metrics" or card and name in ("action", "detail")    # only there
+            assert bool(words) != nothing, (name, card)
+            if name.startswith("log"):
+                red = re.findall(r"\x1b\[31m(.*?)\x1b\[0m", term.render_stream(text, 200, True, host="vps"))
+                assert red == [line.replace("\t", "    ") for line in page.red], name
 
 
 def test_every_text_the_page_writes_itself_goes_through_set_text_and_every_confirm_through_ask():

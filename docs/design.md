@@ -1118,7 +1118,7 @@ update), so a hung registry leaves `not read` lines for the reads rather than a 
 dockcheck's check, the first command, gets all 50 s, and one that takes them gives its own one line (`No container
 listing: ... gave no answer in 50 s`) and no read; a read gets what is left, at most `READ_S` (10 s, dockcheck's own
 per-registry limit). The values go into two log blocks per container (what it is with its two images, then its mounts,
-so that a terminal, which shows a block's last `term.LOG_TAIL` lines, keeps the first whole; a container whose own read
+so that the page, which folds all but a block's last 20 lines, folds none of the first; a container whose own read
 failed has the first block only, with its `not read` line), each line a fixed word or two of ours and one value cleaned
 by `hktool.clean_step` uncut: what can't print becomes a space, runs of spaces one, so no value can make a line, close a
 fence or open a block, and markdown carries only our own words and counts: when dockcheck exits with an error, its last
@@ -1139,16 +1139,22 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   a bad line.
 - `metrics`: `<name> <number>` lines, stored as history: a run's first 500 (`engine.METRICS_MAX`; the most a real run
   stored is 101). When a run brings more, a line on top of its card says so (`metrics: 1200 in this run, the first 500
-  kept`).
-- `chart`: JSON, either a history chart (metrics from the store) or data the tool computed.
-- `log`: lines shown as they are, in a box.
+  kept`). A card draws none. A run's output has them as a table on the page and draws none in a terminal: the report
+  says the readings in words, and the names under it (101 for the largest real run) push it off the screen. A pipe,
+  `--raw` and `hk history` have the numbers.
+- `chart`: JSON, either a history chart (metrics from the store; of the host the output came from, unless it names one)
+  or data the tool computed.
+- `log`: lines shown as they are, in a box, under the title that may follow the word (`log <title>`). The page folds all
+  but the last 20 (`md.js` `LOG_FOLD`). A terminal draws every line of a run's output; only a box of `hk dashboard` cuts a
+  block, to its last 20 (`term.LOG_TAIL`), under a line that says how many it leaves out and the `hk read` that prints
+  them.
 - `action`: a button, `{"label", "tool", "args", "for"}`. `for` ties it to a finding's key, which makes it that
   finding's fix. It runs on the host whose run printed it: it has no host of its own, and a `host` among its arguments is
   dropped, in every spelling `hk run` reads as the host (`blocks._make_action`, `md.js` `makeAction`), so a finding's words
   and its button are always about one host. Each client is told that host and names it (the page's confirm, the terminal's
   `hk run ... --host` line; `--host '<host>'` for a run typed with none, whose stream names no host). A `unit-restart` button for a unit whose restart is no fix never leaves the run's text: `buttons.py`
   takes it out on the way through and leaves one dim line, `button dropped: unit-restart <unit> <why>`, where it stood
-  (see Units whose restart is no fix, under Cases).
+  (see Units whose restart is no fix, under Cases). A card draws none: its findings' rows have them.
 - `image`: a PNG or JPEG in base64. `images.py` decodes it into the run's output folder and puts a markdown image
   in its place, so the base64 never reaches the store or the API.
 - `detail`: markdown for the detail view alone (`Report.detail`). A card leaves it out (`blocks.drop_detail`, in
@@ -1166,6 +1172,13 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   unclosed block's text is dropped too, and its rows are kept, but the block isn't whole. Only a run of the tool named
   `inventory` (`toolspec.INVENTORY_TOOL`) writes the rows; another tool's block leaves the text and does nothing else.
   `Report.block` cuts each field at 400 characters, so a long version can't make a bad row.
+
+The page and the terminal draw the same of every kind, in a run's output and in a card, but for a run's `metrics`, which
+only the page draws: `web/md.js` and `term.py` are two renderers of one stream, and one test
+(`tests/test_hk_web_page.py`, `BLOCKS`) puts a sample of each kind, as messy as real output, through both and compares
+the words and their order, a log's red lines and the history a chart asks for. A new kind, or a new part of one, goes
+into that sample. Each has its own form of a thing: a chart is a sparkline in a terminal, a button its `hk run` line, a
+picture the markdown line that names it.
 
 Fences follow CommonMark, so a block inside a `log` fence is text. Inline `{{level:text}}` spans colour card text
 on the page and in the terminal; pushes and the digest get the bare text. A span's text holds no `{{` and no `}}`
@@ -3755,14 +3768,19 @@ Its exit codes are part of its interface: 0 ok, 1 something needs you or an erro
 that name's options. `term.py` draws the dashboard; it replaces every control character in tool output before
 drawing, so planted escape sequences never reach the terminal. A table costs the cells its rows have: no more of them are
 read than the terminal has columns (the last one read holds the rest of its row), and a column that would start past the
-terminal's width isn't lined up, so one wide cell widens no other row. A wrapped finding, case or fold continues four
+terminal's width isn't lined up, so one wide cell widens no other row. A finding's line starts with a dot in its level's
+colour; without colour (a pipe, an agent's `hk`, `NO_COLOR`) the level's word follows the dot (`● warn: ...`), in the
+cards, the dashboard, `hk status` and a run's output. A wrapped finding, case or fold continues four
 spaces in, deeper than a button's `  → ` line, so words from outside never read as one. A chart whose numbers can't be
-scaled says `(no data)`. A history chart asks for at most 8 metrics, in the terminal as on the page, and says how many it
+scaled says `(no data)`. A card that can't be drawn says so in one line (`term.section_lines`, for the dashboard and `hk
+tui`), as on the page, and the others are drawn. A history chart asks for at most 8 metrics, in the terminal as on the page, and says how many it
 left out: each is a request to the daemon (`term.MAX_METRICS`, `web/chart.js`; the most a shipped chart asks for is 3).
 
 Three verbs exist so a permission rule can let them through with no tap: two only read, and the third only answers the
-agent's own note. `hk show` prints what `hk cases` and `hk case <id>` print, and more than one positional is exit 2: `hk
-case`'s two-word form changes a case, which is what made its prefix unsafe to allow. `hk read` is `hk run`'s POST without `confirm`, with a
+agent's own note. `hk show` prints what `hk cases` and `hk case <id>` print (`cli.case_text`, which `hk tui` shows too: a
+Security review's suggestion is `- <item>: <words>` with the `hk expected HOST TOOL KEY` that its Expected tap on the page
+stands for), and more than one positional is exit 2: `hk case`'s two-word form changes a case, which is what made its
+prefix unsafe to allow. `hk read` is `hk run`'s POST without `confirm`, with a
 second bare word as the host; `run_now` refuses a `changes` or `needs_confirm` tool with a 409 whose message is
 `toolspec.CONFIRM_REQUIRED`, and `hk read` rewords exactly that ("<tool> takes a confirm: use hk run"). `hk read <tool>
 [host] --detail` with no parameters first asks `GET /api/detail`, and when it answers `kept` prints the stored output as a
@@ -3838,7 +3856,7 @@ Claude writes can pass for a prompt. The poll ends when `agent.state` is none of
 `agent.last`, since a Stop writes `stopped` at once: `ok` is exit 0, anything else 1. Housekeepd not answering is waited out
 for 60 s, since a restart carries the turn on. With `--case N` and no words nothing is posted: it prints the case from its
 start, which is how a prompt `hk status` cut is read whole. A prompt the poll brings cut is printed from one fetch of the
-case without `after`, once per prompt id. While a command runs, one `running: <tool line>` line names it (`agent.live`,
+case without `after`, once per prompt id (`cli.case_news`, `hk tui`'s poll too). While a command runs, one `running: <tool line>` line names it (`agent.live`,
 already redacted), once per run. A turn that has shown nothing for 3 polls (`ASK_QUIET_POLLS`: Claude is thinking, before its first
 text and between events) gets one `Claude is working…` line (`agent.working`, the server's words, said once per silence).
 `--json` is one object per line: `{"case"}`, `{"line"}`, `{"prompt"}`, `{"running"}`, `{"working"}`, `{"done"}`.
@@ -3913,10 +3931,15 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   the notes, housekeepd's agent turns (`claude.agent.turns`), then the other open cases (the page's Cases), each case
   at most once among the case rows (a case shown by its prompt, its turn or its finding has no case row of its own,
   unless it needs you with no prompt waiting: then it is a Needs you row), numbered in that order. The
-  dashboard view is `term.render_dashboard` fitted to the window; a finding's view is its line and the why of its case,
+  dashboard view is `term.render_dashboard` whole, as `hk dashboard` prints it, in the window that scrolls; a finding's view is its line and the why of its case,
   its taps, then its card's section (`term.stream_lines`); a case's is its title and its conversation's state with the
   prompts that wait, whole (`term.prompt_block`, from the detail, never the status's cut copy), its taps, then the rest
-  of `cli.case_text`, what `hk show <id>` prints (`f` unfolds its tool outputs). So a view opens on what it is and what
+  of `cli.case_text`, what `hk show <id>` prints (`f` unfolds its tool outputs). A case is read whole when its view opens
+  and then polled for what is new (`cli.case_news`, as `hk ask` polls: 5 ms for a case whose whole takes 0.3 to 0.7 s).
+  A turn writes its lines, its conversation, `why` and the row's `agent_*` as it goes, and the view takes those from the
+  poll; it reads the case whole again once another field differs, since a poll leaves out the evidence and a tool's
+  review, which change with the title or the case's end. A CVE group's member words can change with neither: an open view
+  keeps its evidence until another field moves or it is opened again. So a view opens on what it is and what
   can be done. Every piece of text goes through `term.safe` first; a body is cut into the width at any character, so a
   command or a log keeps every space.
 - **A frame is a head, one window and a keys row.** The head is a fixed row (two on the list: the verdict and the line
@@ -4010,7 +4033,7 @@ rest of the screen), only when it changed. No curses: its screen would be a seco
   the start back (read from the `Screen` that took them) and leave the alternate screen; Ctrl-Z does the same and
   stops, and `fg` takes the view back, drawn whole; an error does it in a `finally`. A signal wakes the loop through
   `signal.set_wakeup_fd`, so a resize redraws at once. A failed read keeps the last answer on screen and says why
-  until a read works, as `--watch` does; a first read that fails is exit 3, before the terminal is touched. `tui` is
+  until a read works, as `--watch` does (`cli.kept_frame`: the frame, and the why on its last line); a first read that fails is exit 3, before the terminal is touched. `tui` is
   in `AGENT_REFUSED`: it taps, runs and answers prompts as the user.
 
 ## The store
@@ -4024,7 +4047,10 @@ waits on; an answered one is kept 30 days, an open one until it is answered), `a
 `tool_states` (the tools turned off), `proposals` (every tool proposed and what became of it; the rows stay),
 `inventory` and `meta`. A database from an older version gains its new columns in place when opened. Lock order is the engine, then the CaseBook, then the
 store; the AgentRunner sits between the CaseBook and the store. The CaseBook never calls the engine. A closed finding goes at
-30 days, unless an open case still reads it: then it goes with that case.
+30 days, unless an open case still reads it: then it goes with that case. A timeline line's output (`timeline.detail`) goes
+at 30 days and the line stays; for a tool's line (`cases.OUTPUT_KINDS`, which always has one, `""` for nothing) the case's
+detail then says so in the line's `gone` (`output no longer kept (30 days)`), which the page's fold, `hk case` and `hk ask`
+show as sent, so a dropped output never reads as a tool that printed nothing.
 
 `inventory` is its own history: one open row per (host, kind, source, name), and each gone row beside it for a year.
 Only a scheduled run writes it, in one transaction per run (`Store.inventory_apply`), and a tool that printed no block

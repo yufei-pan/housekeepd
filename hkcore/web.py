@@ -1274,7 +1274,8 @@ class _Handler(BaseHTTPRequestHandler):
         if not metric:
             raise _Reply(400, "metric: required")
         hosts = self.server.engine.metric_hosts(metric)
-        if host:
+        if host:    # as a run takes it (a name, an alias, an address, user@): a chart asks with the word its run was typed with
+            host = getattr(find_host(self.server.engine.hosts, host), "name", host)
             host = next((h for h in hosts if h.lower() == host.lower()), host)
         elif len(hosts) == 1:
             host = hosts[0]
