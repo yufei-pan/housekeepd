@@ -877,16 +877,16 @@ def program_of(p):
 def container_runs(r, pid, procs, host_key, wanted):
     """({(source, version): how that is known} of those of `wanted` live in the container whose main process is `pid`,
     whether its packages' file lists read whole). Live is `runs`, as for the host's packages: its processes are those of
-    `procs` sharing its main process's root, and the paths are as the container sees them. A person's terminal in it (`docker exec
-    -it`), one other than its main process's (a container started with `-t` has its console), doesn't count without a
-    listener in its own network namespace; a process with no terminal (`docker exec -i`) counts, as on the host. A
-    source all of whose binary packages there are architecture-independent (scripts, jars, PHP: interpreters read them
-    and never map them), or one of whose files there is script code (`hkinv.holds_script`: a binding beside a library),
-    is live held at all (SCRIPTS). All of `wanted` count (UNREAD) when that can't be told: its processes not known (`pid`
-    None, or a main process that is on the host's root, so that they can't be told from the host's, or that isn't among
-    `procs`), none of their maps read, a deleted exe or code mapping under /usr that no package lists (a library upgraded
-    in place; packages keep theirs there, while one that a program unpacks to /tmp, loads and deletes is its own), or the
-    packages' file lists not read whole."""
+    `procs` sharing its main process's root, and the paths are as the container sees them. A person's terminal in it
+    (`docker exec -it`), one other than its main process's (a container started with `-t` has its console), doesn't count
+    without a listener in its own network namespace; a process with no terminal (`docker exec -i`) counts, as on the
+    host. A source all of whose binary packages there are architecture-independent (scripts, jars, PHP: interpreters read
+    them and never map them), or one of whose files there is script code (`hkinv.holds_script`: a binding beside a
+    library), is live held at all (SCRIPTS). All of `wanted` count (UNREAD) when that can't be told: its processes not
+    known (`pid` None, or a main process that is on the host's root, so that they can't be told from the host's, or that
+    isn't among `procs`), none of their maps read, a deleted exe or code mapping under /usr that no package lists (a
+    library upgraded in place; packages keep theirs there, while one that a program unpacks to /tmp, loads and deletes is
+    its own), or the packages' file lists not read whole."""
     unread = dict.fromkeys(wanted, (UNREAD, ()))
     main = next((p for p in procs if p.pid == pid), None)
     if main is None or main.root_key == host_key:

@@ -844,9 +844,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   `docker exec -it`, with no TCP or UDP listener in its own network namespace, `hkinv.listens`, doesn't count; a
   container started with `-t` has its console on all its own processes; one with no terminal, such as what `docker exec
   -i` or a plain `docker exec` runs, counts, as a host program with no terminal does) runs, maps or has open a file of
-  it, or a file of it in the container is setuid or
-  setgid, or all its packages there are architecture-independent or one of its files there is script code, as on the
-  host. Paths are as the container sees them, and the
+  it, or a file of it in the container is setuid or setgid, or all its packages there are architecture-independent or one
+  of its files there is script code, as on the host. Paths are as the container sees them, and the
   package's files and machines come from one read of the container's own database (`hkinv.container_package_files`). Each kept container's packages are read from its own database, since one patched in
   place differs from its image; containers at the same version share a subject, so OSV is asked once. Read only for a
   container package hit by the list (`judge_loaded`). A container counts as running all it holds when that can't be
