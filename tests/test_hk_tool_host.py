@@ -2375,6 +2375,16 @@ def test_a_failed_units_row_has_its_log_one_tap_away():
     assert (unit, since, lines) == ("app.service", 1_800_000_000 - 7 * 86400, 400)
 
 
+def test_a_core_units_red_row_has_its_log_one_tap_away_too():
+    # these push to the phone and have no Restart: why it is down is what the row can offer
+    st = {"a.service": ("loaded", "inactive"), "d.service": ("not-found", "inactive"),
+          "b.service": host.State("loaded", "activating", "auto-restart", "enabled", "b.service"),
+          "c.service": host.State("masked", "inactive", "dead", "", "c.service")}
+    r = host.judge_units([], st, list(st))
+    assert [(a.tool, a.args, a.for_key) for a in r.actions] == [
+        ("journal", {"unit": u, "since": "7d"}, "core:" + u) for u in ("a.service", "b.service", "c.service")]
+
+
 def test_a_masked_failed_unit_gets_no_restart_button():
     # masked on purpose (`systemctl mask --now`), it can stay marked failed; systemctl refuses to start a masked unit,
     # and a Restart would argue against the mask
