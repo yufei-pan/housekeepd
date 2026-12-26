@@ -252,6 +252,18 @@ def test_journal_cuts_very_long_lines():
     assert rc == 0 and len(body[0]) == 1000 and body[0].endswith("…")
 
 
+@pytest.mark.parametrize("space", [" ", "\t"])    # a container's own lines keep their tabs
+def test_a_word_across_the_cut_goes_whole(space):
+    word = "K" * 100    # where a key would be: no rule would know the part of it that a cut in its middle leaves
+    rc, out = go([], Fake([("w" + space) * 480 + word + " after"]))
+    assert rc == 0 and log_body(out) == [("w" + space) * 479 + "w…"]
+
+
+def test_a_long_word_is_cut_where_it_is_when_the_space_before_it_is_in_the_first_half():
+    rc, out = go([], Fake(["a " + "y" * 2000]))
+    assert rc == 0 and log_body(out) == ["a " + "y" * 997 + "…"]
+
+
 def test_journalctl_failing_is_exit_1(capsys):
     rc, out = go([], Fake([], rc=1, err="Failed to open journal\n"))
     assert rc == 1 and "Failed to open journal" in capsys.readouterr().err

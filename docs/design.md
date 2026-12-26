@@ -3461,6 +3461,9 @@ a transcript), as claude-scrub does.
   cost follows the limit, not the text.
   `test_a_cut_at_any_offset_of_any_rule_keeps_what_it_keeps_hidden` pins it for every rule, at every offset, both ways,
   plain, JSON-escaped, colour-coded and CRLF.
+  One cut comes before all of these, on the host that is read, where no value is known: the `journal` tool cuts a line
+  over 1,000 characters at its last space or tab when that lies in the second half, so a key across the cut goes whole.
+  A line with neither there is cut where it is.
 - **Changes.** Each `secrets()` call walks the paths and stats each file (about 0.15 ms for 30 files). A file is read again
   only when its path, inode, mtime, ctime or size changed, so a key added later counts at once, without a restart; and one
   that could not be read is asked again at each call, so a moment out of file descriptors costs its key no longer.
