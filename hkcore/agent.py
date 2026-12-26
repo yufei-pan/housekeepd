@@ -751,8 +751,9 @@ class AgentRunner:
         goes idle, and go along when it carries on, with their marks: a word typed to a scout's look was made the look's
         (`_typed_to`), so the look carries on as the look. Carried on, they hold the note's place in `unseen` until
         `_Process`'s rules take it, so a second stop before then holds them again, and a daemon killed outright leaves
-        them in the row (`_hold_words`)."""
-        cid, held = case["id"], _held_of(case)
+        them in the row (`_hold_words`). A turn that waited for an answer (`waited`) was cut at no work of its own: no
+        count stops it and it starts the count anew, so its question comes back after every restart."""
+        cid, held, waited = case["id"], _held_of(case), case["agent_state"] == "waiting"
         if case["agent_state"] == "closing" and case["agent_last"] in ("stopped", "ok"):
             # the turn was over, by a Stop (`stop_turn` wrote its word when it was called) or by a good result (the
             # process's end wrote its word at the daemon's stop, `_finish`), and the exit never got to go idle: nothing
@@ -774,13 +775,14 @@ class AgentRunner:
             self._gone_idle(cid)
             if case["agent_state"] != "queued":    # a queued case never ran: only a cut-off turn is news
                 self._push(cid, "Claude was cut off by the restart and can't carry on: %s" % case["title"], why)
-        elif case["agent_continued"]:
+        elif case["agent_continued"] and not waited:
             self.cases.add_agent_line(cid, now, "agent", "housekeepd restarted again before this turn finished: it "
                                                          "stays stopped until you reply")
             self._gone_idle(cid)
             self._push(cid, "Claude was cut off by a second restart: %s" % case["title"], "open the case to carry on")
         else:
-            self.store.update_case(cid, agent_continued=1)    # first: a death from here on doesn't get a second go
+            # first: a death from here on doesn't get a second go
+            self.store.update_case(cid, agent_continued=0 if waited else 1)
             self.cases.add_agent_line(cid, now, "agent", "restarted: housekeepd restarted")
             words, typed = (held["text"], held["typed"]) if held else ("", False)
             with self._lock:

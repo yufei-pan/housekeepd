@@ -2281,7 +2281,9 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   then goes one of three ways. If `agent_continued` is 0, it is set to 1 before the spawn, and a `--resume` goes
   through `_admit` with `restart_message(held)`: through the slots, unless a typed word is among the words it carries
   (their marks: *The typed mark*), which take no slot. If it is 1, the case goes `idle`/`failed` with a line and a push, and any
-  held words stay for the next message. A `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a Stop that
+  held words stay for the next message; but a `waiting` case, cut while it waited for an answer and not at its work, is
+  carried on whatever the count, which starts again at 0, so its question comes back after every restart (each costs
+  one more `--resume`, and one more push while nobody answers). A `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a Stop that
   the exit never got to write (`stop_turn` writes that word early for this), or a good `result`, which the
   process's end writes at a daemon's stop. It is never continued and never told it was cut off, and it goes `idle`, or
   `queued` when words came after it; this comes before the no-command check, so a Stop is never reported as a failure.

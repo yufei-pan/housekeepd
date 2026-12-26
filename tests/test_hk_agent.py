@@ -6700,6 +6700,42 @@ def test_a_typed_turn_a_restart_carries_on_still_pushes(tmp_path, fake, clock, d
     assert last_push(runner)["body"] == "carried on"
 
 
+def test_a_question_comes_back_after_every_restart(tmp_path, fake, clock, daemon):
+    asks = [{"question": QUESTIONS}]
+    play(fake, asks, asks, asks, asks, asks + GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    for restarts in range(1, 5):
+        wait_until(lambda: state(runner, cid) == "waiting")
+        runner = daemon.boot()
+        wait_until(lambda: len(fake.spawns()) == restarts + 1)
+        assert row(runner, cid)["agent_continued"] == 0    # a turn that waits is no turn the restart cut at its work
+        assert result_pushes(runner) == []
+    prompt = waiting_prompt(runner, clock, cid)
+    assert [p[0] for p in pushes(runner)] == ["prompt"]
+    runner.answer(prompt_id=prompt["id"], allow=True, answers={"Which color?": "red", "Which fruits?": ["apple"]},
+                  who="page", now=clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok" and not [t for t in texts(runner, cid, "agent") if "again" in t]
+
+
+def test_a_restart_before_a_question_is_asked_again_loses_it_no_more(tmp_path, fake, clock, daemon):
+    """The carried-on turn needs a moment to ask again. A restart in that moment counts as one that cut a turn at work,
+    and the next one that finds the question waiting starts the count anew."""
+    asks = [{"question": QUESTIONS}]
+    play(fake, asks, WORKING, asks, WORKING, asks)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    for at_work in (1, 2):
+        wait_until(lambda: state(runner, cid) == "waiting")
+        runner = daemon.boot()
+        wait_until(lambda: texts(runner, cid, "claude").count("working") == at_work)
+        runner = daemon.boot()
+        assert row(runner, cid)["agent_continued"] == 1
+    wait_until(lambda: state(runner, cid) == "waiting")
+    assert len(fake.spawns()) == 5 and result_pushes(runner) == []
+
+
 # -- a stop's words, its cut tool, and more edges ---------------------------------------------------------------------
 
 

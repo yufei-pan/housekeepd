@@ -701,9 +701,9 @@ message telling Claude to check what finished before repeating a step, and with 
 or that Claude Code had taken into a running tool call (so a reply can reach it twice; with a Claude Code that says
 which words it started, it can be lost if Claude Code is killed outright in the fraction of a second between starting on
 that reply and saving it, because it says which words it started, not when it saved them). Open prompts are void, and
-Claude asks again. If a restart cuts the same turn off a second time, the case goes idle with a line and a push, and
-waits for you; a turn that finishes, or anything you type, starts the count again. A queued case starts its own text,
-and an out-of-limit case keeps its time. Killed outright (SIGKILL, an out-of-memory kill, a power loss) in the second or
+Claude asks again, after every restart until you answer. If a restart cuts the same turn off at its work a second time,
+the case goes idle with a line and a push, and waits for you; a turn that finishes, or anything you type, starts the
+count again. A queued case starts its own text, and an out-of-limit case keeps its time. Killed outright (SIGKILL, an out-of-memory kill, a power loss) in the second or
 two after a turn ends well, housekeepd carries that finished turn on once more: a `restarted` line and one more Claude
 turn, never a lost one (docs/limitations.md). So a restart or a reboot of the hub can be one of Claude's own steps.
 
