@@ -80,17 +80,23 @@ def test_suggestions_sit_under_the_notes_and_above_the_cards():
         assert order[1] < html.index(part) < order[2], part
 
 
-def test_ask_section_is_hidden_until_the_first_status_and_above_the_summary():
+def test_the_verdict_comes_first_then_the_sessions_the_ask_box_and_what_needs_you():
+    """The one line that says whether anything is wrong is the first thing read, on a phone too; only the banner, which
+    says that the page can't tell, stands over it. The strip and the ask box are hidden until the first status."""
     html = (WEB / "index.html").read_text()
-    ask = html.index('<section id="ask" class="ask" hidden>')
-    assert ask < html.index('class="summary"')
+    parts = ["</header>", "<main>", 'id="banner"', '<h1 id="verdict"', 'id="tools-off"',
+             '<ul id="claude" class="sessions" aria-label="Claude Code sessions" hidden></ul>',
+             '<section id="ask" class="ask" hidden>', '<ul id="need"', '<ul id="notes"']
+    order = [html.index(part) for part in parts]
+    assert order == sorted(order), parts
 
 
-def test_the_sessions_strip_is_right_under_the_header_and_hidden_until_the_first_status():
+def test_the_header_links_to_the_tools_far_down_the_page():
     html = (WEB / "index.html").read_text()
-    strip = html.index('<ul id="claude" class="sessions" aria-label="Claude Code sessions" hidden></ul>')
-    assert html.index("</header>") < strip < html.index('id="banner"') < html.index('id="ask"') < html.index('id="verdict"')
-    assert html.index("<main>") < strip
+    head = html[html.index("<header"):html.index("</header>")]
+    assert '<a class="toplink" href="#tools">Tools</a>' in head and '<div id="tools">' in html
+    css = (WEB / "style.css").read_text()
+    assert re.search(r"#tools \{ scroll-margin-top: \d+px;", css)    # its heading comes along
 
 
 def test_page_references_only_local_files():

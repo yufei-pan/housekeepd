@@ -897,9 +897,10 @@ change takes it. Reviewers read this first and don't raise these again.
 
 ### A session's `shell` link opens its zellij session, not its tab
 - Kind: known limitation.
-- What the operator sees: the `shell` link on a session's chip (the strip under the page's header) opens the zellij
-  session that session's Claude runs in, on whatever tab zellij last showed, not the tab the session is in. When
-  several Claude Code sessions run as tabs of one zellij session, every one of their chips has the same `shell` link.
+- What the operator sees: the `shell` link on a session's chip (the strip under the page's verdict), and the name of
+  a session without Remote Control, open the zellij session that session's Claude runs in, on whatever tab zellij last
+  showed, not the tab the session is in. When several Claude Code sessions run as tabs of one zellij session, every one
+  of their chips has the same such link.
 - Why: zellij's docs describe its web client opening a session by URL path, and nothing that opens a given tab; a
   tab address was not found there, and none was tried. The name on the chip opens the session itself on claude.ai
   when Remote Control is on.

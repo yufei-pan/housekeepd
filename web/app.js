@@ -1,5 +1,5 @@
-// The page: the ask box, the verdict, the findings with their fix buttons, the notes, the scout's suggestions and tasks,
-// one card per watched thing, the cases, the tools with a form each (docs/design.md, The page and the API). `#case/<id>` opens a case in the panel, short
+// The page: the verdict, the open Claude Code sessions, the ask box, the findings with their fix buttons, the notes, the
+// scout's suggestions and tasks, one card per watched thing, the cases, the tools with a form each (docs/design.md, The page and the API). `#case/<id>` opens a case in the panel, short
 // verdict on top; `#cases` goes to the cases list; `#safe` opens the safe list (the fixes housekeepd runs by itself,
 // and the open offers) in the panel. Data comes from the same-origin JSON API
 // (hkcore/web.py); every POST that changes something carries the run code from /api/status.
@@ -145,19 +145,21 @@ function outLink(url, cls, text) {
     ? el("a", { class: cls, href, target: "_blank", rel: "noopener noreferrer" }, text) : null;
 }
 
-// One open session: its name (its Remote Control page when it has one), its state in the server's words (amber when it
-// waits for you), the subagents it has working in the server's words (never amber: they wait on no one), `shell` into
-// the zellij session it runs in, and its folder's last part, the whole path its tooltip.
+// One open session: its name, a link to its Remote Control page, or into the zellij session it runs in when it has none;
+// its state in the server's words (amber when it waits for you); the subagents it has working in the server's words (never
+// amber: they wait on no one); `shell`, into zellij, when the name leads elsewhere; and its folder's last part, the whole
+// path its tooltip.
 function sessionEl(c) {
   const name = String(c.name ?? "");
   const folder = String(c.folder ?? "");
   const short = folder.replace(/\/+$/, "").split("/").pop();
   const waiting = c.state === "waiting";
+  const remote = outLink(c.link, "sess-name", name);
   return el("li", { class: `sess${waiting ? " sess-wait" : ""}`, title: folder || null },
-    outLink(c.link, "sess-name", name) || el("span", { class: "sess-name" }, name),
+    remote || outLink(c.shell, "sess-name", name) || el("span", { class: "sess-name" }, name),
     el("span", { class: waiting ? "sess-state c-warn" : "sess-state dim" }, String(c.words ?? "")),
     c.agents_words ? el("span", { class: "sess-agents dim" }, `· ${String(c.agents_words)}`) : null,
-    outLink(c.shell, "sess-shell", "shell"),
+    remote ? outLink(c.shell, "sess-shell", "shell") : null,
     short && short !== name ? el("span", { class: "sess-folder dim" }, short) : null);
 }
 
@@ -190,7 +192,7 @@ function claudeItem(key, value, make, seen) {
 const noteEl = (text) => el("li", { class: "sess-note dim" }, text);
 const labelEl = (text) => el("li", { class: "sess-label dim" }, text);    // a line of its own: the chips go under it
 
-// The strip under the header: the sessions oldest first, so a chip never moves under a finger; then what could not be
+// The strip under the verdict: the sessions oldest first, so a chip never moves under a finger; then what could not be
 // read, and the server's words when subagents aren't tracked (no chip's count is then a "none"); then, under their own
 // label, housekeepd's agent's turns as sent, oldest first too, one chip each. A folder that could not be read says
 // why, never "no session".
@@ -349,6 +351,13 @@ function noStatus() {
   document.title = bidiEscaped("No status · Housekeeping");
 }
 
+// The server's words, each count whole on its line: on a phone they take two ("14 notes" never breaks in the middle).
+function drawVerdict(text) {
+  if ($("verdict-text").textContent === bidiEscaped(text)) return;    // unchanged: a screen reader says it once
+  $("verdict-text").replaceChildren(...text.split(" · ").flatMap((part, i) =>
+    [...(i ? [el("span", {}, " · ")] : []), el("span", { class: "nowrap" }, part)]));
+}
+
 function renderSummary(s, now) {
   const findings = s.findings || [];
   const need = findings.filter((f) => f.level === "warn" || f.level === "fail");
@@ -362,7 +371,7 @@ function renderSummary(s, now) {
     : need.length || own.length || prompts.length ? "amber" : notes.length ? "blue" : "green";
   $("verdict").className = `verdict t-${tone}`;
   setIcon(tone);
-  setText($("verdict-text"), (s.verdict && s.verdict.text) || "All good");
+  drawVerdict((s.verdict && s.verdict.text) || "All good");
   setText($("tools-off"), String(s.tools_off_line ?? ""));    // the server's line: tools that are off are never quiet
   $("tools-off").hidden = !s.tools_off_line;
   const seen = new Set();

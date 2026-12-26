@@ -86,8 +86,8 @@ code, pre { font-family: var(--mono); font-size: max(13px, 0.86em); }
 }
 .brand { font-weight: 600; letter-spacing: 0.01em; }
 .brand-icon { width: 20px; height: 20px; display: block; flex: none; }
-.fresh { color: var(--muted); font-size: 13px; margin-right: auto; }
-.shell, .toplink {
+.fresh { color: var(--muted); font-size: 13px; margin-right: auto; min-width: 0; }
+.toplink {
   border: 1px solid var(--line);
   border-radius: 8px;
   padding: 4px 12px;
@@ -163,14 +163,14 @@ main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
 
 /* -- the verdict and findings ------------------------------------------------------------------------ */
 
-.summary { margin: 6px 0 16px; }
+.summary { margin: 10px 0 16px; }
 .verdict {
   display: flex;
   align-items: center;
   gap: 10px;
   font-size: 1.6em;
   line-height: 1.2;
-  margin: 8px 0 12px;
+  margin: 4px 0 12px;
 }
 .verdict .dot { width: 0.55em; height: 0.55em; }
 .verdict:not([class*="t-"]) { color: var(--muted); }    /* no tone: the page can't tell (app.js noStatus) */
@@ -622,7 +622,7 @@ textarea.notes-text {
 /* -- tools ------------------------------------------------------------------------------------------- */
 
 .tools h2 { font-size: 1.15em; margin: 28px 0 8px; }
-#tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }    /* a long log line scrolls in its box, not the page */
+#tools { scroll-margin-top: 80px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }    /* a long log line scrolls in its box, not the page */
 details.tool {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -676,8 +676,23 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   .field { min-width: 0; }
   textarea.notes-text, textarea.words-text, input.q-other, input.prompt-reason, input.review-reason, input.dismiss-reason { font-size: 16px; }    /* iOS zooms into a field under 16 px */
   /* Tap targets of at least 44 px on a phone. */
-  button, .finding button.action, button.tap.small, button.fix-run, .shell { min-height: 44px; padding: 0 14px; }
-  .shell { display: inline-flex; align-items: center; }
+  button, .finding button.action, button.tap.small, button.fix-run, .toplink { min-height: 44px; padding: 0 14px; }
+  .toplink { display: inline-flex; align-items: center; white-space: nowrap; }
+  .top { gap: 8px; }
+  .brand { display: none; }    /* three links leave it no room; the logo stays */
+  /* The sessions two a row, each a 44 px tap: the name on its line, the state under it, and a tap anywhere on a chip
+     follows its name's link; `shell`, where a chip has both, is a tap of its own at the right. The folder goes: with it
+     each chip took a row of its own, half the screen for twelve. */
+  .sessions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sess { position: relative; min-height: 44px; align-content: center; }
+  .sess-name { flex: 1 0 100%; }
+  a.sess-name { text-decoration: none; }    /* the chip's edge says it is a tap */
+  a.sess-name::after { content: ""; position: absolute; inset: 0; }
+  .sess:has(.sess-shell) { padding-right: 52px; }
+  .sess-shell { position: absolute; inset: 0 0 0 auto; display: flex; align-items: center; padding: 0 10px; }    /* 47 px wide */
+  .sess-folder { display: none; }
+  .sess-agent, .sess-note, .sess-label { grid-column: 1 / -1; }
+  .sess-turn { flex: 1; align-items: center; }
   /* The top-level toggles (a timeline line's fold, Evidence) are full taps; a tool's header inside the open
      "<model> ran N tools" fold stays compact. */
   .timeline > li > details.tl-fold > summary, .ev-fold > summary, .log details > summary {

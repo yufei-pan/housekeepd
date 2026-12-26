@@ -3464,6 +3464,14 @@ that's off shows `off` and has no Run form. `tools_off_line` is one line under t
 
 **The logo** is an h that is also a house, with a light at its top right (`web/icon-*.svg`). `setIcon` gives the tab and the header the light the verdict's tone has, and grey before the first status, after a failed poll and when status is late (`noStatus`): then the tab's title reads `No status · Housekeeping` and the verdict's words are muted under a grey dot too, so an old "All good" is never read as today's. A home screen icon can't change, so `web/apple-touch-icon.png` is fixed at green.
 
+**The home page, read at a glance.** Top to bottom: the header (the logo with its light; Tools, Safe list, Shell), the
+banner when the page can't tell, the verdict, the off tools' line, the Claude Code sessions, the ask box, what needs you,
+the notes, the suggestions, the cards, the cases, the tools. The verdict is the first line read because it answers the
+question the page is opened with; it stood under the sessions and the ask box, two thirds down a phone's screen (551 of
+844 px with twelve sessions). Its counts break between them, never inside one (`drawVerdict`). On a phone the header's name
+gives way to its links, and the sessions are two a row, each chip one tap of 44 px on its name's link, so twelve take
+about 300 px (`style.css`, the phone block).
+
 **The home page's rows.** A finding's row that is new, or has moved (the one above it was dismissed and it slid up under the
 thumb), takes no tap for `INERT_MS`, as a prompt does (`findingEls`): a note's Dismiss can't be taken back. A drag that
 selects text in a card ends in a click as well, which opens nothing and closes no panel (`selecting`).
@@ -3531,7 +3539,7 @@ offer; a button for no finding sends none. The case page shows its `offer` under
 reads `<label> on <host>?` and the tool's description when the server sent a label (a finding button's `fix_label`,
 a case fix's label for a tool with one), else the tool, host and arguments. The page never fills a label itself.
 
-**A conversation on the page.** `#ask` above the summary is `hidden` only before the first status. `renderAsk` draws it
+**A conversation on the page.** `#ask` above what needs you is `hidden` only before the first status. `renderAsk` draws it
 from `status.agent`: with the agent off, only `why`; otherwise one box, made once so a poll never touches the draft, and
 `limit_text` as its footer. Send posts `/api/ask {text}` and sets `#case/<id>`. A case page works from the detail's own
 `agent` view (`agentEls`), so a case opened from a push link draws right before the first status: off, only `why`.
@@ -3568,7 +3576,7 @@ does. A client from before `turns` joins `parts` into one item, amber by the ite
 Remote Control link is made only from an id of the shape `session_` and letters and digits. `shell` walks the parents up
 to a `zellij --server <socket dir>/<name>` and joins `<name>`, URL-encoded, onto `zellij_url` relatively, so a prefix
 before zellij's last path part stays; zellij's docs describe opening a session, not a tab, so it opens the session
-(docs/limitations.md). The words a client shows (`words`, a turn's `words`, `parts`, `error`) are built by the server;
+(docs/limitations.md). On the page it is the name's own link when there is no Remote Control one. The words a client shows (`words`, a turn's `words`, `parts`, `error`) are built by the server;
 the page and `hk` show names, folders and words as text.
 
 **A session's subagents.** Claude Code's session record doesn't name them, and a transcript can't tell a finished agent

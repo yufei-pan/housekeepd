@@ -4149,7 +4149,7 @@ test("the main action is filled, and on a phone it is alone at full width, under
   assert.match(CSS, /details\.tl-call\[open\] > summary \.call-arg \{ white-space: pre-wrap;/);
 });
 
-// -- the Claude Code sessions under the header (the status's `claude`, hkcore/sessions.py) ----------------------------
+// -- the Claude Code sessions under the verdict (the status's `claude`, hkcore/sessions.py) ----------------------------
 
 const SESS = (name, state, more = {}) => ({ id: `id-${name}`, name, folder: `/srv/${name}`, state,
   words: { working: "working", idle: "idle", waiting: "waiting for you (input needed)" }[state] || "state unknown",
@@ -4199,13 +4199,22 @@ test("the strip shows each open session with its links, state and folder, and ho
   assert.deepEqual(byClass(web, "sess-state").map((e) => [e.textContent, e.className]),
     [["waiting for you (input needed)", "sess-state c-warn"]]);
   assert.equal(byClass(web, "sess-folder")[0].textContent, "web-app");
-  assert.equal(linksIn(web).length, 0);    // no Remote Control: the name is text
+  assert.equal(linksIn(web).length, 0);    // neither page: the name is text
   assert.equal(byClass(web, "sess-name")[0].tagName, "SPAN");
   assert.equal(linksIn(odd).length, 0);    // a link that isn't http(s) is no link
   assert.deepEqual([label.textContent, label.className], ["housekeepd's agent", "sess-label dim"]);
   assert.ok(classes(turn).includes("sess-agent") && !classes(turn).includes("sess-wait"));
   assert.deepEqual(linksIn(turn).map((a) => [a.textContent, a.attrs.href, a.attrs.target]),
     [["#12case 12's titleworking", "#case/12", undefined]]);    // the whole chip: a case on this page, same tab
+});
+
+test("a session with no Remote Control page is one link, its name, into zellij", async () => {
+  const strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "working", { shell: "https://hub.example/work" }),
+    SESS("odd", "working", { link: "javascript:alert(1)", shell: "https://hub.example/work" })] }));
+  for (const [i, name] of ["api", "odd"].entries()) {
+    assert.deepEqual(linksIn(strip.children[i]).map((a) => [a.textContent, a.className, a.attrs.href]),
+      [[name, "sess-name", "https://hub.example/work"]]);
+  }
 });
 
 test("each turn of the agent is a chip of its own: its case, its title, its state, amber only when it waits", async () => {
@@ -4364,7 +4373,16 @@ test("a chip whose session didn't change keeps its element and the focus when an
   assert.deepEqual(strip.children, [cli]);
 });
 
-test("the strip wraps on a phone: chips wrap, and so does a long name inside one", () => {
+test("on a phone the strip is two chips a row, and each chip is one 44 px tap", () => {
+  const phone = CSS.slice(CSS.indexOf("@media (max-width: 600px)"));
+  assert.match(phone, /\.sessions \{ display: grid; grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/);
+  assert.match(phone, /\.sess \{ position: relative; min-height: 44px;/);
+  assert.match(phone, /a\.sess-name::after \{ content: ""; position: absolute; inset: 0; \}/);    // the name's link is the whole chip
+  assert.match(phone, /\.sess-shell \{ position: absolute; inset: 0 0 0 auto;/);    // but `shell`, a tap of its own at the right
+  assert.match(phone, /\.sess-agent, \.sess-note, \.sess-label \{ grid-column: 1 \/ -1; \}/);
+});
+
+test("the strip wraps: chips wrap, and so does a long name inside one", () => {
   assert.match(CSS, /\.sessions \{\n  display: flex;\n  flex-wrap: wrap;/);
   assert.match(CSS, /\.sess \{[^}]*flex-wrap: wrap;[^}]*max-width: 100%;[^}]*min-width: 0;[^}]*overflow-wrap: anywhere;/);
   assert.match(CSS, /\.sess-wait \{ border-color: var\(--amber\); background: var\(--amber-bg\); \}/);
