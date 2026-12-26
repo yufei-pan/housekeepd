@@ -3528,10 +3528,11 @@ shows them (`CaseBook._store_notes`: a save, an append and a Noise or Should hav
 what is stored, and a text that was read and edited is saved as it is; a secret typed into notes is not kept, only its
 `[redacted]` (the user, 2026-12-24, "Yes, part by part (Recommended)", to a question that said so). A whole save (`POST
 /api/notes/<host>`, the page's Save and `hk notes HOST --set`) carries `read`, the notes the client was shown, next to
-`text`. When the notes read otherwise now, the answer is a 409 `stale`, "the notes or a secret changed since you read
-them: reload the notes", so a line appended between the read and the save is never lost; a save whose text is what they
-read now is taken whatever its `read`, so the same one can be sent again when its answer was lost. The 200 answer carries
-`notes`, the notes as stored: the page takes it as its next `read`, and replaces its text by it when the person didn't
+`text`: one text, or a list of texts. The save is taken when the notes read as one of them, each as the door shows it;
+otherwise the answer is a 409 `stale`, "the notes or a secret changed since you read them: reload the notes", so a line
+appended between the read and the save is never lost. The page sends every text it has read or sent since its last
+answer, so after a save whose answer was lost the next one is taken, whatever was typed since. The 200 answer carries
+`notes`, the notes as stored: the page starts that list anew with it, and replaces its text by it when the person didn't
 type on meanwhile. A save with no `read` is taken as it is. `hk notes HOST --set TEXT --read
 FILE` sends the notes as `read` when FILE (`-` stdin) is what `hk notes HOST` prints for them now, and FILE itself
 otherwise (so a change since is a 409); without `--read` it sends the notes as they are now. `hk notes HOST --append`

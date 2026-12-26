@@ -612,11 +612,11 @@ test("notes save posts the text", async () => {
   await settle();
   // the save carries the notes as read, so housekeepd can refuse one made after they changed
   assert.deepEqual(sent[0], ["/api/notes/hub", { text: "restic runs at 03:00",
-    read: "sshd restarts at 04:00 are the update", code: "code-4" }]);
+    read: ["sshd restarts at 04:00 are the update"], code: "code-4" }]);
   sent.length = 0;
   named(box, "Save").click();
   await settle();
-  assert.equal(sent[0][1].read, "restic runs at 03:00 [redacted]");    // the answer's notes are the next read
+  assert.deepEqual(sent[0][1].read, ["restic runs at 03:00 [redacted]"]);    // the answer's notes are the next read
 
   sent.length = 0;
   area.value = "half-typed, not saved";
@@ -630,7 +630,7 @@ test("notes save posts the text", async () => {
   sent.length = 0;
   named(byClass(panelBody(), "hostnotes")[0], "Save").click();
   await settle();
-  assert.equal(sent[0][1].read, "restic runs at 03:00 [redacted]");    // ...with the notes it was edited from
+  assert.deepEqual(sent[0][1].read, ["restic runs at 03:00 [redacted]"]);    // ...with the notes it was edited from
   confirms.length = 0;
   named(byClass(panelBody(), "hostnotes")[0], "Expected").click();
   await settle();
@@ -663,12 +663,12 @@ test("a second save is edited from the answer's notes, a secret typed into them 
   answers.push({ status: 200, body: { ok: true, notes: v2 } });
   named(box, "Save").click();
   await settle();
-  assert.deepEqual(sent[0][1], { text: typed, read: v1, code: "code-5" });
+  assert.deepEqual(sent[0][1], { text: typed, read: [v1], code: "code-5" });
   assert.equal(area.value, v2);    // what is stored is what the box shows
   area.value += "\nd: a new line";
   named(box, "Save").click();
   await settle();
-  assert.deepEqual(sent[1][1], { text: v2 + "\nd: a new line", read: v2, code: "code-5" });
+  assert.deepEqual(sent[1][1], { text: v2 + "\nd: a new line", read: [v2], code: "code-5" });
   // typed on before the answer landed: the words stay, and the next save is edited from what was stored, so it isn't stale
   const first = area.value;
   answers.push({ status: 200, body: { ok: true, notes: first } });
@@ -678,7 +678,7 @@ test("a second save is edited from the answer's notes, a secret typed into them 
   assert.equal(area.value, first + "\ne: typed meanwhile");
   named(box, "Save").click();
   await settle();
-  assert.deepEqual(sent.at(-1)[1], { text: first + "\ne: typed meanwhile", read: first, code: "code-5" });
+  assert.deepEqual(sent.at(-1)[1], { text: first + "\ne: typed meanwhile", read: [first], code: "code-5" });
 });
 
 test("a save refused as stale shows the server's words and keeps the draft", async () => {
@@ -708,7 +708,76 @@ test("a save refused as stale shows the server's words and keeps the draft", asy
   answers.push({ status: 200, body: { ok: true, notes: v1 } });
   named(box, "Save").click();
   await settle();
-  assert.deepEqual(sent.map((x) => x[1].read), [v1, v1]);    // the next save sends the same read
+  assert.deepEqual(sent.map((x) => x[1].read), [[v1], [v1, draft]]);    // the next save names what it sent too
+});
+
+test("a save whose answer was lost is in the next one's read, across a redraw, until an answer comes", async () => {
+  const v1 = "a: one";
+  gets["/api/notes"] = { notes: { hub: v1 }, expected: { hub: [] },
+    known: { hub: [{ tool: "security", key: "listen:tcp/9090", text: "cockpit", since: T - 9 }] } };
+  const card = { id: "host@hub", tool: "host", title: "hub", order: 100, color: "green",
+    sections: [{ host: "hub", run_id: 1, markdown: "ok", updated: T, grey: null, color: "green" }] };
+  statuses.push({ ...status(T, []), run_code: "code-10", cards: [card] });
+  poll();
+  await settle();
+  const art = document.getElementById("cards").children[0];
+  runs.push({ lines: [{ out: "host detail\n" }, DONE] });
+  listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art : null) }, preventDefault() {} });
+  await settle();
+  await settle();
+  const box = () => byClass(panelBody(), "hostnotes")[0];
+  const area = () => box().descendants().find((e) => e.tagName === "TEXTAREA");
+  calm();
+  sent.length = 0;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts = {}) => {    // the store takes the save, and the answer is lost
+    await realFetch(url, opts);
+    throw new TypeError("network");
+  };
+  try {
+    area().value = v1 + "\ntwo";
+    named(box(), "Save").click();
+    await settle();
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.match(byClass(box(), "tap-say")[0].textContent, /Could not reach housekeepd/);
+  named(box(), "Expected").click();    // the lists are drawn again, the draft and what was sent with them
+  await settle();
+  await settle();
+  area().value += "\nthree";
+  answers.push({ status: 200, body: { ok: true, notes: v1 + "\ntwo\nthree" } });
+  named(box(), "Save").click();
+  await settle();
+  area().value += "\nfour";
+  named(box(), "Save").click();
+  await settle();
+  const saves = sent.filter(([url]) => url === "/api/notes/hub").map(([, body]) => body.read);
+  assert.deepEqual(saves, [[v1], [v1, v1 + "\ntwo"], [v1 + "\ntwo\nthree"]]);    // an answer starts the list anew
+});
+
+test("an Undo of a mark that is gone already draws the list again", async () => {
+  const mark = { tool: "security", key: "listen:tcp/4444", text: "nc on 4444", since: T - 60 };
+  gets["/api/notes"] = { notes: { hub: "" }, expected: { hub: [mark] }, known: { hub: [] } };
+  const card = { id: "host@hub", tool: "host", title: "hub", order: 100, color: "green",
+    sections: [{ host: "hub", run_id: 1, markdown: "ok", updated: T, grey: null, color: "green" }] };
+  statuses.push({ ...status(T, []), run_code: "code-11", cards: [card] });
+  poll();
+  await settle();
+  const art = document.getElementById("cards").children[0];
+  runs.push({ lines: [{ out: "host detail\n" }, DONE] });
+  listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art : null) }, preventDefault() {} });
+  await settle();
+  await settle();
+  const box = () => byClass(panelBody(), "hostnotes")[0];
+  calm();
+  gets["/api/notes"] = { notes: { hub: "" }, expected: { hub: [] }, known: { hub: [] } };    // undone elsewhere
+  answers.push({ status: 404, body: { error: "no baseline item security on hub: listen:tcp/4444" } });
+  statuses.push({ ...status(T + 1, []), run_code: "code-11", cards: [card] });
+  named(box(), "Undo").click();
+  await settle();
+  await settle();
+  assert.ok(box().textContent.includes("Nothing marked expected."), box().textContent);
 });
 
 test("quiet findings are dim", async () => {

@@ -2376,10 +2376,10 @@ function refreshCase(cid, message) {
 
 // -- notes and expected items under a host --------------------------------------------------------------------
 
-// `draft`: the textarea's text to keep across a redraw (after Expected or Undo), saved or not, and the notes it was
-// edited from ({ text, read }). A save sends `read`, the notes as this page was shown them, so housekeepd can refuse one made
-// after the notes changed. A save's answer `notes` is the notes as they are stored (a secret in them as [redacted]): it
-// becomes the next `read`, and replaces the text unless the person typed on meanwhile.
+// `draft`: the textarea's text to keep across a redraw (after Expected or Undo), saved or not, and what was read of the
+// notes ({ text, read }). A save sends `read`, every text this page has read or sent since its last answer, so
+// housekeepd can refuse one made after the notes changed. A save's answer `notes` is the notes as they are stored (a
+// secret in them as [redacted]): it starts `read` anew, and replaces the text unless the person typed on meanwhile.
 async function drawHostNotes(box, host, signal, draft) {
   let data;
   try {
@@ -2395,19 +2395,19 @@ async function drawHostNotes(box, host, signal, draft) {
   const say = el("p", { class: "tap-say", role: "status" });
   const area = el("textarea", { class: "notes-text", rows: "5", "aria-label": `Notes for ${modelName()} about ${host}`,
     spellcheck: "false" });
-  let read = draft ? draft.read : (data.notes && typeof data.notes[host] === "string") ? data.notes[host] : "";
-  area.value = draft ? draft.text : read;
+  const read = draft ? draft.read : [(data.notes && typeof data.notes[host] === "string") ? data.notes[host] : ""];
+  area.value = draft ? draft.text : read[0];
   const save = tapButton("Save", "tap", say, async () => {
     const text = area.value;
     const r = await postJSON(`/api/notes/${encodeURIComponent(host)}`, { text, read });
     if (r.ok) {
       if (r.body && typeof r.body.notes === "string") {
-        read = r.body.notes;
-        if (area.value === text) area.value = read;
+        read.splice(0, read.length, r.body.notes);    // in place: a redraw meanwhile holds this list
+        if (area.value === text) area.value = r.body.notes;
       }
       save.disabled = false;
       setText(say, "Saved.");
-    }
+    } else read.push(text);    // it may be stored, with only its answer lost
     return r;
   });
   const redraw = () => drawHostNotes(box, host, signal, { text: area.value, read });
@@ -2415,7 +2415,7 @@ async function drawHostNotes(box, host, signal, draft) {
     el("span", { class: "item-text" }, el("code", {}, `${i.tool} ${i.key}`), i.text ? ` ${i.text}` : ""),
     tapButton(label, "tap small", say, async () => {
       const r = await postJSON("/api/expected", { tool: i.tool, host, key: i.key, expected });
-      if (r.ok) {
+      if (r.ok || r.status === 404) {    // gone already (undone elsewhere): the lists drawn again show it
         redraw();
         poll();
       }

@@ -3580,20 +3580,29 @@ def test_a_notes_save_edited_from_an_older_text_is_a_409_and_changes_nothing(age
     assert status == 409 and said["code"] == "stale" and said["error"].endswith("reload the notes")
     assert store.host_note("hub") == read + "\nappended by hk"
     read = notes_of(agent_srv)
-    agent_srv.config.tokens["later"] = "the pool sleeps"    # a secret known since the read changes how the notes read
-    assert page_post(agent_srv, "/api/notes/hub", {"text": "x", "read": read})[0] == 409
-    assert page_post(agent_srv, "/api/notes/hub", {"text": "x", "read": notes_of(agent_srv)})[0] == 200
+    agent_srv.config.tokens["later"] = "the pool sleeps"    # a secret known since the read is hidden in the read too
+    assert page_post(agent_srv, "/api/notes/hub", {"text": "x", "read": read})[0] == 200
     assert page_post(agent_srv, "/api/notes/hub", {"text": "all new"})[0] == 200 and store.host_note("hub") == "all new"    # no read
 
 
-def test_a_notes_save_sent_again_after_its_answer_was_lost_is_taken(agent_srv):
-    """The first one landed, so its `read` is old; nobody else changed anything, and what it says is what is there."""
+def test_a_notes_save_after_a_lost_answer_is_taken_with_every_text_sent_in_its_read(agent_srv):
+    """A save landed and its answer was lost, and more was typed: the client holds neither the notes nor what it last
+    read of them, so it names every text it read or sent. Each is compared as the door shows it."""
     store = agent_srv.store
-    save = {"text": "the pool sleeps\npassword: %s" % ("Hunter2" "pass9x"), "read": ""}
-    want = (200, {"ok": True, "notes": "the pool sleeps\npassword: [redacted]"})
-    assert page_post(agent_srv, "/api/notes/hub", save) == want == page_post(agent_srv, "/api/notes/hub", save)
-    assert page_post(agent_srv, "/api/notes/hub", {**save, "text": "another text"})[0] == 409    # still an old read
-    assert store.host_note("hub") == want[1]["notes"]
+    first = "the pool sleeps\npassword: %s" % ("Hunter2" "pass9x")
+    shown = "the pool sleeps\npassword: [redacted]"
+    want = (200, {"ok": True, "notes": shown})
+    assert page_post(agent_srv, "/api/notes/hub", {"text": first, "read": [""]}) == want
+    assert page_post(agent_srv, "/api/notes/hub", {"text": first, "read": ["", first]}) == want    # the same, again
+    more = shown + "\nand wakes at 4"
+    for read in ([""], "", ["", "another text"], []):    # none of these is what the notes read now
+        assert page_post(agent_srv, "/api/notes/hub", {"text": more, "read": read})[0] == 409, read
+    assert page_post(agent_srv, "/api/notes/hub", {"text": more, "read": ["", first]})[0] == 200
+    assert store.host_note("hub") == more
+    assert call(agent_srv, "POST", "/api/notes/hub/append", {"text": "appended by hk"})[0] == 200    # someone else's
+    assert page_post(agent_srv, "/api/notes/hub", {"text": "x", "read": ["", first, more]})[0] == 409
+    for read in (5, [5], ["a", None], {"a": "b"}):
+        assert page_post(agent_srv, "/api/notes/hub", {"text": "x", "read": read})[0] == 400, read
 
 
 STREAM_KEY = "Pq4Ws8Ed2Rf6Tg0YhUj3"    # made up, key-shaped: a value the door knows

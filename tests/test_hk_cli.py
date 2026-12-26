@@ -990,12 +990,12 @@ def test_hk_notes_set_sends_the_read_it_was_edited_from(srv, tmp_path):
     assert code == 0 and shown == "db pass [redacted]\nend\n"
     (tmp_path / "read").write_text(shown)
     code, out, err = run_hk(["notes", "hub", "--set", "end\ndb pass [redacted]", "--read", str(tmp_path / "read")], srv)
-    assert (code, err) == (0, "") and srv.engine.notes_read == "db pass [redacted]\nend"
+    assert (code, err) == (0, "") and srv.engine.notes_read == ["db pass [redacted]\nend"]
     (tmp_path / "old").write_text("an older read\n")
     run_hk(["notes", "hub", "--set", "x", "--read", str(tmp_path / "old")], srv)
-    assert srv.engine.notes_read == "an older read"    # sent as it was read: the server refuses a stale one
+    assert srv.engine.notes_read == ["an older read"]    # sent as it was read: the server refuses a stale one
     code, out, err = run_hk(["notes", "hub", "--set", "a [redacted]"], srv)
-    assert (code, err) == (0, "") and srv.engine.notes_read == "x"    # the notes as they are now (the fake stored the last --set)
+    assert (code, err) == (0, "") and srv.engine.notes_read == ["x"]    # as they are now (the fake kept the last --set)
     code, out, err = run_hk(["notes", "hub", "--read", str(tmp_path / "read")], srv)
     assert code == 2 and "--read goes with --set" in err
     code, out, err = run_hk(["notes", "hub", "--set", "x", "--read", str(tmp_path / "missing")], srv)
@@ -1006,10 +1006,10 @@ def test_hk_notes_set_sends_the_read_it_was_edited_from(srv, tmp_path):
     assert "\x07" not in shown
     (tmp_path / "read2").write_text(shown)
     code, out, err = run_hk(["notes", "hub", "--set", "-", "--read", str(tmp_path / "read2")], srv, input="new [redacted]")
-    assert code == 0 and srv.engine.notes_read == "bell\x07 here\n\ntwo blank [redacted]"
+    assert code == 0 and srv.engine.notes_read == ["bell\x07 here\n\ntwo blank [redacted]"]
     srv.engine.notes_result["notes"]["hub"] = "bell\x07 here\n\ntwo blank [redacted]"
     code, out, err = run_hk(["notes", "hub", "--set", "x", "--read", "-"], srv, input=shown)    # --read - alike
-    assert code == 0 and srv.engine.notes_read == "bell\x07 here\n\ntwo blank [redacted]"
+    assert code == 0 and srv.engine.notes_read == ["bell\x07 here\n\ntwo blank [redacted]"]
 
 
 def test_hk_notes_set_says_when_part_of_what_it_saved_is_hidden(srv):
@@ -1043,7 +1043,7 @@ def test_hk_notes_append_from_stdin(srv):
     assert srv.engine.notes_result["notes"]["hub"] == "noise: \"x\" (2026-11-02)\ncheck y"
     code, out, _ = run_hk(["note", "HUB", "--set", "fresh start"], srv)    # the singular, any case
     assert code == 0 and srv.engine.notes_result["notes"]["hub"] == "fresh start"
-    assert srv.engine.notes_read == "noise: \"x\" (2026-11-02)\ncheck y"    # a whole save sends the notes as read (R12)
+    assert srv.engine.notes_read == ["noise: \"x\" (2026-11-02)\ncheck y"]    # a whole save sends what it read (R12)
     code, out, _ = run_hk(["notes", "--append=then this", "hub"], srv)    # the option before the host
     assert code == 0 and srv.engine.notes_result["notes"]["hub"] == "fresh start\nthen this"
     code, out, _ = run_hk(["notes", "hub"], srv)

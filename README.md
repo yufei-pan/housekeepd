@@ -330,8 +330,8 @@ timestamps, `> ` quotes, a colour code), in journalctl's JSON, verbose and expor
 end, and without its BEGIN line when its END line or a first line that marks a key (a DER or an OpenSSH key's) is there;
 each run of its base64 becomes `[redacted]`, and the text between them stays. So is a value or key split by colour codes
 (`grep --color` on a common letter, `bat`), or with only a terminal code between it and the word before it.
-Host notes are stored as they are shown: a secret typed into them is saved as `[redacted]`, and a save made after the notes
-changed is refused ("reload the notes"). With `hk notes HOST --set TEXT`, add `--read FILE` (the `hk notes HOST` output you
+Host notes are stored as they are shown: a secret typed into them is saved as `[redacted]`, and a save made after someone
+else changed the notes is refused ("reload the notes"). With `hk notes HOST --set TEXT`, add `--read FILE` (the `hk notes HOST` output you
 edited) so a change in between is refused too; `hk notes HOST --append` adds a line at the server. Both say when part of
 what they saved is hidden. A value under 8 characters in
 those files is left alone. A path that doesn't exist (yet) doesn't stop the start: the housekeepd card goes amber
