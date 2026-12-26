@@ -754,6 +754,7 @@ def go(argv, systemd, has=None, now=GPU1_NOW, release="7.2.11-arch1-1", tmp=None
 
 def blocks(text):
     got = {}
+    text = text.replace("```status quiet\n```", "")    # an empty block, with no line of its own
     for m in re.finditer(r"```(\w+)[^\n]*\n(.*?)\n```", text, re.S):
         got.setdefault(m.group(1), []).append(m.group(2))
     return got
