@@ -1637,8 +1637,8 @@ name, and its CPU still counts.
 ## Cases
 
 `cases.CaseBook` holds every case in the store, with its deadline and a timeline. A case has a source (a finding,
-an event, a note, the daily look, an ask, the agent, the scout) and a kind (rule, security, capture, hog, detector,
-finding, note, look, review, ask, tool, scout, suggestion).
+an event, a note, the daily look, an ask, the agent, the scout, the safe list) and a kind (rule, security, capture, hog,
+detector, finding, note, look, review, ask, tool, scout, suggestion, autofix).
 
 **A tap on a finding.** `Engine.finding_case` is where Look into it on a finding goes: under the engine's lock, the case
 the finding has (open or closed), else a new one of kind `finding` (`open_for_finding`), so two taps reach one case. A
@@ -1905,7 +1905,7 @@ was held to `digest_at` with no words but "Open the case to review it.": the sco
 found at one waited seven hours, and the user had asked to be pinged when something about security is found.
 
 **Conversations.** An `ask` case is a conversation with Claude Code that started from the user's words, on the local
-host (else the first). It is decided (`none`) from the start, so it never pushes and closes by Dismiss, or by itself
+host (else the first). It is decided (`none`) from the start, so it never pushes and closes by Dismiss or Resolve, or by itself
 after 7 days idle with no prompt open. A `tool` case is a tool Claude wrote: no triage, due at once, and it pushes as
 `proposal`. Neither says a verdict is missing, and each is `note` level unless a prompt waits (`warn`). Any case can
 hold a conversation, in the timeline kinds `you`, `claude`, `claude-tool`, `asked` and `agent`. `CaseBook.add_agent_line`
@@ -2016,7 +2016,8 @@ read is held, saying so, and filing that key is how the scout tells the user.
 **The scout's turn** (`agent.py`). `maybe_scout`, on the daemon's 60 s loop beside `maybe_look`, does nothing with no
 `[scout] at` or the agent off, so a look the agent missed comes when it is back that day. At or after `at` it writes meta
 `scout_day` first, so a restart never looks twice in a day. An open scout with no turn going (`idle`, or never started)
-closes `failed`, with no push of its own. One whose look is still on (`look_on`), in any state, is replaced
+closes `failed`, with no push of its own. One whose look is still on (`look_on`), in any state, is today's look when it
+was opened today (a look started now before `at`): the day is written and nothing opens. One from an earlier day is replaced
 (`_take_over`): a prompt it holds is denied with `TAKEN_OVER` ("a newer run of this scheduled look took over"), its turn
 stops as a Stop does, and it closes `replaced by the next day's look`. That is the one way a look nobody watches ends,
 since no turn ends by its age or a prompt by time. A reply running on one, or a look a person stopped that is still
@@ -2545,8 +2546,9 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   into prompts for the person (more asking, not less). A refusal is no prompt: its one line says who refused the call
   as Claude Code says it, its type or else, for an entry, its call's result's own words, and claims no kind when neither
   does (*Blocks*).
-- *How a prompt ends.* An answer; a `control_cancel_request`, which voids it with no answer sent; the process's end,
-  which voids it; or, on a scout, the next day's look, which denies it with `TAKEN_OVER`. Nothing denies a prompt by
+- *How a prompt ends.* An answer; a `control_cancel_request`, which voids it with no answer sent; the process's end or a
+  Stop (a Dismiss and a Resolve stop the turn too), which void it; a restart, which voids it, and the turn it carries on
+  asks again (*Restart*, above); or, on a scout, the next day's look, which denies it with `TAKEN_OVER`. Nothing denies a prompt by
   time: on a note, a Look into it or a typed ask it waits for the user, a day or a week. An answer after an hour costs a
   cold re-read of the conversation, since Claude's prompt cache keeps it an hour: a cost, never a reason to deny. Each
   writes one `asked` line. A `result` while one is open
@@ -2944,8 +2946,10 @@ such note starts at once; with one set, each free slot takes one note. The rest 
 goes first. None starts while the agent is off, `limit_reached`, or failing (below). The empty `agent_state` means one
 try: a spawn that fails, or a new session's process that ends before its first `init`, clears a session that never began, but
 leaves `idle`, so nothing retries, and a Stop likewise.
-A failed note stays under Needs you, and a tap or typed words can start it again. It changes nothing without a tap. It
-ends one of three ways: `hk settle`, one Inbox line and no push; a prompt, which pushes as any prompt does; or open,
+A failed note stays under Needs you, and a tap or typed words can start it again. A pick-up is told to change nothing
+without asking (`NO_WORDS`), and what it may run the mode decides (the classifier in `auto`, a tap in `default`). It
+ends one of three ways: `hk settle`, one Inbox line and no push; a prompt, which pushes as any prompt does, but not
+between 01:00 and the digest, which then carries it (an urgent or security note's still pushes); or open,
 under Needs you, labelled `Claude looked` (`claude_label`: a session, and a last turn that didn't fail or hit the
 limit; a failed one reads `for Claude Code`, and the digest's "Needs Claude Code" counts the notes that label says, a
 failed pick-up's included). A failed turn nobody asked for (`_Process.nobodys`: a start of housekeepd's own that no typed
@@ -3448,7 +3452,7 @@ names its address.
 `Sec-Fetch-Site`). That stops browsers. Other clients send no such headers, so a page run of a tool that takes a confirm
 (`changes` or `needs_confirm`) must also carry the **run code**: a secret made at each start that only `/api/status` hands out, to page
 callers. `hk` needs no code. The push button's `/api/fix/<code>` runs exactly one fix, once (409 while an auto-fix
-holds its problem, and the code is kept), and an offer's `/api/safe/<code>` approves exactly one offer, once.
+holds its problem or another tapped fix runs for it, and the code is kept), and an offer's `/api/safe/<code>` approves exactly one offer, once.
 
 **The inventory.** `GET /api/inventory?host=&kind=&q=&literal=&changes=<duration>&limit=` takes no tap and no code. It
 answers `{"rows", "total", "capped", "counts", "overview", "left_out", ...}`: the open rows (named columns: `host`,
