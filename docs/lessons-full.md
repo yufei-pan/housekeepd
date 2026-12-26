@@ -3259,6 +3259,8 @@ entries go last, in the same commit as the change:
   already, and do not merge the records: a first build that joined all parts into one case needed that case to open, be
   judged and push again, and so put each alert's push at the mercy of the state the others had left. Hide only what
   was judged: a part nobody judged keeps the sign that says so.
+- After its review: a finished capture that another capture's report had joined (one question, one note) still counted as
+  told, so a quiet verdict closed the note they shared. What is said to be known must cover all that the question holds.
 
 ## 2026-12-25 A list that parts read as "the fixes" says which of its items is none
 - Changed: a button on a finding can be a look: one of a tool that changes nothing and takes no confirm

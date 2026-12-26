@@ -513,8 +513,10 @@ class CaseBook:
 
     def alert_of(self, case):
         """The last case by which the user knows of capture `case`'s capture already, or None: its sender told a line of it at
-        once, which always pushes, or an event of it has pushed. None for an event that always pushes itself: that is news."""
-        if case["kind"] != "capture" or case["always_notify"]:
+        once, which always pushes, or an event of it has pushed. None for an event that always pushes itself: that is news.
+        None too once another report has joined the case (join_event): what joined it may be a capture nobody told of, and
+        the two share one question and one note."""
+        if case["kind"] != "capture" or case["always_notify"] or self.reports_joined(case):
             return None
         return next((c for c in reversed(self._same_capture(case)) if c["always_notify"] or c["decided"] == "push"), None)
 

@@ -287,7 +287,8 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   joins.
 - A **capture you were told of already** is no news by itself. firewatcher sends a line of its `always_notify` list at once,
   and the finished capture minutes later, a case each. The model hears that you know of it and pushes only for something new
-  in the rest; kept quiet, the finished capture leaves no note beside the alert's.
+  in the rest; kept quiet, the finished capture leaves no note beside the alert's. One that another report has joined keeps
+  its note.
 - A **problem that comes back** is counted on one case. When the model pushes an event and names an earlier case of that
   host as the same problem (a suggestion, what a daily look raised, or an event that pushed), that case opens again and
   waits under Needs you with its count, as in `(came back 4 times since 03-02, last 03-19 14:05)`; the push says it too

@@ -1495,6 +1495,18 @@ def test_a_finished_capture_with_nothing_new_leaves_the_alerts_note_alone(told):
     assert notes(e) == [(alert["id"], "*Killed process* (pushed)")]
 
 
+def test_a_finished_capture_that_another_report_joined_is_not_told(told):
+    """What joined it is another capture, which no alert told of: the note the two share stands."""
+    e, alert = told
+    rest = event_case(e, NOW + 300, K1, always=False, ended=True, excerpt=captured_trace())
+    assert e.cases.alert_of(rest)["id"] == alert["id"]
+    e.on_event("vps-firewatcher", capture_event(K2, always=False, ended=True, path=OTHER, excerpt=captured_trace(pid=7)),
+               NOW + 301)
+    assert e.cases.reports_joined(rest) == 1 and e.cases.alert_of(rest) is None
+    judge(e, rest, NOW + 340, "the same kill", push=False)
+    assert notes(e) == [(alert["id"], "*Killed process* (pushed)"), (rest["id"], "*Killed process*")]
+
+
 def test_a_finished_capture_with_news_pushes_and_keeps_its_note(told):
     e, alert = told
     rest = event_case(e, NOW + 300, K1, IO, always=False, ended=True)

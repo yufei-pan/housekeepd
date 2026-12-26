@@ -1813,6 +1813,9 @@ finished capture that has one:
   that pushed keeps its note, and so does one that nobody judged (`(no verdict)`, with triage off too): its note is all
   that says so.
 
+A finished capture that another report has joined is not told: what joined it may be a capture the user never heard of,
+and the two share one question and one note, so it is asked about and keeps its note as any other.
+
 No event of a capture is a repeat of another of the same one, and a case that one of them counts on is not offered to the
 next (`_repeatable`, below). While its push limit holds, firewatcher 1.84 tells the lines of several captures in one event
 that names the first one's file alone: the other captures' own events are then judged as if nobody had been told.
@@ -3548,7 +3551,7 @@ on the note posts `/api/cases/<case>/dismiss`, and `hk status` names the case (`
 case page and `hk` take one path. Two taps: the second finds
 case and note closed (`already`); a note that expired meanwhile closed its case with it, so it is `already` too. Noise and
 Should have pushed close nothing, and the case closing by itself (settled, no verdict coming) leaves the note: the note is
-the day's record of what happened.
+the day's record of what happened (a finished capture kept quiet whose alert was told leaves none, above).
 
 **Dismiss on a tool's note** (the user's pick of 2026-12-01, "Until it goes", which reverses the known limitation that a
 note from the update run can't be dismissed): an open `note` of a card or a detector (`cases.note_refused`, the one rule)

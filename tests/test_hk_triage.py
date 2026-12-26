@@ -1366,6 +1366,24 @@ def test_the_model_is_told_that_the_user_knows_of_a_capture(world):
     assert len(notifier.calls) == 1
 
 
+def test_a_capture_that_another_report_joined_is_not_said_to_be_known(world):
+    """The line would be untrue of what joined it, and would lean the model toward quiet."""
+    store, book, engine, llm, t, notifier = world
+    ev = capture_event(kill_line(0), always=True)
+    excerpt = ev.pop("excerpt")
+    eid = store.add_event(NOW - 600, "vps-firewatcher", "firewatcher", "vps", "*Killed process*", ev["body"], True, ev)
+    book.open_for_event(eid, "vps", "*Killed process*", ev["body"], excerpt, True, NOW - 600)
+    llm.replies = ['{"why": "a kill", "push": true}', '{"why": "w", "push": false}']
+    t.run_one(book.next_triage())
+    eid = store.add_event(NOW - 300, "vps-firewatcher", "firewatcher", "vps", "*Killed process*", ev["body"], False, ev)
+    cid = book.open_for_event(eid, "vps", "*Killed process*", ev["body"], captured_trace(), False, NOW - 300)
+    assert book.join_event("vps", "*Killed process*", "another", captured_trace(pid=7), False, NOW - 299,
+                           client="vps-firewatcher") == cid
+    t.run_one(book.next_triage())
+    user = llm.bodies()[1]["messages"][1]["content"]
+    assert "1 more report" in user and "already knows" not in user
+
+
 def test_a_capture_alone_is_asked_about_as_ever(world):
     store, book, engine, llm, t, notifier = world
     report(store, book, captured_trace())
