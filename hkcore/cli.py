@@ -1209,7 +1209,8 @@ The safe list: each entry is a fix housekeepd runs by itself, at most once a day
 again; an offer is a fix that worked once, waiting for your approval. With no action (or `list`, `ls`), one line per
 entry (its state, host, card, key and fix, when and how it was approved, its last run, and why it is paused or can't
 run), then the open offers (approve one with its id; the page and the push approve them too).
-  pause ENTRY      stop running it until resumed          resume ENTRY   run it again (also: unpause)
+  pause ENTRY      stop running it until resumed
+  resume ENTRY     run it again, from the next time the problem appears (also: unpause)
   remove ENTRY     forget it (also: rm, delete)
   approve OFFER    make the offer an entry, or resume its entry (also: accept)
 The action and the id may come in either order; `12`, `'#12'` (an unquoted #12 is a shell comment) and `entry 12`

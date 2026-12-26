@@ -350,19 +350,26 @@ class SafeList:
                 return a
         return None
 
-    def coverage(self, host, tool, key, actions):
-        """"on" when an active entry covers the finding (its host, card tool and key, and one of its current
-        buttons), "paused" when only a paused one does, else ""."""
+    @staticmethod
+    def _open_before(entry, first_seen):
+        """Whether a finding first seen then was open already when the entry was approved or last resumed: its rule starts
+        with the problem's next appearance, so it never runs for that one."""
+        return first_seen <= max(entry["approved_at"] or 0, entry["resumed_at"] or 0)
+
+    def coverage(self, host, tool, key, actions, first_seen):
+        """What a finding's row says of the safe list. "on" when an active entry will act on it (its host, card tool and
+        key, one of its current buttons, and first seen since the entry was approved or resumed), "paused" when only a
+        paused one has its rule, else ""."""
         states = {e["state"] for e in self.store.entries()
-                  if (e["host"], e["tool"], e["key"]) == (host, tool, key) and self._button(e, actions)}
+                  if (e["host"], e["tool"], e["key"]) == (host, tool, key) and self._button(e, actions)
+                  and (e["state"] != "active" or not self._open_before(e, first_seen))}
         return "on" if "active" in states else "paused" if "paused" in states else ""
 
     def _episode(self, entry, row):
         """The finding is a new episode for the entry (P14): first seen after the approval (or the resume), seen
         `debounce` times in a row, and no run for its host and key (from any entry; a host-down one aside) started
         since it was first seen."""
-        since = max(entry["approved_at"] or 0, entry["resumed_at"] or 0)
-        if row["first_seen"] <= since or row["seen_streak"] < self.debounce:
+        if self._open_before(entry, row["first_seen"]) or row["seen_streak"] < self.debounce:
             return False
         return not any(r["result"] != "host down"
                        for r in self.store.safe_runs(host=row["host"], key=row["ident"], since=row["first_seen"]))

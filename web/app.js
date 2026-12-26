@@ -1137,8 +1137,7 @@ function offerEl(o, via, after) {
           safeBusy--;
         }
         if (r.ok) {
-          setText(say, o.resume ? "Resumed: the auto-fix is on again."
-            : "Approved: housekeepd does this by itself from now on.");
+          setText(say, o.resume ? RESUMED : "Approved: housekeepd does this by itself from the next time it appears.");
           if (after) after(say.textContent);
         }
         return r;
@@ -1148,12 +1147,14 @@ function offerEl(o, via, after) {
     button ? el("div", { class: "actions" }, button) : null, say);
 }
 
+// A finding that is open already is not the rule's (safelist.py _open_before): its own button fixes it.
+const RESUMED = "Resumed: housekeepd does this by itself again, from the next time it appears.";
+
 // Pause, Resume and Remove for one entry (`id`, its rule's `words`); Remove asks once, as a destructive tap does.
 // `after(text)` runs when the server took it. `via` says where the tap was ("case"); without it the server reads the
 // safe list.
 function entryTap(id, verb, words, say, after, via) {
-  const [label, done] = { pause: ["Pause", "Paused."], resume: ["Resume", "Resumed: the auto-fix is on again."],
-    remove: ["Remove", "Removed."] }[verb];
+  const [label, done] = { pause: ["Pause", "Paused."], resume: ["Resume", RESUMED], remove: ["Remove", "Removed."] }[verb];
   const question = `Remove this auto-fix? It will not run by itself again.${words ? "\n" + words : ""}`;
   return tapButton(label, "tap", say, async () => {
     safeBusy++;

@@ -441,7 +441,8 @@ with Pause, Resume and Remove (Remove asks once), and the open offers with Appro
 
 **Auto-fixes.** An active entry runs its fix by itself, at once, without waiting for triage, when the same problem
 comes back: a new finding with that host, card and key, seen in two card runs in a row (a `warn` waits for that too),
-whose card's latest run shows exactly that button. One already open when you approved doesn't count. It runs at most
+whose card's latest run shows exactly that button. One already open when you approved or resumed it doesn't count: its
+own button fixes it. It runs at most
 once a day, and only one fix runs or is checked per host and key at a time, whichever entries or cards share it: the
 others wait, and their cases take the normal path. Its verdict comes from the finding: it worked when the finding
 clears by the check deadline, three card runs after the fix, but at least 5 and at most 30 minutes after it. A fix
@@ -455,13 +456,15 @@ different rule, not a comeback), or a fix that can't run (its tool is gone, brok
 no longer `auto`) sends one push at fail priority and pauses the entry until you resume or remove it. A host that is
 down when the fix should run is no run: it is tried at the next card run that still shows the problem, and a
 second time down in the same episode counts as a failed run (a fix that cuts its own ssh session). A flapping link
-can pause an entry that way though its fix never ran: Resume makes it active again (docs/limitations.md).
+can pause an entry that way though its fix never ran: Resume makes it active again, from the next time the problem
+appears (docs/limitations.md).
 While a fix runs or is checked, the `fail` push of that problem is held until the verdict, so it never pushes when
 the fix works, and pushes once, with the failure as its first line, when it doesn't; a `warn` gets a case of its own
 (`autofix`) for that push; either push still goes out if the problem has cleared by then. After a fix worked, the
 hold lasts until the slowest card that still shows the problem has had its check window, so that card's next run
 clears its case quietly. A tap on the problem's fix button while a fix runs or is checked is refused (409, "an
-auto-fix is running for this problem"). The home page marks a covered finding "(auto-fix on)" or "(auto-fix paused)".
+auto-fix is running for this problem"). The home page marks a finding "(auto-fix on)" when an entry will act on it, or
+"(auto-fix paused)".
 
 **Teaching the model.** Cases where the model decides get **Noise** and **Should have pushed** taps. A tap adds one
 line to that host's notes, which the model reads in every triage. On a process that kept the CPU or the memory busy the

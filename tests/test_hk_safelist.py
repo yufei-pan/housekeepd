@@ -1230,6 +1230,35 @@ def test_status_says_auto_fix_on_or_paused(engine):
     assert mine()["autofix"] == "" and mine()["text"] == "app.service failed"
 
 
+def test_status_says_auto_fix_on_only_where_the_rule_will_act(engine):
+    """A finding open since before the approval or the resume is not the rule's: "(auto-fix on)" had its reader wait for a
+    fix that never came."""
+    def mine():
+        [f] = [f for f in engine.status(engine.clock.t)["findings"] if f["key"] == KEY]
+        return f["autofix"], f["text"]
+    plain, on = ("", "app.service failed"), ("on", "app.service failed (auto-fix on)")
+    sight(engine, WARN, times=1)
+    eid = add_entry(engine)    # approved while it is open
+    assert mine() == plain
+    sight(engine, WARN, times=5)
+    assert mine() == plain and restarts(engine) == []    # as the row says: nothing runs for it
+    engine.safe.pause(eid, "paused on the page", engine.clock.t)
+    assert mine()[0] == "paused"    # a paused rule is told of whenever the finding came
+    engine.safe.resume(eid, "list", "", engine.clock.t)
+    assert mine() == plain
+    gone(engine)
+    sight(engine, WARN, times=1)
+    assert mine() == on    # back since: the rule's
+    engine.safe.pause(eid, "paused on the page", engine.clock.t)
+    engine.safe.resume(eid, "list", "", engine.clock.t)
+    assert mine() == plain
+    gone(engine)
+    sight(engine, WARN)
+    assert mine() == on
+    settled(engine)
+    assert len(restarts(engine)) == 1    # and it acts
+
+
 def test_autorun_does_not_wait_for_triage(engine):
     engine.cases.triage_on = True
     add_entry(engine)

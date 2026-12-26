@@ -2896,8 +2896,9 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   is 409 `an auto-fix is running for this problem`, and the code stays unused; the case page reads `autofix_running` the
   same way. A run the tool never reported on (cut by a restart) is worded "… ran, but … is still there", not
   "reported ok".
-- **Status.** Each finding in `/api/status` has `autofix`: `on` (an active entry covers it: its host, card, key and
-  one of its current buttons), `paused`, or `""`, and its text ends in " (auto-fix on)" or " (auto-fix paused)", built
+- **Status.** Each finding in `/api/status` has `autofix`: `on` (an active entry will act on it: its host, card, key and
+  one of its current buttons, and first seen since the entry was approved or resumed), `paused` (only a paused one has its
+  rule), or `""`, and its text ends in " (auto-fix on)" or " (auto-fix paused)", built
   once there for the page, `hk` and hwstat. Each of a finding's buttons has `fix_label`: its fix tool's `label`
   filled in by `toolspec.fix_label(..., cut=False)` (each value one-lined but not cut to 80 characters, then each given
   argument that is a person's word, `auto = false`, and has no place in the label: "Run the update steps again

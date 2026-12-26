@@ -852,6 +852,8 @@ test("safe view lists entries and offers and remove confirms once", async () => 
   named(rowsOf("safe-entry")[1], "Resume").click();
   await settle();
   assert.deepEqual(sent[0], ["/api/safe/entry/4/resume", { code: "code-5" }]);
+  assert.equal(byClass(panelBody(), "tap-say").at(-1).textContent,    // never that it acts on what is open now
+    "Resumed: housekeepd does this by itself again, from the next time it appears.");
   assert.equal(confirms.length, 0);
 
   sent.length = 0;
@@ -941,7 +943,8 @@ test("case page shows the offer and approves with via case", async () => {
   await settle();
   assert.deepEqual(sent[0], ["/api/safe/offer-9", { via: "case", code: "code-5" }]);
   assert.equal(confirms.length, 0);
-  assert.match(byClass(panelBody(), "tap-say").at(-1).textContent, /^Approved: housekeepd does this by itself/);
+  assert.match(byClass(panelBody(), "tap-say").at(-1).textContent,
+    /^Approved: housekeepd does this by itself from the next time it appears\.$/);
 
   await showCase({ ...CASE, id: 81, offer: { ...OFFER, button: "Resume auto-fix", resume: true, entry: 4 },
     lines: CASE.lines });
