@@ -2434,48 +2434,27 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   `--resume`: nobody asked for this stop, and only a user's Stop drops them. Another `control_request` subtype gets an
   error answer and an `agent` line, so the turn goes on.
 - *Blocks.* What Claude Code refuses by itself (a deny rule, the classifier, a PreToolUse hook, the permission mode)
-  never reaches the host as a prompt. Each refused call gets one `agent` line per `tool_use_id`. The tool has no
-  `claude-tool` line when an event named the call, or when its result was kept back for the entry that names it (below).
-  The label is who refused the call, as Claude Code says it (`_blocked_by`): the `decision_reason_type` of its event or
-  entry when it is one we map (`blocked by the classifier` for `classifier`, `stopped by a hook` for `hook`, `blocked by
-  the permission mode` for `mode`, `dontAsk`'s refusal of what would have asked, and `blocked by a rule` for `rule` and
-  `subcommandResults`, a deny rule's), else, for an entry, what the refused call's own result says in Claude Code's
-  words for a refusal (below), else `refused by Claude Code`, which claims no kind. An event comes before its call's
-  result, so it is labelled by its type alone. Claude Code has other types (`workingDir`, `safetyCheck`,
-  `sandboxOverride`, `asyncAgent`, `permissionPromptTool`, `other`): a type we don't map decides nothing, and the
-  result's words may.
-  The line ends with ` — Claude Code's reason: ` and the event's or the entry's own reason fields, read, redacted, cut
-  and escaped as a prompt's `why` is (`_why`: `decision_reason`, then `source:` its `decision_reason_type`, a type we
-  don't map included, and so on), when it has any: the 2026-11-04 probe's classifier block carried "The
-  server-side auto mode classifier judged this action dangerous (it gave no explanation)", a deny rule's refusal of a
-  plain `ls` only a type (`subcommandResults`), and one of `cd /srv && ls x` the type `rule` and its words ("... was
-  blocked by a deny rule."). A `system/permission_denied` writes the line at once; a subagent's call is named from the
-  event's own message, shown as a command is (`visible`: a bidi mark or a look-alike of the lead-in reads as the escape
-  it is). A Read a rule stops, and a call a PreToolUse hook refuses, has no such event: at `result`, an entry of
-  `permission_denials` that wasn't seen and had no prompt gets the line (`_denials` reads `tool_use_id`, `tool_name` and
-  `tool_input` to name the call, and the reason fields the entry carries, `_why`'s); once stdin has closed, only one
-  whose call's result was kept back (below) does: that result is Claude Code's own refusal, while a call that failed
-  because no prompt could be sent has a text of its own. In a week of real turns (December 2026, Claude Code 2.1.354)
-  every entry carried those three keys alone, and every deny rule's event the type `subcommandResults`; a hook's
-  refusals came with no event. Since the entry comes after the call's `tool_result`, a result that is Claude Code's own
-  refusal is kept back until then (`_refusal_of`, for an is_error result): one that starts `<tool_use_error>` and holds
-  `denied by your permission settings` or `covered by a Read deny rule` is a deny rule's (`blocked by a rule`), and one
-  that starts with Claude Code's own lead for a PreToolUse hook's refusal is a hook's (`stopped by a hook`): its rule is
-  `^PreToolUse:\S+ hook error: `, as in `PreToolUse:AskUserQuestion hook error: `. The hook's words are what follows
-  that lead; where Claude Code strips the hook's command in brackets and `: ` before it shows them, they begin after the
-  command, which is then no part of the line. The words are the line's reason unless the entry carries a
-  `decision_reason` of its own that is a text with something in it (a null, empty, blank or non-text one counts for
-  nothing, as in a prompt's `why`): `stopped by a hook: AskUserQuestion — Claude Code's reason: Held by a quiet-hours
-  hook: ...`. A result is read as a refusal only when it starts with that tag or that lead (the tag also needs one of
-  the deny rule's two phrases, anywhere after it): a refused call never ran, so the start of its result is Claude Code's
-  own text. Reading it so decides three things and nothing else: that the result is kept back until the turn's result,
-  that its entry is a block even once stdin has closed, and which words the line uses. The wording is Claude Code
-  2.1.354's (`DENIED_WORDS`, `HOOK_REFUSAL`). A refusal no event named whose result reads neither way (a wording that
-  changed, or another kind) shows its `claude-tool` line at once and, when an entry names the call while stdin is open,
-  the block's line too (`refused by Claude Code` unless the entry's type is one we map): two true lines that name no
-  wrong kind. A kept-back result that no entry names gets its `claude-tool` line at the turn's end, or at the process's
-  end when the daemon stops, since no `result` is read then; a call with no result at that stop gets none, as the next
-  start carries its turn on. Any other failure shows at once.
+  never reaches the host as a prompt. Each refused call gets one `agent` line (`_blocked`), and that line in place of
+  its `claude-tool` line.
+  - *Where it is heard.* A `system/permission_denied` writes the line at once. A Read that a rule stops and a call that
+    a hook refuses send no such event: at the `result`, an entry of `permission_denials` that wasn't seen and had no
+    prompt gets the line (`_denials`).
+  - *Who refused it,* as Claude Code says it (`_blocked_by`): the `decision_reason_type` of the event or the entry, when
+    it is one we map (`BLOCKED_BY`); else, for an entry, what the call's own result says (`_refusal_of`); else `refused
+    by Claude Code`, which claims no kind. An event comes before its call's result, so it has its type alone.
+  - *When a result is kept back.* The entry comes after the call's `tool_result`, so an error result that starts with
+    Claude Code's own words for a refusal (`HOOK_REFUSAL`; or `TOOL_ERROR` with one of `DENIED_WORDS` after it) waits
+    for the entry. A refused call never ran, so the start of its result is Claude Code's own text. Reading it so decides
+    three things and nothing else: that the result is kept back, that its entry is a block even once stdin has closed
+    (another failed call is none then: it may have failed because no prompt could be sent), and which words the line
+    uses. One that no entry names gets its `claude-tool` line at the turn's end, or at the process's end when the daemon
+    stops.
+  - *Its reason.* The line ends with ` — Claude Code's reason: ` and the reason fields of the event or the entry, read
+    as a prompt's `why` is (`_why`); a hook's words, what follows the lead in its result, stand in for a
+    `decision_reason` that has no text. A subagent's call is named by the event's own message, through `visible`.
+  - A refusal that no event named and whose result reads neither way (Claude Code changed its words) shows its
+    `claude-tool` line at once, and the block's when an entry names it: two true lines, and none that names a wrong
+    kind.
 - *Off.* `off_reason()` is empty, or names what's wrong (no command, relative, not executable, a `RulesError` of the general kind's files); `ask`,
   `look` and `tell` raise `AgentOff` with it. `view` and `status_part` carry it, and `view` builds `resume_cmd`.
 
