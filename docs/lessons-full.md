@@ -1019,6 +1019,22 @@ entries go last, in the same commit as the change:
   and checked in a desktop WebKit and Chromium, which have no iOS glass and no keyboard and passed both times. The panel
   was never what was drawn there; the second page, the home page, was, behind a panel that covers the whole screen on a
   phone, where nothing of it is wanted. The fix removed that state (nothing drawn behind) instead of guarding it.
+- The bar, settled in the same rounds: on a phone Resolve and what a tap said stick to the panel's bottom edge (the
+  user's pick, after a long case's Resolve sat 1 to 4.5 phone screens down). A browser that scrolls a focused field into
+  view takes no account of a sticky bar (the reply box ended 0 to 140 px under it in both engines), and round 1's script
+  moved the field above the bar a turn after the focus. On the iPhone that ran before the keyboard opened, and the bar
+  covered the box again: hence the user's next pick, "Hide Resolve while typing", by CSS alone.
+- Checked where: on the iPhone, with a fixture page of made-up cases, that nothing of the home page shows behind the
+  panel, that the box and Send share a row with the keyboard up, and that the bar is hidden then. Not seen there: the
+  bar's return when the keyboard closes, a tap on Send with the keyboard up, and Safari's collapsed or floating toolbar
+  over the bar's bottom edge. The rest was measured in Playwright's Chromium and WebKit on Linux, where a shorter window
+  stands in for the keyboard.
+- The page under the panel is locked by CSS (`html:has(dialog.panel[open]) { overflow: hidden }`, since Safari on a
+  phone had moved it, 2026-11-11). In Playwright's WebKit (an iPhone 13 profile, wheel and touch events, no real drag),
+  Chromium and Firefox the page didn't move, at phone and desktop sizes. Whether iOS honours a lock on the root element
+  depends on its version: of WebKit's bugs, 240859 (a `<body>` lock) is fixed in recent iOS 26, 236561 (the root
+  element) and 317941 (a leak under one touch sequence) were still open when read. So on an older iOS, with the page
+  scrolled down, a drag on the panel's head or on a short body may still move it.
 - Lesson: the band under iOS's glass shows the document, not fixed boxes: a fixed box stops at the visible edge, so no size
   or place given to a full-screen overlay covers it. Draw nothing behind the overlay on a phone and give what is behind it
   the overlay's colour. Put a button on its field's row, so the browser's scroll to the focused field takes it along, and
@@ -3239,6 +3255,12 @@ entries go last, in the same commit as the change:
   a late push still goes out. A real fault in that queue would have waited behind them.
 - Original design was wrong because: it took one report for one problem. That holds for a person's report and a tool's
   finding (which has a key), and not for a watcher that reports each time a line matches.
+- Measured on the 421 captures the local store held (52 days), through this code with a model that takes 60 s a
+  question: 65 joined, all on that evening, whose 138 questions became 73. The median wait for a verdict fell from 1,021
+  s to 148, and none passed half an hour (39 did). None of the 65 had been worth a push. No disk stall, no I/O error and
+  no `always_notify` capture joined or was joined, and no verdict came later than without it. On the real model a joined
+  storm of 15 was kept quiet in one question of 45 s, and one with a database's kill put among a test's 11 was pushed,
+  naming it.
 - Lesson: when one happening is reported over and over, let a report join the one still waiting instead of queueing behind
   it. Join only on a mark the happening itself makes, whole: here the path the kernel took, function by function. Joining by
   the pattern that caught it would have saved more questions and put a real stall inside a harmless storm. Join only while

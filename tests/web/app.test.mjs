@@ -4106,7 +4106,7 @@ test("the logo survives an image error and loads again, the same tone included",
   assert.equal(banner().hidden, true);
 });
 
-// -- a turn that reads easily, and taps with roles (docs/design.md, A conversation on the page; The page) --------------
+// -- a turn that reads easily, and taps with roles (docs/design.md, How a turn reads; The case's taps) --------------
 
 const kindsOf = (list) => list.children.map((li) => li.className);
 

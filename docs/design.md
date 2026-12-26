@@ -1830,11 +1830,6 @@ note of its own (its event is stored and counted as ever).
   sentence outside the quotes asks for one verdict on them all, a push when any one needs the user, and the name of one that
   is a different problem. The push of such a case ends `and N more reports, on the case`: the log path above that line is
   the first report's.
-- **Measured** on the 421 captures the local store held (52 days), through this code with a model that takes 60 s a
-  question: 65 joined, all on that evening, whose 138 questions became 73. The median wait for a verdict fell from 1,021 s to 148
-  and none passed half an hour (39 did). None of the 65 had been worth a push. No disk stall, no I/O error and no
-  `always_notify` capture joined or was joined, and no verdict came later than without it. On the real model a joined storm of 15 was
-  kept quiet in one question of 45 s, and one with a database's kill put among a test's 11 was pushed, naming it.
 - **What it can hide:** two stalls with one trace inside three minutes share a question, and the model may miss what tells
   them apart. And what it is shown of the later reports is capped as a tool's output is (`TOOL_OUTPUT_CAP`, 16 KB): past
   that the middle is cut, so among very many reports that each say something new, one can be left out. Every report stands
@@ -1944,59 +1939,40 @@ Claude's last text, not the model's why. A waiting prompt counts under Needs you
 or fail finding is already counted, and whatever the case's triage state. A note keeps `needs_claude` until it closes,
 and reads `Claude looked` instead of `for Claude Code` once it has a session.
 
-**What a conversation is allowed and told** (`agentrules`). Each spawn's settings are built fresh. One rule, from the
-user's words of 2026-12-12 ("only ask me permission for stuff the classifier finds potentially dangerous"): no ask of
-the core's, a deny for what is never right, and the rest to the mode, the classifier in `auto`, which is given
-housekeepd's standing changes. An ask rule prompts on every text that matches it, in `auto` too, and keeps that call
-from the classifier: in the 30 days to 2026-12-13 about 71 of the 87 command prompts of housekeepd's turns came from the
-core's own asks (one per `hk` word that wasn't a read, the root rules catching a `cd /` or " / " inside a search
-pattern), 4 came from a site's own ask rules, and 12 matched no rule of ours (their source is not known yet); 80 of
-the 87 were allowed, 6 void and 1 denied (the 137 prompts held 50 questions to the user besides). So the core has no
-ask rule at all: a run of a tool only a person starts (`hk run reboot`) goes to
-the mode like any command, and the classifier judges it in `auto` ("A turn's run of a tool only a person starts",
-below); a site's own `permissions.ask` is joined as it gives it, and is the only ask there is. `deny`, in every mode,
-refused with no prompt: each host's `off_limits`, in both the Bash form (`cat`, `ls` and `cd`) and the Read form (the
-path and everything under it), which protect the disks behind them (an `off_limits` entry with nothing but slashes and
-stars makes no rule, since it would deny every command). A deny matches words, so text that only holds such a path is
-refused too, and the turn rewords it. A walk that reaches the path without naming it (`find /`, `du /`, `ls /*`, `ls /srv`
-or `ls /srv/*` for `/srv/pool*`) is refused by no rule of ours: the mode judges it, and the prompt tells the turn not to.
-Rules on the words of a walk stood from 2026-12-13 to 12-24 and refused three commands, each an `echo` of such words (the
-user's pick, "Both go (Recommended)"). No deny is a spelling filter on a word of
-ours: what is the user's (`hk ask`, `hk prompt`, `hk prompts`, `hk tui`, `hk tool approve|reject`) is refused by the CLI
-itself under `HK_AGENT` (`agent_refusal`), however the command writes it, and so is a `hk run` with `HK_AGENT` set and
-no case number in `HK_CASE` (the server takes a run that names no case as the user's typed command, by hand; a command
-that unsets both is the approved root class). `allow` for the read verbs, `hk settle` (a
-write: it closes the note `HK_CASE` names, which is the turn's own as housekeepd sets it; `/api/settle` takes the case
-from the request and the CLI token says which turn sent it nowhere, so setting `HK_CASE` to another case's number is
-among the standing changes below, left to the classifier) and `Read` of `/var/log`, `/etc`, `/proc`, `/sys` and `/usr`
-(not the home folder). `autoMode` gives the classifier its own rules (`$defaults`) and one `soft_deny` entry,
-`STANDING_CHANGES`, in the defaults' own tag form: the quiet writes the 2026-11-04 design kept taps for ("an agent can't
-quietly approve an auto-fix, write trusted notes, or mark a security item Expected") and their kin (turning off,
-removing or back on a tool, approving or rejecting a proposed one, closing or stopping another case, accepting a
-suggestion (`hk case <id> accept`: it starts a turn that carries it out), teaching triage from a case
-(`hk case <id> noise|quiet|should-push|missed|should-have-pushed`: it writes the host notes triage trusts), setting `HK_CASE` to another case's number, `HK_AGENT`, and running a reboot (`hk run reboot`, named first, since the classifier reads the command and
-not tool.toml) or any tool later marked person-only), each by the words a turn types, unless the user's own message
-asked for it; a user's words that ask for the change clear it (its auto mode page: "Explicit user intent overrides the
-remaining soft blocks"), and so does an `autoMode.allow` entry of the user's
-own for it (the auto mode configuration page: allow rules "override matching soft_deny rules as exceptions", so a
-reboot that the user's own rule allows runs with no word of theirs).
-`--settings`' `autoMode` is a documented read scope (the auto mode page's table of where the classifier reads
-`autoMode`); whether the server-side classifier applies our entries is not verified: that page says its rules "can
-differ" from what `claude auto-mode config` shows.
-No deny keeps a secret out (2026-11-07, the user's pick "Stay root"): a turn runs as root, and on one host a root
-process can't be walled off from root's files, so the old denies of housekeepd's config and token and of the generic
-secret paths were a spelling filter a glob passed. What keeps a secret out of the model's view is the model, its
-instructions and the redaction of tool results (a hook in Claude Code's own settings). The site's `settings`
-file is joined to these: its rule lists are added after the core's, each `autoMode` list after the core's with
-`$defaults` once at its front (also a list only the site sets, which without it would replace Claude Code's own list),
-and its other keys are kept. A settings file that
-can't be read, or whose shape could lose the core's rules (`permissions` or `autoMode` not an object, a list of
-theirs not a list of strings), raises `RulesError` rather than running without them. The
-system prompt is `agent-system.md`, then the site's `notes` file, then each host's `off_limits`. A new session's first
-message has a header of ours and quotes everything else (title, evidence, verdict, timeline) under one fresh marker,
-each redacted of the config's secrets and the token patterns first, then title, evidence and timeline cut to 16 KB each
-(it goes to Anthropic). The message says itself that the quotes are data, because a session resumed in a
-terminal has no system prompt from us.
+**What a conversation is allowed and told** (`agentrules`, built fresh for each spawn). A deny for what is never right,
+an allow for the reads, and the rest to the mode: the classifier in `auto`, which is given housekeepd's standing
+changes.
+- **No ask rule of the core's** (the user, 2026-12-12: "only ask me permission for stuff the classifier finds
+  potentially dangerous"). An ask prompts on every text that matches it, in `auto` too, and keeps that call from the
+  classifier (docs/lessons.md, 2026-12-13, "No ask rule of ours where a judge that reads intent decides"). A site's own
+  `permissions.ask` is joined as it gives it, and is the only ask there is.
+- **`deny`** is each host's `off_limits` and nothing else of the core's, refused in every mode with no prompt: in the
+  Bash form (`cat`, `ls` and `cd` need it) and the Read form, the path and everything under it. An entry of slashes and
+  stars alone makes no rule, since it would deny every command. A deny matches words, so text that only holds such a
+  path is refused too, and the turn rewords it; a walk that reaches the path without naming it is the mode's to judge,
+  and the system prompt tells the turn not to (the user's pick of 2026-12-24, "Both go (Recommended)").
+- **What is the user's** (`hk ask`, `hk prompt`, `hk prompts`, `hk tui`, `hk tool approve|reject`) no rule names: the
+  CLI refuses it under `HK_AGENT` (`agent_refusal`), however the command writes it, and so it does a run or a tap with
+  no case number in `HK_CASE`.
+- **`allow`** is the read verbs of `hk`, `Read` of `/var/log`, `/etc`, `/proc`, `/sys` and `/usr` (not the home folder),
+  and one write, `hk settle`, which closes the note that `HK_CASE` names.
+- **`autoMode`** gives the classifier its own rules (`$defaults`) and one `soft_deny` entry, `STANDING_CHANGES`: what
+  the user keeps for themselves (approving an auto-fix, writing the notes that triage trusts, marking an item Expected,
+  and their kin), a turn that sets `HK_CASE` to another case's number, unsetting `HK_AGENT`, and a reboot. Each stands
+  there by the words a turn types, since the classifier reads the command and not tool.toml. The user's own message
+  clears it, and so does an `autoMode.allow` entry of theirs.
+- **No deny keeps a secret out** (the user's pick of 2026-11-07, "Stay root"): a turn is root, so a list of secret paths
+  would be a filter on spelling, which a glob passes. What keeps one out of the model's view is the model, its
+  instructions and the redaction of tool results (a hook in Claude Code's own settings).
+- **The site's `settings` file** is joined to these: its rule lists after the core's, each `autoMode` list after the
+  core's with `$defaults` once at its front (a list without it would replace Claude Code's own), its other keys as they
+  are. One that can't be read, or whose shape could lose the core's rules, raises `RulesError` rather than running
+  without them.
+- **What it is told.** The system prompt is `agent-system.md`, then the site's `notes` file, then each host's
+  `off_limits`. A new session's first message has a header of ours and quotes everything else (title, evidence, verdict,
+  timeline) under one fresh marker, each redacted first, and the title, the evidence and the timeline then cut to 16 KB
+  (it goes to Anthropic). It says itself that the quotes are data, because a session resumed in a terminal has no system
+  prompt from us.
 
 **The scout's rules.** `settings_for(config, hosts, kind)` and `system_prompt(config, hosts, kind)` take `"scout"`; any
 other kind is a general turn. Its mode is `[agent] turn_mode`, as every turn's is, so in `auto` the same
@@ -2203,48 +2179,30 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   while anyone is queued, goes `queued` with `agent_held`, and so do untyped words held for a process's exit when no
   slot is free. `tick` starts the oldest by `held.at`. A queued case that closed meanwhile still starts: a turn on a closed
   case goes on.
-- *Stop* (`stop_turn`, called under no lock). `queued` or `limited`: `idle`, `stopped`, what it held is dropped, and the
-  line names it. The line names every word a Stop drops, live process or not (the user's pick 2026-11-14, "Name them"):
-  `stopped: <why>; dropped what was waiting: <words>`, in the order told, then the row's own held words (a `closing`
-  row's; a live row's copy reads as nothing, so nothing is named twice). A word written to Claude Code waits
-  in its own queue, where forgetting it drops nothing: a plain interrupt ends the turn and the CLI then runs what was
-  queued, even with stdin closed at once (probed on 2.1.325, 2026-11-14). So when this process's `init` listed
-  `interrupt_cancel_queued_v1` (`CANCELS`: in the Agent SDK's docs, 2.1.219 on), the interrupt says `cancel_queued:
-  true`; the CLI then drops what waits and answers `{"still_queued": [], "cancelled": [<uuids>]}`, and no queued turn runs (the user's
-  pick 2026-11-14, "Cancel queued words"). Nothing but the first message is written before the first `init`
-  (`_flush`), so before it nothing has listed the capability and the interrupt goes plain: it aborts the first
-  message's turn before any model call (probed, 2.1.325), which is the stopped turn's, and the CLI ends with its
-  stdin. Words told meanwhile wait in the outbox and are dropped unwritten. `_stop_process` sorts the process's words
-  under its write lock, where no flush is half-way, so each is in one place: never written (the outbox, and a first
-  message the Stop beat) or listed as `cancelled` is dropped and named. A listed word is found by its uuid in `stamps`,
-  the words in the order written, not in `unseen`: from a CLI that says nothing of what it started, a turn's `result`
-  clears that, and a word the turn did not fold in is still queued in the CLI then. A written word the answer doesn't list was taken by a turn that has ended or by the stopped one (a
-  word the CLI folded into it, or the first message just started), so it isn't named. With no answer read (no cancel asked, as with
-  an older CLI, or none within `CANCEL_WAIT_S`) and a follow-up line ever written, nothing says which of the sent words
-  still wait, and any list would be a guess (three reviews each found a wrong one): the line names none of the sent words, and adds
-  `Claude Code didn't confirm the cancel: what it was already sent may still run`. The condition is not narrowed by
-  whether the interrupt could be written: stdin shut says nothing of what waits. `stop_turn` waits up to `CANCEL_WAIT_S`
-  (1 s; 2.1.325 answered 6 of 6 probes within 9 ms, five during a running Bash tool and one during model output) for
-  the answer, when the process's `init` listed the capability, the interrupt went out and a follow-up line was ever
-  written to it. The first Stop, or one with no live process, with nothing waiting says `stopped: <why>` alone; a
-  repeat Stop writes a line only for what was held since the first, so with nothing new it writes none. The sentence's
-  known limitation is in `docs/limitations.md` (decided on the user's behalf, 2026-11-15). The words are the
-  person's and the agent's own: `agentrules.without_notes` takes housekeepd's own notes off the start of each
-  (the carry-on's, the restart's, the caution's `_unproved` adds), as `_finish` keeps the carry-on out of what it
-  holds, so a Stop during a carry-on's start-up or a retry's names the words behind the note, or none (round 1 of a
-  review).
-  A live process: `stop_at` is set and the state goes `closing` in the same lock block that drops the
-  held words, so a message landing meanwhile is held for the resume, not sent and then voided; `stop_at` makes the
-  interrupt's error `result` no failure; prompts are voided through the one path that also forgets their raw input and
-  their tool, so a `control_cancel_request` and a cut `tool_result` add no line; unwritten words are dropped;
-  `interrupt` goes in, and stdin closes when the interrupt's `result` comes, or at once when no turn is running
-  (SIGTERM is the backstop). Only the answer to that interrupt is read of the `control_response`s; of the
-  `command_lifecycle` frames uuid-stamped lines bring, only the states the held words' rules name are read (*Restart*). `tick` sends SIGTERM to the group 10 s after `stop_at`, SIGKILL 5 s after that. A stop
-  beats a missing session and a limit, also one that lands while the exit's lines are being written (`_finish` looks
-  again under its last lock). A message after a Stop is new intent: it is held, and starts `--resume` at exit. A Stop
-  during the `Popen` sends no first message. No process is stopped for its age (the 6-hour stop went on 2026-11-07:
-  the longest real turn took 1.75 h and none hung; Claude Code bounds its own tool calls, a person can Stop any turn,
-  and the scout's, which nobody watches, is replaced by the next day's).
+- *Stop* (`stop_turn`, called under no lock). A message after a Stop is new intent: it is held, and starts a `--resume`
+  at the exit. A `queued` or `limited` case goes `idle`, `stopped`, and what it held is dropped.
+  - *What it drops is named* (the user's pick of 2026-11-14, "Name them"): `stopped: <why>; dropped what was waiting:
+    <words>`, in the order told, the row's own held words last. They are the person's and the agent's words alone
+    (`agentrules.without_notes` takes housekeepd's notes off). A repeat Stop writes a line only for what was held since
+    the first.
+  - *A word written to Claude Code waits in its queue,* where forgetting it drops nothing: after a plain interrupt the
+    CLI runs it. So when the process's `init` listed `CANCELS`, the interrupt says `cancel_queued: true` (the user's
+    pick of 2026-11-14, "Cancel queued words"), and its answer lists the uuids it cancelled. Before the first `init`
+    only the first message is written (`_flush`), whose turn a plain interrupt aborts.
+  - *So `_stop_process` names* what was never written (the outbox, a first message the Stop beat) and what the answer
+    lists, found by uuid in `stamps`: `unseen` may have lost it at a `result`. It sorts them under the write lock, where
+    no flush is half-way. A written word the answer doesn't list was taken by a turn, and isn't named.
+  - *With no answer* within `CANCEL_WAIT_S`, or none asked for, and a follow-up ever written, nothing says which sent
+    words still wait. The line names none of them and adds `Claude Code didn't confirm the cancel: what it was already
+    sent may still run` (docs/limitations.md, "A Stop that gets no answer to its cancel names none of the words it
+    sent").
+  - *A live process.* `stop_at` and `closing` are written in the lock block that drops the held words, so a message
+    landing meanwhile is held for the resume. `stop_at` makes the interrupt's error `result` no failure, and beats a
+    missing session and a limit, also when it lands while the exit's lines are written. Its prompts are voided. Stdin
+    closes when the interrupt's `result` comes, or at once with no turn running; `tick` sends SIGTERM to the group 10 s
+    after `stop_at` and SIGKILL 5 s after that. A Stop during the `Popen` sends no first message.
+  - No process is stopped for its age: Claude Code bounds its own tool calls, a person can Stop any turn, and the
+    scout's, which nobody watches, is replaced by the next day's.
 - *Out of limit.* Each `rate_limit_event` goes to meta `agent_limit` as `{status, resets_at, kind, at}`, so a restart keeps
   it. Only `rate_limit_info.status == "rejected"` plus a failed turn makes a case `limited`, with one exception, the
   CLI's own: a `rejected` event with `isUsingOverage` true is a turn running on bought credits, and is kept as `allowed`
@@ -2264,141 +2222,49 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   T` (`the weekly window` for a `seven_day` kind, `it` for a kind we don't know), or `near the limit` alone with no reset
   ahead: on bought credits the window named is the one used up, so the words don't say which of the two runs low. The status names the earliest next try of the `limited` cases, so it reads as
   theirs do. A time is `HH:MM`, with the weekday from a day ahead.
-- *Restart.* `start(stop)` runs after the sockets listen and before anything is served, so it runs alone, and a
-  continued turn's `hk` waits in the backlog for a moment. While the stop event is set, or after `close()`, the runner
-  spawns nothing, and a process's end leaves the row for the next start. What the next start reads is still written, by
-  the process's events, its end and a call during the stop: the words (the next sentences, with the frames that say
-  which of them a process took); the process's end saying its last turn had ended well (below); and the line of a tool
-  the stop cut, from its `tool_result`. A call from outside that lands in a stop (an `ask`, a Stop) writes its own lines
-  as at any time, and an `ask`'s words are held for the next start. Every exit asks whether the daemon is stopping
-  first, before the held words: the unit's SIGTERM can reach the child just before the daemon sees it, so a process that
-  didn't end by itself (no `result`, or a code other than the 0 or 1 of stdin's end) first waits up to `STOP_WAIT_S` for
-  the event. The words are still written: a message during a stop goes to `agent_held`, and so does what a dead
-  process's outbox holds, and what it was given that it may not have taken (`proc.unseen`, each with its mark, which a
-  word told to a scout's look never has). Once the process has said it started one of its lines (a
-  `command_lifecycle` frame, state `started`, for a uuid in `stamps`: probed on 2.1.326, 2026-11-16; undocumented as far
-  as we found), only the lines it started leave `unseen`, at the first `init` or `result` after their `started`: the
-  `init` of the turn a line begins, or the `result` of the turn it was folded into at a tool result. So a word queued at
-  a `result` stays (the CLI starts it next, as a turn of its own), and a background task's own `init` takes none unless
-  one of our started lines is still waiting for its own `init` or its turn's `result` (no run showed that). Until it
-  says it started one, the reader keeps a guess, the oldest at each `init` and all at a `result`, except where
-  the stream shows that no line of ours began. A `result` that ran no model turn (`num_turns` 0) takes none. Nor does an
-  `init` once the process has said `queued` for one of our lines (it has that line waiting): such a CLI says a line's
-  `started` before the `init` of the turn the line begins (the started-frame probe, 33 of 33 runs, and the
-  stop-and-resume probe's 25 below), so an `init` before any `started` begins a turn of the CLI's own, as the
-  empty turn a `--resume` can begin with (below) does. A process that sends no frame for our lines keeps that
-  guess at each `init`: the oldest leaves at every one, so a `--resume`'s empty turn (below) takes the note's entry
-  at its `init`, and the words told at start-up leave one per `init`, the oldest at the note's own; a `result`
-  that ran no model turn takes none from it either. From one that said `queued` and never `started`, each turn's
-  `result` takes the words, so a typed word runs once. No capability decides which rule: the first line's `queued`
-  comes before the process's first `init`, which is where `msg_lifecycle_v1` is listed, its `started` before the
-  `init` of the turn it begins (25 to 275 ms before it; 8 to 35 ms where a `--resume`'s empty turn came first),
-  and the listing doesn't promise a frame for every line (none was seen missing for a fresh uuid; a reused one
-  got a lone `completed` and no turn; a line it took with no `started`, in a process that has said `started`
-  for another line of ours, is not taken out by an `init` or a `result`, and goes again at the process's end
-  or the next restart: a repeat, never a loss). The first message has its place too, even with no words, so its `init`
-  takes that and not the next word; the spawn that replaces a `--resume` with no session carries every word the old
-  process was given in its one first line, so they are one entry. They are held because the
-  stop may have killed the CLI before it took them, and `started` says it took a line, not that it saved it: a line that
-  begins its own turn reaches the transcript 95 to 384 ms later (32 lines, in the runs with no kill or signal; 15, 17
-  and 60 ms in the three runs where a SIGTERM came at the line's `started` or `init`), one folded into a turn under way
-  80 to 95 ms later (9 of 10 lines; the tenth, 7 ms, had a SIGTERM at its `started`, and one of the nine had stdin
-  closed at its `started`; a line that began its own turn with stdin closed at its `started` took 100 ms), and a process
-  killed outright in that window loses it (docs/limitations.md). A graceful stop (SIGTERM to the group, as systemd sends
-  it) saved every line it reached at or after its `started` (4 runs, 2026-11-17), but a new session's first line before
-  its `init` (1 run), which is still held then; a line still queued is never saved, and goes again with the held words.
-  The same holds when a process dies on its own after a good or limited result and before its next `init`: words written
-  in between are held again, as a result older than they are proves nothing of them. The next start sends them again: a
-  repeat is better than a loss. A daemon killed outright (SIGKILL or an OOM kill) runs no exit, so the row has them
-  already: the same `_hold_words` writes what a stop would hold when a process is launched (the words that start it,
-  before its first line is written), each time a word is told to a `running` or `waiting` process (one store write per
-  message, before it is written to stdin) and each time an `init` or a `result` takes some of it. Such a row's
-  `agent_held` is only that copy, never words of its own (a message during a stop waits unwritten in the outbox), so the
-  process's end reads it as nothing held, and the close and a Stop take it away: a `closing` row holds only words for
-  after the close. A tool the stop cut gets its `claude-tool` line if its `tool_result` arrives, unless the store is
-  closed by then. An Allow or Deny during a stop is a `PromptGone`: the prompt is voided, with its line, at the next
-  start. A spawn the stop catches, before or just after its `Popen`, never ran, so it goes `queued` with its words. At
-  the next start every open prompt row is void, whatever its case's state: only the old daemon's memory could have
-  answered it, and a stale row keeps the next turn's stdin from closing. Each `running`, `waiting` or `closing` case
-  then goes one of three ways. If `agent_continued` is 0, it is set to 1 before the spawn, and a `--resume` goes
-  through `_admit` with `restart_message(held)`: through the slots, unless a typed word is among the words it carries
-  (their marks: *The typed mark*), which take no slot. If it is 1, the case goes `idle`/`failed` with a line and a push, and any
-  held words stay for the next message; but a `waiting` case, cut while it waited for an answer and not at its work, is
-  carried on whatever the count, which starts again at 0, so its question comes back after every restart (each costs
-  one more `--resume`, and one more push while nobody answers). A `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a Stop that
-  the exit never got to write (`stop_turn` writes that word early for this), or a good `result`, which the
-  process's end writes at a daemon's stop. It is never continued and never told it was cut off, and it goes `idle`, or
-  `queued` when words came after it; this comes before the no-command check, so a Stop is never reported as a failure.
-  Nothing writes `ok` while the process lives, `tick`'s close included: a live CLI can start another turn by itself (a
-  word queued at the result, a background task's own turn), and a row that called its turn over would drop that turn at
-  a restart. The reader keeps its last word on the turn in memory (`proc.over`): set at each `result` the reader handles
-  that ran a model turn (true only for a good one that left no background task running and saw none end since the turn's
-  `init`), and cleared at every `init`, ahead of the stop check where the `init`'s words are taken, so an `init` read
-  during the stop counts. A turn in which a background task ended doesn't have the last word either: the end comes
-  mid-turn (a `background_tasks_changed` list without the task, the frame that empties `proc.tasks`; a foreground call's
-  task, whose `task_notification` comes too, never entered that list in the probes), and unless a tool result of the
-  turn takes it in (a Bash call's, the only fold logged), Claude Code tells the model in a turn of its own 8 to 21 ms
-  after the turn's `result` (20 runs of the task-end probe, 2.1.330). A SIGTERM in the first ~1 ms of that gap ended
-  Claude Code with no `init`, and the task's turn never ran, not at a `--resume` either: that resume tells Claude the
-  task "didn't finish before the previous session ended" (the CLI's own `stopped` notice, ahead of the restart note a
-  carry-on sends), and the task's completion is never delivered (the session's launching call names the task's output
-  file). So the reader notes the end (`task_ended`, cleared at the next `init`, whichever turn that begins: it is one
-  turn's worth, not a count), and such a turn's `result` doesn't set `over`. At a daemon's stop the process's end, which
-  has read the pipe to its end, writes `closing`/`ok` after the held words when `over` is set and no Stop came
-  (`stop_at`, read under the runner's lock: `stop_turn` sets it where it writes `stopped`, and so does `_open_prompt`,
-  for a prompt that comes after the input closed, with no `stopped`). A `result` read during the stop doesn't count: the
-  text of its turn read during the stop never reached the case (only a tool the stop cut gets its line), so that turn is
-  carried on: the carry-on sends the restart note, and the case gets Claude's reply to it. A daemon killed outright
-  (SIGKILL, an OOM kill, a power loss) runs no end: one killed between a good `result` and its process's exit (about 1.3
-  to 2.7 s: the 1 s grace, which `tick` acts on once a second, so the close comes 1 to 2 s after the `result`, then 0.26
-  to 0.72 s to the exit after stdin's end in 47 runs of the event-order probe; up to `STOP_TERM_S` + `STOP_KILL_S` for
-  a CLI a hook holds open) leaves a row that says nothing of the turn, and the next start carries the finished turn on
-  once: a "restarted" line and one more `--resume` turn, never a lost one. An end whose write fails does the same, and
-  so does a good `result` that left a background task running, when the task then ends with no turn of its own (no probe
-  showed that: Claude Code started one in both runs of each of the five event-order probe shapes that ended a task:
-  p11, p24, p30, p31, p34): `over` stays unset, so a daemon's stop before the process's exit leaves a row that says
-  nothing of the turn. So does a turn in which a task ended during a foreground call: Claude Code folds that end
-  into the turn at the call's result and starts no turn of its own for it (both runs of p01 of the task-end probe),
-  but its end came mid-turn all the same. The logs do tell such an end from one with a turn still to come (an
-  end read before the turn's last tool result was folded in, 2 of 2; one read after that tool result got a turn
-  of its own in every run that let such a turn begin, 31: 20 of the task-end probe, with the end mid-turn, and
-  11 with the end between turns (p08 39 of the task-end probe and 10 of the event-order probe's); in the other 8
-  of the task-end probe, p05 and p07's termd_0 and termd_1, a SIGTERM ended Claude Code first), but the fold was
-  logged only at a Bash call's result, and a wrong guess there loses a turn, where the rule as written repeats
-  one, so the reader doesn't try. `agent_continued` counts for the turn under way alone. A good `result` the
-  reader handles (not one read during a daemon's stop) resets it, and so do typed words and every other end of the turn outside a daemon's stop (a failure, a Stop, the limit, a second
-  restart's own stop), so a later turn that a restart cuts, a tap's or the limit's retry, is never called cut twice. An
-  error `result` doesn't reset it, so a failed `--resume` that starts a new session keeps its count: that is still the turn
-  the restart cut. A `result` that ran no model turn (`num_turns` 0) does neither: every good one in the probes'
-  logs (27: the stop-and-resume probe's 25 and two of the task-end probe's) was the empty turn Claude Code runs
-  for the `stopped` notice below, which answers no word of ours, so the reader sets no `over` and resets no
-  `agent_continued` at it, and until the process has said `started` for a line of ours takes no word at it (after
-  that, any result takes the lines it started). When Claude Code dies by itself right after it, outside a daemon's
-  stop, the process's end still reads it as a good end, and the held words then start as a turn of their own (a
-  result without the key counts as a turn; the six error results with 0 were failed `--resume`s, which change
-  nothing either way). Every `--resume` after a stop that left a background task with no end in its transcript
-  begins with such a turn: the CLI's `stopped` notice for the task, the restart note's `queued`, an `init` and
-  that empty good result, then the note's own `started` 0 to 3 ms after that result and its `init` 9 to 38 ms
-  after it (the stop-and-resume probe, 25 of 25); no result of a turn that ran had 0 (185 such results in the
-  event-order, task-end and stop-and-resume probes' logs, besides the 33 with 0 above). Read as a turn's end, it
-  would reset the count before the note's own turn ran, so a second restart in that turn would carry on again,
-  and a second restart just before the note's `init` would read the turn as over and drop the note's turn with no
-  word. As it is, both are a second restart before the carried-on turn finished: the case stays stopped, with the line
-  and the push, unless words sent to the case since the carry-on began reset the count. From a process that says
-  `queued` for our lines, as the one probed does, the empty turn takes none of the words either, those the note carries
-  or a word told while the CLI started up (written at that `init` and queued behind the note): by the reader's rules
-  above, the note's own `init` takes the note's line, and a cut before Claude Code starts a word holds it for the next
-  start or message. A process that sends no frame keeps its guess at each `init`: the empty turn's `init` takes the
-  note's entry, so a cut after it holds none of the note's words, and the words told at start-up, written at that
-  `init`, leave one per `init` from the note's own on, so a cut holds only those still waiting; what was taken goes
-  with neither the next carry-on nor the next message. No such process is logged: the empty turn was seen only on
-  2.1.330 (the task-end and stop-and-resume probes), which sends the frames. Several orders above cost something only
-  when a daemon's stop lands within a few milliseconds after one frame (a SIGTERM in the first ~1 ms after a result
-  that a task's own turn follows is one): only a deploy or a restart landing in that window brings one, and each costs
-  what the text above says for it. A `queued` case starts its own text from `tick`, and a `limited` one keeps its
-  `agent_resume_at`. With no usable `command`, `running`, `waiting`, `closing` and `queued` cases go `idle`/`failed`
-  with a line saying why, and keep their words; a turn that was cut off also pushes. A `limited` one finds out at its
-  next try.
+- *Restart.* `start(stop)` runs after the sockets listen (a continued turn's `hk` waits in their backlog) and before
+  anything is served, so it runs alone. The orders of the real CLI that these rules rest on are in the header of
+  `tests/fake_claude.py`, and each rule's own beside its test in `tests/test_hk_agent.py`.
+  - *While the daemon stops* (`_stopping`: its stop event, or `close()`) nothing spawns, no prompt takes an answer
+    (`PromptGone`), and a process's end leaves its row for the next start. Still written, since the next start reads it:
+    the words, that the last turn was over, and the line of a tool the stop cut, when its `tool_result` comes. Every
+    exit asks first whether the daemon is stopping; a process that didn't end by itself waits `STOP_WAIT_S` for the
+    event, since systemd's SIGTERM can reach it sooner. A spawn the stop catches before its first line never ran: it
+    goes `queued` with its words.
+  - *The words* go to `agent_held` with one mark, typed when any of them was (`_hold_words`): what was told during the stop, the outbox, and
+    what the process was given and may not have taken (`proc.unseen`). They are sent again: a repeat is better than a
+    loss. A daemon killed outright runs no end, so the row of a live process always has the same copy, written at the
+    launch, at each word told and at each one taken. It is only a copy: the process's end reads it as nothing held
+    (`_own_row`), and the close and a Stop take it away, so a `closing` row holds only words for after the close.
+  - *When a word leaves `unseen`* (`_Process` has it in full). Once the process has said it started one of our lines (a
+    `command_lifecycle` frame, `started`, for a uuid in `stamps`), only the lines it started leave, at the next `init`
+    or `result`. Until then the reader guesses from the edges of the turns.
+  - *Whether the turn was over* is the reader's last word on it (`proc.over`): set by a good `result` that ran a model
+    turn, left no background task running and saw none end since the turn's `init`, and cleared at every `init`, one
+    read during the stop too. Only the process's end writes it to the row (`closing`/`ok`, unless a Stop came). Nothing
+    does while the process lives: Claude Code can start a turn by itself (a word queued at the result, a background
+    task's end), and a row that called the turn over would drop that one. Where nothing can say it was over, the next
+    start carries a finished turn on once, and never drops one: after a hard kill between the result and the exit
+    (docs/limitations.md, "A crash of housekeepd just after a turn ends ..."), a stop that begins before the result is
+    read (its text never reached the case), a write that fails at the end, or a background task that ended in the turn
+    or after its result and gets no turn of its own.
+  - *The next start* voids every open prompt, whatever its case's state: only the old daemon's memory could have
+    answered it. Then each `running`, `waiting` or `closing` case goes the first of these ways that fits:
+    1. `closing` with `agent_last` `stopped` or `ok`: its turn was over. It goes `idle`, or `queued` when words came
+       after it, and is never told that it was cut off.
+    2. Claude Code can't be run (`off_reason`): `idle`/`failed`, a line saying why, its words kept, and a push for a
+       turn that was cut. A `queued` case goes this way too, with no push; a `limited` one finds out at its next try.
+    3. `agent_continued` is 1, and the case wasn't `waiting`: `idle`/`failed` with a line and a push. Its words wait for
+       the next message.
+    4. Else a `--resume` with `restart_message(held)` carries it on, through the slots unless a typed word is among its
+       words. `agent_continued` is set to 1 before the spawn; for a `waiting` case, which was cut at no work of its own,
+       it goes to 0, so its question comes back after every restart, with a push again where *A prompt's push* gives it
+       one.
+  - *`agent_continued`* is about the turn under way alone. A good `result` that ran a model turn resets it (not one read
+    during a stop), and so do typed words and every other end of the turn outside a stop. An error `result` doesn't: a
+    failed `--resume` that starts a new session is still the turn the restart cut. Nor does one with `num_turns` 0: a
+    `--resume` after a stop that left a background task running begins with such an empty turn, before the note's own.
+    Read as an end, it would let a second restart carry the note's turn on again, or drop it as over.
 - *A spawn that can't start* (`Popen` fails, or no thread for the reader) is a failure line, `idle`/`failed`, and the
   words it was given and never answered (its own, and what reached its outbox, each with whether someone typed it) wait
   in `agent_held` for the next message; nothing retries. A new session that never began isn't kept. The same ending
@@ -2486,110 +2352,52 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   | A case title, or a hog's job, quoted into the notes (Noise, Should have pushed) | one line, no colour spans, no double quotes, each `blocks.BIDI` character a space; a long one cut as the door shows it | as stored: the notes are stored as the door shows them | as served (it holds none) |
   | Everything else: a case's title and why, a finding's text, Claude's words, a tool's output and name, a suggestion, a session's name, a refusal's words, the host notes | as it came (the host notes as the door shows them) | as it came, `--json` and a piped `hk run` or `hk read` (with or without `--raw`) too | each client writes `blocks.BIDI` out where it draws it; an edit box, a button's data and a link's target keep the text |
 
-- *A prompt's other outside text, drawn alike.* Besides the reason line and the description (below), every text of a
-  prompt that came from outside has its bidi controls, line and paragraph separators and tag characters
-  (`blocks.BIDI`) written out as escapes such as `\u202e` (`bidi_escaped`) once, on the server, so each client that
-  draws one (the page, its markdown, the push, `hk` and the TUI; a subagent's label only the page) draws the same
-  words and none reads one reversed or hidden: the tool's name and a subagent's label where the row is stored (the
-  name is made one line after its escapes are written, so a newline in it is a space and a separator an escape, as in
-  the description); a plan's and a question's `shown`, and the prompt's case `title`, where every view is built
-  (`_prompts`), since a plan's `shown` in the row is what an Allow is checked against; and a question's or a
-  plan's first line on a push, after its redaction and before its cut (a plan's lines end at `\n`, `\r\n` and `\r`
-  alone, as the page's renderer ends them, so a separator in its first line is written out, not a line end). A
-  question is answered by its words, so they can't carry the escape: each question and option in a view keeps
-  `question` and `label` as the row has them (what an answer names, matched as before) and carries beside them `shown`,
-  the escaped form every client draws (`_questions_view`); a `header` and an option's `description`, which no answer
-  names, come escaped in place. The `asked` line on the case quotes a question's words, the answers and a typed deny
-  reason in that form too, and the tool's name in it is escaped where it is stored. Escapes come after the
-  redaction, never before.
-- *Outside text everywhere else, drawn alike.* Every other outside text (a case's title and why, a finding's text,
-  Claude's words, a tool's output and name, a suggestion, a session's name, a refusal's words) is served as stored, and
-  each client writes `blocks.BIDI` out as escapes where it draws it, with one function per language from that one list:
-  `blocks.bidi_escaped`, and on the page `md.js` `bidiEscaped`, from a class equal to `blocks.BIDI`, held to it by a
-  test over every code point but the surrogates (`tests/test_hk_web_page.py`: every member, the neighbours of each
-  range, and one text of all the rest). The server can't do it for every text: the markdown stream is parsed by each
-  client (a separator is a space to the status rule, and an action fence's JSON is read by the page), and a text that is
-  matched, parsed or sent back (a finding's key, the notes, an answer) must stay as stored; so the API, `--json` and a
-  piped `hk run` or `hk read` (with or without `--raw`) keep the characters. The page writes them out in `el()`'s string
-  children and its `title` (a tooltip; a `placeholder` is drawn too, and holds the page's own words today; an
-  `aria-label` is spoken, not drawn, and keeps the text; no other attribute: `data-*`, `value` and `href` are data), in
-  `setText()` and `ask()`, through which app.js makes every other text write and every confirm, and on the tab's title
-  through `bidiEscaped` (a test reads app.js for a write to `textContent`, `innerText`, `outerText` or `nodeValue`
-  outside `setText()`, a `confirm(` outside `ask()`, a `document.title` write without `bidiEscaped`, and a
-  `createTextNode`; it does not read `innerHTML`, which takes only the renderers' output), and in `md.js` `esc()` and
-  `inlineText()` (a paragraph's, a cell's and a link label's text: the emphasis and the colour spans read the text as it
-  came, and the escape is written last, as an escape's last hex digit would otherwise move where an emphasis can open or
-  close); a button's `data-action`, a chart's `data-spec` and a link's or an image's target get the markup escape alone,
-  and an edit box (`.value`: the notes, typed words) holds the text as stored, since a save writes it back.
-  `term.safe()` and `defuse()` write them out first, then make every other control character U+FFFD (`defuse()` keeps
-  `\n` and `\t`); `hk` and the TUI end a multi-line part's lines, and the server a proposed tool's diff's, at `\n`,
-  `\r\n` and `\r` only (`blocks.lines`, named `term.lines` in the terminal code), so a separator shows on its line.
-  Where the server or the TUI takes a line or a few out of a longer text (a case's title or why, a settled note's why, a
-  run's reason, a failure's last line, a verdict's lines), the cut still ends at any line break `str.splitlines()`
-  knows: only where the part ends moves, and its characters are written out where it is drawn. A one-line form makes a
-  control character or a separator a space first and each run of spaces one, then writes out the rest: a push's title
-  and button labels, the summary's and the digest's lines, and the fix confirm on the page (`confirmText`) and in the
-  TUI (`confirm_words`). The push sender writes them out after the redaction (`Notifier._attempt`, `shown_body`). A case
-  title quoted into the notes (`taught_words`: the line a Noise or Should have pushed tap writes into the notes and the
-  timeline) is not written out: each `blocks.BIDI` character becomes a space, as a control character does (`one_line`), the
-  line is made one line and its colour spans are stripped in one pass, and the notes are then redacted as they are stored.
-  Written out as an escape there, the last hex digit of the escape could join a token that its pattern then misses.
+- *Why the text is written out where it is.* A prompt's own texts are written out once, on the server (the table's first
+  rows). Everything else is served as stored, and each client writes `blocks.BIDI` out where it draws, because the
+  server can't: each client parses the markdown stream itself (a separator is a space to the status rule, an action
+  fence's JSON is read by the page), and what is matched, parsed or sent back (a finding's key, the notes, an answer)
+  must stay as stored.
+  - *One function per language:* `blocks.bidi_escaped`, and on the page `md.js`'s `bidiEscaped`, held to the same list
+    by a test over every code point but the surrogates. The page goes through it in `el()`'s string children and
+    `title`, in `setText()`, `ask()` and the tab's title, and in `md.js`'s `esc()` and `inlineText()`; a test finds a
+    text write in app.js that goes round them. `term.safe()`, `term.defuse()` and the push sender (`shown_body`) do it
+    for the terminal and the phone. What the page reads back as data, not drawn (`data-*`, a link's target, an edit
+    box), keeps the text.
+  - *What is drawn and what is sent are two fields.* A question is answered by its words, so a view keeps `question` and
+    `label` as stored, and carries `shown` beside each for the eye (`_questions_view`). A plan's `shown` is escaped in
+    the view alone, since an Allow is checked against the row.
+  - *The order.* The escape comes after the redaction, never before, and on the page after the emphasis and the colour
+    spans are read: an escape ends in a hex digit, which could join a token its pattern then misses, or move where an
+    emphasis opens. So a title quoted into the notes, which are redacted as they are stored, gets a space for each such
+    character and no escape (`quoted_title`).
+  - *Lines.* A text drawn whole ends its lines at `\n`, `\r\n` and `\r` alone (`blocks.lines`), so a separator shows on
+    its line. In a one-line form a control character or a separator is a space first, and only the rest is written out;
+    but a prompt's own one-line texts (its tool's name, its description, why it asks, its case's title) have a separator
+    written out first, so it shows.
 - *Why a prompt asks.* The request's own reason fields become one line, `why`, once, where the request is read
-  (`prompt_why`, in `_open_prompt`): `decision_reason` as Claude Code forwards it (its own sentence, or a PreToolUse
-  hook's words when the hook asked); then `decision_reason_type` ("source: classifier", "source: rule", "source:
-  mode", ...) and `decision_reason_code` ("code: ...", a code from Claude Code's own set, such as
-  `classifier_transcript_too_long`; new values are additive); then `hook_asked` ("a hook asked: ...", what a PreToolUse
-  hook that asked says, when a hook and a rule or a check both asked); and last `blocked_path` ("the path that
-  triggered it: ..."). The path is outside text, so it is written as a JSON string (`json.dumps`: its quotes and
-  backslashes escaped, a control character as `\u001b`): one that holds "; source: classifier" can't read as a clause
-  of ours. The prompt's own input holds the path too (the case page and `hk ask --case N` show that input
-  whole, Needs you and `hk status` cut it; on a push only a Bash command with buttons carries it), so a cut, which takes
-  from the end, takes it first. Each counts only as a non-blank text; any other type is ignored. A prompt on a rule (a
-  site's: the core has none) carries type `rule` and no text (the 2026-11-04 probe's ask-rule requests), so it shows
-  `source: rule` and nothing of ours. Terminal codes are not taken out of any of them: with the line made one line a raw ESC is a space, so a reason that carries `\x1b[1m`
-  around a path shows `[1m/home [22m`, which is what Claude Code or the hook wrote and the same in every client, and a
-  code written out as text (`\x1b[2J` as six characters, `^[(feat|fix)/`) shows as sent. `title` is left out: it is the
-  prompt's sentence ("Claude wants to read foo.txt"), what is asked and not why. The line is outside text: it is
-  redacted (`_seen`) before its cut to `PROMPT_WHY_MAX` characters at a word (the stored line; the shown one adds its
-  lead-in), made one line (a control character in any other field becomes a space), its bidi
-  controls, line and paragraph separators and tag characters (`blocks.BIDI`, which `term.safe` writes out the same
-  way) written out as escapes such as `\u202e`, as `visible` writes a command's, and only ever shown; nothing reads it
-  for meaning but the push's check that its body shows whole (below), which reads it as text. The text read is cut to
-  at most `4 * PROMPT_WHY_MAX` bytes before the redaction (`scrub.cut`: never mid-character, and a cut one as the door
-  shows it; a character is at most 4 bytes, so they hold the `PROMPT_WHY_MAX` characters the cut can
-  keep), and a redaction changes a text's length either way (a secret longer than `[redacted]`, 10 characters, shortens
-  it; a known value of 6 to 9 characters lengthens it): a reason longer than the bytes read, with secrets early in it
-  that shrink the rest below `PROMPT_WHY_MAX` characters, shows a shorter line, its end gone, with no ellipsis (rare).
-  The description gets the same escape where it is stored, and is made one line after its escapes are written (as the
-  tool's name is), so no line of it can read as the line that says why Claude Code asked; the page, the push and the
-  terminal show the same words (a push cuts them at 200 characters), each behind the lead `Claude's description: `
-  (`blocks.DESCRIPTION_LEAD`: the server's push and `hk` use it, the page's `app.js` keeps its own copy of the words,
-  which a test holds to it). Not `visible` on the whole line, which would escape every accent and dash in Claude
-  Code's own sentences, and not inside `_seen`,
-  whose result is what an Allow compares. The row keeps the why in `agent_prompts.why`: `''` when
-  Claude Code gave nothing. Every view's `why` is `why_line`'s, built here and nowhere else: "Why Claude Code asked: "
-  and the row's line, or "Claude Code gave no reason" for a tool's call with none, so the absence shows; a question or a
-  plan, which asks the person by its nature, has `""` there unless Claude Code gave a reason. The
-  page shows it under the description (the case page and Needs you); `hk prompts`, `hk ask` and `hk status` print it
-  under the description; the dashboard, which has no description, has it under the case's own line; `hk tui` has it in
-  a case's view and on its dashboard, not in a Needs-you list row, which points at the opened prompt; a push ends with
-  it, redacted with today's secrets before its cut to `PUSH_WHY_MAX`; the check that decides a push's Allow and Deny
-  buttons reads its whole body, this line too, so a colour span in a reason takes them away. `decision_reason`,
-  `decision_reason_type` and `blocked_path` were on the prompt requests of 2.1.318 in our probes (2026-11-04); `title`
-  is in Claude Code's SDK docs, and `decision_reason_code` and `hook_asked` are only in 2.1.346's own text, so a real
-  request settles whether they arrive: until one does, a tool's prompt may say "Claude Code gave no reason" for every call. The journal says
-  which fields do arrive: for each `can_use_tool` request and each `permission_denials` entry, one line with its
-  top-level keys (`key_names`: each as `name:type`, the type `str`, `num`, `bool`, `null`, `list` or `obj`, never a
-  value; sorted, each name cut at `KEY_NAME_MAX` characters with any character outside `[A-Za-z0-9_]` shown as `?`, at
-  most `KEYS_MAX` of them), so the field list and each field's type come from real requests and not from Claude Code's
-  text: a `hook_asked` that arrives as `bool` is skipped by the reason line (a tool's prompt with nothing else says
-  "Claude Code gave no reason") and shows in the key line as `hook_asked:bool`. A line that cannot be written (a full
-  or closed stderr) is dropped: no request or turn waits on one. The flag Claude Code sends for a call that auto
-  mode's safety check did not run on (`auto_mode_unchecked`) is not read: it sends it only to a host that
-  declared it at initialize, housekeepd declares nothing, and declaring it would turn calls auto mode could not check
-  into prompts for the person (more asking, not less). A refusal is no prompt: its one line says who refused the call
-  as Claude Code says it, its type or else, for an entry, its call's result's own words, and claims no kind when neither
-  does (*Blocks*).
+  (`prompt_why`, in `_open_prompt`). It is outside text: it only ever shows, and nothing reads it for meaning.
+  - In this order, each only when it is a text with something in it: `decision_reason`, `decision_reason_type` (`source:
+    ...`), `decision_reason_code` (`code: ...`), `hook_asked` (`a hook asked: ...`), `blocked_path` (`the path that
+    triggered it: ...`). The path is a JSON string, so one that holds `; source: classifier` can't read as a clause of
+    ours, and it comes last because a cut takes the end and the prompt's own input holds the path too. `title` is left
+    out: it says what is asked, not why.
+  - Redacted, its `blocks.BIDI` characters and separators written out, made one line (in that order, so a separator
+    shows), and only then cut to `PROMPT_WHY_MAX` characters (`_why`): half a secret is one no redaction can match. Not with `visible`, which would escape every accent and dash
+    in Claude Code's sentences, and not inside `_seen`, whose result is what an Allow compares.
+  - Every view's `why` is `why_line`'s, built nowhere else: `Why Claude Code asked: ` and the row's line, or `Claude
+    Code gave no reason` for a tool's call with none, so the absence shows; a question or a plan with none, which asks
+    the person by its nature, has `""`.
+  - It stands under the description on the page (the case, Needs you) and in `hk prompts`, `hk ask` and `hk status`,
+    under the case's line on the dashboard, and in a case's view and on the dashboard of `hk tui`. A push ends with it,
+    redacted with today's secrets before its cut to `PUSH_WHY_MAX`, inside the body that decides the push's Allow and
+    Deny.
+  - The description is made one line and escaped the same way where it is stored, and every client draws it behind
+    `blocks.DESCRIPTION_LEAD`, so no line of Claude's can pass for this one.
+  - The journal has one line for each `can_use_tool` request and each `permission_denials` entry, naming its top-level
+    keys and their types, never a value (`key_names`): Claude Code's docs and binary are all else that says which fields
+    come. A line that can't be written is dropped, since no turn waits on one.
+  - Claude Code's flag for a call that auto mode's check did not run on (`auto_mode_unchecked`) goes only to a host that
+    declares it; housekeepd doesn't, as that would turn those calls into prompts.
 - *How a prompt ends.* An answer; a `control_cancel_request`, which voids it with no answer sent; the process's end or a
   Stop, which void it (a Dismiss stops the turn too, and a Resolve that closes the case by the person's word; one whose
   check settles it, or leaves the case open, lets the turn go on); a restart, which voids it, and the turn it carries on
@@ -2603,48 +2411,27 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   `--resume`: nobody asked for this stop, and only a user's Stop drops them. Another `control_request` subtype gets an
   error answer and an `agent` line, so the turn goes on.
 - *Blocks.* What Claude Code refuses by itself (a deny rule, the classifier, a PreToolUse hook, the permission mode)
-  never reaches the host as a prompt. Each refused call gets one `agent` line per `tool_use_id`. The tool has no
-  `claude-tool` line when an event named the call, or when its result was kept back for the entry that names it (below).
-  The label is who refused the call, as Claude Code says it (`_blocked_by`): the `decision_reason_type` of its event or
-  entry when it is one we map (`blocked by the classifier` for `classifier`, `stopped by a hook` for `hook`, `blocked by
-  the permission mode` for `mode`, `dontAsk`'s refusal of what would have asked, and `blocked by a rule` for `rule` and
-  `subcommandResults`, a deny rule's), else, for an entry, what the refused call's own result says in Claude Code's
-  words for a refusal (below), else `refused by Claude Code`, which claims no kind. An event comes before its call's
-  result, so it is labelled by its type alone. Claude Code has other types (`workingDir`, `safetyCheck`,
-  `sandboxOverride`, `asyncAgent`, `permissionPromptTool`, `other`): a type we don't map decides nothing, and the
-  result's words may.
-  The line ends with ` — Claude Code's reason: ` and the event's or the entry's own reason fields, read, redacted, cut
-  and escaped as a prompt's `why` is (`_why`: `decision_reason`, then `source:` its `decision_reason_type`, a type we
-  don't map included, and so on), when it has any: the 2026-11-04 probe's classifier block carried "The
-  server-side auto mode classifier judged this action dangerous (it gave no explanation)", a deny rule's refusal of a
-  plain `ls` only a type (`subcommandResults`), and one of `cd /srv && ls x` the type `rule` and its words ("... was
-  blocked by a deny rule."). A `system/permission_denied` writes the line at once; a subagent's call is named from the
-  event's own message, shown as a command is (`visible`: a bidi mark or a look-alike of the lead-in reads as the escape
-  it is). A Read a rule stops, and a call a PreToolUse hook refuses, has no such event: at `result`, an entry of
-  `permission_denials` that wasn't seen and had no prompt gets the line (`_denials` reads `tool_use_id`, `tool_name` and
-  `tool_input` to name the call, and the reason fields the entry carries, `_why`'s); once stdin has closed, only one
-  whose call's result was kept back (below) does: that result is Claude Code's own refusal, while a call that failed
-  because no prompt could be sent has a text of its own. In a week of real turns (December 2026, Claude Code 2.1.354)
-  every entry carried those three keys alone, and every deny rule's event the type `subcommandResults`; a hook's
-  refusals came with no event. Since the entry comes after the call's `tool_result`, a result that is Claude Code's own
-  refusal is kept back until then (`_refusal_of`, for an is_error result): one that starts `<tool_use_error>` and holds
-  `denied by your permission settings` or `covered by a Read deny rule` is a deny rule's (`blocked by a rule`), and one
-  that starts with Claude Code's own lead for a PreToolUse hook's refusal is a hook's (`stopped by a hook`): its rule is
-  `^PreToolUse:\S+ hook error: `, as in `PreToolUse:AskUserQuestion hook error: `. The hook's words are what follows
-  that lead; where Claude Code strips the hook's command in brackets and `: ` before it shows them, they begin after the
-  command, which is then no part of the line. The words are the line's reason unless the entry carries a
-  `decision_reason` of its own that is a text with something in it (a null, empty, blank or non-text one counts for
-  nothing, as in a prompt's `why`): `stopped by a hook: AskUserQuestion — Claude Code's reason: Held by a quiet-hours
-  hook: ...`. A result is read as a refusal only when it starts with that tag or that lead (the tag also needs one of
-  the deny rule's two phrases, anywhere after it): a refused call never ran, so the start of its result is Claude Code's
-  own text. Reading it so decides three things and nothing else: that the result is kept back until the turn's result,
-  that its entry is a block even once stdin has closed, and which words the line uses. The wording is Claude Code
-  2.1.354's (`DENIED_WORDS`, `HOOK_REFUSAL`). A refusal no event named whose result reads neither way (a wording that
-  changed, or another kind) shows its `claude-tool` line at once and, when an entry names the call while stdin is open,
-  the block's line too (`refused by Claude Code` unless the entry's type is one we map): two true lines that name no
-  wrong kind. A kept-back result that no entry names gets its `claude-tool` line at the turn's end, or at the process's
-  end when the daemon stops, since no `result` is read then; a call with no result at that stop gets none, as the next
-  start carries its turn on. Any other failure shows at once.
+  never reaches the host as a prompt. Each refused call gets one `agent` line (`_blocked`), and that line in place of
+  its `claude-tool` line.
+  - *Where it is heard.* A `system/permission_denied` writes the line at once. A Read that a rule stops and a call that
+    a hook refuses send no such event: at the `result`, an entry of `permission_denials` that wasn't seen and had no
+    prompt gets the line (`_denials`).
+  - *Who refused it,* as Claude Code says it (`_blocked_by`): the `decision_reason_type` of the event or the entry, when
+    it is one we map (`BLOCKED_BY`); else, for an entry, what the call's own result says (`_refusal_of`); else `refused
+    by Claude Code`, which claims no kind. An event comes before its call's result, so it has its type alone.
+  - *When a result is kept back.* The entry comes after the call's `tool_result`, so an error result that starts with
+    Claude Code's own words for a refusal (`HOOK_REFUSAL`; or `TOOL_ERROR` with one of `DENIED_WORDS` after it) waits
+    for the entry. A refused call never ran, so the start of its result is Claude Code's own text. Reading it so decides
+    three things and nothing else: that the result is kept back, that its entry is a block even once stdin has closed
+    (another failed call is none then: it may have failed because no prompt could be sent), and which words the line
+    uses. One that no entry names gets its `claude-tool` line at the turn's end, or at the process's end when the daemon
+    stops.
+  - *Its reason.* The line ends with ` — Claude Code's reason: ` and the reason fields of the event or the entry, read
+    as a prompt's `why` is (`_why`); a hook's words, what follows the lead in its result, stand in for a
+    `decision_reason` that has no text. A subagent's call is named by the event's own message, through `visible`.
+  - A refusal that no event named and whose result reads neither way (Claude Code changed its words) shows its
+    `claude-tool` line at once, and the block's when an entry names it: two true lines, and none that names a wrong
+    kind.
 - *Off.* `off_reason()` is empty, or names what's wrong (no command, relative, not executable, a `RulesError` of the general kind's files); `ask`,
   `look` and `tell` raise `AgentOff` with it. `view` and `status_part` carry it, and `view` builds `resume_cmd`.
 
@@ -2673,184 +2460,104 @@ card's host.
 
 **Units whose restart is no fix.** The whole rule is written here, once: the README, the code's comments and the other
 sections point to it.
-- **The rule** is `triage.refused_restart(tools, tool, host, args)`. For a run of `unit-restart` it gives the words
-  `unit-restart <unit> <why>` when the unit is a target, when it stops or isolates the host (`stops_host`), when it is on the site's list, and for any
-  unit while that list can't be read (it may name the unit); for every other run it gives None. It reads the unit as
-  the run does (`resolve_args`) and asks `triage.restart_refusal` for it. The answer is worked out at each ask and
-  written nowhere.
-- **The tool has two rules of its own** (`tools/unit-restart/run`), asked on the host as the run starts. It takes no
-  target, not by hand either: a target stands for a state of the host, not for a program. And it restarts a unit that is
-  meant to run: one that runs (or is on its way up or down), failed, is enabled or generated (a quadlet, an fstab mount),
-  or has run since boot (`InactiveEnterTimestamp`: a unit that a timer, a socket or another unit starts). Any other only
-  for a person's own run (`hktool.by_hand()`): exit 2, saying the state it is in. So `HOST_STOPPING_UNITS` names only
-  services that can have failed or run since boot, such as a suspend: any other unit that stops the host has not run
-  since boot, and the tool refuses it by that. It waits 90 s for `systemctl restart` (`RESTART_S`: one start that waits for a
-  part of its own to fail took 62 s, and at 40 s the answer was "still restarting"), and says what it does before it waits,
-  so the page and `hk run` show a line meanwhile.
-- **The list** is `unit-restart/no-fix.txt`, the winning copy across the tool's layers (`site_no_fix`, read as
-  utf-8-sig); no file lists nothing, and the core ships none. Every word on a line that is not a comment names a unit,
-  in any case and with `.service` or not, and a template (`backup@.service`) names its instances. A word that can't be
-  a unit name (`nightly-backup.servise`: a name with a dot must end in one of systemd's eleven unit types,
-  systemd.unit(5) "Valid unit names"), or a file that can't be read, makes the rule refuse every unit, and its words
-  quote the line and the word. A well-formed name that matches no unit is nothing to housekeepd: only the hosts know
-  their units, and a site's test pins each entry it relies on.
-- **Asked where a card's text is made.** `buttons.ButtonFilter` (the action block on the run's walker in `Engine._run`,
-  on every run) takes a refused `unit-restart` button out of the run's text and leaves one dim line, `button
-  dropped: unit-restart <unit> <why>`. So nothing made from that run has the button: no finding row, case, push,
-  safe-list offer or auto-run, no card detail, no `hk read`. That text is the record of its run: it changes at the
-  card's next run (the host card runs every minute), not when the list does.
-- **Asked where a stored restart is shown:** a finding row's buttons (`Engine._actions`), a case's code on the case
-  page and in a push (`CaseBook.detail` and `_ensure_fix`, through `CaseBook.offered`), the safe list's open offers
-  (`SafeList.offers`, `case_offer`) and an approved rule's `can't run: ...` words (`SafeList.cant_run`). A refused
-  restart is not drawn there, however old it is, with no wait for a card's run. Approving an offer for a refused unit
-  (by its id with `hk safe`, or from an older push) is not refused: it makes a rule that says `can't run`. Text kept
-  from an earlier run (`keep_detail`) is not asked again; no shipped tool keeps a restart button, and a tap on one is
-  refused at the door.
-- **Asked where a run starts:** `Engine.run_now`, the door of every run but a card's own (its scheduled run and the
-  Resolve check's, which take no arguments and restart nothing). It raises `ValueError("not run: unit-restart <unit>
-  <why>")` unless the run is `by_hand`, a required keyword, so no caller can skip the question. `/api/run` takes
-  `by_hand` as a boolean (absent is false); only `hk run` and the Tools list (the page's and `hk tui`'s) send it. A run
-  that names a case is a model's (`hk` sends a Claude turn's case from `HK_CASE`, and triage names the case it reads
-  for), and the door refuses a restart that is no fix for it, `by_hand` or not. What each caller answers:
-  - a finding's button, or a button in a detail view: 400 with the words, nothing runs, no offer follows;
-  - a fix code's tap: 202, the code is used, and the case's timeline and the result push say `Restart <unit> failed:
-    not run: ...` (`run_fix` has no check of its own: one place decides what runs);
-  - a Claude turn's `hk run` (it names its case): 400, exit 2, with the words; the person runs it by hand (`hk run`,
-    the Tools list);
-  - an auto-run: `could not run`, and its rule pauses with the words. A rule starts only from a button in its card's
-    run text, which the filter has already cleared, so this needs the list to change during that run, or a button
-    `parse()` reads and the filter does not (no shipped tool prints one).
+- **The rule** is `triage.refused_restart(tools, tool, host, args)`. It gives the words `unit-restart <unit> <why>` for
+  a run of `unit-restart` on a target, on a unit that stops or isolates the host (`stops_host`), on one the site's list
+  names, and on any unit while that list can't be read; for every other run None. It is worked out at each ask and
+  written nowhere: an answer kept would outlive the list.
+- **The list** is `unit-restart/no-fix.txt`, the winning copy across the tool's layers (`site_no_fix` says how it is
+  read); the core ships none. A word that can't be a unit's name, or a file that can't be read, makes the rule refuse
+  every unit, and its words quote the line and the word.
+- **Asked where a card's text is made.** `buttons.ButtonFilter`, on every run (`Engine._run`), takes a refused button
+  out of the text and leaves one dim line, so nothing made from that run has the button: no finding's row, case, push,
+  offer, auto-run or detail. That text is the record of its run: it changes at the card's next run, not when the list
+  does.
+- **Asked where a stored restart is shown:** a finding row's buttons (`Engine._actions`), a case's code on its page and
+  in its push (`CaseBook.offered`), the safe list's open offers, and an approved rule's `can't run: ...` words.
+  Approving an offer for a refused unit (by its id, or from an older push) is not refused: it makes a rule that says
+  `can't run`. A detail kept from an earlier run (`keep_detail`) isn't asked again; a tap there meets the door.
+- **Asked where a run starts:** by `Engine.run_now`, the door (*Who may start what*).
+- **Not asked by the verdict's check.** `_check_fix` drops only a restart of a target or of a unit that stops the host.
+  A model's fix for a listed unit stays in the verdict, gets no code while the rule refuses it, and no line says so: the
+  case offers Resolve only.
+- **What an edit of the list does to an open case:** nothing is written. A code the rule hides stays the case's one
+  code, so no other fix takes its place, until the rule lets it again (then the same code works, an old push's button
+  too), the case closes or the code runs out. A button that a card's run dropped is back at its next run; a restart that
+  only the model named, in a verdict of that time, waits for a later verdict (docs/limitations.md, "A case's fix lags an
+  edit of the no-restart list"). An approved safe-list rule stays, and starts nothing: no button in its card's text
+  names its fix.
+- **The tool has two rules of its own,** asked on the host (`tools/unit-restart/run`): it takes no target, not by hand
+  either, and it restarts a unit that isn't meant to run (`not_meant_to_run`) only for a person's own run
+  (`hktool.by_hand()`).
+- All of this is about `unit-restart` only: a tool that starts its own unit (the updates' Retry) follows its own rules.
 
-  Any other `hk run`, one typed in a Claude Code session in the user's own terminal included, is by hand. A turn's own
-  `hk` has `HK_AGENT` set, and there `hk run` refuses to run with no case number in `HK_CASE` (so `env -u HK_CASE hk
-  run ...`, however it is spelled, never reaches the server as a typed run). A turn that clears both (`env -i`, `sudo`),
-  or posts to `/api/run` itself with the CLI token it can read, reaches the server as a typed run and the restart
-  runs; a turn that restarts with `systemctl` never reaches the server at all. Only the agent's notes ask a turn not to
-  (the approved "The agent runs as root" class). A page tab opened before `by_hand` existed can't restart a listed unit
-  from the Tools list until it is reloaded.
-- **Not asked: the verdict's fix check.** Of the restart rules `_check_fix` drops only a restart of a target or of a unit
-  that stops or isolates the host, and never asks the site's list (it drops other fixes for its own reasons: a tool that is no fix, one
-  no automatic path starts, a host or unit the case doesn't name). A model's fix for a listed unit stays in the verdict
-  as the model wrote it (a Claude turn's first message quotes the verdict), gets no code while the rule refuses it, and
-  no timeline line says so: the case offers Resolve only.
-- **While the rule refuses a unit, an open case keeps what it has.** Nothing is voided and no line is written for the
-  list, also under a typo. A code the rule hides stays the case's one code (`refresh_actions` leaves it, whatever the
-  card shows): the case offers Resolve only, and no other fix takes the hidden one's place, until the rule lets it
-  again, the case closes or the code expires (24 hours; an open case that is no capture's then gets a code for the fix it
-  has now, once the rule lets that). An approved safe-list rule stays and never starts.
-- **When the rule lets the unit again** (it is taken off the list, a typo is fixed): a code that is still valid shows
-  again at once, the same code, so the button of a push already sent works again; an open offer shows again too. What
-  a card's run dropped comes back at its next run, and from then on the ordinary rules of a case's fix apply
-  (`refresh_actions`): the finding row has its button again; a code that is no longer the case's fix is void (`fix
-  changed`); a decided case with no valid code gets one for the card's button (`fix offered`). A restart that only the
-  model named, in a verdict that came while the rule refused it, gets no code until a later verdict: until then that
-  case offers Resolve only, and `hk run` does it by hand. An approved rule starts again as any rule does (for a problem
-  first seen after its approval or Resume that no auto-run has answered), unless it is paused: a problem that came back
-  soon after a rule's last auto-run pauses it, listed or not, and a paused rule waits for Resume.
-- The list is about `unit-restart` only: a tool that starts its own unit (the updates' Retry) follows its own rules.
+**Tools only a person starts.** `person_only = true` in a tool.toml (the shipped `reboot`) keeps the tool off every
+automatic path. Each check reads the mark from the tool it found by name, at each ask, and stores its answer nowhere.
+- At load (`toolspec`) it needs `changes = true`, since a scheduled run never passes the door, and can't have `auto`, so
+  the safe list never holds it. Triage never lists it (`fix_tools`) and drops a fix that names it (`_check_fix`), and
+  `CaseBook.offered` says no, so no case gets a code for it and no push a button.
+- The door runs it `by_hand`, or for a tap on a finding's own button, which it checks itself: the finding is open, this
+  very run (tool, host, canonical arguments) is one of its card's buttons now (`_button_fix`), and the request names no
+  case. The arguments count: the Updates note's Reboot carries `if_pending=true`, so a tap that leaves it out is
+  refused.
+- It keeps the automatic paths off the tool. It does not claim that a person is behind every `by_hand` run.
 
-**Tools only a person starts.** A tool whose tool.toml says `person_only = true` (the shipped `reboot`) is kept off
-every automatic path. It runs only when asked by hand (`hk run <tool> --host <host>`, typed or in a Claude turn; the
-Tools list) or by a tap on its button on an open finding. Each check below reads the mark from the tool it found by name, in any case, at each ask, and stores its answer nowhere.
-- **At load** (`toolspec`): it needs `changes = true` (a card's scheduled run never passes the door, so the mark would
-  mean nothing there), and `auto` beside it makes a broken tool. So the safe list, which runs only `auto` tools, can
-  never hold it, and a run of it earns no offer (`SafeList.offer_for_fix`).
-- **Triage:** `fix_tools` never lists it, and `_check_fix` drops a fix that names it anyway: `fix dropped: <tool> is
-  started by no automatic path (a fix code, a rule, triage)`.
-- **Where a fix is shown or sent:** `CaseBook.offered` says no, so no case gets a code for it, whether from its card's
-  button (Look into it copies the finding's buttons onto its case, as data) or from a verdict. The case page shows no fix
-  button for it, no push carries it as a one-tap action, and the case offers Resolve only.
-- **At the door** (`Engine.run_now`): unless the run is `by_hand`, it raises `ValueError("not run: <tool> is started by
-  no automatic path (…): …")`, naming what does start it, except for a tap on a finding's own button, which the door
-  checks itself. `run_from_finding` passes its finding on, and the door runs the tool only when that finding is open,
-  this very run (tool, host, canonical arguments) is one of its card's current buttons (`_button_fix`, as `_actions`
-  draws them now), and the request names no case. A button drawn before its finding closed, or a run on another finding or host, is refused. Leaving `finding` out
-  can only refuse. The arguments are part of the match: the Updates note's Reboot button carries `if_pending=true` (the
-  tool then reboots only if a reboot is still pending, or when its check could not run: `hktool.pending_reboot` gives
-  None, not ""), so the tap must send it back, and a tap with none is refused.
+**A turn's run of a tool only a person starts** passes the door as a typed one does, and nothing of the core's asks or
+refuses: the permission mode judges the command (the classifier in `auto`, nobody in `bypassPermissions`), and a site's
+own rules for it apply (the user's pick of 2026-12-13, "The classifier (Recommended)"). A person's Allow is on a
+command's text, and tying it to a run would take a reading of that text that two reviews found wrong in every part
+(docs/lessons.md, 2026-12-13, "An Allow on a command's text can't be bound to a run").
 
-  What each caller gets:
-  - the finding's button, on the home page or in its card's detail view: it runs, after its one confirm, with no offer;
-  - `hk run` and the Tools list, the page's or `hk tui`'s (`by_hand`): it runs;
-  - a Claude turn's `hk run` (it names its case): it runs, as a typed one does ("A turn's run of a tool only a person
-    starts", below);
-  - a fix code's tap (a code can't be made for it; one kept from before the mark): 202, the code is used, and the
-    case's timeline and the result push say `<label> failed: not run: …`;
-  - an auto-run: none can exist, since the tool can't be `auto`.
+**Tools only the page starts.** `page_only = true` is for a tool whose run records the user's own word (an answer to a
+question that waits for them), which any session that can run `hk` could otherwise write for them. It runs only for a
+request the page made.
+- The web layer knows who asks (`_user`): `page` is the configured login on a `page_devices` device, `cli` the CLI token
+  that every `hk` sends. The login is looked at first: with it a token changes nothing, and a refused login is refused.
+  `/api/run` hands the door its keyword `page` from that alone, never from the body or the arguments.
+- At load it needs `changes` or `needs_confirm`: neither is ever scheduled, and a page run of either takes the page's
+  one confirm and the run code. It can't have `auto`. Triage and `CaseBook.offered` leave it out as they do a
+  `person_only` one.
+- The door asks it before it reads the arguments, and in place of `person_only`: a detail view's button may be for no
+  finding, and must run.
+- The terminal draws such a button as `(only on the page)`, with no `hk run` line (`term.PAGE_ONLY`).
 
-  As with the no-restart list, any other `hk run`, one typed in a Claude Code session in the user's own terminal
-  included, is by hand.
+**Who may start what.** `Engine.run_now` is the one door of every run but a card's own (its scheduled run and the
+Resolve check's, which take no arguments and restart nothing). `by_hand` is a required keyword, so no caller can skip
+the question; `/api/run` takes it as a boolean, false when absent, and only `hk run` and the Tools lists send it. A run
+that names a case is a model's: a turn's (`hk` sends `HK_CASE`) or triage's.
 
-  What the rule guards: triage's fixes, the safe list, a case's fix codes and a push's one-tap fix actions: every path
-  that starts with no person. It does so because a `person_only` tool is never offered as a proposed fix
-  (`CaseBook.offered`, which every fix shown or sent asks, and triage's `fix_tools` and `_check_fix`), can't be `auto`,
-  and passes the door only `by_hand` or for its own open button. What it does not guard: a Claude turn's `hk run`, which
-  runs like a typed one, and a root process. A Claude turn runs as root and could reboot a host with `ssh` or `systemctl reboot` as well as through `hk
-  run`. The rule keeps the automatic paths off the tool; it does not claim a person is behind every `by_hand` run.
+| What starts the run | A restart that is no fix | `person_only` | `page_only` |
+|---|---|---|---|
+| The page's Tools list (`by_hand`) | runs (a target: the tool itself refuses it) | runs | runs |
+| `hk run`, typed (in the user's own Claude Code session too), and `hk tui`'s tools (`by_hand`) | the same | runs | refused |
+| `hk run` in a Claude turn (`by_hand`, names its case) | refused | runs | refused |
+| A finding's button, on its row or in its card's detail | refused | runs while it is that finding's button | runs from the page |
+| A button for no finding, in a card's detail | refused | refused | runs from the page |
+| A fix code (a case's or a push's button) | refused | refused | refused |
+| The safe list's auto-run | none: its button is out of the card's text (met at the door it is refused, and its rule pauses) | none: never `auto` | none: never `auto` |
+| Triage's reads | none: not on its belt | none: not on its belt | none: not on its belt |
 
-**A turn's run of a tool only a person starts.** The user's pick of 2026-12-13 ("The classifier (Recommended)"). The door
-doesn't tell a Claude turn's `hk run` of a `person_only` tool from a typed one: it reads the request's `by_hand` as sent,
-and nothing of the core's asks or refuses. The permission mode judges the command, the classifier in `auto` (a prompt in
-`default`), as it judges any command, and a site's own rules for the tool (an allow in its `autoMode`, a
-`permissions.ask`) apply as they would to any. A person's Allow after a block is the person's word for that command, and
-nothing of the core's refuses the run after it: an Allow is on a command's text, and tying it to a run would take a
-reading of that text that two reviews found wrong in every part (docs/lessons.md, 2026-12-13, "An Allow on a command's
-text can't be bound to a run"). What stays for a turn is a restart that is no fix: refused for any run that names a case (above), and
-`hk run` refuses a turn's run with no case number in `HK_CASE`, so a turn that unsets it does not reach the door as a
-typed one. A turn that clears both marks (`env -i`, `sudo`), or posts to `/api/run` itself with the CLI token it can read
-(a root turn can), reaches the door as a typed run: the approved "The agent runs as root" class. A site whose turns run
-in `bypassPermissions` has no gate at all there, as for `ssh host reboot`.
+- Refused is `ValueError("not run: ...")`, a 400 whose words `hk` prints with exit 2, and nothing runs. A fix code's tap
+  still answers 202 and uses the code: the case's timeline and the result push say `<label> failed: not run: ...`, since
+  one place decides what runs. No code is made for a marked tool; one can be left from before its mark.
+- None of the three is a wall against a root process. A turn that clears both its marks (`env -i`, `sudo`), or posts to
+  `/api/run` with the CLI token it can read, reaches the door as a typed run (docs/limitations.md, "The agent runs as
+  root, and its rules narrow it without walling it in"); one that runs `systemctl`, or writes what a `page_only` tool
+  writes, never reaches it, so a site says in its agents' notes what is not theirs to do. `hk run` itself refuses a
+  turn's run with no case number in `HK_CASE`.
+- The door also asks whether a container is held (*Holding a container back*).
 
-**Tools only the page starts.** A tool whose tool.toml says `page_only = true` goes further: it runs only for a request
-the page made, so no `hk run` reaches it, the one typed in the user's own terminal included. It is for a tool whose run
-records the user's own word (an answer to a question waiting for them), where any agent session that can run `hk`
-could otherwise write that word for them. The web layer knows who asks (`_user`): `page` is the configured login on a
-`page_devices` device, `cli` the CLI token, which every `hk` on the host sends. The login is checked first: a request
-with the page's login from a listed device is the page's even if it carries the token too, and one whose login is
-refused is refused, token or not. `hk` sends no login header.
-- **At load** (`toolspec`): it needs `changes = true` or `needs_confirm = true`. Neither is ever scheduled (a scheduled
-  run never passes the door), and a page run of either takes the page's one confirm and carries the run code
-  (`Engine.tool_needs_code`). `auto` beside it makes a broken tool, as for `person_only`.
-- **Triage and fixes:** as for `person_only`: `fix_tools` never lists it, `_check_fix` drops a fix that names it (`fix
-  dropped: <tool> runs only from the page`; for a `needs_confirm` tool with no `changes`, which is no fix tool at all,
-  `fix dropped: <tool> is not a fix tool`), and `CaseBook.offered` says no, so no case gets a code for it and no push
-  carries it.
-- **At the door** (`Engine.run_now`, and `run_from_finding`, which passes it on): a keyword `page`, False unless given,
-  which `/api/run` sets from `who == "page"`, never from the request's body or arguments. Without it the door raises
-  `ValueError("not run: <tool> runs only from the page (a tap or the Tools list there)")` before it reads the arguments.
-  For a `page_only` tool this replaces the `person_only` check: a detail view's button may be for no finding, and must
-  run.
-
-  What each caller gets:
-  - the page's Tools list, a finding's button on the home page and a button in a card's detail view: it runs, after the
-    page's one confirm;
-  - `hk run`, by hand or in a Claude turn (the CLI token): 400, exit 2, with the words; a terminal client that speaks with
-    the CLI token can list the tool (`page_only` in `/api/tools`) but never run it;
-  - a fix code (none can be made for it; one kept from before the mark), a safe-list run (none can be approved, as it
-    can't be `auto`) and triage's reads: refused at the door with the same words.
-
-  What it does not guard: like `person_only`, it is no wall against a root process (docs/limitations.md, "The agent
-  runs as root, and its rules narrow it without walling it in"). A root process on the host can send the page's identity
-  headers through the root socket, or write what the tool writes itself; a site that uses the mark tells its agents in
-  their notes that the tool's file is the user's. What it stops is the CLI token, so every `hk run` (a Claude turn's
-  too), a fix code, triage and the safe list.
-
-  The terminal does not draw a command that is refused: `hk` reads `page_only` from `/api/tools` (`term.PAGE_ONLY`)
-  and a button of such a tool, in a finding or a detail view, shows `(only on the page)` where its `hk run` line
-  would stand.
-
-The model proposes none on a look, a review or a security case: no fix tool ends a CVE or an unexpected
-listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`). `POST
-/api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. While its case is
-open, one that nobody used is then followed by a new one for the case's fix (`CaseBook.tick`, `Store.cases_whose_fix_ran_out`),
-so the case page keeps its button; the old push's button stays dead, and a used code has no second one. Not a capture's
-case: an open one may have come back weeks after its verdict, and that fix was for what happened then. A capture's case
-settles in the step that queues its push, so its code outlives that close (`CaseBook._close`'s `keep_fix`) and dies with its 24
-hours, its use, or a Dismiss of the capture's note; the case page draws the button for as long as the server sends one, on a
-closed case too. Until 2026-12-24 that button was dead before it reached the phone. An open case
-follows its card's current button: when the button changes, the old code is void and a tap on it is 410 "this fix has
-changed". The result is a second push: worked (exit 0 and every status line `ok`), failed (a bad exit, a timeout or a
-`fail` line), or not confirmed (a `note` or `warn` line, or its output was cut off).
+**A fix and its code.** The model proposes no fix on a look, a review or a security case: no fix tool ends a CVE or an
+unexpected listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`).
+`POST /api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. While its
+case is open, one that nobody used is then followed by a new one for the case's fix (`CaseBook.tick`,
+`Store.cases_whose_fix_ran_out`), so the case page keeps its button; the old push's button stays dead, and a used code
+has no second one. Not a capture's case: an open one may have come back weeks after its verdict, and that fix was for
+what happened then. A capture's case settles in the step that queues its push, so its code outlives that close
+(`CaseBook._close`'s `keep_fix`) and dies with its 24 hours, its use, or a Dismiss of the capture's note; the case page
+draws the button for as long as the server sends one, on a closed case too. An open case follows its card's current
+button: when the button changes, the old code is void and a tap on it is 410 "this fix has changed". The result is a
+second push: worked (exit 0 and every status line `ok`), failed (a bad exit, a timeout or a `fail` line), or not
+confirmed (a `note` or `warn` line, or its output was cut off).
 
 **The safe list** (`hkcore/safelist.py`). A fix that worked can become a rule housekeepd applies by itself:
 - **What qualifies.** The fix was the card's own button for its finding (source `card`, never the model's), on the
@@ -3206,34 +2913,34 @@ it; the scout reviews it, through `listeners:<host>`.
 - Every title and body goes through `scrub.redact()`, with the config's own secrets as known values, and is cut
   to ntfy's limits (see Secrets below). `notify.shown_body()` is the one transform of a body, for the send and for the check below.
 - **A prompt's push** (`agent.prompt_push`, kind `prompt`) is queued by the runner's tick once a prompt has been open
-  `PROMPT_PUSH_S`, so someone at the page isn't pinged. One asked between 01:00 (`NIGHT_FROM`) and `digest_at`, by a turn
-  that is nobody's (*Whose turn it is*, in *Running Claude Code*; an Approve a restart finishes is no tap) and whose result nobody waits for (`agent_push_result`, below: an urgent or security note's
-  prompt pushes at any hour), has no push: the digest carries it (`AgentRunner.digest_parts`), and the page has it at
-  once. The hour it was asked at decides, so it isn't pushed as well after the digest. Every other prompt pushes whenever
-  it is asked, also when an earlier one of the turn has pushed and ended with no answer (a restart voids it and Claude asks
-  again, or Claude Code withdraws it and asks something else): the earlier push can't be answered any more. So a restart in
-  those hours can push a person's question a second time. That stays, since they were up: in the 53 days to 2026-12-26 it
-  came to at most 7 such questions, each answered or replied to within 8 minutes. The push's id goes on the prompt's row (`push_id`).
-  The push is `security` for the
-  notifier's purposes: never held by the cap. It never waits for the window, so it is never in a summary. Allow and Deny (`POST api/prompt/<code>/allow|deny`) need all of: kind `tool`, tool `Bash`, no
-  `requires_user_interaction`, a page URL, a command of at most 240 characters with no run of three spaces (a
+  `PROMPT_PUSH_S`, so someone at the page isn't pinged. One asked between 01:00 (`NIGHT_FROM`) and `digest_at`, by a
+  turn that is nobody's (*Whose turn it is*, in *Running Claude Code*; an Approve a restart finishes is no tap) and
+  whose result nobody waits for (`agent_push_result`, below: an urgent or security note's prompt pushes at any hour),
+  has no push: the digest carries it (`AgentRunner.digest_parts`), and the page has it at once. The hour it was asked at
+  decides, so it isn't pushed as well after the digest; but once the person types or taps on that case, the turn is
+  theirs, and a question still open pushes then. Every other prompt pushes whenever it is asked, also when an earlier
+  one of the turn has pushed and ended with no answer (a restart voids it and Claude asks again, or Claude Code
+  withdraws it and asks something else): the earlier push can't be answered any more. So a restart in those hours can
+  push a person's question a second time. That stays, since they were up: in the 53 days to 2026-12-26 it came to at
+  most 7 such questions, each answered or replied to within 8 minutes. The push's id goes on the prompt's row
+  (`push_id`). The push is `security` for the notifier's purposes: never held by the cap. It never waits for the window,
+  so it is never in a summary. Allow and Deny (`POST api/prompt/<code>/allow|deny`) need all of: kind `tool`, tool
+  `Bash`, no `requires_user_interaction`, a page URL, a command of at most 240 characters with no run of three spaces (a
   collapsed notification could hide a tail), a tool input holding only `command`, `description`, `timeout` and
   `run_in_background` (Allow answers with the whole input), a command that is ASCII and printable (a look-alike letter,
   a blank character or a bidi mark would have the eye read what doesn't run; a non-ASCII filename gets the link
   instead), and `shown_body(body) == body` for the whole body (so a private key with its head in the command and its
-  tail in the description counts). Then the title is `<host>:
-  Claude wants to run on <here>` (`<here>` is the host the daemon is on, where the command runs) and the body the
-  command, a blank line, the description (one line, 200 characters, behind its lead, which is outside the cut) and,
-  after a blank line, why Claude Code asked
-  (`why_line`: one line, redacted with today's secrets, cut at a word to `PUSH_WHY_MAX` characters with its lead-in; it
-  is inside the body that `shown_body(body) == body` reads, so a colour span in it costs the buttons; a secret in it is
-  `[redacted]` before that compare, and the marker doesn't).
-  Otherwise the title is `<host>: Claude is waiting` and the body the first question of an `AskUserQuestion` or the first
-  line of a plan (cut at a word, 200 characters), else the description (behind its lead) or the tool's name, with no
-  command, and that same why line after a blank line. A command is never in a title. The end of a prompt, by an
-  answer, a cancel, a stop, the next day's look replacing a scout's, or a restart, withdraws a push still queued; a tap on one already sent
-  is a 410. The tick queues under the lock that takes the prompt out of memory, so an answer either stops the push or
-  finds its `push_id`.
+  tail in the description counts). Then the title is `<host>: Claude wants to run on <here>` (`<here>` is the host the
+  daemon is on, where the command runs) and the body the command, a blank line, the description (one line, 200
+  characters, behind its lead, which is outside the cut) and, after a blank line, why Claude Code asked (`why_line`: one
+  line, redacted with today's secrets, cut at a word to `PUSH_WHY_MAX` characters with its lead-in; it is inside the
+  body that `shown_body(body) == body` reads, so a colour span in it costs the buttons; a secret in it is `[redacted]`
+  before that compare, and the marker doesn't). Otherwise the title is `<host>: Claude is waiting` and the body the
+  first question of an `AskUserQuestion` or the first line of a plan (cut at a word, 200 characters), else the
+  description (behind its lead) or the tool's name, with no command, and that same why line after a blank line. A
+  command is never in a title. The end of a prompt, by an answer, a cancel, a stop, the next day's look replacing a
+  scout's, or a restart, withdraws a push still queued; a tap on one already sent is a 410. The tick queues under the
+  lock that takes the prompt out of memory, so an answer either stops the push or finds its `push_id`.
 - **Ask Claude** (`CaseBook._ask_action`) goes on every case's push when there is room under `ACTIONS_MAX`, a tool case's
   included, and on a fix's result push that isn't `worked`, when the agent is on and the page has a URL. Its `kind="ask"`
   code is minted per push and is no fix code: `case_fix_code` and `expire_fix_codes` don't see it, so it never reaches
@@ -3805,83 +3512,63 @@ the draw (`renderCards`), so a card just built does not stand in one row of 2 px
 the reader's own opens in place (the reason box, a fold, a run's box) is no such draw and is a tap at once. One thing it
 does not see: a card moved later, by a chart that fills in, is not held, a tap on a card only opening it.
 
-**The page** (`web/`) is static files under a strict CSP: no inline script or style. It polls `/api/status`, draws
-cards from the markdown with `md.js` and charts with `chart.js`, and streams a tool run's output from `/api/run`.
-A tap on a card opens its detail: per host, a live `--detail` run, except where the status's section says
-`detail_kept` (the tool keeps its detail, and the stored output is a whole `--detail` run's). There the panel shows
-`GET /api/detail?tool=&host=` at once: `{tool, host, kept}`, and with `kept` the stored output whole, its `run_id`,
-its `exit` (kept on the `latest` row, so it outlives the run's row), `at`, `said`, the server's words for when the run
-was ("From the run at 14:00", with the date when that isn't today), and while the card is grey `why`, why no run since
-has replaced it, in the card's own grey terms ("the host is unreachable now", or "runs since then failed: <reason>").
-The page draws `said`, the age from `at` (`ago`, moving as a card's does), `why`, and Run now, which runs it live in the
-same place and polls when it ends. That run (`--detail`, no arguments, of a tool that keeps its detail) is the
-scheduled run's twin, so `run_now` applies it as one: the card, its findings and the stored detail all follow it, and
-its run row stays `scheduled = 0`. It holds the instance's run slot as the scheduled run does (`_running`), so no
-scheduled run starts beside it, and frees it the same way (`_slot_free`): the next run is a whole `every` on, or at
-once when something marked it due meanwhile (`_rerun`). A Run now that finds the slot taken (the scheduled run is
-running) is a plain manual run: shown, applied to nothing. Any other manual run is applied to nothing, as before. An answer that isn't `kept`, a refusal, or
-no answer runs it live, so an older housekeepd, or a store not yet holding a detail run, still works. The route takes
-what a run takes for its tool and host (`Engine._instance`): 404 for one a run couldn't name (a tool on several hosts
-needs `host`), 409 for a tool that's off; it leaves through the door like every answer. The largest stored detail
-seen is 24 KB (the CVE watch on a big host), well under the runner's 1 MiB output cap; the poll carries only
-`detail_kept`, never the output.
+**The page** (`web/`) is static files under a strict CSP: no inline script or style. It polls `/api/status`, draws cards
+from the markdown with `md.js` and charts with `chart.js`, and streams a tool run's output from `/api/run`.
 
-A button in a card's detail (a `button.action` an action fence drew, `md.js` `actionBlock`) runs in place
-(`runAction`, while `detailShown`): after its one confirm, what ran and its streamed output go in a box
-(`div.run-in-place`) right after the button's row, the fence's own `div.actions`, so a card of several items puts each
-result under its item. A new tap in that row replaces that row's box, offer and all; a tap in another row gets a box of
-its own. An item that was answered keeps its buttons until the panel closes, and a second tap on one runs it again,
-behind its confirm. The panel, its title and the rest of the detail stay, and once the detail's own run has ended
-nothing draws it again (the poll after the run draws the cards; a kept detail's Run now draws it afresh), so the box
-says what happened. A tap before the detail's run has ended can lose its box, because that run's stream draws what it
-shows once more: `drawLive` redraws its tail at the next chunk, which replaces a button in an action fence that is still
-open (its JSON lines whole so far), and `drawFinal` redraws the whole output at the end, which replaces all of them; the
-run itself happens. For the shipped cards that is milliseconds, since each tool prints its whole detail as it exits,
-with its buttons last, and a tool that printed its buttons and then kept running would widen it. A button in an
-in-place run's output, with the detail still shown, runs in place too, in a box nested under its own row, with the same
-window: until that first run's own stream has ended. A safe-list offer goes under the output, in the box (`via:
-"home"`, as after a finding's run). The run streams under the panel's signal, so closing the panel, or opening anything
-else in it, ends the stream, as it ends the detail's own; the run itself goes on to its end on its engine worker, as any
-`/api/run` does when its client goes away. Every other button opens the panel for its run, as before: a finding's on
-the home page. Why: each tap used to replace the detail with its run, so a card with a button per item (a list of
-questions, each with its options) had to be opened again for every next tap.
+**A card's detail, kept or live.** A tap on a card opens its detail, per host: a live `--detail` run, except where the
+status's section says `detail_kept` (the tool keeps its detail, and the stored output is a whole `--detail` run's).
+There `GET /api/detail?tool=&host=` answers at once.
+- With `kept` it gives the stored output whole, its `run_id`, its `exit` (kept on the `latest` row, so it outlives the
+  run's), `at`, `said` (the server's words for when the run was) and, while the card is grey, `why` (why no run since
+  replaced it, in the card's own terms). The page draws `said`, a moving age from `at`, `why` and Run now. Anything
+  else, a refusal or no answer included, runs it live: the store may hold no detail run yet.
+- The route names its tool and host as a run does (`Engine._instance`): 404 for what a run couldn't name, 409 for a tool
+  that is off. The poll carries only `detail_kept`, never the output.
+- *Run now* (`--detail`, no arguments, of a tool that keeps its detail) is the scheduled run's twin: `run_now` applies
+  it as one, so the card, its findings and the stored detail follow it. It takes and frees the instance's run slot as
+  the scheduled run does (`_running`, `_slot_free`). One that finds the slot taken is a plain manual run, shown and
+  applied to nothing, as any other manual run is.
 
-On a phone the panel's title, which stays while a case scrolls, takes four lines at most (`.case-title`,
-`-webkit-line-clamp`; not one that counts repeats, whose count stands at its end): 28% of one fleet's cases have titles over 150 characters, and one of 270 left 531 of 844 px to read
-in. The whole text is the timeline's first line (`opened: warn <text>`); a suggestion's has none, and its 120 characters
-fit.
+**A detail's button runs in place** (`runAction`, while `detailShown`), so on a card with a button per item (a list of
+questions, say) the next one is a tap away.
+- After its one confirm, what ran and its output go in a box (`div.run-in-place`) right after the button's row, the
+  action fence's own `div.actions`. A new tap in that row replaces that row's box; a safe-list offer goes in it, under
+  the output. A button in the box's own output runs in place too, nested.
+- The rest of the detail stays, and once its own run has ended nothing draws it again. A tap before that can lose its
+  box, as the run's stream redraws what it shows (`drawLive`, `drawFinal`); the run itself happens. For a tool that
+  prints its whole detail as it exits that is milliseconds; one that prints its buttons and goes on running would widen
+  it.
+- The run streams under the panel's signal: closing the panel, or opening anything else in it, ends the stream, and the
+  run goes on to its end on the server.
+- Every other button (a finding's, on the home page) opens the panel for its run.
 
-On a phone a two-column table's names wrap (elsewhere they keep their line: a 55-character answer to a question pushed the
-question off the screen), and so do a log's lines.
+**A fix's button and its offer.** A finding's fix button sends `for` (the finding's tool, host and key) with `confirm`,
+and so does the same button in its card's detail: `md.js` makes `for` from the key the tool printed and the run's tool
+and host (`ctx`), so a detail's Reboot runs and a fix there earns its offer. A button for no finding sends none. A
+`done.offer` is shown under the run's output (`via: "home"`); a case page shows its `offer` under the fix's timeline
+line (`via: "case"`), Resume and Remove for a paused `safe` entry, and no fix button while `autofix_running`. A fix's
+confirm reads `<label> on <host>?` and the tool's description when the server sent a label (`fix_label`, or a case
+fix's), else the tool, the host and the arguments: the page never fills a label itself.
 
-The panel's body is its scroll box (`flex: 1 1 auto; min-height: 0`), and a scroll past its end stops there
-(`overscroll-behavior: contain`, Safari 16 on), so a drag inside a body with something to scroll stays in it. While
-the panel is open the page under it is locked (`html:has(dialog.panel[open]) { overflow: hidden }`), which covers a drag
-on the panel's head and one in a body with nothing to scroll; the page is where it was when the panel closes (Safari
-on a phone moved it, 2026-11-11). Checked in Playwright's WebKit (an iPhone 13 profile; wheel and touch events, not
-a real touch drag), Chromium and Firefox, at phone and desktop sizes: the page didn't move there. Playwright's WebKit
-is not iOS Safari, and whether iOS honours the root lock depends on its version: WebKit bug 240859 (a `<body>` lock,
-resolved; a comment there points to Safari 26.4's release notes) is fixed in recent iOS 26, while 236561 (the root
-element) and 317941 (a leak under one touch sequence) are still open. So the user's iPhone decides; on an older iOS,
-with the page scrolled down, a drag on the head or on a short body may still move it. The page keeps its scrollbar's room (`html { scrollbar-gutter: stable }`), so a
-desktop page with classic scrollbars doesn't shift sideways when the panel hides its scrollbar.
-`#case/<id>` opens a case and `#cases` lists them. `#card/<id>` opens a card's detail on all its hosts and
-`#card/<id>/<host>` on that one (`<id>` as the status sends it: a tool's name, `host@web1` for a card a host; a page opened
-there waits for its first status). A finding's text leads to its case, and with no case to its card's detail on its host
-(`cardHref`), where the thing itself is: a question for the person has its buttons there, and nowhere in the row. After a
-Look into it the case is the person's own look, a conversation about the thing (kind `finding`): the text goes on leading
-to the card, and Open case N stands on the row where Look into it did (`openCaseTap`); a row no card shows leads to that
-case. One with neither (its tool has no card, as a detector's, or no card shows its host) is text alone, with no `›`. A
-finding the status marks `look` has Look into it on its row, which
-posts `/api/ask {finding}` and sets `#case/<id>`. `#safe` opens the safe list (`GET /api/safe`): each entry with
-Pause or Resume and Remove (Remove asks once), then the open offers with Approve (`via: "list"`). A finding's fix
-button sends `for` (the finding's tool, host and key) with `confirm`, and a `done.offer` is shown under the run's
-output with its button (`via: "home"`). The same button in the card's detail sends the same `for`: `md.js` makes it from
-the key the tool printed and the tool and host of that run (`ctx`), so a detail's Reboot runs and a fix there earns its
-offer; a button for no finding sends none. The case page shows its `offer` under the fix's timeline line (`via:
-"case"`), Resume and Remove for a paused `safe` entry, and no fix button while `autofix_running`. A fix's confirm
-reads `<label> on <host>?` and the tool's description when the server sent a label (a finding button's `fix_label`,
-a case fix's label for a tool with one), else the tool, host and arguments. The page never fills a label itself.
+**The panel's scroll and its title.** The panel's body is its scroll box, and a scroll past its end stops there
+(`overscroll-behavior: contain`). While the panel is open the page under it is locked (`html:has(dialog.panel[open]) {
+overflow: hidden }`), for a drag on the panel's head or in a body with nothing to scroll; whether iOS honours the
+lock depends on its version (docs/lessons-full.md, 2026-11-12, "The band under iOS's glass ..."). The page keeps its scrollbar's room, so a desktop page doesn't shift
+sideways when the panel hides it. On a phone a case's title, which stays while the case scrolls, takes four lines at
+most (one of 270 characters had left 531 of 844 px to read in), as its whole text is the timeline's first line; not a
+title that counts repeats, whose count stands at its end. A two-column table's names and a log's lines wrap there.
+
+**The page's addresses.** `#case/<id>` opens a case, `#cases` goes to the list with the closed ones open, and `#safe`
+opens the safe list (`GET /api/safe`): each entry with Pause or Resume and Remove (which asks once), then the open
+offers with Approve (`via: "list"`). `#card/<id>` opens a card's detail on all its hosts and `#card/<id>/<host>` on that
+one, with `<id>` as the status sends it (a tool's name, or `host@web1` for a card a host); a page opened there waits for
+its first status.
+- A finding's text leads to its case, and with none to its card's detail on its host (`cardHref`), where the thing
+  itself is: a question for the person has its buttons there and nowhere in the row. With neither (a detector's tool has
+  no card, or no card shows the host) it is text alone, with no `›`.
+- A finding the status marks `look` has Look into it on its row, which posts `/api/ask {finding}` and goes to the case.
+  That case is the person's own look, a conversation about the thing, so the text goes on leading to the card, and Open
+  case N stands where Look into it did (`openCaseTap`); a row that no card shows leads to that case.
 
 **A conversation on the page.** `#ask` above what needs you is `hidden` only before the first status. `renderAsk` draws it
 from `status.agent`: with the agent off, only `why`; otherwise one box, made once so a poll never touches the draft, and
@@ -3894,68 +3581,31 @@ be a second way to start Claude that doesn't accept the idea; the reply box cove
 no session, and while a turn's process has it, `running`, `waiting` or `closing`: a second Claude Code beside it would write
 the same transcript).
 
-**The Claude Code sessions.** `Engine.status` adds `claude` from `sessions.status_part`, read on every call: one source
-for the page's strip (`renderClaude`, which keeps each unchanged chip's element through `syncChildren`, so a tap that
-spans a poll lands) and `hk`'s line (`term.claude_line`), as fresh as the poll, so there is no interval and no memo
-(measured in `hkcore/sessions.py`: 0.4 ms for 6 real sessions, 8 ms for 100). The folder is the daemon's user's,
-`$CLAUDE_CONFIG_DIR` or `~/.claude`, fixed when the engine is made. A record is `<pid>.json`, and nothing else in that
-folder is opened (the `.key` files beside them hold peer tokens). A record whose pid is gone, or exited and not yet
-reaped (state Z or X), is skipped unread. One whose `procStart` isn't the process's start time (field 22 of
-`/proc/<pid>/stat`) belongs to an earlier process and is skipped. One that doesn't parse counts in `unreadable` when it
-was last written after the live process started (btime from `/proc/stat` plus the start time in clock ticks; btime is
-rounded down, so a process's own record never reads as older); an older one is a dead session's whose pid was reused,
-and is skipped. Only `kind: interactive` is listed, and not `entrypoint: sdk-cli`, which Claude Code sets for a
-non-interactive run (`claude -p`, the SDK's CLI) unless an entrypoint is inherited: an interactive claude started under
-a print run inherits `sdk-cli` and is left out, and a print run started with another preset entrypoint (`sdk-ts`,
-`sdk-py`) shows. The `shell` status (Claude idle, a shell command running) reads as working, as Claude Code's own list
-words it. housekeepd's own turns are told apart by Claude session id first: `AgentRunner.turn_sessions` is read after
-the `agent` part, so a turn that starts in between is still left out of the user's list (`--resume` keeps the id: only
-`--fork-session` makes a new one). The agent's item is built from its turns, not from records: `turns` has one entry per
-running turn in the order the runner claimed them, oldest first like the user's sessions, so a new turn is added at the
-end and no chip moves down under a finger (the page reaches them nowhere else, so each is a chip of its own, keyed by
-case id in `claudeItem`), each with its case's title (`open_cases`'s, or the store's for a turn whose case closed under
-it), its state (`waiting` with a prompt open on its case) and its `words`; `parts` is `hk`'s one line, the count then
-the waiting cases named, that part marked `waiting` for amber. `hk` shows it after the folder's error too, as the page
-does. A client from before `turns` joins `parts` into one item, amber by the item's `state`, and so shows this line. A
-Remote Control link is made only from an id of the shape `session_` and letters and digits. `shell` walks the parents up
-to a `zellij --server <socket dir>/<name>` and joins `<name>`, URL-encoded, onto `zellij_url` relatively, so a prefix
-before zellij's last path part stays; zellij's docs describe opening a session, not a tab, so it opens the session
-(docs/limitations.md). The words a client shows (`words`, a turn's `words`, `parts`, `error`) are built by the server;
-the page and `hk` show names, folders and words as text.
+**The Claude Code sessions.** `Engine.status` adds `claude` from `sessions.status_part`, read on every call, with no
+interval and no memo (what it costs is in the module's docstring), for the page's strip (`renderClaude`) and `hk`'s line
+(`term.claude_line`). `hkcore/sessions.py` says how a record is read; its rules:
+- A session is open while its record's pid runs with the record's start time. Only `<pid>.json` is opened: the `.key`
+  files beside it hold peer tokens. A record of a live process that doesn't parse counts in `unreadable`, and a folder
+  that can't be read is `error`, never "no session".
+- The user's list is the `interactive` sessions less every `claude -p` (`entrypoint` `sdk-cli`; it is inherited, so an
+  interactive claude started under a print run is left out, and a print run with another one preset shows). housekeepd's
+  own turns are told apart by their Claude session ids first, asked of the runner after the `agent` part was built, so a
+  turn that starts in between is still left out. A terminal's `claude --resume` of a turn is the user's.
+- Its own turns are built from the runner (`agent_item`), one entry each in `turns`, in the order they were claimed: a
+  new one comes last, so no chip moves under a finger. `parts` is `hk`'s one line for them.
+- `words`, `parts` and `error` are the server's words, shown as they come. A Remote Control link is made only from an id in the shape Claude
+  Code gives it, and `shell` opens the zellij session, not the tab (docs/limitations.md).
 
-**A session's subagents.** Claude Code's session record doesn't name them, and a transcript can't tell a finished agent
-from a running one, so a hook keeps them: `bin/hk-subagents` (hkcore/subagents.py) keeps an empty file
-`<pid>.<start time>.<agent id>` per agent running a turn, and `<pid>.<start time>.<agent id>.<task id>` per background
-task an agent started (`.<deadline>` after it for a Monitor that isn't persistent), in `/run/housekeepd-subagents`
-(root's: the daemon runs as root and lists root's sessions). An agent counts while it has either. `SubagentStart`
-creates the agent's; an agent's Bash or Monitor PostToolUse that names a background task (`backgroundTaskId`, `taskId`)
-creates the task's, which is how a task is known to be that agent's (the session's list says only that it runs), and a
-Monitor's also says when Claude Code ends it at the latest (`timeoutMs`, unless `persistent`): one that ends with no
-output wakes no one and fires nothing, so `counts` stops counting its task then. TaskStop's PostToolUse and an
-agent's `StopFailure` (an API error) remove what they name. Every `Stop` and `SubagentStop` carries `background_tasks`:
-the session's background work, running or pending, and never a foreground agent (in `claude -p` the agents the main
-agent waits on are in no list). So the main agent's `Stop`, which can't come while it waits on one, settles the
-process's records: an agent's stays while the list names it, a task's while the list names its task, each it keeps is
-marked as named (its time set to 0), and the rest go, all but those no list has named that were written in the last
-10 s (the list may predate them). A `SubagentStop` with a usable agent id settles only that agent's records: its own
-goes, its turn having ended, and its tasks' stay while the list names them, so it counts while it waits on its test
-run; one with no usable id decides nothing. One that ended unseen goes at the main agent's next Stop (a task-list kill
-brings one at once), and one a list once named goes at the first list that misses it, while a resume's touch makes it
-new again. The hook finds the session's process as the nearest of its parents with a session record of its own (its
-`procStart` that process's start time, as the status checks: a dead session's record on a pid a shell has now is passed
-over), so a record names the process, not the session id: `/clear` changes the id and keeps the process and its
-agents. A file per record needs no lock, and tmpfs empties at a reboot, when every session ends. The hook makes the
-folder at the first event it records, under a session it has found above it (an event it has no use for, or a test
-run as root outside a session, makes none), so no folder means it has recorded nothing since the boot, not that no
-hook has run: `subagents.counts` is then None, each count null and `claude.agents_note` the server's words for
-it, never a count of 0. `Engine.status` reads the folder once and `status_part` gives each live session the count of
-its own pid and start time, and each of housekeepd's turns the count of the process whose `claude -p` record
-(`entrypoint` `sdk-cli`) has its session id (`-p` writes one, and `--resume` keeps the id; with none found, null, and
-the words `agents not tracked`; a terminal's `claude --resume` of it, `cli`, is the user's session), with
-`agents_words`, the sessions' total (`claude.agents`, `claude.agents_words`) and the turns' in `parts` built by the
-server; a count of a process no longer running is never read. hk shows the server's total; the page shows each chip's
-words, dim, which stay whole on one line in a turn's chip (its title gives way). What Claude Code does at each event
-was measured on 2.1.322 and is in the module's docstring.
+**A session's subagents.** Neither a session's record nor a transcript says which agents are at work, so a Claude Code
+hook keeps them: `bin/hk-subagents`. `hkcore/subagents.py` has the rules, and in its docstring what Claude Code sends at
+each event.
+- One empty file in `/run/housekeepd-subagents` for each agent that runs a turn, and one for each background task an
+  agent started; an agent counts while it has either. So it needs no lock, and a reboot empties it.
+- A record names the process, not the session's id: `/clear` changes the id and keeps the process and its agents.
+- The main agent's `Stop` settles the process's records against its list of what still runs. A `SubagentStop` settles
+  its own agent's alone, as its list names no foreground agent.
+- With no folder nothing was recorded since the boot: each count is null and `agents_note` says so, never 0. A turn
+  whose process isn't found says `agents not tracked`.
 
 **Suggestions on the page.** `renderSummary` picks them from `open_cases`, and `hk` does the same: `idea` `new` goes in
 `#suggestion-list` under the notes, `task` in the folded `#tasks`, and neither reaches `renderCases`; an `accepted` one is a
@@ -3990,76 +3640,42 @@ are more than an 844 px screen, so Claude's words before and after them never sh
 the count, the newest call and the live `Running:` line keep a turn's progress in sight. A run of one would be the same
 row plus a tap, which is the only boundary.
 
-**The case's taps** are the server's `taps`, grouped by role: Noise and Should have pushed (feedback about the push; they
-close nothing) under `Tell <triage name>:`; then what closes the case without a fix (Expected, Dismiss or Done, Make it a
-task); then the main action, filled and last (Resolve green, Accept blue). A desktop row has the feedback on the left and
-the rest at the right edge, the main action rightmost; at 600 px or less each group takes the width and the closing
-taps share a row. A case's Resolve is not in that row: it is in `.taps-bar`, after everything else, with `say`, the line the
-taps' words go to (`caseEls`; a reply's go under its own box). A case with no Resolve has no bar and its `say` stays last,
-except while a closed case's draw carries a message: a tap that closes the case (Resolve does) draws it again with no
-Resolve, and the answer would drop to the case's end, out of view, so the bar stays with just the words until the next
-plain draw. On an open case with Resolve the words of any tap (Look into it, Noise's Done., a fix's Started) go in the bar,
-above Resolve (as built with the bar; the user's pick, 2026-11-13, "Sticky bar above Resolve", kept it); a case with no
-Resolve has no bar, and its taps' words are the panel's last line. At
-`max-width: 600px` the bar is `position: sticky` at the panel body's bottom edge (`bottom: -16px` and a -16px bottom
-margin take back the body's padding, which a sticky bottom otherwise keeps under it; measured), full width, 69 px with
-no words, so Resolve and what a tap said are on screen at every scroll position (the user's pick, 2026-11-12, after a
-long case's Resolve sat 1 to 4.5 phone screens down); the content scrolls under it. The bar grows with the words, up to 4
-lines (`max-height: 4lh`, 147 px with Resolve, 17% of an 844 px screen); the rest scrolls inside them. Why 4: a Resolve
-check answers `<tool> on <host> still shows it: <level> <finding text>.` (`Engine.resolve_case`), and the finding texts
-in one fleet's store had a 95th percentile of 192 characters (longest 201), so about 227 characters with the rest,
-which is 4 lines at 390 px and at 430 px in WebKit and Chromium; the longest answer, the superseded-run wording
-around the longest finding (310 characters), is 5. Uncapped, the answer of a long finding made the bar 235 px, 28% of a
-390x844 screen. A check's whole words are also the case's timeline `check` line. A browser's scroll-into-view ignores a
-sticky bar, so a text field that took focus partly under the bar stayed covered (round 1 measured it in both engines, the
-reply box 0 to 140 px under it). Round 1's script for it scrolled the field above the bar a turn after the focus; on a real
-iPhone (2026-11-12) that ran before the keyboard opened, Safari scrolled again afterwards, and the bar covered the box
-again. So, the user's pick ("Hide Resolve while typing"), the bar is hidden while a text field in the panel has focus:
-`.panel-body:has(textarea:focus, input:not([type="checkbox"]):focus) .taps-bar { display: none; }` in the phone block
-(`:has()` is iOS 15.4+). The field and its Send get the bar's room, and it comes back when the field loses focus. No script
-runs, so there is no race with the keyboard; a checkbox or a button taking focus is no keyboard and keeps the bar. A
-desktop's bar is in the flow and stays.
-**Nothing is drawn behind the panel on a phone.** At `max-width: 600px` `dialog.panel` is the screen (`width: 100vw`,
-`height: 100dvh`, no radius or border). While it is open `html:has(dialog.panel[open]) body > :not(dialog)` is
-`visibility: hidden` (the home page keeps its layout, so it is where it was when the panel closes, with no script), and
-`body` and `dialog.panel::backdrop` take the panel's colour (`var(--surface)`). Why, from a real iPhone (checked
-2026-11-12; its controls are iOS 26's, the compact address pill and the floating form controls, and the exact version
-wasn't recorded): with the keyboard open the panel ended at the same place whether it was
-`100dvh` or sized from `visualViewport` (both were tried), and below it, in the band that holds iOS's floating field
-arrows, the check mark and the address pill, the home page showed, with its own Allow, Deny and reason fields; its lines
-also showed behind the clock above the panel, with no keyboard. The working explanation, from the screenshots (no WebKit
-documentation or web report was found that covers the keyboard's band): Safari draws the document below the visible area,
-under its translucent controls; a `position: fixed` box, which
-a modal dialog and its backdrop are, stops at the visible edge, so no size or place given to the panel reaches that band.
-What can be changed is what the document draws there: on a phone nothing of the page is wanted behind a full-screen
-panel, so nothing is drawn and the band is the panel's colour. `100dvh` equalled the visible height on that phone (the
-panel's edge was the same with the keyboard up as in round 1), so the panel needs no sizing from the visual viewport and the
-page has none: a panel taller than the visible part (an older iOS) is harmless once nothing else shows, and the browser
-scrolls a focused field inside the panel's own scroll box. A desktop is unchanged: the page stays, dimmed, around the
-panel. On a desktop the bar is in the flow: Resolve on its own row at the right, under the other taps, the words above it.
-A suggestion's Accept stays with its taps under its body. The bar is part of the draw like the rest: a redraw builds it
-again, and Resolve is drawn at work while `view.checking` is set, as before. The page doesn't
-ask to draw under a phone's home indicator (no `viewport-fit=cover`), so the safe-area insets are 0 and the bar has no
-safe-area padding. **What was checked where:** the home page's absence, the box and Send on one row with the keyboard up, and
-the hidden bar were seen on a real iPhone on 2026-11-12 (a fixture page with made-up cases; the user's screenshots). Not
-recorded there: the bar's return when the keyboard closes, a tap on Send with the keyboard up, and Safari's collapsed or
-floating toolbar over the bar's bottom edge. The rest was measured in Playwright's Chromium and WebKit on Linux, which is
-not Safari and has no keyboard or glass: a shorter window stands in for the keyboard. Taps stay 20 px apart, and so do the
-groups.
-Look into it and Send start Claude's work, so they wear a blue outline (`tap-go`) and the case keeps one filled main
-action; Send sits under its box at the right edge on a desktop, and on a phone it stands on the box's row, 64 px
-wide at the right of the box: a browser scrolls the focused box above the keyboard and takes what is on its row along,
-and under the box Send was cut at the panel's edge (a real iPhone, 2026-11-12). The case's reply box and the home page's
-ask box are the one `.words` box, so both do it (`.words` in the phone block of style.css; a reason's send button was
-already on its field's row). A Resolve check at work stays disabled when the case is opened again. A case with no Resolve
-says why in a dim line where it would be (`resolve_why`: a login case; it names Expected only when the case has
-that tap, `expectable_items`). Resolve reads `Resolve: check now` when `resolve_check` names a check, says `Checking…` and `Running
-<tool> on <host>…` while the request runs, then the server's `words` (amber when the check found it still there or could
-not tell, kept through the redraw by `view.sayTone`; where the case closed on the person's word all the same, their
-own look or a finding the check could not look at, `Closed: <how>.` follows). While a check runs `view.checking` is
-set, so a redraw (a poll, coming back to the page) draws the button at work (`Checking…`, disabled) and a second tap
-starts nothing; the answer redraws the case with its words. The fix button, Allow and Approve keep their amber edge:
-they run something on a host.
+**The case's taps** are the server's `taps`, grouped by role: Noise and Should have pushed (feedback about the push;
+they close nothing) under `Tell <triage name>:`; then what closes the case without a fix (Expected, Dismiss or Done,
+Make it a task); then the main action, filled and last (Resolve green, in its bar; a suggestion's Accept blue, with its
+other taps under its body). A desktop's row has the feedback on the left and the rest at the right edge; on a phone each
+group takes the width. What starts Claude's work (Look into it, Send) wears a blue outline (`tap-go`), so a case keeps
+one filled main action, and what runs something on a host (the fix button, Allow, Approve) an amber edge.
+
+**Resolve's bar** (`.taps-bar`, built in `caseEls`) stands after everything else and holds Resolve and `say`, the line
+that any tap's words go to (a reply's go under its own box).
+- A case with no Resolve has no bar, and its `say` is its last line. One exception: a tap that closes the case draws it
+  again with no Resolve, so while a closed case's draw carries a message the bar stays with just the words, or the
+  answer would drop out of view.
+- On a phone (600 px or less) the bar sticks to the bottom edge of the panel's body, on screen at every scroll position,
+  and grows with its words to four lines (the user's picks, 2026-11-12 and "Sticky bar above Resolve", 2026-11-13; the
+  reason for each number is in `style.css`).
+- It is hidden while a text field in the panel has the focus (the user's pick, "Hide Resolve while typing"), by CSS
+  alone (`:has(textarea:focus, ...)`): a browser that scrolls a field into view takes no account of a sticky bar, and a
+  script at the focus runs before a phone's keyboard opens and loses to the browser's later scroll. A checkbox or a
+  button is no keyboard and keeps the bar.
+
+**Resolve's button** (`resolveTap`) reads `Resolve: check now` when `resolve_check` names a check, else `Resolve`.
+- While the request runs it is disabled: the button reads `Checking…` and the bar says what runs (`Running <tool> on
+  <host>…`); with no check behind the case, `Resolving…` and `…`. The case's view holds that (`view.checking`), so a redraw, or the case opened again, draws it at work and a second tap
+  starts nothing.
+- Then it says the server's `words`, in amber when the check found the thing still there or could not tell
+  (`view.sayTone` keeps the colour through the redraw), and `Closed: <how>.` after them where the case closed, on the
+  person's word too.
+- A case with no Resolve says why in a dim line where the button would be (`resolve_why`, the server's).
+
+**Nothing is drawn behind the panel on a phone.** At 600 px or less `dialog.panel` is the whole screen (`100dvh`). While
+it is open the page's own content is `visibility: hidden`, so it keeps its layout and is where it was when the panel
+closes, and `body` and the backdrop take the panel's colour. As far as our screenshots show, an iPhone draws the document,
+never a fixed box, in the bands under its glass (around the keyboard, behind the clock), so no size or place given to the
+panel covers what shows there, and no script sizes it (docs/lessons.md, 2026-11-12, the band under iOS's glass). Send stands on its box's row on a phone: the browser
+scrolls the focused box above the keyboard and takes that row along, where under the box Send was cut off. The page
+doesn't ask to draw under the home indicator (no `viewport-fit=cover`), so the bar needs no safe-area padding.
 
 A log line in which our own code names another case links to it, in the forms below, so a case that counts a problem leads
 to each repeat, and one a daily look raised or closed to that look. In the kinds `again`, `repeats`, `withdrew` and `opened case`
@@ -4077,56 +3693,57 @@ is more than a Stop button. A case
 with no `no_verdict` from the server draws no "No verdict yet", and `claude_label` is the only source of `for Claude
 Code` and `Claude looked`.
 
-`pollCase` runs by `setTimeout` for whatever case is on the page, open or closed: every 1.5 s in `queued`, `running`,
-`waiting` and `closing` and after a tapped fix until its own line is in, and every 15 s otherwise (`CASE_IDLE_MS`, the home
-page's own pace), with `after` set to the highest line id seen; a detail with `after` carries no `evidence` (up to 64 KB,
-read by nobody polling) and cut prompts. It appends new lines and replaces the live and prompt regions only. Each new
-prompt id, cut or not, is shown from one fetch of the case without `after`, kept by id until the poll stops listing
-it: a poll's own copy is never drawn as a command, and a fetch that fails is tried at the next poll with nothing drawn
-till then. When the state's kind, the session, `enabled`, `limit_text` or any field of the case itself changes (`pollKey`: the
-verdict, the fix, an offer, the taps, how it closed; not its lines, nor what a turn writes as it goes, `why` and `agent_*`,
-nor the evidence and the review, which a poll leaves out: `hk tui`'s rule too), it draws the case once, which starts the
-next poll, and a draw that fails leaves the page as it is and the poll goes on. So a verdict that comes after the push that
-opened the page (306 of 586 pushed cases in one store, the median 6 minutes later), a fix's result, an auto-fix, a close
-and a turn started elsewhere all land on a page that is only being read. Coming back to the
-page (`visibilitychange`) draws the shown case again at once. With the
-agent off in the middle of a turn the case page keeps Stop, the live text and the prompts (`stop_turn` doesn't need
-the agent on) and offers no reply box or Look. A case opens at the bottom when a turn is going or a prompt waits:
-`drawCase` sets the scroll after `drawLive` and `takePrompts` have filled the live line and the prompts, which on a first
-open (a push's link, a tap on the list) are new then; set before them, it landed a prompt's height short of the end
-(264 px for a 4-line command). Each box keeps its draft in `sessionStorage` (`hk-draft:ask`, `hk-draft:case:<id>`;
-every access in a try/catch), so a
-reload brings it back, and a successful send clears it. The reply box and the live and prompt regions belong to a
-per-case view (`caseViews`) and stay in the panel through a draw (`syncChildren`), so the draft, focus and caret are
-never touched; the scroll position and open folds (`data-fold`, by line id) are put back. New text is followed only
-for a reader at the bottom of the panel (within 40 px) who had scrolled there, or while a turn runs (`following`): one
-who scrolled up to read keeps the scroll, a page that fits its panel is not scrolled past its why when the verdict
-lands, and a poll that brings nothing moves nothing. After a tapped fix the bar over the taps says `Started: …` until
-the fix's own line is in the timeline, and then that line, a failure's too (`hearFix`: a fix line after the tap that is
-none of `fix started`, `fix offered` and `fix changed`). A newer
-draw, another panel or a close ends the running poll: the panel's signal aborts, or `view.run` moved on.
+**The case page's polling.** `pollCase` runs by `setTimeout` for whatever case is on the page, open or closed: every 1.5
+s in `queued`, `running`, `waiting` and `closing` and after a tapped fix until its own line is in, else every 15 s
+(`CASE_IDLE_MS`, the home page's own pace). A newer draw, another panel or a close ends it: the panel's signal aborts,
+or `view.run` moved on.
+- *A poll* asks for what is newer than the highest line id seen (`after`), appends the lines and replaces the live and
+  prompt regions, nothing else. With `after` a detail has no `evidence` (up to 64 KB, read by nobody polling) and its
+  prompts are cut, so each new prompt id, cut or not, is shown from one fetch of the case without `after`, kept by id
+  until the poll stops listing it. A poll's own copy is never drawn as a command, and a fetch that fails is tried at the
+  next poll with nothing drawn till then.
+- *A draw* follows when the state's kind, the session, `enabled`, `limit_text` or any field of the case itself changes
+  (`pollKey`: the verdict, the fix, an offer, the taps, how it closed; not its lines, nor what a turn writes as it goes,
+  `why` and `agent_*`, nor what a poll leaves out: `hk tui`'s rule too). It starts the next poll; one that fails leaves
+  the page as it is, and the poll goes on. So a verdict that comes after the push that opened the page (306 of 586
+  pushed cases in one store, the median 6 minutes later), a fix's result, an auto-fix, a close and a turn started
+  elsewhere all land on a page that is only being read. Coming back to the page (`visibilitychange`) draws the shown
+  case again at once.
+- *What stays through a draw:* the reply box and the live and prompt regions belong to a per-case view (`caseViews`,
+  `syncChildren`), so the draft, the focus and the caret are never touched, and the scroll position and open folds
+  (`data-fold`, by line id) are put back. Each box keeps its draft in `sessionStorage` too (`hk-draft:ask`,
+  `hk-draft:case:<id>`; every access in a try/catch), so a reload brings it back; a send that succeeds clears it.
+- *The scroll.* A case opens at the bottom when a turn is going or a prompt waits. `drawCase` sets that after `drawLive`
+  and `takePrompts` have filled their regions, which on a first open are new then; set before them it landed a prompt's
+  height short of the end. New text is followed only for a reader at the bottom of the panel (within 40 px) who had
+  scrolled there, or while a turn runs (`following`): one who scrolled up to read keeps the scroll, a page that fits its
+  panel is not scrolled past its why when the verdict lands, and a poll that brings nothing moves nothing.
+- *With the agent off* in the middle of a turn the page keeps Stop, the live text and the prompts (`stop_turn` doesn't
+  need the agent on) and offers no reply box or Look.
+- *After a tapped fix* the taps' words say `Started: …` until the fix's own line is in the timeline, and then that line,
+  a failure's too (`hearFix`: a fix line after the tap that is none of `fix started`, `fix offered` and `fix changed`).
 
 ## hk and hwstat
 
-`hk` (`bin/hk`, `hkcore/cli.py`) talks to the socket with root's CLI token. It opens a new connection per request.
-A send cut short (a body past what the route reads) is still read for the answer, in `Client.open`, for every route;
-no answer is "not answering".
-Its exit codes are part of its interface: 0 ok, 1 something needs you or an error answer, 2 a wrong command line,
-3 housekeepd not answering, and for `hk run` the tool's own exit. A line with no command word is the dashboard, its one
-word a host (`-h` behind it is the dashboard's help). With a second word it is told `no command named X`; with only an
-option behind the word that the dashboard doesn't take, `no command named X, and a host's dashboard takes no --json`,
-which is true for a host and for a slip. A command typed behind an option is told that it comes first. Started as
-`hwstat`, it is `hk dashboard` with that name's options. `term.py` draws the dashboard; it replaces every control character in tool
-output before drawing, so planted escape sequences never reach the terminal. A table costs the cells its rows have: no
-more of them are read than the terminal has columns (the last one read holds the rest of its row), and a column that
-would start past the terminal's width isn't lined up, so one wide cell widens no other row. A finding's line starts
-with a dot in its level's colour; without colour (a pipe, an agent's `hk`, `NO_COLOR`) the level's word follows the
-dot (`● warn: ...`), in the cards, the dashboard, `hk status` and a run's output. A wrapped finding, case or fold
-continues four spaces in, deeper than a button's `  → ` line, so words from outside never read as one. A chart whose
-numbers can't be scaled says `(no data)`. A card that can't be drawn says so in one line (`term.section_lines`, for
-the dashboard and `hk tui`), as on the page, and the others are drawn. A history chart asks for at most 8 metrics, in
-the terminal as on the page, and says how many it left out: each is a request to the daemon (`term.MAX_METRICS`,
-`web/chart.js`; the most a shipped chart asks for is 3).
+`hk` (`bin/hk`, `hkcore/cli.py`) talks to the socket with root's CLI token. It opens a new connection per request. A
+send cut short (a body past what the route reads) is still read for the answer, in `Client.open`, for every route; no
+answer is "not answering". Its exit codes are part of its interface: 0 ok, 1 something needs you or an error answer, 2 a
+wrong command line, 3 housekeepd not answering, and for `hk run` the tool's own exit. A line with no command word is the
+dashboard, its one word a host (`-h` behind it is the dashboard's help). With a second word it is told `no command named
+X`; with only an option behind the word that the dashboard doesn't take, `no command named X, and a host's dashboard
+takes no --json`, which is true for a host and for a slip. A command typed behind options is told that it comes first;
+behind one that the dashboard doesn't know and that takes a value (`hk --host web1 inventory`) the value reads as the
+host, and that option is refused as unknown. Started as `hwstat`, it is `hk dashboard` with that name's options.
+`term.py` draws the dashboard; it replaces every control character in tool output before drawing, so planted escape
+sequences never reach the terminal. A table costs the cells its rows have: no more of them are read than the terminal
+has columns (the last one read holds the rest of its row), and a column that would start past the terminal's width isn't
+lined up, so one wide cell widens no other row. A finding's line starts with a dot in its level's colour; without colour
+(a pipe, an agent's `hk`, `NO_COLOR`) the level's word follows the dot (`● warn: ...`), in the cards, the dashboard, `hk
+status` and a run's output. A wrapped finding, case or fold continues four spaces in, deeper than a button's ` → ` line,
+so words from outside never read as one. A chart whose numbers can't be scaled says `(no data)`. A card that can't be
+drawn says so in one line (`term.section_lines`, for the dashboard and `hk tui`), as on the page, and the others are
+drawn. A history chart asks for at most 8 metrics, in the terminal as on the page, and says how many it left out: each
+is a request to the daemon (`term.MAX_METRICS`, `web/chart.js`; the most a shipped chart asks for is 3).
 
 Three verbs exist so a permission rule can let them through with no tap: two only read, and the third only answers the
 agent's own note. `hk show` prints what `hk cases` and `hk case <id>` print (`cli.case_text`, which `hk tui` shows too: a
