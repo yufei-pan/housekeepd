@@ -4862,9 +4862,9 @@ test("a note that slides up after a Dismiss takes no tap for a moment, and one t
     await poll();
     await settle();
   };
+  await shows([]);
   await shows([note(1), note(2), note(3)]);
-  calm();
-  assert.deepEqual(taps(), [["note 1", false], ["note 2", false], ["note 3", false]]);
+  assert.deepEqual(taps(), [["note 1", false], ["note 2", false], ["note 3", false]]);    // the first rows drawn: nothing to slip from
   statuses.push({ ...status(T, [note(2), note(3)]), run_code: "code-9" });    // the poll after the tap
   sent.length = 0;
   named(notes.children[0], "Dismiss").click();

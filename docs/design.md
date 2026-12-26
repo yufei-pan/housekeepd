@@ -3490,7 +3490,7 @@ run said it (`cardSig`: only its age moves), so a selection, the focus or a tabl
 next run. In a card a finding is one line, cut with an ellipsis, as in the terminal's box
 (`.card ul.findings li`): the same text stands whole in the list above, or in the card's detail. The cases closed in the last 24 h are one folded line with their count (`#closed`; 37 of them took 6.6 phone screens
 between the cards and the Tools); `#cases`, the digest's link for what was kept quiet, opens it. A finding's row that is
-new, or has moved (the one above it was dismissed and it slid up under the
+new to a list already drawn, or has moved (the one above it was dismissed and it slid up under the
 thumb), takes no tap for `INERT_MS`, as a prompt does (`findingEls`): a note's Dismiss can't be taken back. A drag that
 selects text in a card ends in a click as well, which opens nothing and closes no panel (`selecting`).
 

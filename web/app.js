@@ -334,15 +334,16 @@ function findingEl(f, now) {
 // The findings as elements: one whose JSON is unchanged since the last poll is the same element, so a button the
 // user is pressing or has focused stays put; its "since" age is kept fresh by updateAges. `above`: how many rows stand
 // over the first. A row that is new, or that moved (the one above it went and it slid up under the thumb that dismissed
-// it), takes no tap for a moment, as a prompt does: a note's Dismiss can't be taken back.
-function findingEls(list, now, seen, above = 0) {
+// it), takes no tap for a moment, as a prompt does: a note's Dismiss can't be taken back. Not on a `first` draw, where no
+// thumb was on another row.
+function findingEls(list, now, seen, first, above = 0) {
   return list.map((f, i) => {
     const id = `${f.tool}|${f.host}|${f.key}`;
     seen.add(id);
     const sig = JSON.stringify(f);
     const hit = findingCache.get(id);
     const e = hit && hit.sig === sig ? hit.el : findingEl(f, now);
-    if (!hit || hit.at !== above + i) inert([...e.querySelectorAll("button")]);
+    if (!first && (!hit || hit.at !== above + i)) inert([...e.querySelectorAll("button")]);
     findingCache.set(id, { sig, el: e, at: above + i });
     return e;
   });
@@ -392,12 +393,13 @@ function renderSummary(s, now) {
   setText($("tools-off"), String(s.tools_off_line ?? ""));    // the server's line: tools that are off are never quiet
   $("tools-off").hidden = !s.tools_off_line;
   const seen = new Set();
+  const first = !findingCache.size;
   const caseSeen = new Set();
   const asking = new Set(prompts.map((p) => p.case));    // its prompt row names the case and links to it: one row, not two
   const asked = promptRows(prompts);
-  syncChildren($("need"), [...asked, ...findingEls(withWhy(need), now, seen, asked.length),
+  syncChildren($("need"), [...asked, ...findingEls(withWhy(need), now, seen, first, asked.length),
     ...own.filter((c) => !asking.has(c.id)).map((c) => cachedCase("need", c, now, caseSeen))]);
-  syncChildren($("notes"), findingEls(withWhy(notes), now, seen));
+  syncChildren($("notes"), findingEls(withWhy(notes), now, seen, first));
   for (const id of [...findingCache.keys()]) if (!seen.has(id)) findingCache.delete(id);
   const ofIdea = (idea) => open.filter((c) => c.kind === "suggestion" && c.idea === idea);    // an accepted one is a case
   const ideas = ofIdea("new");
