@@ -12,7 +12,7 @@ import zoneinfo
 
 import pytest
 
-from hk_testlib import HOSTS_TOML, FakeNtfy, make_tool, wait_until
+from hk_testlib import HOSTS_TOML, STALLED, FakeNtfy, captured_trace, make_tool, wait_until
 from hkcore.blocks import segments, strip_spans
 from hkcore.cases import HOG_AGAIN_S, WAIT_S
 from hkcore.config import AgentConfig, Config, find_host, load_hosts
@@ -1053,6 +1053,109 @@ def test_event_opens_a_capture_case_and_answers_without_pushing(engine):
     assert findings(engine) == []    # gone from the page even before a tick closes it
     engine.tick(engine.clock.t)
     assert open_rows(engine) == [] and kinds(engine) == ["capture"]
+
+
+TRACE = {"title": "*Call Trace*", "always_notify": False}
+
+
+@pytest.fixture
+def judged(tmp_path):
+    """An engine with triage on, whose model no test asks."""
+    e = make_engine(tmp_path, triage_url="http://127.0.0.1:9/v1", triage_key="k")
+    yield e
+    e.close()
+    e.store.close()
+
+
+def send(e, at, client="vps-firewatcher", **kw):
+    e.clock.t = at
+    return e.on_event(client, {**TRACE, "body": "kernel: Call Trace:\n/var/log/captured/%d.log" % at,
+                               "excerpt": captured_trace(pid=int(at) % 1000), **kw}, at)
+
+
+def test_reports_of_one_happening_are_one_case(judged):
+    """Before, 137 of them in one evening were 137 questions: a model that takes a minute each answered 116 after the 180 s
+    a push waits for it, and 11 after the half hour in which a push still goes out."""
+    from hkcore.triage import Verdict
+    e = judged
+    eids = [send(e, NOW + n) for n in (0, 2, 4, 100, WAIT_S - 1)]
+    [case] = e.store.cases()
+    assert case["event_id"] == eids[0] and [f["key"] for f in findings(e)] == ["event:%d" % eids[0]]
+    joined = lines_of(e, case, "joined")
+    assert [ln["ts"] for ln in joined] == [NOW + 2, NOW + 4, NOW + 100, NOW + WAIT_S - 1]
+    assert joined[0]["text"] == ("capture from vps-firewatcher with the same kernel trace: kernel: Call Trace: "
+                                 "/var/log/captured/%d.log" % (NOW + 2))
+    assert joined[2]["detail"] == captured_trace(pid=int(NOW + 100) % 1000)    # whole
+    assert len(e.store.events(0)) == 5 and case["deadline"] == NOW + WAIT_S    # each is counted, and none puts it off
+    e.cases.verdict(case["id"], Verdict(["one test's memory cap"], push=True), None, NOW + WAIT_S)
+    assert calls(e) == [("capture", "vps: one test's memory cap",
+                         "one test's memory cap\nMatched: *Call Trace*\nkernel: Call Trace:\n/var/log/captured/%d.log" % NOW, 4)]
+
+
+@pytest.mark.parametrize("second", [
+    {"client": "web1-firewatcher"}, {"title": "*panic*"}, {"always_notify": True},
+    {"excerpt": captured_trace(tuple(reversed(STALLED)))}, {"excerpt": captured_trace(STALLED[:-1])},
+    {"excerpt": captured_trace((*STALLED, "kthread"))}, {"excerpt": captured_trace(end="")}, {"excerpt": ""}])
+def test_a_report_of_anything_else_is_a_case_of_its_own(judged, second):
+    send(judged, NOW)
+    send(judged, NOW + 1, **second)
+    assert len(judged.store.cases()) == 2 and len(open_rows(judged)) == 2    # a note each too
+
+
+def test_a_report_the_user_always_wants_is_joined_by_none_and_joins_none(judged):
+    for n in range(3):
+        send(judged, NOW + n, always_notify=True)
+    send(judged, NOW + 3)
+    judged.cases.tick(NOW + 3 + WAIT_S)
+    assert len(judged.store.cases()) == 4 and kinds(judged) == ["capture"] * 3
+
+
+def test_two_reports_with_no_trace_never_join(judged):
+    """An I/O error, a failed unit: nothing in them says that they are one happening."""
+    for n in range(2):
+        send(judged, NOW + n, title="*I/O error*", excerpt="-> 2026-11-01T08:00:0%d+00:00 vps kernel: I/O error, dev sdb" % n)
+    assert len(judged.store.cases()) == 2
+
+
+@pytest.mark.parametrize("over", ["asked", "decided", "closed", "triage off"])
+def test_a_report_joins_only_a_case_that_still_waits(judged, over):
+    e = judged
+    if over == "triage off":
+        e.cases.triage_on = False    # no question to save: every report keeps its own note and case
+    send(e, NOW)
+    [first] = e.store.cases()
+    if over == "asked":
+        e.cases.triage_started(first["id"], NOW + 1)
+    elif over == "decided":    # to the digest, its triage still queued: a verdict may come too late for what joins now
+        e.cases.tick(NOW + WAIT_S)
+        assert e.store.case(first["id"])["triage"] == "queued"
+    elif over == "closed":
+        e.dismiss_case(first["id"], NOW + 1)
+    send(e, NOW + WAIT_S + 1)
+    assert len(e.store.cases()) == 2 and lines_of(e, first, "joined") == []
+
+
+def test_a_report_that_joins_and_one_that_repeats_are_two_things(judged):
+    """Join: another report of what a waiting case is about, told by its trace, before any verdict. Repeat: the problem came
+    back after a case was judged, told by the verdict. Neither takes the other's report."""
+    from hkcore.triage import Verdict
+    e = judged
+    send(e, NOW)
+    [old] = e.store.cases()
+    e.cases.verdict(old["id"], Verdict(["the disk stalled"], push=True), None, NOW + 60)
+    at = NOW + 86400
+    send(e, at)    # the same trace, a day later: the old case was judged, so it takes no report
+    new = next(c for c in e.store.cases() if c["id"] != old["id"])
+    assert lines_of(e, old, "joined") == [] and list(e.cases._repeatable(new, at)) == [old["id"]]
+    send(e, at + 2)
+    assert len(lines_of(e, new, "joined")) == 1
+    e.cases.verdict(new["id"], Verdict(["the disk stalled again"], push=True, repeats=old["id"]), None, at + 60)
+    assert len(lines_of(e, old, "again")) == 1    # one happening, however many reports it made
+    assert e.store.case(old["id"])["closed"] is None    # it counts now, and waits for the user
+    send(e, at + 120)    # nor does a case that is open to count take a report: this one is judged by itself
+    assert len(e.store.cases()) == 3 and lines_of(e, old, "joined") == []
+    third = max(e.store.cases(), key=lambda c: c["id"])
+    assert list(e.cases._repeatable(third, at + 120)) == [old["id"]]    # not the one that was itself counted
 
 
 def _note(engine, eid):

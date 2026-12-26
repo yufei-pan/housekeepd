@@ -269,7 +269,9 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   baseline and never pushes.
 - An **event** and a **hog** push when the model says so. An event sent with `always_notify` always pushes. With no
   verdict in time they go to the digest, and a late "push" verdict still pushes them once. A pushed event's title is the
-  first sentence of the model's why, and its body holds the whole why.
+  first sentence of the model's why, and its body holds the whole why. Reports with the same kernel trace that come while the
+  first still waits for the model join its case, a `joined` line each with its excerpt, and get one verdict: a storm of them
+  is one note and one question. One sent with `always_notify` never joins.
 - A **problem that comes back** is counted on one case. When the model pushes an event and names an earlier case of that
   host as the same problem (a suggestion, what a daily look raised, or an event that pushed), that case opens again and
   waits under Needs you with its count, as in `(came back 4 times since 03-02, last 03-19 14:05)`; the push says it too
@@ -984,7 +986,8 @@ the token is one of `[tokens]` in `housekeepd.toml` and its key names the client
 Only `title` is required, and `always_notify` defaults to true. The event's host is the one the client stands for, by
 its name: a watched host's name or alias, whole (`vps`) or before the last `-` (`vps-firewatcher`). A client that names no
 watched host speaks for itself, under its own name. A `host` you send decides nothing: the case's first line, which names
-the client, quotes it when it is another. firewatcher (a journal watcher) speaks this. Any answer but a 2xx means the
+the client, quotes it when it is another. firewatcher (a journal watcher) speaks this. In `excerpt`, start the line that
+matched with `-> `, as it does: that is where housekeepd looks for the kernel trace by which reports join. Any answer but a 2xx means the
 event was not taken, so its sender should tell you by itself (firewatcher does for an `always_notify` capture, and keeps
 the others in its folder and journal). A client that sent 5000 events in 24 hours gets a 429, and the housekeepd card
 names it. When another program holds `events_listen`'s port, housekeepd runs without that listener, tries it again every

@@ -3071,3 +3071,21 @@ entries go last, in the same commit as the change:
 - Lesson: a client for any server of a kind takes, from its config, one table of fields passed through as they are, and its own
   fields win over them. The core then names no server, and what one server can do needs no release. Check at the start that
   the table can be sent at all, or its mistake shows as every request failing.
+
+## 2026-12-25 A storm is one question, joined by what its reports can't help sharing
+- Changed: an event no longer always opens a case and a note. A capture whose excerpt holds the same whole kernel trace as a
+  capture still waiting for triage, on the same host and under the same pattern, becomes a `joined` line on that case. The
+  line kind was a group's; on a capture its detail is the report's excerpt, which the page draws as plain text. The model
+  gets the first excerpt whole and of the others what they say that is new, and gives one verdict. One sent with
+  `always_notify` neither joins nor is joined. The event's answer to its sender is the same.
+- Why we had to change: one evening's test run made 138 captures of the same few memory-cap kills. Each was a question of a
+  minute to a model that takes one at a time, so 116 verdicts came after the push's wait and 11 after the half hour in which
+  a late push still goes out. A real fault in that queue would have waited behind them.
+- Original design was wrong because: it took one report for one problem. That holds for a person's report and a tool's
+  finding (which has a key), and not for a watcher that reports each time a line matches.
+- Lesson: when one happening is reported over and over, let a report join the one still waiting instead of queueing behind
+  it. Join only on a mark the happening itself makes, whole: here the path the kernel took, function by function. Joining by
+  the pattern that caught it would have saved more questions and put a real stall inside a harmless storm. Join only while
+  nothing was asked or decided about the first, so no answer is given for a report it never saw; keep every report whole;
+  show the reader what differs (a disk's number is not noise); leave out what a person said always counts. Then replay every
+  stored report both ways, and look for one that comes later or is lost.

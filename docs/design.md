@@ -1674,6 +1674,36 @@ answer is `{check, words, closed, run}`. A person's own look or a detector's cas
 word then (above, "A person's own look closes on their word"). The daily look's evidence says how each closed case closed
 (`closed (<reason>)`), so a fixed case never reads like a dismissed one; `hk case` and the page show `close_reason` already.
 
+**One storm, one question.** Something that goes wrong in a loop is reported again every few seconds. In one evening a
+test run made 138 captures, each a case and a question of about a minute: 116 of the verdicts came after the 180 s a push
+waits, and 11 after the half hour in which a push still goes out. So a report that says again what a waiting capture said
+joins its case (`Engine.on_event`, `CaseBook.join_event`): a `joined` line there with its excerpt whole, and no case and no
+note of its own (its event is stored and counted as ever).
+- **What makes two alike:** the same host, the same pattern, and the same kernel trace at the line the capture matched,
+  function by function in order (`triage.kernel_trace`). The trace must be whole: it ends with the kernel's `</TASK>`, and
+  the excerpt was not cut inside it. A frame the kernel marks `?` doesn't count (it may be a leftover on the stack). With no
+  such trace nothing joins, so an I/O error or a failed unit always has its own question, and so does a trace from a kernel
+  that prints no `</TASK>`. A pattern alone would put a real stall inside a harmless storm.
+- **When:** while the first case waits unasked and undecided (triage `queued`, `decided` empty), so within `WAIT_S`. No
+  report is put off: the verdict comes when the first one's does, and the push at the first one's deadline at the latest.
+- **Never one sent with `always_notify`,** as the first or as a later one: that is the operator's word that it pushes.
+- **What the model is shown** (`triage.full_evidence`, Claude Code too): the first excerpt whole, and of each other report its
+  time, its line and those of its lines whose wording no report before it had (`joined_reports`, capped as a tool's output
+  is). `_wording` leaves out what changes each time (times, addresses, hashes, pids, sizes) and keeps a short number that is
+  part of a name (`nvme1n1`, `flush-8:208`), so another disk shows. One sentence outside the quotes asks for one verdict on
+  them all, a push when any one needs the user, and the name of one that is a different problem.
+- **Measured** on the 421 captures the local store held (52 days), through this code with a model that takes 60 s a
+  question: 65 joined, all on that evening, whose 138 questions became 73. The median wait for a verdict fell from 1,021 s to 148
+  and none passed half an hour (39 did). None of the 65 had been worth a push. No disk stall, no I/O error and no
+  `always_notify` capture joined or was joined, and no verdict came later than without it. On the real model a joined storm of 15 was
+  kept quiet in one question of 45 s, and one with a database's kill put among a test's 11 was pushed, naming it.
+- **What it can hide:** two stalls with one trace inside three minutes share a question, and the model may miss what tells
+  them apart. Both stand whole on the case.
+
+A report that joins and one that repeats (next) are two things, and neither takes the other's: joining is decided by the
+trace, before any verdict, on a case nobody has judged; counting is decided by a verdict, on a case that was decided `push`.
+A storm that repeats an earlier problem is therefore counted there once.
+
 **A problem that comes back is counted on one case.** An event's case settles within minutes, so a disk that stalled nine
 times had nine closed cases, and the suggestion the user had answered "Watch only for now" had closed itself as idle. The
 triage model is shown the host's earlier cases with a capture's evidence (`CaseBook.earlier_cases`: a line each with the
@@ -2862,6 +2892,9 @@ A capture's verdict has `why`, `push`, `repeats` (the id of the earlier case it 
 on one case", under Cases) and `fix`. The earlier cases stand in the quoted evidence, capped as a tool's output is, and are no
 place a fix's unit may be named: they name other days' units. The local store's fullest host had 37 such lines, 6.7 KB, when
 this was built.
+
+Reports with the same kernel trace that come while a capture's case waits are one question ("One storm, one question", under
+Cases).
 
 **The daily look.** At `look_at` each reachable host gets a look case: processes, services, its findings and recent
 cases, and the inbox notes that are due. Its lines go into the digest, which waits up to 15 minutes for them.

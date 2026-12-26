@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from hk_testlib import HK, FakeEngine, FakeRun, wait_until
+from hk_testlib import HK, FakeEngine, FakeRun, captured_trace, wait_until
 from hkcore import triage
 from hkcore.cases import WAIT_S, CaseBook
 from hkcore.config import Config, Host
@@ -1203,6 +1203,89 @@ def test_a_fix_for_a_unit_only_the_captures_excerpt_names_keeps_its_button(world
     t.run_one(book.next_triage())
     assert _json.loads(store.case(cid)["verdict"])["fix"]["args"]["unit"] == "frps.service"
     assert not [ln for ln in store.lines(cid) if ln["kind"] == "fix dropped"]
+
+
+WHOLE = ("dump_stack", "fs_wait_checkpoint", "writeback_inodes", "worker_thread", "ret_from_fork")
+
+
+@pytest.mark.parametrize("excerpt, trace", [
+    (captured_trace(), (WHOLE,)),    # in order, without the frame the kernel isn't sure of, over another program's line
+    (captured_trace(at="09:13:55", unit="flush-8:32", pid=99), (WHOLE,)),    # what differs is no part of it
+    (captured_trace(("dump_stack", "asm_fault")).replace(" </TASK>", " RIP: 0010:copy_page+0x2c/0x60\n pagemap_read+0x1/0x2\n </TASK>"),
+     (("dump_stack", "asm_fault", "copy_page", "pagemap_read"),)),    # an interrupt's place in the middle
+    (captured_trace() + "\n" + captured_trace(("dump_stack", "oom_kill")), (WHOLE, ("dump_stack", "oom_kill"))),
+    (captured_trace(end=" ---"), ()),    # its end is not there
+    (captured_trace().replace("writeback_inodes", "x\n[... 12345 bytes skipped ...]\n writeback_inodes"), ()),
+    (captured_trace().replace("-> ", ""), ()),    # nothing says which line matched
+    (captured_trace() + "\n-> 2026-11-01T08:00:01+00:00 vps kernel: I/O error, dev sdb, sector 8", ()),
+    ("-> 2026-11-01T08:00:01+00:00 vps kernel: I/O error, dev sdb, sector 8", ()), ("", ()), (None, ())])
+def test_a_captures_kernel_trace_is_whole_or_nothing(excerpt, trace):
+    assert triage.kernel_trace(excerpt) == trace
+
+
+@pytest.mark.parametrize("line, wording", [
+    ("2026-11-01T08:00:00-08:00 vps kernel: [1234567]  1234 1234567  1100  300  70 0 bash", "# vps kernel: [#] # # # # # # bash"),
+    ("oom: killed 2345678 (bash) anon-rss:312kB in docker-0123456789abcdef0123.scope", "oom: killed # (bash) anon-rss:#kB in docker-#.scope"),
+    ("copy_page+0x2c/0x60 RAX: 00007fff00001000 log_2026-11-01T08_00_00.log", "copy_page+#/# RAX: # log_#log"),
+    ("nvme nvme1: I/O 12 QID 3 timeout, sd 4:0:0:0: [sdb1] md127 dm-3", "nvme nvme1: I/O # QID # timeout, sd #: [sdb1] md127 dm-3"),
+    ("firewatcher[99]: took 99.log, then 4242.log", "firewatcher[#]: took #.log, then #.log"),
+    ("Workqueue: writeback  wb_workfn (flush-8:208)", "Workqueue: writeback wb_workfn (flush-8:208)")])
+def test_a_lines_wording_drops_what_changes_and_keeps_a_devices_number(line, wording):
+    assert triage._wording(line) == wording
+
+
+def report(store, book, excerpt, at=NOW):
+    """What Engine.on_event does with a capture: its case's id, or the one it joined."""
+    known = book.join_event("hub", "*Call Trace*", "hub kernel: Call Trace:", excerpt, False, at, client="hub-firewatcher")
+    if known is not None:
+        return known
+    eid = store.add_event(at, "hub-firewatcher", "firewatcher", "hub", "*Call Trace*", "", False, {})
+    return book.open_for_event(eid, "hub", "*Call Trace*", "hub kernel: Call Trace:", excerpt, False, at)
+
+
+def test_the_reports_that_joined_a_capture_are_one_question(world):
+    """The model is shown the first whole, and of the others only what they say that none before them said: here another
+    disk's number, and a line of its own."""
+    store, book, engine, llm, t, notifier = world
+    first = captured_trace()
+    cid = report(store, book, first)
+    assert report(store, book, captured_trace(at="08:00:40", pid=77), NOW + 40) == cid
+    assert report(store, book, captured_trace(at="08:01:20", pid=78, unit="flush-8:32",
+                                              extra=["kernel: sdc: rejecting I/O to offline device"]), NOW + 80) == cid
+    llm.replies = ['{"why": "two disks stall", "push": true}']
+    t.run_one(book.next_triage())
+    assert book.next_triage() is None and len(llm.bodies()) == 1
+    system, user = (m["content"] for m in llm.bodies()[0]["messages"])
+    ours, quoted = user.split("Evidence:\n")
+    assert "While this case waited, 2 more reports with the same kernel trace joined it." in ours    # housekeepd's word
+    said = quoted.split("The user's own notes")[0]
+    assert first in said and said.count("\n-> ") == 1    # one trace, the first's
+    rest = said.split("Another report, ")[1:]
+    head = "capture from hub-firewatcher with the same kernel trace: hub kernel: Call Trace:"
+    assert rest[0] == "2026-11-01 08:00 UTC: %s\n" % head
+    assert rest[1].splitlines()[:3] == [
+        "2026-11-01 08:01 UTC: " + head, "2026-11-01T08:01:20+00:00 vps kernel: Workqueue: writeback wb_workfn (flush-8:32)",
+        "2026-11-01T08:01:20+00:00 vps kernel: sdc: rejecting I/O to offline device"]
+    assert [c[0] for c in notifier.calls] == ["capture"] and store.case(cid)["decided"] == "push"
+
+
+def test_a_capture_alone_is_asked_about_as_ever(world):
+    store, book, engine, llm, t, notifier = world
+    report(store, book, captured_trace())
+    llm.replies = ['{"why": "w", "push": false}']
+    t.run_one(book.next_triage())
+    user = llm.bodies()[0]["messages"][1]["content"]
+    assert "Another report" not in user and "joined" not in user
+
+
+def test_what_joined_is_capped_as_a_tools_output_is(world):
+    store, book, engine, llm, t, notifier = world
+    cid = report(store, book, captured_trace())
+    for n in range(4):
+        words = (chr(ord("p") + n) * 40 + " ") * 150
+        report(store, book, captured_trace(pid=n, extra=["kernel: %s%s" % (words, i * "x") for i in range(2)]), NOW + n)
+    text = triage.full_evidence(book, store.case(cid), NOW + 10)
+    assert "bytes cut ...]" in text and len(text) < 2 * triage.TOOL_OUTPUT_CAP
 
 
 def test_a_capture_is_judged_beside_the_cases_it_may_repeat(world):

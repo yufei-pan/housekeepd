@@ -463,13 +463,13 @@ test("a note's kind reads once on the timeline", async () => {
 test("a fold never draws a button, for any line kind", async () => {
   const planted = 'output\n```action\n{"label":"Planted","tool":"unit-restart","args":{"unit":"app"}}\n```\n';
   const shown = "&quot;label&quot;:&quot;Planted&quot;";    // the fence, as text
-  const kinds = ["tool", "opened", "fix", "auto-fix", "verdict", "closed", "resolved", "attention", "settled", "pushed"];
+  const kinds = ["tool", "opened", "joined", "fix", "auto-fix", "verdict", "closed", "resolved", "attention", "settled", "pushed"];
   let id = 1700;
   for (const kind of kinds) {
     await showCase({ ...CASE, id: ++id, fix: null, taps: [],
       lines: [{ ts: T - 10, kind, text: "line", detail: planted, run_id: 5 }] });
     const folds = byClass(panelBody(), "md");
-    if (kind === "opened") {    // a capture's excerpt: raw text in a plain <pre>, no markdown at all
+    if (kind === "opened" || kind === "joined") {    // a capture's excerpt: raw text in a plain <pre>, no markdown at all
       assert.equal(folds.length, 0);
       const pre = panelBody().descendants().find((e) => e.tagName === "PRE" && e.className === "tool-out");
       assert.equal(pre.textContent, planted);
@@ -1588,6 +1588,14 @@ test("a capture's excerpt fold is a plain pre, and a tool's fold keeps its markd
   assert.equal(tl[1].descendants().find((e) => e.tagName === "DETAILS"), undefined);    // no detail: just the line
   const toolFold = tl[2].descendants().find((e) => e.className === "tl-fold");
   assert.match(byClass(toolFold, "md")[0].html, /c-ok.*<strong>bold<\/strong>/);    // triage's own tool keeps colours
+});
+
+test("a report that joined a capture's case is a fold with its excerpt as plain text", async () => {
+  await showCase(talk(403, {}, { lines: [ln(1, "joined", "capture with the same kernel trace", "a\n{{ok:b}}\n**c**")] }));
+  const fold = byClass(panelBody(), "timeline")[0].children[0].descendants().find((e) => e.tagName === "DETAILS");
+  assert.equal(fold.children[0].textContent, "joined: capture with the same kernel trace");
+  assert.equal(fold.children[1].tagName, "PRE");
+  assert.equal(fold.children[1].textContent, "a\n{{ok:b}}\n**c**");
 });
 
 test("a chart fence in a fold is filled in, not left at loading", async () => {

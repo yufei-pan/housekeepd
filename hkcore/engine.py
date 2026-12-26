@@ -1725,7 +1725,8 @@ class Engine:
 
     def on_event(self, client, payload, now):
         """An event (a firewatcher capture): stored, shown as a note for EVENT_KEEP_S, and a capture case opened,
-        which triage judges and which pushes within WAIT_S by the rules (cases.py); nothing is pushed here. When it
+        which triage judges and which pushes within WAIT_S by the rules (cases.py); nothing is pushed here. One that says
+        again what a waiting capture said joins its case instead (CaseBook.join_event), with no note of its own. When it
         cannot be stored this raises, so the sender is told and can push it itself. `always_notify` (older senders:
         `push`) says the capture always pushes; `excerpt` is the capture's text, cut at EXCERPT_MAX bytes. A client past
         EVENTS_DAY_MAX is refused too (TooManyEvents), so a sender gone wrong doesn't fill the store.
@@ -1766,6 +1767,9 @@ class Engine:
                 self.events_refused[client] = now
                 raise TooManyEvents("%s has sent %d events in 24 h: this one is not taken" % (client, EVENTS_DAY_MAX))
             eid = self.store.add_event(now, client, source, host, title, fields["body"], always, stored)
+            if self.cases.join_event(host, title, fields["body"], excerpt, always, now, client=client,
+                                     sent_host="" if own else sent) is not None:
+                return eid    # the case it joined has its note
             fid = self.store.upsert_finding(source, host, "event:%d" % eid, key="event:%d" % eid, level="note",
                                             text=title, now=now, seen_streak=1, missing_streak=0,
                                             expires=now + EVENT_KEEP_S)

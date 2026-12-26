@@ -707,7 +707,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: the count on a problem that comes back ("came back 4 times since ...") can be higher than the
   number of times it happened: when one occurrence makes two events and the model names the same case for both, each
-  counts. The case lists every one with its time, so two close together can be seen.
+  counts. The case lists every one with its time, so two close together can be seen. (Reports with the same kernel trace
+  that come while the first still waits for its verdict are one case, and count once.)
 - Why: nothing in an event says that it belongs to an earlier one. On the one real case seen the two events of one disk
   stall came 78 minutes apart, and a waiting time long enough to join them would also join two real stalls.
 - Revisit when: a count is misleading in practice, or events begin to carry something that names their occurrence.

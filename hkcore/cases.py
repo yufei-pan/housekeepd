@@ -25,7 +25,7 @@ from hkcore.config import find_host
 from hkcore.notify import ACTIONS_MAX, BODY_MAX, LINE_MAX, PRIORITY, clean_text, cut_marked, cut_words
 from hkcore.store import IDEA_PREFIX, MODEL
 from hkcore.toolspec import canonical_args, expected_list, fix_label, overlay_file
-from hkcore.triage import cap_output, decides_push, find_tool, refused_restart
+from hkcore.triage import cap_output, decides_push, find_tool, kernel_trace, refused_restart
 
 WAIT_S = 180    # from the case opening to its push, at the latest
 #   at xhigh, every triage's level: a simulation of the real alerts of 2026-11-03 to 11-07, with xhigh replay times,
@@ -576,14 +576,46 @@ class CaseBook:
                 always_notify=int(bool(always_notify)))
             if finding_id is not None:
                 self.store.set_finding_case(finding_id, cid)
-            by = " from " + client if client else ""
-            if sent_host:    # the sender's own text: in quotes, on one line, cut
-                known = self.config.secrets()
-                by += " (host as sent: %s)" % json.dumps(scrub.head(sent_host, SENT_HOST_MAX, known))
-            self.store.add_line(cid, now, "opened", "capture%s: %s%s" % (by, title, " (always notify)" if always_notify
-                                                                           else ""),
+            self.store.add_line(cid, now, "opened", "capture%s: %s%s" % (
+                self._sent_by(client, sent_host), title, " (always notify)" if always_notify else ""),
                                 detail=scrub.cut(excerpt, EXCERPT_MAX, self.config.secrets()) if excerpt else None)
             return cid
+
+    def _sent_by(self, client, sent_host):
+        """` from <client>`, and the host its sender named when that is not the case's own (its own text: quoted, cut)."""
+        by = " from " + client if client else ""
+        if sent_host:
+            by += " (host as sent: %s)" % json.dumps(scrub.head(sent_host, SENT_HOST_MAX, self.config.secrets()))
+        return by
+
+    def join_event(self, host, title, body, excerpt, always_notify, now, *, client="", sent_host=""):
+        """The id of the waiting case this report of a capture joined, or None: then it opens its own (open_for_event). It joins
+        while that case waits to be judged (queued and undecided, so for at most WAIT_S), and only when host and pattern are
+        the same and both excerpts hold the same whole kernel trace (triage.kernel_trace): a storm of one happening is then
+        one question. It becomes a `joined` line there, its excerpt whole. Never one that always pushes: that is the user's
+        word on it. Another thing than _count, which counts on an old case what a verdict says came back: that one is
+        decided `push`, and this one undecided."""
+        trace = () if always_notify else kernel_trace(excerpt)
+        if not trace:
+            return None
+        with self._locked():
+            for case in self.store.triage_rows(("queued",)):
+                if (case["kind"], case["host"], case["title"], case["decided"]) != ("capture", host, title, None) \
+                        or case["always_notify"]:
+                    continue
+                first = next((ln["detail"] for ln in self.store.lines(case["id"]) if ln["kind"] == "opened"), "")
+                if kernel_trace(first) == trace:
+                    known = self.config.secrets()
+                    line = scrub.head(one_line(body or ""), LINE_MAX, known)
+                    self.store.add_line(case["id"], now, "joined", "capture%s with the same kernel trace%s" % (
+                        self._sent_by(client, sent_host), ": " + line if line else ""),
+                                        detail=scrub.cut(excerpt, EXCERPT_MAX, known))
+                    return case["id"]
+        return None
+
+    def reports_joined(self, case):
+        """How many reports have joined a capture's case (join_event)."""
+        return sum(ln["kind"] == "joined" for ln in self.store.lines(case["id"])) if case["kind"] == "capture" else 0
 
     # -- the inbox and the daily look ------------------------------------------------------------------------
 

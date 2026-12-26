@@ -1201,8 +1201,8 @@ function plainFold(ln, text) {
 
 // One timeline line. What Claude says, and what a person or the daemon said to it, never goes near the data blocks:
 // `you`, `asked` and `agent` are plain text, `claude` is text-only markdown, a `claude-tool` is a plain <pre>. So is
-// the excerpt of a capture (an `opened` line with a detail): log lines from outside, which no tool shaped. A triage
-// tool's output keeps its markdown and colours.
+// the excerpt of a capture (an `opened` or `joined` line with a detail): log lines from outside, which no tool shaped. A
+// triage tool's output keeps its markdown and colours.
 // How they read: Claude's words are the main text, the whole width, under a "Claude · HH:MM" header when the speaker
 // changes; a person's words are a box under "You · HH:MM"; everything else is a log line (time, then smaller, muted
 // text), and Claude's tool calls are compact rows (callEl). `spoke`: Claude has spoken since the last line that was
@@ -1229,7 +1229,7 @@ function lineEl(ln, now, name, spoke = false) {
   let body;
   if (ln.kind === "asked" || ln.kind === "agent") {
     body = el("span", { class: `tl-x tl-${ln.kind}` }, text);
-  } else if (ln.kind === "opened" && ln.detail) {
+  } else if ((ln.kind === "opened" || ln.kind === "joined") && ln.detail) {
     body = plainFold(ln, text);
   } else {
     body = ln.detail ? foldEl(text, ln) : el("span", { class: "tl-x" }, withDates(text));
