@@ -1667,8 +1667,8 @@ name, and its CPU still counts.
 ## Cases
 
 `cases.CaseBook` holds every case in the store, with its deadline and a timeline. A case has a source (a finding,
-an event, a note, the daily look, an ask, the agent, the scout) and a kind (rule, security, capture, hog, detector,
-finding, note, look, review, ask, tool, scout, suggestion).
+an event, a note, the daily look, an ask, the agent, the scout, the safe list) and a kind (rule, security, capture, hog,
+detector, finding, note, look, review, ask, tool, scout, suggestion, autofix).
 
 **A tap on a finding.** `Engine.finding_case` is where Look into it on a finding goes: under the engine's lock, the case
 the finding has (open or closed), else a new one of kind `finding` (`open_for_finding`), so two taps reach one case. A
@@ -1935,7 +1935,7 @@ was held to `digest_at` with no words but "Open the case to review it.": the sco
 found at one waited seven hours, and the user had asked to be pinged when something about security is found.
 
 **Conversations.** An `ask` case is a conversation with Claude Code that started from the user's words, on the local
-host (else the first). It is decided (`none`) from the start, so it never pushes and closes by Dismiss, or by itself
+host (else the first). It is decided (`none`) from the start, so it never pushes and closes by Dismiss or Resolve, or by itself
 after 7 days idle with no prompt open. A `tool` case is a tool Claude wrote: no triage, due at once, and it pushes as
 `proposal`. Neither says a verdict is missing, and each is `note` level unless a prompt waits (`warn`). Any case can
 hold a conversation, in the timeline kinds `you`, `claude`, `claude-tool`, `asked` and `agent`. `CaseBook.add_agent_line`
@@ -2046,7 +2046,8 @@ read is held, saying so, and filing that key is how the scout tells the user.
 **The scout's turn** (`agent.py`). `maybe_scout`, on the daemon's 60 s loop beside `maybe_look`, does nothing with no
 `[scout] at` or the agent off, so a look the agent missed comes when it is back that day. At or after `at` it writes meta
 `scout_day` first, so a restart never looks twice in a day. An open scout with no turn going (`idle`, or never started)
-closes `failed`, with no push of its own. One whose look is still on (`look_on`), in any state, is replaced
+closes `failed`, with no push of its own. One whose look is still on (`look_on`), in any state, is today's look when it
+was opened today (a look started now before `at`): the day is written and nothing opens. One from an earlier day is replaced
 (`_take_over`): a prompt it holds is denied with `TAKEN_OVER` ("a newer run of this scheduled look took over"), its turn
 stops as a Stop does, and it closes `replaced by the next day's look`. That is the one way a look nobody watches ends,
 since no turn ends by its age or a prompt by time. A reply running on one, or a look a person stopped that is still
@@ -2106,9 +2107,8 @@ in `Config.agent_cwd` (made at the first spawn: by default an empty folder `agen
 reads its working folder with no tap in any turn, and what is outside it goes to the mode (a tap in `default`); a typed turn
 reaches other paths by their full names) and in its own process group. A case has at most one process. Every turn runs
 in `[agent] turn_mode`, whatever started it: typed words, a look (also one on a finding), a `tell`, a pick-up, a
-carry-on, the scout's own turn. What started it decides no mode. It decides whether the turn takes a slot; whether a person typed
-into it, at its start or later, decides whether it pushes its result when it ends past TYPED_PUSH_S and whether its
-failure counts as a note outage (*The typed mark*, below). `typed_mode`,
+carry-on, the scout's own turn. What started it decides no mode. It decides whether the turn takes a slot, and whose it is
+(*Whose turn it is*, below). `typed_mode`,
 which set the mode of typed turns until 2026-12-13, is read as nothing. The mode, the settings, the system prompt and
 `--tools` go on every spawn. `--tools` is the built-in tools a turn has, whatever its rules (it names no MCP tool): `AGENT_TOOLS`, a list of what is wanted, or `SCOUT_TOOLS` for a scout's own turn.
 Every spawn also passes `DECLARED`, so a turn starts from what housekeepd hands it and the user's own `~/.claude` alone:
@@ -2176,12 +2176,23 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   exceptions: a word a scout's look takes is the look's (`_typed_to`; *What differs*, above), and words that a process
   may have read after its first `init`, when it ends with neither a good result nor a limit, go back untyped, behind a
   caution (`_unproved`). A turn a typed word starts begins at once and takes no
-  slot (`no_words`). A turn a person typed into (`typed_at`: set when it is claimed for a typed word, or when one is
-  written to it) pushes its result when it ends if it ran TYPED_PUSH_S from then, and its failure doesn't count as a note
-  outage (`_note_failure`); nor does that of a turn a person's tap started or reached.
+  slot (`no_words`). `_Process.typed` says that one started the process or was written to it.
   A look carried on by a restart or a limit's retry starts as the look's own, untyped, so it
-  takes a slot and its failure counts; a session gone at a `--resume` is the exception: the look it starts over keeps a
-  person's `typed_at`.
+  takes a slot; a session gone at a `--resume` is the exception: the look it starts over keeps a person's mark.
+- *Whose turn it is* stands in the row: `cases.agent_asked_at`, when a person's first word or tap reached the turn, NULL
+  for a turn that is nobody's. `_reached` writes it once, at the moment they ask, at the three doors that words and taps
+  come through: `look` (Look into it, Accept, a push's Ask Claude, a look started now), `_deliver` (typed words, an
+  Approve or a Reject) and `answer` (to its prompt). So it holds whether the turn runs, closes, or waits for the limit or a
+  slot. Nobody's are a pick-up, the daily look and what a Claude turn's decision starts, with two exceptions that count as a
+  person's: a decision that takes along typed words which a start that failed left held (`_deliver`; the time is then the
+  decision's), and the look that a turn starts with `hk scout`, since the route doesn't say who called. The first one
+  counts, and it stays until the turn's end or a Stop (`OVER`): nothing is written where a turn is cut, so a restart, the
+  limit and a daemon killed outright leave it as it was for what carries the turn on. Four rules read it. A person's turn pushes its end
+  when that comes `TYPED_PUSH_S` or more after they asked (`_wants_result`: a quicker one they see where they asked, and
+  one a push's button asked for always pushes). Its prompt pushes at night too, but not again when a restart has it asked
+  once more (*A prompt's push*, in *Pushes and the digest*). Its failure is no outage (`_note_failure`). It says that it
+  waits for the limit even when another case's push has named that reset (`_claim_push`). A row from before the column has
+  NULL, so a turn that an upgrade cuts is nobody's, as it was then.
 - *Slots.* `max_running` is not set by default, and then nothing waits for a slot (2026-11-07, the user: "No cap").
   When a config sets it, it counts live processes that neither a typed word nor a person's `look` started; that never
   changes for a process, so a typed reply to one doesn't free its slot. Typed words never wait and take no slot, and neither does a person's `look` (a tap
@@ -2312,7 +2323,9 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   then goes one of three ways. If `agent_continued` is 0, it is set to 1 before the spawn, and a `--resume` goes
   through `_admit` with `restart_message(held)`: through the slots, unless a typed word is among the words it carries
   (their marks: *The typed mark*), which take no slot. If it is 1, the case goes `idle`/`failed` with a line and a push, and any
-  held words stay for the next message. A `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a Stop that
+  held words stay for the next message; but a `waiting` case, cut while it waited for an answer and not at its work, is
+  carried on whatever the count, which starts again at 0, so its question comes back after every restart (each costs
+  one more `--resume` and, outside the night, one more push while nobody answers). A `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a Stop that
   the exit never got to write (`stop_turn` writes that word early for this), or a good `result`, which the
   process's end writes at a daemon's stop. It is never continued and never told it was cut off, and it goes `idle`, or
   `queued` when words came after it; this comes before the no-command check, so a Stop is never reported as a failure.
@@ -2554,10 +2567,9 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   which a test holds to it). Not `visible` on the whole line, which would escape every accent and dash in Claude
   Code's own sentences, and not inside `_seen`,
   whose result is what an Allow compares. The row keeps the why in `agent_prompts.why`: `''` when
-  Claude Code gave nothing, NULL in a row from before the column (the start voids that row's open prompt; one it could
-  not void shows no line). Every view's `why` is `why_line`'s, built here and nowhere else: "Why Claude Code asked: "
+  Claude Code gave nothing. Every view's `why` is `why_line`'s, built here and nowhere else: "Why Claude Code asked: "
   and the row's line, or "Claude Code gave no reason" for a tool's call with none, so the absence shows; a question or a
-  plan, which asks the person by its nature, has `""` there unless Claude Code gave a reason, and so has a NULL row. The
+  plan, which asks the person by its nature, has `""` there unless Claude Code gave a reason. The
   page shows it under the description (the case page and Needs you); `hk prompts`, `hk ask` and `hk status` print it
   under the description; the dashboard, which has no description, has it under the case's own line; `hk tui` has it in
   a case's view and on its dashboard, not in a Needs-you list row, which points at the opened prompt; a push ends with
@@ -2578,8 +2590,10 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   into prompts for the person (more asking, not less). A refusal is no prompt: its one line says who refused the call
   as Claude Code says it, its type or else, for an entry, its call's result's own words, and claims no kind when neither
   does (*Blocks*).
-- *How a prompt ends.* An answer; a `control_cancel_request`, which voids it with no answer sent; the process's end,
-  which voids it; or, on a scout, the next day's look, which denies it with `TAKEN_OVER`. Nothing denies a prompt by
+- *How a prompt ends.* An answer; a `control_cancel_request`, which voids it with no answer sent; the process's end or a
+  Stop, which void it (a Dismiss stops the turn too, and a Resolve that closes the case by the person's word; one whose
+  check settles it, or leaves the case open, lets the turn go on); a restart, which voids it, and the turn it carries on
+  asks again (*Restart*, above); or, on a scout, the next day's look, which denies it with `TAKEN_OVER`. Nothing denies a prompt by
   time: on a note, a Look into it or a typed ask it waits for the user, a day or a week. An answer after an hour costs a
   cold re-read of the conversation, since Claude's prompt cache keeps it an hour: a cost, never a reason to deny. Each
   writes one `asked` line. A `result` while one is open
@@ -2980,18 +2994,19 @@ such note starts at once; with one set, each free slot takes one note. The rest 
 goes first. None starts while the agent is off, `limit_reached`, or failing (below). The empty `agent_state` means one
 try: a spawn that fails, or a new session's process that ends before its first `init`, clears a session that never began, but
 leaves `idle`, so nothing retries, and a Stop likewise.
-A failed note stays under Needs you, and a tap or typed words can start it again. It changes nothing without a tap. It
-ends one of three ways: `hk settle`, one Inbox line and no push; a prompt, which pushes as any prompt does; or open,
+A failed note stays under Needs you, and a tap or typed words can start it again. A pick-up is told to change nothing
+without asking (`NO_WORDS`), and what it may run the mode decides (the classifier in `auto`, a tap in `default`). It
+ends one of three ways: `hk settle`, one Inbox line and no push; a prompt, which pushes as any prompt does, but not
+between 01:00 and the digest, which then carries it (an urgent or security note's still pushes); or open,
 under Needs you, labelled `Claude looked` (`claude_label`: a session, and a last turn that didn't fail or hit the
 limit; a failed one reads `for Claude Code`, and the digest's "Needs Claude Code" counts the notes that label says, a
-failed pick-up's included). A failed turn nobody asked for (`_Process.nobodys`: a start of housekeepd's own that no typed
-word and no tap reached, the rule that also sends its prompt to the digest at night; `_note_failure`, in
-`_finish` and `_abandon`) stores its time
+failed pick-up's included). A failed turn nobody asked for (*Whose turn it is*, in *Running Claude Code*;
+`_note_failure`, in `_finish` and `_abandon`) stores its time
 in the `agent_failing` meta row, and no note is picked up for `LIMIT_RETRY_S` from it (checked again before each note,
 since a spawn that can't start fails at once), so one outage can't spend every waiting note's only try; then they go
 one at a time, none while one runs, so a long outage spends a note an hour. The row stays until a turn ends well: the
 first failure pushes "Claude Code is failing" once for the whole outage, and a person's tap is never held. An out-of-
-limit push for a turn nobody typed is sent only if no other case's episode named the same reset: one push per limit.
+limit push for a turn that is nobody's is sent only if no other case's episode named the same reset: one push per limit.
 `look(pickup=True)` sets `agent_push_result` to 2 on an urgent or security note, so only that note's open end pushes
 its result (see Pushes and the digest). Memory holds nothing of this, so a restart keeps it.
 
@@ -3192,10 +3207,17 @@ it; the scout reviews it, through `listeners:<host>`.
   to ntfy's limits (see Secrets below). `notify.shown_body()` is the one transform of a body, for the send and for the check below.
 - **A prompt's push** (`agent.prompt_push`, kind `prompt`) is queued by the runner's tick once a prompt has been open
   `PROMPT_PUSH_S`, so someone at the page isn't pinged. One asked between 01:00 (`NIGHT_FROM`) and `digest_at`, by a turn
-  nobody typed or tapped (an Approve or a Reject that the turn is told of, and an answer to one of its prompts, are taps:
-  `_Process.tapped`; an Approve a restart finishes is none) and whose result nobody waits for (`agent_push_result`, below: an urgent or security note's
+  that is nobody's (*Whose turn it is*, in *Running Claude Code*; an Approve a restart finishes is no tap) and whose result nobody waits for (`agent_push_result`, below: an urgent or security note's
   prompt pushes at any hour), has no push: the digest carries it (`AgentRunner.digest_parts`), and the page has it at
-  once. The hour it was asked at decides, so it isn't pushed as well after the digest. Its `push_id` goes on the prompt's row. It is `security` for the
+  once. Nor has one that any turn asks in those hours after an earlier prompt has rung and ended with no answer
+  (`Store.rang_unanswered`): a restart voids a question, and the turn it carries on asks again, which is no reason to wake
+  them a second time. It has rung when ntfy took its push (the push's row says `sent`, or has been pruned since): one that
+  never left, and that the restart withdrew, rings when it is asked again. Of the prompts asked since the case's last
+  answer, a person's turn counts those that ended at their first word or tap or later (by `answered`, on a voided one the
+  time it was voided, not by when it was asked: one still open when they came to the case counts, one an earlier turn left
+  doesn't), and a turn that is nobody's counts them all. The prompts' and pushes' rows say all of it, so it holds over
+  every restart of the night, and their answer ends it. The hour it was asked at decides, so it isn't pushed as well after
+  the digest. Its `push_id` goes on the prompt's row. It is `security` for the
   notifier's purposes: never held by the cap. It never waits for the window, so it is never in a summary. Allow and Deny (`POST api/prompt/<code>/allow|deny`) need all of: kind `tool`, tool `Bash`, no
   `requires_user_interaction`, a page URL, a command of at most 240 characters with no run of three spaces (a
   collapsed notification could hide a tail), a tool input holding only `command`, `description`, `timeout` and
@@ -3221,14 +3243,15 @@ it; the scout reviews it, through `listeners:<host>`.
   `detail` and outlives its case, for `ASK_CODE_TTL_S`.
 - **A turn's result** pushes (kind `agent`, body `agent_why` or "open the case", title `Claude finished: <the case's
   title>` or `Claude failed: <...>`, `security` for a security note; `agent_why` is the first line of Claude's last words, as
-  plain text: no marks of bold or code, what stands between backticks as written, cut at a word, `_why_of`) at the turn's end when the case's `agent_push_result` says to. A failed
-  turn's body is always "open the case", since `agent_why` may still hold an older turn's. The column is 1 when someone
-  asked (`look(push_result=True)`, also on a turn already running or waiting; the tick sets it for a process whose
-  typed words are `TYPED_PUSH_S` old) and 2 for a pick-up of an urgent or security note, which pushes only while the
-  note is still open: Claude settling it is "no push". It lives only in the row, so a restart keeps it and the
-  continued turn's end pushes; a good turn a restart finds in `closing` pushes (and clears the column and the episode)
-  at that start instead. It clears when it pushes. A `limited`, resuming or restarting case keeps it, since its turn
-  isn't over. A Stop or a second restart clears it with no result push: the first was asked for, and the second has a
+  plain text: no marks of bold or code, what stands between backticks as written, cut at a word, `_why_of`) at the turn's end when a person asked for the turn `TYPED_PUSH_S` or more before it
+  (`agent_asked_at`: *Whose turn it is*, in *Running Claude Code*), or when `agent_push_result` says to (`_wants_result`).
+  A failed turn's body is always "open the case", since `agent_why` may still hold an older turn's. `agent_push_result` is 1
+  when a tap on a push asked for the result (`look(push_result=True)`, also on a turn already running or waiting) and 2
+  for a pick-up of an urgent or security note, which pushes only while the
+  note is still open: Claude settling it is "no push". Both columns live only in the row, so a restart keeps them and the
+  continued turn's end pushes; a good turn a restart finds in `closing` pushes (and clears the columns and the episode)
+  at that start instead. They clear at the turn's end. A `limited`, resuming or restarting case keeps them, since its turn
+  isn't over. A Stop or a second restart clears them with no result push: the first was asked for, and the second has a
   push of its own. There is no digest line per turn.
 - With `fix_buttons = "view"` every button, Allow, Deny and Ask Claude included, is a VIEW link to `#case/<id>`.
 - The digest goes once a day at `digest_at`. Its first lines had no push, so no size cut drops them: what the daily looks
@@ -3492,7 +3515,7 @@ names its address.
 `Sec-Fetch-Site`). That stops browsers. Other clients send no such headers, so a page run of a tool that takes a confirm
 (`changes` or `needs_confirm`) must also carry the **run code**: a secret made at each start that only `/api/status` hands out, to page
 callers. `hk` needs no code. The push button's `/api/fix/<code>` runs exactly one fix, once (409 while an auto-fix
-holds its problem, and the code is kept), and an offer's `/api/safe/<code>` approves exactly one offer, once.
+holds its problem or another tapped fix runs for it, and the code is kept), and an offer's `/api/safe/<code>` approves exactly one offer, once.
 
 **A metric's history.** `GET /api/history?metric=&host=&since=<duration>` (or `from=&to=`; 24 h when neither is given)
 answers `{metric, host, points}`. A metric no host has is a 404, whether or not a host is asked, and so is a host

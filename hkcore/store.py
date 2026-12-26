@@ -52,7 +52,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS findings_open ON findings (tool, host, ident) 
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, ts REAL, client TEXT, source TEXT, host TEXT, title TEXT, body TEXT, push INTEGER, payload TEXT);
 CREATE TABLE IF NOT EXISTS pushes (id INTEGER PRIMARY KEY, created REAL, kind TEXT, title TEXT, body TEXT, priority INTEGER, status TEXT, attempts INTEGER DEFAULT 0, next_try REAL, sent REAL, error TEXT, click TEXT, actions TEXT, security INTEGER DEFAULT 0, case_id INTEGER);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE IF NOT EXISTS cases (id INTEGER PRIMARY KEY, host TEXT, source TEXT, kind TEXT, title TEXT, ident TEXT, finding_id INTEGER, event_id INTEGER, evidence TEXT, opened REAL, closed REAL, close_reason TEXT, priority INTEGER, deadline REAL, triage TEXT, tries INTEGER DEFAULT 0, verdict TEXT, decided TEXT, decided_at REAL, push_id INTEGER, always_notify INTEGER DEFAULT 0, urgent INTEGER DEFAULT 0, security INTEGER DEFAULT 0, after TEXT, sender TEXT, needs_claude INTEGER DEFAULT 0, card TEXT, actions TEXT, autofix TEXT, agent_session TEXT DEFAULT '', agent_state TEXT DEFAULT '', agent_continued INTEGER DEFAULT 0, agent_held TEXT, agent_why TEXT DEFAULT '', agent_last TEXT DEFAULT '', agent_resume_at REAL, agent_push_result INTEGER DEFAULT 0, idea TEXT DEFAULT '', agent_reply INTEGER DEFAULT 0, listed TEXT);
+CREATE TABLE IF NOT EXISTS cases (id INTEGER PRIMARY KEY, host TEXT, source TEXT, kind TEXT, title TEXT, ident TEXT, finding_id INTEGER, event_id INTEGER, evidence TEXT, opened REAL, closed REAL, close_reason TEXT, priority INTEGER, deadline REAL, triage TEXT, tries INTEGER DEFAULT 0, verdict TEXT, decided TEXT, decided_at REAL, push_id INTEGER, always_notify INTEGER DEFAULT 0, urgent INTEGER DEFAULT 0, security INTEGER DEFAULT 0, after TEXT, sender TEXT, needs_claude INTEGER DEFAULT 0, card TEXT, actions TEXT, autofix TEXT, agent_session TEXT DEFAULT '', agent_state TEXT DEFAULT '', agent_continued INTEGER DEFAULT 0, agent_held TEXT, agent_why TEXT DEFAULT '', agent_last TEXT DEFAULT '', agent_resume_at REAL, agent_push_result INTEGER DEFAULT 0, idea TEXT DEFAULT '', agent_reply INTEGER DEFAULT 0, listed TEXT, agent_asked_at REAL);
 CREATE INDEX IF NOT EXISTS cases_by_closed ON cases (closed);
 CREATE INDEX IF NOT EXISTS cases_by_ident ON cases (ident, host, closed);
 CREATE INDEX IF NOT EXISTS cases_by_finding ON cases (finding_id);
@@ -88,10 +88,9 @@ ADDED_COLUMNS = {
               ("agent_state", "TEXT DEFAULT ''"), ("agent_continued", "INTEGER DEFAULT 0"), ("agent_held", "TEXT"),
               ("agent_why", "TEXT DEFAULT ''"), ("agent_last", "TEXT DEFAULT ''"), ("agent_resume_at", "REAL"),
               ("agent_push_result", "INTEGER DEFAULT 0"), ("idea", "TEXT DEFAULT ''"), ("agent_reply", "INTEGER DEFAULT 0"),
-              ("listed", "TEXT")),
+              ("listed", "TEXT"), ("agent_asked_at", "REAL")),
     "proposals": (("notes", "TEXT"),),
-    # NULL in a row from before it (the start voids its open prompt; one it could not void shows no line); '' is a
-    # request that gave no reason
+    # NULL in a row from before it, whose open prompt the start voids; '' is a request that gave no reason
     "agent_prompts": (("why", "TEXT"),),
     "timeline": (("run_id", "INTEGER"),),
     "items": (("changed", "REAL"), ("grp", "TEXT DEFAULT ''")),
@@ -129,7 +128,7 @@ CASE_FIELDS = frozenset(("host", "source", "kind", "title", "ident", "finding_id
                          "decided_at", "push_id", "always_notify", "urgent", "security", "after", "sender",
                          "needs_claude", "card", "actions", "autofix", "agent_session", "agent_state",
                          "agent_continued", "agent_held", "agent_why", "agent_last", "agent_resume_at",
-                         "agent_push_result", "idea", "agent_reply", "listed"))
+                         "agent_push_result", "idea", "agent_reply", "listed", "agent_asked_at"))
 PROMPT_FIELDS = frozenset(("case_id", "kind", "tool", "shown", "differs", "description", "subagent", "questions", "code",
                            "opened", "state", "answer", "who", "answered", "push_id", "why"))
 PROPOSAL_FIELDS = frozenset(("name", "digest", "state", "case_id", "parent_case", "replaces", "created", "decided", "who",
@@ -973,6 +972,16 @@ class Store:
             rows = self._db.execute("UPDATE agent_prompts SET state='void', answered=? "
                                     "WHERE case_id=? AND state='open' RETURNING id", (now, case_id)).fetchall()
         return [r[0] for r in rows]
+
+    def rang_unanswered(self, case_id: int, since: float) -> bool:
+        """A prompt of the case rang and ended with no answer at `since` or later (a voided one's `answered` is when it was
+        voided), and the case has had no answer since it was asked: a restart voided it, say, and Claude asks again. It
+        rang when its push was sent: a push row that says anything else never reached the phone; a pruned one counts."""
+        return bool(self._query(
+            "SELECT 1 FROM agent_prompts AS p WHERE case_id=? AND state='void' AND push_id IS NOT NULL AND answered >= ? "
+            "AND opened >= (SELECT COALESCE(MAX(answered), 0) FROM agent_prompts WHERE case_id=? AND state IN ('allowed', "
+            "'denied')) AND NOT EXISTS (SELECT 1 FROM pushes WHERE pushes.id=p.push_id AND status!='sent') LIMIT 1",
+            (case_id, since, case_id)))
 
     # -- what is on each host: one open row per (host, kind, source, name), the gone rows its history -------
 

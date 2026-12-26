@@ -10,7 +10,7 @@ import pytest
 from hk_testlib import HOSTS_TOML, make_fake_claude, wait_until
 from hkcore.agent import AgentOff, AgentRunner
 from hkcore.agentrules import OURS_END
-from hkcore.cases import (ACCEPT_WORDS, ASK_IDLE_CLOSE_S, DISMISS_REASON_MAX, IDEA_EXPIRE_S,
+from hkcore.cases import (ACCEPT_WORDS, ASK_IDLE_CLOSE_S, DISMISS_REASON_MAX, IDEA_EXPIRE_S, USER,
                           WAIT_S, CaseBook, SuggestRefused, needs_you, turn_name)
 from hkcore.config import AgentConfig, Config, ScoutConfig, load_hosts
 from hkcore.engine import Engine
@@ -864,6 +864,105 @@ def test_an_accept_again_after_a_failed_turn_says_whose_it_is(store, book, scout
     assert [ln["text"] for ln in store.lines(cid) if ln["kind"] == "accepted"] == [
         "accepted by Claude Code, working on case 7",
         "accepted by Claude Code, working on case 7 again: the last turn failed"]
+
+
+class Phone:
+    """housekeepd's starts one after another on one store, by the test's clock, and what the phone got of them: `boot()` is
+    a restart. The tap is on the page, and nobody looks at it after that."""
+
+    def __init__(self, tmp_path):
+        self.fake, self.t, self.engine = make_fake_claude(tmp_path / "fake", []), NOW, None
+        self.play = lambda *runs: make_fake_claude(self.fake.dir, list(runs))
+        self.got = FakeNotifier()
+        self.config = Config(db=tmp_path / "db" / "h.sqlite", socket=tmp_path / "web.sock", cli_token=tmp_path / "cli.token",
+                             timezone="UTC", agent=AgentConfig(command=self.fake.path, path=("/opt/hk-test-bin",)))
+        self.config.db.parent.mkdir()
+        self.boot()
+
+    def boot(self):
+        self.down()
+        self.stop = threading.Event()
+        self.engine = Engine(Store(self.config.db), self.config, HOSTS, {}, notifier=self.got, clock=lambda: self.t)
+        self.engine.agent.start(self.stop)
+
+    def down(self):
+        if self.engine is not None:
+            self.stop.set()
+            self.engine.agent.close()
+            self.engine.close()
+            self.engine.store.close()
+
+    def until(self, cid, state):
+        """The case's row, once its turn is in that state, the clock moving only for what waits on it. An `idle` turn's
+        threads have ended too: the row says `idle` before the reader queues the push of that end."""
+        def there():
+            agent = self.engine.agent
+            proc = agent._procs.get(cid)
+            if proc is None or proc.close_at is not None:
+                self.t += agent.CLOSE_GRACE_S
+            agent.tick(self.t)
+            return self.engine.store.case(cid)["agent_state"] == state and (
+                state != "idle" or not any(t.name == "hk-agent-%d" % cid for t in threading.enumerate()))
+        wait_until(there)
+        return self.engine.store.case(cid)
+
+    def said(self, cid, words):
+        wait_until(lambda: words in [ln["text"] for ln in self.engine.store.lines(cid) if ln["kind"] == "claude"])
+
+    def ends(self):
+        return [call[1] for call in self.got.calls if call[0] == "agent"]
+
+
+@pytest.fixture
+def phone(tmp_path):
+    served = Phone(tmp_path)
+    yield served
+    served.down()
+
+
+@pytest.mark.parametrize("cut", ["whole", "a restart", "the limit", "two restarts while it asks", "told to a turn at work"])
+@pytest.mark.parametrize("by", [USER, turn_name(7)], ids=["the user", "a Claude turn"])
+def test_accept_tells_the_person_who_tapped_it_how_it_ended(phone, tmp_path, cut, by):
+    """Accept, tapped and left alone, whatever cuts its turn. One that a Claude turn gave says nothing of its end: nobody
+    waits for it."""
+    gate, reset = tmp_path / "gate", NOW + 600
+    asks = [{"question": [{"question": "Which disk?", "header": "Disk", "options": [{"label": "sda", "description": ""}],
+                           "multiSelect": False}]}]
+    does = [{"text": "It is set up."}, {"wait_file": str(gate)}] + GOOD
+    phone.play(*{"a restart": [[{"text": "working"}]], "two restarts while it asks": [asks, asks],
+                 "the limit": [[{"rate_limit": {"status": "rejected", "resetsAt": reset}},
+                                {"result": "success", "text": "You've hit your limit", "is_error": True}]]}.get(cut, []),
+               asks + does if cut == "two restarts while it asks" else does)
+    looked = running_scout(phone.engine.cases)
+    cid = filed(phone.engine.cases, looked, title="Set up the mirror")
+    phone.engine.store.update_case(looked, agent_state="idle")
+    if cut == "told to a turn at work":
+        phone.engine.agent.tell(cid, "a verdict came", phone.t)    # nobody asked for this one
+        phone.said(cid, "It is set up.")
+        phone.t += 3600
+    assert phone.engine.accept_case(cid, phone.t, by) is True
+    if cut == "a restart":
+        phone.said(cid, "working")
+        phone.t += 30
+        phone.boot()
+    elif cut == "the limit":
+        phone.until(cid, "limited")
+        phone.t = reset
+        phone.engine.agent.tick(phone.t)
+    elif cut == "two restarts while it asks":
+        for _ in range(2):
+            phone.until(cid, "waiting")
+            phone.boot()
+        phone.until(cid, "waiting")
+        prompt = phone.engine.store.open_prompts(cid)[0]
+        phone.engine.agent.answer(prompt_id=prompt["id"], allow=True, answers={"Which disk?": "sda"}, who="page", now=phone.t)
+    phone.said(cid, "It is set up.")
+    phone.t += 120
+    gate.write_text("")
+    assert phone.until(cid, "idle")["agent_last"] == "ok"
+    waits = ["hub: Claude is out of limit"] if cut == "the limit" else []
+    theirs = by == USER or cut == "two restarts while it asks"    # an answer is a person's too
+    assert phone.ends() == waits + ["hub: Claude finished: Set up the mirror"] * theirs
 
 
 def test_a_second_accept_starts_no_second_turn(live):

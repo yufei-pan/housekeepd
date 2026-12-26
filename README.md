@@ -316,8 +316,9 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   digest are never held back.
 - A **prompt from Claude** still unanswered after 20 s pushes, and is never held back either. Its push carries the whole
   command through the ntfy topic, where anyone with the topic can read it (see Known limits). Between 01:00 and
-  `digest_at`, one from a turn you neither typed nor tapped waits for the digest instead (an urgent or security note's
-  still pushes); the page has it at once.
+  `digest_at`, two kinds wait for the digest instead, and the page has them at once: a prompt from a turn you neither
+  typed nor tapped (an urgent or security note's pushes all the same), and one that Claude asks again after a restart,
+  when your phone already got it and you didn't answer.
 - A push that ntfy didn't take is tried again until it goes out or its problem clears, at the latest every 16 minutes.
   While pushes fail, the housekeepd card says since when and why, and once that has lasted 10 minutes the watchdog
   (below) tells you from another host, until a push goes out again. When nothing else is left to send, a quiet push
@@ -710,9 +711,9 @@ message telling Claude to check what finished before repeating a step, and with 
 or that Claude Code had taken into a running tool call (so a reply can reach it twice; with a Claude Code that says
 which words it started, it can be lost if Claude Code is killed outright in the fraction of a second between starting on
 that reply and saving it, because it says which words it started, not when it saved them). Open prompts are void, and
-Claude asks again. If a restart cuts the same turn off a second time, the case goes idle with a line and a push, and
-waits for you; a turn that finishes, or anything you type, starts the count again. A queued case starts its own text,
-and an out-of-limit case keeps its time. Killed outright (SIGKILL, an out-of-memory kill, a power loss) in the second or
+Claude asks again, after every restart until you answer. If a restart cuts the same turn off at its work a second time,
+the case goes idle with a line and a push, and waits for you; a turn that finishes, or anything you type, starts the
+count again. A queued case starts its own text, and an out-of-limit case keeps its time. Killed outright (SIGKILL, an out-of-memory kill, a power loss) in the second or
 two after a turn ends well, housekeepd carries that finished turn on once more: a `restarted` line and one more Claude
 turn, never a lost one (docs/limitations.md). So a restart or a reboot of the hub can be one of Claude's own steps.
 
@@ -742,10 +743,9 @@ takes, and a 404 for one unknown or closed.
 each of these carries the run code. A push's buttons use one-time codes and need none: `POST /api/ask/<code>` and
 `POST /api/prompt/<code>/allow|deny`, which ignore their body. With the agent off an ask is a 503 with the reason.
 `GET /api/cases/<id>` shows the open prompts whole, in the redacted form every caller gets, each with `why`, the
-server's one line on why Claude Code asked (empty on a question or a plan that has no reason, and on a row from before
-the column that the start could not void). A command the redaction changed carries `differs` and the server's reason,
-`allow_why`, and can only be denied: its Allow is refused (400) from every client, since nobody can read what it would
-run. Anything outside printable ASCII in a command (a tab, a bidi mark, a look-alike letter) and a space that ends a
+server's one line on why Claude Code asked (empty on a question or a plan that has no reason). A command the redaction
+changed carries `differs` and the server's reason, `allow_why`, and can only be denied: its Allow is refused (400) from
+every client, since nobody can read what it would run. Anything outside printable ASCII in a command (a tab, a bidi mark, a look-alike letter) and a space that ends a
 line (after a backslash it changes what runs) is shown as an escape such as `\u202e` or `\x20`, with a mark saying so,
 on the page and in `hk` alike. `/api/status`, which every client polls, shows each prompt's text cut to 400 characters
 (`cut`).
@@ -763,8 +763,10 @@ character in the command, at most 240 characters with no run of three spaces, an
 Anything else is a link, "Claude is waiting", and the page shows what would run. Answering takes back a push still
 queued. Every case's push gains an Ask Claude button when the agent is on and there is room, and so does a fix's result
 that didn't work: its code is one look at that case, for 24 hours, even after the case closes. A look from a push pushes
-its result when the turn ends, and so does a typed turn of 2 minutes or more; a restart in between doesn't lose this, and
-a Stop cancels it. With `fix_buttons = "view"` all of these buttons are links to the case.
+its result when the turn ends, and so does every turn of yours that ends 2 minutes or more after your first word or tap: one
+you typed or tapped for (Accept, Look into it, Look now, a tool's Approve or Reject), or one whose question you
+answered. A restart or the usage limit in between doesn't change this, and a Stop cancels it. With
+`fix_buttons = "view"` all of these buttons are links to the case.
 
 **Your Claude Code sessions.** The strip under the page's verdict lists the Claude Code sessions open on the hub, oldest
 first, so a chip never moves under your finger: its name (a link to its Remote Control page on claude.ai, when Remote
@@ -867,15 +869,15 @@ swap sets off, the diff against the version you approved last and every file in 
 **Suggestions.** A suggestion is a quiet case the daily scout files: an idea for you to take or leave, never a problem.
 `hk show --suggestions` lists them. On the page they are the Suggestions section under the notes, each with its
 hosts and age, the tasks folded under it, then the scout's last line and **Look now** (`hk scout`, which needs the agent and the scout's notes file, not an `at`).
-It never pushes, and it doesn't count in "needs you" or in `hk status`'s exit, but for work you accepted that was cut off,
-and for one that counts a problem that comes back: that one is a row under Needs you, and is left out of the waiting ones
-and the tasks. The verdict only adds the count of those waiting, as in
+A suggestion never pushes (the turn you Accept it with tells you how it ended, as any turn of yours does), and it
+doesn't count in "needs you" or in `hk status`'s exit, but for work you accepted that was cut off, and for one that
+counts a problem that comes back: that one is a row under Needs you, and is left out of the waiting ones and the tasks. The verdict only adds the count of those waiting, as in
 `All good · 3 suggestions`, and `hk`'s dashboard has one dim line pointing at them. Its taps are **Accept**, **Make it a
 task** (it leaves the list and stays, with no expiry, until you Accept or Dismiss it) and **Dismiss**, with an optional
 reason, which the scout reads. The scout reads again each night what still waits, and withdraws what is done, moot or replaced. A suggestion's page shows its body as plain words and code: nothing in it can draw a button, a colour or an image. **Accept** starts Claude at once, whatever the limit on background turns. Its turns
 run in `turn_mode`, as every turn does (in `default`, a tap for each change); Accept during a turn tells that turn.
-If Accept's turn fails, Accept is offered again. Its title and body reach Claude quoted as data, so what a suggestion says to run comes to you as
-the exact command, with Deny beside it. With the agent off Accept is refused and the idea stays as it was. An accepted one closes `done` by **Done** on its page (`hk case <id> dismiss` is the same verb; your reason is kept: `done: <reason>`), or after 7 days idle; one whose last turn failed or was cut off stays under Needs you, with Accept, until you tap one of the two. One left waiting
+If Accept's turn fails, Accept is offered again. Its title and body reach Claude quoted as data. In `default` what a suggestion says to run comes to you as
+the exact command, with Deny beside it; in `auto` the classifier decides on it. With the agent off Accept is refused and the idea stays as it was. An accepted one closes `done` by **Done** on its page (`hk case <id> dismiss` is the same verb; your reason is kept: `done: <reason>`), or after 7 days idle; one whose last turn failed or was cut off stays under Needs you, with Accept, until you tap one of the two. One left waiting
 closes `expired` 30 days after it was filed or last talked about, and it may come back. housekeepd remembers every key, on all hosts, with no end: an
 open key can't be filed twice, and a closed one comes back only saying what changed. Nothing caps what it files by
 default; a config may set `[scout] max_new` (what it files in a local day, however those ended) and `[scout] max_waiting`
@@ -886,7 +888,7 @@ The scout looks once a day at `[scout] at`, taking a slot like any turn nobody a
 that, and needs no `at`. One runs at a time: one still on at the next `at` is replaced by the new one (its prompts denied, saying a newer run took over). A good turn closes its case, and its closing
 text is what the next run reads. A failed one stays open until the next `at`, which closes it and tries again; out of
 limit is `limited`, as anywhere. A failed look that nobody started or answered is the usual "Claude Code is failing" push; one you started with
-`hk scout` or the page, or whose prompt you answered, says so on its case alone.
+`hk scout` or the page, or whose prompt you answered, says so on its case, and past 2 minutes in a push of its own.
 
 The scout's turn runs in `[agent] turn_mode`, as every turn does, with an allow list of its own and every turn's
 asks and denies, and `Bash`, `Read`, `WebSearch` and `WebFetch` its only tools: it reads the fleet through `hk`, the web

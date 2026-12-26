@@ -3899,6 +3899,7 @@ test("Accept takes the panel to the bottom, after the redraw", async () => {
   await settle();
   await settle();
   assert.equal(panelBody().scrollTop, 4000);
+  assert.ok(byClass(panelBody(), "tap-say").some((e) => e.textContent === "Accepted: Claude is working on it."));
   closePage();
 });
 

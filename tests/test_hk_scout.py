@@ -692,6 +692,28 @@ def restarted(runner):
     return again
 
 
+@pytest.mark.parametrize("cut", [False, True], ids=["whole", "cut by a restart"])
+@pytest.mark.parametrize("who", ["a person", "the hour"])
+def test_a_long_look_pushes_its_end_only_to_the_person_who_started_it(runner, fake, clock, who, cut):
+    working = [{"text": "working"}, {"tool": "Bash", "input": {"command": "hk status"}, "seconds": 60}]
+    play(fake, *([working] if cut else []), GOOD)
+    if who == "a person":
+        runner.scout_now(clock.t)
+    else:
+        runner.maybe_scout(clock.t)
+    cid = the_scout(runner)
+    wait_until(lambda: len(texts(runner, cid, "claude")) >= 1)
+    clock.t += runner.TYPED_PUSH_S
+    again = restarted(runner) if cut else runner
+    try:
+        settle(again, clock, cid)
+        assert row(again, cid)["close_reason"] == "looked"
+        assert [args[2] for args in pushes(again, "Claude finished")] == (
+            ["Looked at the release notes."] if who == "a person" else [])
+    finally:
+        again.close()
+
+
 def test_a_word_typed_to_a_live_scout_stays_the_scouts_after_a_restart(runner, fake, clock):
     play(fake, [{"text": "working"}, {"tool": "Bash", "input": {"command": "hk status"}, "seconds": 60}], GOOD)
     runner.maybe_scout(clock.t)
@@ -942,8 +964,7 @@ def test_a_session_gone_on_a_resume_with_a_persons_word_starts_the_look_over_as_
     (folder / "go.2").write_text("")
     wait_until(lambda: len(fake.spawns()) == 3)    # the first look, the --resume that found no session, the new one
     assert "--session-id" in fake.spawns()[2]["argv"] and is_the_scouts(fake.spawns()[2])
-    # the person's word is still typed: past TYPED_PUSH_S this turn pushes its result, as the word would on a live look
-    assert runner._procs[cid].typed_at is not None
+    assert runner._procs[cid].typed    # the person's word is still typed, though the look stays the scout's
     release.write_text("")
     settle(runner, clock, cid)
     assert row(runner, cid)["close_reason"] == "looked"
