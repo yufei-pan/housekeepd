@@ -3486,7 +3486,7 @@ about 300 px (`style.css`, the phone block).
 (`rowMeta`, a float, so a long text runs on under it: a column of its own left a phone's text 194 of 390 px all the way
 down), the why, and its buttons: under the text, and from 900 px at the row's right end, where they take no line of their
 own. On a phone the whole row but its buttons is the tap that opens its
-case or card (the link's `::after` covers it) and a `›` after the age says so in place of underlines, as every control
+case or card, where it has one (the link's `::after` covers it), and a `›` after the age says so in place of underlines, as every control
 there is at least 44 px (the calls inside an open run of a turn's timeline aside); on a wide page the link is the text,
 underlined, so a mouse can still select the row. A card keeps its element while it says the same, whichever
 run said it (`cardSig`: only its age moves), so a selection, the focus or a table scrolled sideways outlives the tool's
@@ -3571,7 +3571,8 @@ desktop page with classic scrollbars doesn't shift sideways when the panel hides
 `#case/<id>` opens a case and `#cases` lists them. `#card/<id>` opens a card's detail on all its hosts and
 `#card/<id>/<host>` on that one (`<id>` as the status sends it: a tool's name, `host@web1` for a card a host; a page opened
 there waits for its first status). A finding's text leads to its case, and with no case to its card's detail on its host
-(`cardHref`), where the thing itself is: a question for the person has its buttons there, and nowhere in the row. A finding the status marks `look` has Look into it on its row, which
+(`cardHref`), where the thing itself is: a question for the person has its buttons there, and nowhere in the row. One
+with neither (its tool has no card, as a detector's, or no card shows its host) is text alone, with no `›`. A finding the status marks `look` has Look into it on its row, which
 posts `/api/ask {finding}` and sets `#case/<id>`. `#safe` opens the safe list (`GET /api/safe`): each entry with
 Pause or Resume and Remove (Remove asks once), then the open offers with Approve (`via: "list"`). A finding's fix
 button sends `for` (the finding's tool, host and key) with `confirm`, and a `done.offer` is shown under the run's

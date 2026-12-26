@@ -340,7 +340,7 @@ function rowMeta(words, since, now) {
 // the text itself is too long), then its buttons. The text is shown as the status sends it: a quiet one already says so.
 // `f.why` (set by renderSummary from the finding's open case) is the first why line, under it. The text leads to where the
 // thing itself is: its case, else the detail of the card that shows it, on its host (a question waiting for the person
-// has its own buttons there).
+// has its own buttons there); with neither (a detector's tool has no card) it is text.
 function findingEl(f, now) {
   const actions = (f.actions || []).filter((a) => a && a.label && a.tool);
   const cid = caseId(f.case);
