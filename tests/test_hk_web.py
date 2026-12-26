@@ -3133,7 +3133,8 @@ def test_inventory_changes_route(real_srv):
     now = time.time()
     rows = [("package", "dpkg", "openssl", "3.5.1", ""), ("unit", "systemd", "tunnel.service", "", "active")]
     real_srv.store.inventory_apply("vps", rows, True, now - 30 * 86400)
-    real_srv.store.inventory_apply("vps", [("package", "dpkg", "openssl", "3.5.2", "")] + rows[1:], True, now - 3600)
+    gone = ("container", "docker", "brave_run", "sha256:aa", "running throwaway")    # no change: its name is one run's
+    real_srv.store.inventory_apply("vps", [("package", "dpkg", "openssl", "3.5.2", ""), gone] + rows[1:], True, now - 3600)
     real_srv.store.inventory_apply("hub", [("package", "dpkg", "nginx", "1.28", "")], True, now - 7200)
     real_srv.store.inventory_apply("hub", [("package", "dpkg", "nginx", "1.29", "")], True, now - 60)
     code, answer = inventory_get(real_srv, "changes=2d")

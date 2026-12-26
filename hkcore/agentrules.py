@@ -365,7 +365,7 @@ def scout_message(brief, *, now, zone, known):
         parts.append("... and %d older, left out." % brief["closed_older"])
     parts += ["", "What your last runs ended with, newest first:",
               triage.quote("\n\n".join(scrub.redact(text, known) for text in brief["summaries"]) or "(none)", marker), "",
-              "What changed since your last run, by host: every row but the packages, which are counted. Where it says bytes "
+              "What changed since your last run, by host: every row but the packages, which are counted, and throwaway containers. Where it says bytes "
               "were cut, `hk inventory <host> --changes 7d` lists that host's rows:",
               quoted([triage.cap_output("\n".join(rows)) for rows in changed.values()]
                      + ["%s: %d package changes" % item for item in brief["package_changes"].items()])]

@@ -623,6 +623,18 @@ def test_a_service_process_is_named_by_its_unit(tool, world):
     assert {"running", "service"} <= set(r.flags("binary", "proc", "svc.service"))
 
 
+def test_a_program_in_a_unit_made_at_run_time_goes_by_its_own_name(tool, world):
+    """`systemd-run` names a unit for one run, and the next has another name: its programs' rows are their own, so two
+    runs are one row. A hand-written unit, whatever it is called, names its program."""
+    for pid, unit in ((230, "run-u7.service"), (231, "job-1766.service")):
+        world.put("run/systemd/transient/" + unit, "[Service]\n")
+        world.proc(pid, "/usr/local/bin/node", argv=["node", "/srv/tests/harness.mjs"], cgroup="0::/system.slice/%s\n" % unit)
+    world.proc(232, "/opt/z/daemon", cgroup="0::/system.slice/run-daily.service\n")
+    r = world.go(tool)
+    assert r.names("binary") == ["node+harness.mjs", "run-daily.service"]
+    assert r.flags("binary", "proc", "node+harness.mjs") == ["running"]
+
+
 def test_version_shaped_parts_make_one_row_across_an_update(tool, world):
     assert hkinv.row_name(Proc(1, "/x/versions/2.1.3", "x", ["x"], "", False, (1, 2))) == ("/x/versions/*", "2.1.3", [])
     assert hkinv.row_name(Proc(1, "/x/versions/2.1.4", "x", ["x"], "", False, (1, 2))) == ("/x/versions/*", "2.1.4", [])
@@ -1971,6 +1983,57 @@ def test_a_later_passing_child_cannot_change_the_units_version(tool, world):
     assert world.go(tool).row("binary", "proc", "shell.service")[3] == before
 
 
+def test_a_service_a_launcher_starts_says_what_its_program_exposes(tool, tunnel):
+    """`uv run gunicorn`: the launcher stays, and what listens is its child. The unit's row says it is exposed, and the
+    child has its own row with its own version, so a new program inside a known service still shows as one."""
+    unit = "0::/system.slice/board.service\n"
+    tunnel.put("opt/uv/uv", "elf launcher")
+    tunnel.put("opt/py/bin/python3.13", "elf python")
+    tunnel.proc(400, "/opt/uv/uv", cgroup=unit, start=100)
+    tunnel.proc(401, "/opt/py/bin/python3.13", argv=["python3.13", "/srv/board/.venv/bin/gunicorn", "app:app"], cgroup=unit,
+                start=200)
+    tunnel.ss = listener("127.0.0.1", 41013, "gunicorn", 401)    # a target of the tunnel's config
+    r = tunnel.go(tool)
+    assert r.flags("binary", "proc", "board.service") == ["running", "service", "exposed:tunnel/41013"]
+    assert r.flags("binary", "proc", "python+gunicorn") == ["running", "exposed:tunnel/41013"]
+    own, launcher = r.row("binary", "proc", "python+gunicorn")[3], r.row("binary", "proc", "board.service")[3]
+    assert own.startswith("sha256:") and launcher.startswith("sha256:") and own != launcher
+
+
+def test_a_unit_whose_first_program_a_package_owns_has_no_version_and_its_children_have_their_own_rows(tool, world):
+    """A daemon on the distro's Python that runs a tool now and then: the row was the passing child's, with a new version
+    at every run that met another one."""
+    unit = "0::/system.slice/watcher.service\n"
+    world.owned["/usr/bin/python3"] = "openssh-server"    # any package of the world's
+    world.proc(200, "/usr/bin/python3", argv=["python3", "/srv/watcher/run"], cgroup=unit, start=100)
+    assert ("binary", "proc", "watcher.service") not in world.go(tool).rows    # all of it is the package's
+    for pid, child in ((900, "/opt/a/helper"), (901, "/opt/b/other")):
+        world.put(child.lstrip("/"), "elf " + child)
+        world.proc(pid, child, cgroup=unit, start=pid)
+        r = world.go(tool)
+        assert r.row("binary", "proc", "watcher.service")[3:] == ("", "running service")
+        assert r.row("binary", "proc", child)[3].startswith("sha256:") and r.flags("binary", "proc", child) == ["running"]
+        assert " 1 running from no package" in r.text and r.parsed.metrics["running_unowned"] == 1    # one program
+        shutil.rmtree(world.root / ("proc/%d" % pid))
+
+
+def test_a_service_says_what_a_packages_own_program_in_it_exposes(tool, tunnel):
+    """A venv on the distro's Python under a launcher that no package owns: the program that listens is its package's
+    row, and the service's row says it is exposed too. A unit whose first program a package owns has no such row for
+    it: its row is made by a program no package owns."""
+    unit = "0::/system.slice/board.service\n"
+    tunnel.put("opt/uv/uv", "elf launcher")
+    tunnel.owned["/usr/bin/python3.13"] = "openssh-server"    # any package of the world's
+    tunnel.proc(400, "/opt/uv/uv", cgroup=unit, start=100)
+    tunnel.proc(401, "/usr/bin/python3.13", argv=["python3.13", "/srv/board/.venv/bin/gunicorn", "app:app"], cgroup=unit,
+                start=200)
+    tunnel.ss = listener("127.0.0.1", 41013, "gunicorn", 401)    # a target of the tunnel's config
+    r = tunnel.go(tool)
+    assert r.flags("binary", "proc", "board.service") == ["running", "service", "exposed:tunnel/41013"]
+    assert "exposed:tunnel/41013" in r.flags("package", "dpkg", "openssh-server")
+    assert r.names("binary") == ["/opt/tun/tunnelc", "board.service"] and " 2 running from no package" in r.text
+
+
 # -- listeners no row took ---------------------------------------------------------------------------------------------
 
 def test_a_listener_in_a_root_of_its_own_and_a_kernel_socket_say_exposure_is_not_known(tool, world):
@@ -1982,6 +2045,14 @@ def test_a_listener_in_a_root_of_its_own_and_a_kernel_socket_say_exposure_is_not
     line = [ln for ln in r.text.splitlines() if ln.startswith("Exposure not known:")][0]
     assert "daemon:41353" in line and "kernel:41204" in line
     assert not any(f.startswith("exposed:") for key in r.rows for f in r.rows[key][4].split())
+
+
+@pytest.mark.parametrize("comm", ["node-MainThread", "MainThread"])    # Node 26 and Node 24
+def test_a_node_listener_no_row_took_is_named_node(tool, world, comm):
+    """Node names its main thread, and so its process, after itself: the card says `node`."""
+    world.proc(210, "/usr/local/bin/node", comm=comm, argv=["node", "/srv/site/serve.mjs"], root=world.container_root("jail"))
+    world.ss = listener("0.0.0.0", 41353, comm, 210)
+    assert "Exposure not known: node:41353" in world.go(tool).text
 
 
 def test_a_listener_a_row_took_is_not_said_to_be_unknown(tool, world):
@@ -2080,6 +2151,40 @@ def test_a_tunnel_program_in_a_root_of_its_own_says_so(tool, world, monkeypatch)
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
     r = world.go(tool)
     assert r.rc == 0 and "Exposure not known: tunnelc" in r.text
+
+
+def test_a_tunnel_program_whose_network_is_loopback_alone_is_no_tunnel(tool, world, monkeypatch):
+    """A test's frpc in a container started with `--network none` reaches no server and nothing on the host. With any
+    other interface, or a list that can't be read, it may publish: every listener is exposed until its targets are
+    known, as before."""
+    root = world.container_root("tun")
+    world.proc(332, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"], root=root)
+    world.proc(301, "/opt/web/server")
+    world.ss = listener("127.0.0.1", 41020, "server", 301)
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    world.interfaces(332, root, {"lo": "ether"})
+    r = world.go(tool)
+    assert r.rc == 0 and "Exposure not known" not in r.text
+    assert r.flags("binary", "proc", "/opt/web/server") == ["running"]
+    for listed in (["lo", "eth0"], ["lo", "lo\x1e"], []):    # a name Python would strip to `lo`; a list with nothing in it
+        world.interfaces(332, root, {}, listed=listed)
+        r = world.go(tool)
+        assert_exposure_not_known(r)
+        assert r.flags("binary", "proc", "/opt/web/server") == STAND_IN, listed
+
+
+@pytest.mark.parametrize("uid", [0, 1000])
+def test_a_host_programs_network_of_loopback_alone_is_no_tunnel_either(tool, world, monkeypatch, uid):
+    """The same rule for a unit with `PrivateNetwork=yes`, whoever runs it."""
+    world.put("run/tunnel.toml", CONFIG)
+    world.proc(300, "/opt/tun/tunnelc", argv=["/opt/tun/tunnelc", "-c", "/run/tunnel.toml"], uid=uid)
+    world.interfaces(300, world.root, {"lo": "ether"})
+    world.proc(301, "/opt/web/server")
+    world.ss = listener("127.0.0.1", 41013, "server", 301)    # a target the config names
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    r = world.go(tool)
+    assert r.rc == 0 and "Exposure not known" not in r.text
+    assert r.flags("binary", "proc", "/opt/web/server") == ["running"]
 
 
 def test_a_tunnel_program_in_pid_1s_mount_namespace_off_its_root_is_still_in_a_root_of_its_own(tool, world,

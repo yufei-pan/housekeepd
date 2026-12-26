@@ -969,8 +969,9 @@ the first lines; --kind package lists them).
 Options:
   --host H        The host, by name, address or alias: every word is then a word.
   --kind K        Only these kinds, comma-separated or repeated: %s.
-  --changes 7d    What changed in that window instead, packages included: new, changed or gone, newest first. It says
-                  which hosts were not read whole inside the window (stderr, first), and says "nothing changed"
+  --changes 7d    What changed in that window instead, packages included: new, changed or gone, newest first. A
+                  container that no unit runs, with --rm or restart policy no, is no change: its row is listed. It
+                  says which hosts were not read whole inside the window (stderr, first), and says "nothing changed"
                   only of the hosts that were, naming them.
   --limit N       How many rows or changes at most (a whole number above 0; default all); a read that was cut says
                   so on stderr, first.

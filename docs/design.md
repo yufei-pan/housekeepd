@@ -324,13 +324,20 @@ it doesn't know:
   owner can put such a link where a tool reads. `/dev` is no such tree: the walk opens regular files only, never a
   device, and a program can run from `/dev/shm`.
 - An owned process flags its package's row with `running` and `exposed:*`, in place, so `--changes` stays quiet. An
-  unowned one is a `binary` row (`hkinv.row_name`): its `system.slice` unit, flagged `service`; an interpreter as
-  `python+poller.py`; else its path with version-shaped parts as `*`, the version column keeping what was cut. A version
-  is what was cut, a hand-installed Node's header, a Go binary's build info with a real module version, or `sha256:<12>`.
-  A unit's row belongs to the oldest unowned program in it, by `/proc/<pid>/stat` start time (field 22, read after the
-  last `)`, since comm can hold one; the pid breaks a tie; pids wrap, so the lowest isn't the oldest); any other program in the unit is named by its
-  own path, so a row is one program and a passing child can't change its version. A key met with several versions is
-  printed once for each, and the store keeps the highest.
+  unowned one is a `binary` row (`hkinv.row_name`): its `system.slice` unit, flagged `service`, unless the unit was made
+  at run time (`systemd-run`: its file is in `/run/systemd/transient`, and its name is that run's alone); an
+  interpreter as `python+poller.py`; else its path with version-shaped parts as `*`, the version column keeping what was
+  cut. A version is what was cut, a hand-installed Node's header, a Go binary's build info with a real module version,
+  or `sha256:<12>`.
+  A unit has a row when a program in it is unowned. It has the flags of every unowned program in it, and of a package's
+  own too once the program that started first is unowned, so a service that a launcher starts (`uv run`, a wrapper that
+  stays, over a venv on the distro's Python) says itself what it exposes. Its version is that of the program that started
+  first, by `/proc/<pid>/stat` start time (field 22, read after the last `)`, since comm can hold one; the pid breaks a
+  tie; pids wrap, so the lowest isn't the oldest), and it has none when a package owns that one: the package's row says
+  it, and a passing child can't change it. Every other unowned program in the unit has a row of its own as well, by its
+  path or script, with its own version and flags: a new program inside a known service is a new row. The card's count of
+  programs running from no package leaves out a unit's row that stands for no program of its own (the first one
+  owned). A key met with several versions is printed once for each, and the store keeps the highest.
 - Named places are one level of `/usr/local/{bin,sbin,lib}`, `/opt` and root's `bin`, each by its own name (a
   version-shaped name is not cut). A folder is `folder`, with its version file; in a bin folder everything else, a symlink
   too, is `binary` with source `fs`; in the others a symlink is a `folder`. A symlink or an off-limits entry is its name
@@ -466,8 +473,12 @@ it doesn't know:
   (`hkinv.read_exposure` gives it `EVERY_LISTENER`; the user's pick of 2026-11-11, "Every listener exposed
   (Recommended)"), and the real flags come back when the config reads again; nothing is stored for it. The run stays
   whole: a state that can last is a finding, not exit 3 (the core's 2026-11-01 lesson). The card's count leaves out
-  throwaway containers, which come and go. When the package list didn't answer, the processes it would have given rows
-  to aren't named: the card already says `Not answered: packages`.
+  throwaway containers. They have rows like any other, flagged `throwaway`: no unit runs them (no
+  `PODMAN_SYSTEMD_UNIT` label), and they are removed (`--rm`) or not started again once they stop.
+  `Store.inventory_changes` leaves out what is flagged so, since it is no change (2026-12-25: half of a week's changes
+  were a test suite's containers, each with a new name, which the scout read every night). When the package list didn't
+  answer, the processes it would have given rows to aren't named: the card already says `Not
+  answered: packages`.
 - `_lib/tunnel-programs.txt`: the core ships it with one line, `frpc` (the one program the reader understands; the user's
   pick of 2026-11-12, "Core ships frpc; missing = unknown (Recommended)"), and a site may replace it with its own list. A
   list with no name in it (comments only, or empty) is the site saying no tunnel runs. A list that is missing or can't be
@@ -509,9 +520,11 @@ it doesn't know:
   an address frp dials is one of its addresses or on loopback, or it is a name; an address of another machine is that
   machine's to judge, for the inventory. A value may be quoted either way.
 - The Security card's listeners are `ss -HltnupS` (TCP, UDP and SCTP; an expected list's line starts with `tcp`, `udp`
-  or `sctp`) and, for a socket only systemd holds, its unit's name from `systemctl
-  list-sockets` (the key's `cockpit.socket`). Either failing fails the run (exit 1, the reason on stderr): what a failed
-  `ss` printed may end on a cut line, which reads as a listener the kernel holds, and a failed list leaves a socket
+  or `sctp`) and, for a socket systemd holds, its unit's name from `systemctl
+  list-sockets` (the key's `cockpit.socket`), whoever holds it beside systemd: the unit's service does while it runs,
+  and so for a moment does a child systemd has just forked. Another program's own socket on that port, which pid 1
+  doesn't hold (SO_REUSEADDR lets a second one bind a UDP port), is judged apart, under its own name. Either failing
+  fails the run (exit 1, the reason on stderr): what a failed `ss` printed may end on a cut line, which reads as a listener the kernel holds, and a failed list leaves a socket
   unit's listener keyed `systemd`, so either would push a false new listener. A failed run opens and closes nothing,
   and the card greys and warns after 10 minutes. Where systemd isn't the init (`/run/systemd/system` isn't a folder:
   sd_booted(3)'s own test, which also holds for a host with no `systemctl`) there are no socket units and `list-sockets`
@@ -570,10 +583,15 @@ it doesn't know:
   program's targets aren't known, and why: started with no config named or with more than the one config flag, or in a
   root of its own (its config and address space aren't the host's), or not run by root (`Proc.by_root`: all four user
   ids of `/proc/<pid>/status` are 0; anyone may give their own program a tunnel program's name, so the files it names
-  are never opened), or a config not read (missing, refused or past the limit), or an include not read, or a file the reader doesn't fully read, whose why is the shape it found, a fixed
-  phrase and never a word of the file (`TUNNEL_SHAPES`). Nothing stands in for the targets on
-  this card. By the
-  user's pick (2026-11-11, "One finding, whole runs (Recommended)"), what such a program publishes isn't reviewed, so the
+  are never opened), or a config not read (missing, refused or past the limit), or an include not read, or a file the
+  reader doesn't fully read, whose why is the shape it found, a fixed phrase and never a word of the file
+  (`TUNNEL_SHAPES`). It also decides that a program is no tunnel: one whose network has no interface but loopback
+  (`hkinv.interfaces`, the kernel's list), a test's in a container started with `--network none`. That one reaches no
+  server outside and nothing here, and nobody gets it wrong by accident: a tunnel meant to work has to be given a
+  network, and is then `tunnel:unknown:<program>` in whatever container it runs. (On 2026-12-25 load tests with a real
+  frpc in such containers had made one host's every listener read as exposed, and a container's hold was refused for
+  it.) An interface list that can't be read, or one with another interface in it, counts as a tunnel's.
+  Nothing stands in for the targets on this card. By the user's pick (2026-11-11, "One finding, whole runs (Recommended)"), what such a program publishes isn't reviewed, so the
   card raises one security warn of its own per program, `tunnel:unknown:<program>`, naming the program and why, with no
   listener list: the tool can't say which listener is published, so one finding says what one per listener would, and its
   words don't change from run to run. One finding, one push. An Expected tap on it covers that program's state for any
@@ -1511,9 +1529,16 @@ returning item is still a problem (`cve`: a stopped container's finding closes, 
 has `known=hide` and prints `again=warn`. A `known` item shows at its `known` level and an expected
 one not at all, whatever `again` says. The card's markdown (`status`' `sections[].markdown`, which the page and `hk` both draw) leaves
 out the line of an item the baseline rules that way (`_ruling`, shared with the findings), so no row is amber that the verdict does not count; the count in the
-tool's own prose stays, and `hk read`, `hk run` and the stored output keep the whole. A line with no item yet (still on its debounce) is drawn. A listener's key is its port and its program (`listen:tcp/9090:cockpit.socket`), so a different
-program on a known port is new. A UDP listener on a port in the host's ephemeral range (`ip_local_port_range`, read on
-every run) is keyed by its program alone, `listen:udp/ephemeral:<program>`: a port the kernel picked for a program that
+tool's own prose stays, and `hk read`, `hk run` and the stored output keep the whole. A line with no item yet (still on
+its debounce) is drawn. A listener's key is its port and its program (`listen:tcp/9090:cockpit.socket`; an
+interpreter's with its script, `listen:tcp/8080:node+serve.mjs`), so a different program on a known port is new. The
+name `ss` gives is whatever the process last called its main thread (`node-MainThread` for Node 26, `MainThread` for
+Node 24), which is no interpreter's, so such a listener had no script. Where it is no interpreter's, the process's exe
+decides (`hkinv.program_name`, read as the inventory reads it): an interpreter whose argv still names a script that the
+name isn't goes by the interpreter, its version left out. So a script run by its `#!` line keeps its own name, as does a
+program that wrote a title over its argv (Proxmox's `pveproxy` is a Perl program), and an exe that can't be read leaves
+`ss`'s name. A list line may give either name.
+A UDP listener on a port in the host's ephemeral range (`ip_local_port_range`, read on every run) is keyed by its program alone, `listen:udp/ephemeral:<program>`: a port the kernel picked for a program that
 asked for any is a new number on every start, so the program's ports there are one finding, one push and one Expected
 tap (docs/limitations.md). Names that hold ports for many services (no process, `systemd`, `docker-proxy`, `frps`,
 rootless podman's and Docker's port holders), and so any socket one of them holds, keep the port in their key, as every port does when the range can't be read, and a list line matches by port either
@@ -3066,7 +3091,7 @@ it; the scout reviews it, through `listeners:<host>`.
   inbox: `Suggestions:`, each idea filed since the last digest by its title, security ones too, leaving out one
   that has closed since (done, dismissed or expired: it no longer waits), then `n more waiting`, the rest of what
   `suggestion_counts` calls waiting. `New on hosts:` is `Store.inventory_changes`' `new` of kinds `unit`, `container`
-  not flagged `throwaway` and `binary` flagged `service`, on hosts in the fleet, at most 8 and `… n more`. A binary
+  and `binary` flagged `service`, on hosts in the fleet, at most 8 and `… n more`. A binary
   with a unit of its name new beside it is that unit: a service names its row by its unit, so it would read twice.
   Never packages, and a host's first run has no `new`. `Scout:` reads the newest scout case opened since the last
   digest, one still on from before it (no other opens while one is), or a look that closed `looked` since it, so a look
@@ -4118,7 +4143,7 @@ leaves it alone.
 A host's first whole run takes its baseline (meta `inventory_base:<host>`). `Store.inventory_changes(host, since)` is
 the one answer to "what changed": `new` when a key's first row opened after both `since` and the baseline, so nothing
 from a first run or before it is new, `changed` for a row that replaced another, and `gone` when no row of the key is
-left open. `Store.inventory_rows` reads the open rows, with `counts` for every host whatever the other filters. Both take
+left open; what is flagged `throwaway` is left out of all three, and keeps its row. `Store.inventory_rows` reads the open rows, with `counts` for every host whatever the other filters. Both take
 the same `kinds`, `words` and `hosts` (the engine gives the fleet's; a host taken out keeps its rows, unread), and fold each
 word once. `Store.inventory_reads` gives each host's latest whole run and its first (meta `inventory_read:<host>` and
 `inventory_base:<host>`; only a whole run writes either).

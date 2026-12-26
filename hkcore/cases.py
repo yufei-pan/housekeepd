@@ -1114,16 +1114,14 @@ class CaseBook:
 
     def _host_lines(self, since):
         """`<host>: <kind> <name>` for what is new on the fleet since the last digest, at most HOST_LINES_MAX and then
-        `… n more`: a unit, a container that isn't `throwaway`, a binary flagged `service`. A service has a row of each
-        kind under one name when its unit file is new too, and that is one thing: its unit says it."""
+        `… n more`: a unit, a container, a binary flagged `service` (what is `throwaway` is no change). A service has a row of each kind under one name
+        when its unit file is new too, and that is one thing: its unit says it."""
         new = [c for c in self.store.inventory_changes(None, since, kinds=("unit", "container", "binary"),
                                                        hosts=self._host_names()) if c["change"] == "new"]
         units = {(c["host"], c["name"]) for c in new if c["kind"] == "unit"}
 
         def kept(c):
-            flags = c["flags"].split()
-            return {"unit": True, "container": "throwaway" not in flags,
-                    "binary": "service" in flags and (c["host"], c["name"]) not in units}[c["kind"]]
+            return c["kind"] != "binary" or "service" in c["flags"].split() and (c["host"], c["name"]) not in units
 
         lines = ["%s: %s %s" % (c["host"], c["kind"], c["name"]) for c in new if kept(c)]
         over = len(lines) - HOST_LINES_MAX

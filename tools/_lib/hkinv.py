@@ -1358,6 +1358,22 @@ def script_of(comm, argv):
     return text
 
 
+def program_name(comm, exe, argv):
+    """The name a listener's program goes by. `comm` is what `ss` prints for it: whatever the process last called its
+    main thread (Node 24: `MainThread`; 26: `node-MainThread`), which is no program's name. Where it is no
+    interpreter's, `exe` decides, as for the inventory: the interpreter, its version left out (row_name), when it is one
+    and `argv` still names a script that `comm` isn't the name of. A script run by its `#!` line is called by its own
+    name, cut at 15 bytes, and a program that rewrote its argv into a title names no script (Proxmox's `pveproxy`, a
+    Perl program): each keeps `comm`. So does one whose `exe` can't be read ("")."""
+    if INTERPRETER.match(comm):
+        return comm
+    base = os.path.basename(exe)
+    script = script_of(base, argv)    # "" for an exe that is no interpreter's
+    if not script or script.encode()[:15].decode("utf-8", "replace") == comm:    # TASK_COMM_LEN - 1
+        return comm
+    return re.sub(r"[\d.]+$", "", base)
+
+
 # Programs that run a file they are handed. Only these have a script: `less README` or `find /usr` was handed a file and
 # runs none, and `nginx -c nginx.conf` is its own program.
 _RUNS_SCRIPTS = re.compile(r"(python|perl|ruby|node|nodejs|php|lua|tclsh|sh|bash|dash|zsh|java)[\d.]*")
@@ -1378,6 +1394,7 @@ def script_path(exe, argv):
 
 # -- what runs -------------------------------------------------------------------------------------------------------
 
+TRANSIENT_UNITS = "/run/systemd/transient"    # where systemd keeps the file of a unit made at run time (`systemd-run`)
 _DELETED = " (deleted)"
 _NOT_FILES = ("/dev/", "/memfd:", "/SYSV", "/anon")    # shared memory and devices, which have inodes and "(deleted)" too
 _CONFIG_FLAGS = ("-c", "--config")    # frp's config flag (cmd/frpc/sub/root.go). Not read: `-c/path` (the value glued on)
@@ -1444,11 +1461,23 @@ def _by_root(status_text):
     return _ALL_ROOT.search(status_text) is not None
 
 
+def read_exe(pid, proc="/proc"):
+    """The path of what `pid` runs, as `processes` reads it, without the " (deleted)" of one replaced since; "" when it
+    can't be read (gone since, a kernel thread, not ours to read)."""
+    try:
+        exe = os.readlink("%s/%d/exe" % (proc, pid))
+    except OSError:
+        return ""
+    return exe[:-len(_DELETED)] if exe.endswith(_DELETED) else exe
+
+
 def processes(proc="/proc"):
     """[Proc] for every process with an exe, by pid; a kernel thread has none, and one that ends meanwhile isn't listed.
     root_key tells a container's process from the host's: a hardened unit has a mount namespace of its own and the same
-    root, so a mount namespace of its own doesn't make a container (pid 1's makes the host's: `chrooted`). OSError when
+    root, so a mount namespace of its own doesn't make a container (pid 1's makes the host's: `chrooted`). `unit` is ""
+    for one in a unit made at run time (TRANSIENT_UNITS): its name is one run's, and the next has another. OSError when
     `proc` can't be listed."""
+    host = os.path.dirname(proc.rstrip("/"))
     found = []
     for name in sorted((n for n in os.listdir(proc) if n.isdigit()), key=int):
         base = "%s/%s" % (proc, name)
@@ -1458,11 +1487,14 @@ def processes(proc="/proc"):
         except OSError:
             continue
         deleted = exe.endswith(_DELETED)
-        argv = hktool.read_cmdline(name, os.path.dirname(proc.rstrip("/"))) or []
+        argv = hktool.read_cmdline(name, host) or []
         stat = _text(_proc_text(base + "/stat"))
+        unit = _cgroup_unit(_text(_proc_text(base + "/cgroup")))
+        if unit and os.path.lexists(os.path.join(at(host, TRANSIENT_UNITS), unit)):
+            unit = ""
         found.append(Proc(int(name), exe[:-len(_DELETED)] if deleted else exe, _text(_proc_text(base + "/comm")).strip(),
-                          argv, _cgroup_unit(_text(_proc_text(base + "/cgroup"))), deleted, root_key,
-                          _start_time(stat), _tty(stat), _by_root(_text(_proc_text(base + "/status")))))
+                          argv, unit, deleted, root_key, _start_time(stat), _tty(stat),
+                          _by_root(_text(_proc_text(base + "/status")))))
     return found
 
 
@@ -1614,6 +1646,14 @@ def listens(pid, proc="/proc"):
     return False
 
 
+def interfaces(pid, proc="/proc"):
+    """The names of the interfaces in the network namespace of `pid`, by the kernel's own list (/proc/<pid>/net/dev);
+    none when it can't be read. Split as the kernel prints it (`%6s: `): a name may hold a control character that Python
+    takes for a line break or a blank, and `lo` with one after it is not `lo`."""
+    lines = _text(_proc_text("%s/%s/net/dev" % (proc, pid))).split("\n")[2:]
+    return [line.partition(":")[0].lstrip(" ") for line in lines if ":" in line]
+
+
 IFF_TUN = 0x0001    # tun_flags' bit for a tun, not a tap (include/uapi/linux/if_tun.h)
 VPN_DEVTYPES = {"DEVTYPE=wireguard", "DEVTYPE=ovpn"}
 #   a WireGuard device's `uevent` line and that of OpenVPN's in-tree data-channel device: the driver core prints a
@@ -1626,8 +1666,8 @@ _TUN_FLAGS = re.compile(r"0x[0-9a-f]{1,8}")    # the kernel prints tun_flags as 
 
 def has_vpn(pid, proc="/proc"):
     """Whether the network namespace of `pid` (a container's) has a VPN interface: a tun, a WireGuard device, or
-    OpenVPN's in-tree data-channel device (`ovpn`). Its interfaces are the kernel's list of that namespace,
-    /proc/<pid>/net/dev, read as `listens` reads its sockets, and each one's kind is told by what the kernel says of it
+    OpenVPN's in-tree data-channel device (`ovpn`). Its interfaces are the kernel's list of that namespace
+    (`interfaces`), read as `listens` reads its sockets, and each one's kind is told by what the kernel says of it
     in the sysfs the engine mounts at the container's /sys in that namespace: only the tun driver's devices have
     `tun_flags`, which alone decide for them (IFF_TUN set for a tun; a tap has IFF_TAP and is no VPN), and the others'
     `uevent` names their type (VPN_DEVTYPES). That sysfs is a mount of its own, which read_contained doesn't enter, so
@@ -1638,8 +1678,7 @@ def has_vpn(pid, proc="/proc"):
     read of the container fails then too. The tailnet's interface is left out by its name (TAILNET_IFACES, as `beyond`
     leaves it out on the host): it leads from the tailnet alone."""
     root = "%s/%s/root" % (proc, pid)
-    for line in _text(_proc_text("%s/%s/net/dev" % (proc, pid))).splitlines()[2:]:
-        name = line.partition(":")[0].strip()
+    for name in interfaces(pid, proc):
         if name in TAILNET_IFACES:
             continue
         flags = _read(root, "sys/class/net/%s/tun_flags" % name, SYSFS_LIMIT)
@@ -2154,13 +2193,23 @@ def read_tunnels(host_procs, other_procs, run, root, silent, programs):
     one finding a program; read_exposure adds EVERY_LISTENER for the inventory, which names the program in a line and
     stays whole. With no tunnel-programs list nothing is looked for (`listed` false), and each card says so
     (TUNNEL_NO_LIST): a state that lasts until the list is put back, so no run is incomplete for it; read_exposure
-    counts every listener as exposed meanwhile, as for targets that aren't known."""
+    counts every listener as exposed meanwhile, as for targets that aren't known.
+
+    A tunnel program whose network has no interface but loopback is no tunnel (a test's, in a container started with
+    `--network none`): it reaches no server outside, nor anything here. The kernel says so, not a name or a label, and
+    whoever starts a tunnel to use it has to give it a network, and then it counts. An interface list that can't be read
+    counts too."""
     if programs is None:
         return Tunnels(set(), set(), [], False)
-    unknown = []
+
+    def tunnels(procs):
+        return [p for p in procs if os.path.basename(p.exe) in programs
+                and set(interfaces(p.pid, at(root, "/proc"))) != LOOPBACK_IFACES]
+
+    host_procs, unknown = tunnels(host_procs), []
     targets = tunnel_targets([p for p in host_procs if p.by_root], programs, root=root, unknown=unknown)
-    for procs, why in (([p for p in host_procs if not p.by_root], TUNNEL_NOT_ROOT), (other_procs, TUNNEL_OWN_ROOT)):
-        unknown += [(os.path.basename(p.exe), why) for p in procs if os.path.basename(p.exe) in programs]
+    unknown += [(os.path.basename(p.exe), TUNNEL_NOT_ROOT) for p in host_procs if not p.by_root]
+    unknown += [(os.path.basename(p.exe), TUNNEL_OWN_ROOT) for p in tunnels(other_procs)]
     ips = set()
     if targets:
         ips, ok = own_ips(run)
@@ -2223,7 +2272,7 @@ def unclaimed(socks, procs, taken, targets, ips):
     folder of the host's tree, and one whose root can't be read (`processes` and `chrooted` skip it). A card line says
     so, since a row would be a false "not exposed". Only a listener in the host's network namespace is in `socks` at
     all: one in a network namespace of its own (a container with an address of its own) is never seen."""
-    comm = {p.pid: p.comm for p in procs}
+    comm = {p.pid: program_name(p.comm, p.exe, p.argv) for p in procs}
     found = set()
     for sock in socks:
         if not sock_flags(sock, targets, ips):

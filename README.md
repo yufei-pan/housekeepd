@@ -208,7 +208,8 @@ for a socket's bind doesn't cover it; any other `tunnel` line, such as `tunnel 6
 a note says so)
 or an Expected tap. When a tunnel program's targets can't be read (a config not read, or one the reader doesn't
 fully read, a `[[proxies]]` block with no target (a plugin with no `localAddr`, whatever `localPort` says), no `-c` or
-more than it, the program in a container, or a program that root doesn't run, whose files are never opened),
+more than it, the program in a container, or a program that root doesn't run, whose files are never opened; but one
+whose network has no interface but loopback, as in a test container started with `--network none`, is no tunnel),
 `security` raises one finding of its own for it,
 `tunnel:unknown:<program>`, naming why (the shape, such as "a name in two spellings", never a line of the file), and
 its run stays whole. A
@@ -879,7 +880,8 @@ marked seeded and not reviewed.
                              stored (also: inv): bare or with a host alone, the counts per host and every row but
                              packages (it says so; --kind package lists them); words search names and sources, and
                              a -- anywhere on the line makes every word a word, so `hk inv -- web1` searches it on
-                             every host; --changes says what was new, changed or gone in that window, newest first;
+                             every host; --changes says what was new, changed or gone in that window, newest first (a
+                             container no unit runs, with --rm or restart policy no, is no change);
                              a host not read whole inside the window gets a line of its own on stderr, first, and
                              "nothing changed" names only the hosts that were, never one that wasn't; --limit cuts both, and says so on stderr, first
     hk cases [--open]        one line per case, with the model's why

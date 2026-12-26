@@ -2744,7 +2744,8 @@ def test_scout_brief_first_run_and_its_window(store, notifier, tmp_path):
     good = book.open_scout(NOW - 5 * DAY)
     store.add_line(good, NOW - 5 * DAY + 1, "claude", "what I looked at")
     book.close_scout(good, NOW - 5 * DAY + 1)
-    store.inventory_apply("vps", [unit, ("unit", "systemd", "newer.service", "", "")], True, NOW - 2 * DAY)
+    store.inventory_apply("vps", [unit, ("unit", "systemd", "newer.service", "", ""),
+                                  ("container", "docker", "brave_run", "sha256:aa", "running throwaway")], True, NOW - 2 * DAY)
     brief = book.scout_brief(NOW)
     assert brief["first_run"] is False and brief["summaries"] == ["what I looked at"]
     assert [(c["host"], c["name"], c["change"]) for c in brief["changes"]] == [("vps", "newer.service", "new")]

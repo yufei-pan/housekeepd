@@ -6,11 +6,11 @@ A card line of counts, then one ```inventory block of rows (kind, source, name, 
 this host's history, with no state here. --detail shows every row but packages as a table, and prints no block.
 
 - Packages, and the kernel. A package's row takes `running` and `exposed:*` from the processes it owns.
-- A host process no package owns is a `binary` row, named so it doesn't churn (hkinv.row_name). A process in a container's
-  root is left to that container; one chrooted into a folder of the host's tree, or in pid 1's mount namespace whatever
-  its root, is the host's (hkinv.chrooted). Its version is what the path's cut parts held, a hand-installed Node's
-  header, a Go binary's build info, or a hash of what runs: --version is never run, since that runs unknown code as
-  root.
+- A host process no package owns is a `binary` row, named so it doesn't churn (hkinv.row_name): by its unit, but by its
+  own name in a unit made at run time (`systemd-run`). A process in a container's root is left to that container; one
+  chrooted into a folder of the host's tree, or in pid 1's mount namespace whatever its root, is the host's
+  (hkinv.chrooted). Its version is what the path's cut parts held, a hand-installed Node's header, a Go binary's build
+  info, or a hash of what runs: --version is never run, since that runs unknown code as root.
 - Hand-written units: regular files in /etc/systemd/system.
 - Named places, by name only: /usr/local/{bin,sbin,lib}, /opt and root's bin, one level, and nothing under a listed
   entry but a folder's version files. A symlink, or an off-limits entry, is its name alone.
@@ -119,14 +119,19 @@ def binary_version(p, cut, root):
 
 
 def process_rows(rows, procs, owned, whole, pkgs_ok, by_pid, source, root):
-    """Each process's flags on its package's row, or on a `binary` row of its own; the pids whose flags landed on a row.
-    With `whole` false, nobody can say a process has no owner, so it makes no row (the card says why, so its pids count
-    as taken); the same when the packages weren't listed, and an owned process has no row to take its flags. A unit's row
-    belongs to the oldest unowned program in it, by start time (pids wrap, so the lowest isn't the oldest; the pid breaks
-    a tie): any other program in the same unit is named as if it had none, so a row is one program and a passing child
-    can't change its version."""
-    versions, unit_exe, taken = {}, {}, set()
+    """Each process's flags on its package's row, or on a `binary` row of its own; the pids whose flags landed on a row,
+    and the names of the unit rows that stand for no program of their own. With `whole` false, nobody can say a process
+    has no owner, so it makes no row (the card says why, so its pids count as taken); the same when the packages weren't
+    listed, and an owned process has no row to take its flags. A unit has a row when a program in it is unowned, and
+    that row has the flags of every program in the unit, a package's own too once the first one is unowned, so a service
+    that a launcher starts says what it exposes. Its version is that of the program that started first (by start time:
+    pids wrap, so the lowest isn't the oldest; the pid breaks a tie), or none when a package owns that one, whose row
+    says it: a passing child can't change it, and the row stands for no program of its own (the card counts its child's
+    row). Every other unowned program in the unit has a row of its own too, named as if it had no unit."""
+    versions, first, taken, flags_only = {}, {}, set(), set()
     for p in sorted(procs, key=lambda p: (p.start or math.inf, p.pid)):    # a start that can't be read (0) is the youngest
+        if p.unit:
+            first.setdefault(p.unit, p.exe)
         flags = ["running"] + by_pid.get(p.pid, [])
         owner = owned.get(p.exe)
         if owner is not None:
@@ -136,18 +141,24 @@ def process_rows(rows, procs, owned, whole, pkgs_ok, by_pid, source, root):
                 rows.add("package", source, name, flags=flags)
             if has_row or not pkgs_ok:
                 taken.add(p.pid)
+            if p.unit and whole and owned.get(first[p.unit]) is None:    # the unit's row, made by its first program
+                rows.add("binary", "proc", p.unit, flags=flags)
             continue
         if not whole:
             taken.add(p.pid)
             continue
-        if p.unit and unit_exe.setdefault(p.unit, p.exe) != p.exe:
+        if p.unit and first[p.unit] != p.exe:
+            name, _, extra = hkinv.row_name(p)
+            if owned.get(first[p.unit]) is not None:
+                flags_only.add(name)
+            rows.add("binary", "proc", name, flags=flags + extra)
             p = p._replace(unit="")
         name, cut, extra = hkinv.row_name(p)
         if (p.exe, cut) not in versions:
             versions[p.exe, cut] = binary_version(p, cut, root)
         rows.add("binary", "proc", name, versions[p.exe, cut], flags + extra)
         taken.add(p.pid)
-    return taken
+    return taken, flags_only
 
 
 def unit_rows(rows, root, run, silent):
@@ -254,7 +265,7 @@ def main(argv=None, root="/", run=run_cmd, out=None):
     owned, owners_ok = hkinv.owners([p.exe for p in host_procs], info, run)
     if not owners_ok:
         silent.append("package owners")
-    taken = process_rows(rows, host_procs, owned, owners_ok, pkgs_ok, by_pid, source, root)
+    taken, flags_only = process_rows(rows, host_procs, owned, owners_ok, pkgs_ok, by_pid, source, root)
 
     unit_rows(rows, root, run, silent)
     place_rows(rows, root)
@@ -276,7 +287,7 @@ def main(argv=None, root="/", run=run_cmd, out=None):
 
     packages = rows.count("package")
     kept = sum(not c.throwaway for c in ctrs)
-    running = rows.count("binary", "proc")
+    running = rows.count("binary", "proc") - len(flags_only)
     report = Report()
     report.md("%d packages, %d containers, %d running from no package" % (packages, kept, running))
     if unknown:

@@ -1206,6 +1206,22 @@ def test_inventory_changes_take_the_rows_filter(store):
     assert store.inventory_changes("hub", NOW, kinds=("binary",), words=("openssl",)) == []
 
 
+def test_a_throwaway_container_is_no_change_and_keeps_its_row(store):
+    """One that no unit runs and that doesn't come back once it stops (`--rm`): a new name each time, so its coming and
+    going is no news. Its row is still listed."""
+    scratch = ("container", "docker", "brave_run", "sha256:aa", "running throwaway")
+    wiki = ("container", "docker", "wiki", "sha256:bb", "running")
+    store.inventory_apply("hub", [SSL], True, NOW - 60)    # the baseline
+    store.inventory_apply("hub", [SSL, scratch, wiki], True, NOW)
+    assert changes(store, NOW - 1) == [("new", "wiki", "sha256:bb", None)]
+    assert [r["name"] for r in store.inventory_rows("hub", kinds=("container",))["rows"]] == ["brave_run", "wiki"]
+    other = scratch[:3] + ("sha256:cc", "running throwaway")
+    store.inventory_apply("hub", [SSL, other, wiki], True, NOW + 60)
+    assert changes(store, NOW + 1) == []    # nor is a new image of it
+    store.inventory_apply("hub", [SSL, wiki], True, NOW + 120)
+    assert changes(store, NOW + 61) == []    # nor its going
+
+
 def inv(store, host="hub"):
     """Every row of the host, open or gone, as the table holds them, oldest first."""
     return store._dicts("SELECT * FROM inventory WHERE host=? ORDER BY id", (host,))

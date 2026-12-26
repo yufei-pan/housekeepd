@@ -50,7 +50,7 @@ import re
 import sys
 
 import hkinv
-from hkinv import CMDLINE_MAX, PROTOS, SS, Sock, WILDCARDS, at, beyond, clean_name, parse_ss, script_of    # Sock and parse_ss too: its tests read them here
+from hkinv import CMDLINE_MAX, PROTOS, SS, Sock, WILDCARDS, at, beyond, clean_name, parse_ss, program_name, script_of    # Sock and parse_ss too: its tests read them here
 import hktool
 from hktool import Report, color, expected_keys, run_cmd
 
@@ -90,7 +90,7 @@ def parse_socket_units(text):
 
 
 def socket_unit(sock, units):
-    """The socket unit that owns this socket (a systemd-held one shows only `systemd` as its process), or ""."""
+    """The socket unit that owns this socket, which systemd holds, or ""."""
     for listen, unit in units:
         host_part, _, port = listen.rpartition(":")
         if port == str(sock.port) and (host_part == sock.addr or (host_part in WILDCARDS and sock.addr in WILDCARDS)):
@@ -165,12 +165,22 @@ def entry_matches(entry, sock, unit="", prog=""):
     return any(n == entry.process or n.startswith(entry.process + " ") for n in sock.names + ([unit] if unit else []))
 
 
+def as_known(sock, exe, cmdline):
+    """`sock` with its first process, the one its key names, under its program's name (hkinv.program_name): `node` where
+    `ss` prints the name Node gave its main thread. `exe(pid)` and `cmdline(pid)` as classify takes them."""
+    if not sock.pids:
+        return sock
+    pid = sock.pids[0]
+    name = program_name(sock.names[0], exe(pid) or "", cmdline(pid))
+    return sock if name == sock.names[0] else sock._replace(names=list(dict.fromkeys([name] + sock.names[1:])))
+
+
 def program(sock, unit, cmdline=lambda pid: None):
-    """What holds the socket, as a key part: its socket unit when systemd holds it (cockpit.socket), else its first
-    process's name (docker-proxy, kernel), and for an interpreter `+` its script or module (python3+http.server;
-    plain python3 when its command line can't be read). Each part is cleaned, and anything but letters, digits and
-    ._@+- becomes _, so the key has no spaces, colons or brackets (a finding key turns ] into ), which Expected
-    would then miss)."""
+    """What holds the socket, as a key part: its socket unit when systemd holds it (cockpit.socket), alone or beside the
+    unit's service; else its first process's name (docker-proxy, kernel), and for an interpreter `+` its script or
+    module (python3+http.server; plain python3 when its command line can't be read). Each part is cleaned, and anything
+    but letters, digits and ._@+- becomes _, so the key has no spaces, colons or brackets (a finding key turns ] into ),
+    which Expected would then miss)."""
     if unit:
         return KEY_ODD.sub("_", clean_name(unit))
     comm = sock.names[0]
@@ -187,18 +197,19 @@ def key_port(sock, span):
     return sock.port
 
 
-def classify(socks, expected, sockets_text="", cmdline=lambda pid: None, span=None):
+def classify(socks, expected, sockets_text="", cmdline=lambda pid: None, span=None, exe=lambda pid: None):
     """[Match] for every distinct socket beyond loopback and the tailnet; entry is None when it is not expected.
-    `cmdline(pid)` gives a process's argv or None (for an interpreter's script in the key); `span` is the host's
-    ephemeral range (read_port_range), or None."""
+    `cmdline(pid)` gives a process's argv or None (for an interpreter's script in the key), `exe(pid)` the path it runs
+    or None (for its name, as_known); `span` is the host's ephemeral range (read_port_range), or None."""
     units = parse_socket_units(sockets_text or "")
     progs = {}    # what program() answers, by all it reads: a process may hold tens of thousands of sockets
     merged = {}    # one socket per (proto, address, port), the users of all its lines together
     for s in socks:
         if not beyond(s):
             continue
-        # an SCTP socket's address isn't read (parse_ss), so two programs' sockets on a port are not taken for one
-        key = (s.proto, s.addr, s.iface, s.port, s.names[0] if s.proto == "sctp" else "")
+        # an SCTP socket's address isn't read (parse_ss), so two programs' sockets on a port are not taken for one. Nor
+        # is another program's own socket on a systemd socket's port (SO_REUSEADDR): pid 1 doesn't hold it
+        key = (s.proto, s.addr, s.iface, s.port, s.names[0] if s.proto == "sctp" else "", 1 in s.pids)
         if key in merged:
             m = merged[key]
             merged[key] = m._replace(names=m.names + [n for n in s.names if n not in m.names],
@@ -207,13 +218,15 @@ def classify(socks, expected, sockets_text="", cmdline=lambda pid: None, span=No
             merged[key] = s
     matches = []
     for s in merged.values():
-        unit = socket_unit(s, units) if s.names == ["systemd"] else ""
-        who = (unit, s.names[0], s.pids[0] if s.pids else None)
+        named = as_known(s, exe, cmdline)
+        unit = socket_unit(s, units) if 1 in s.pids else ""    # whoever holds it beside systemd (pid 1)
+        who = (unit, named.names[0], named.pids[0] if named.pids else None)
         if who not in progs:
-            progs[who] = program(s, unit, cmdline)
+            progs[who] = program(named, unit, cmdline)
         prog = progs[who]
-        entry = next((e for e in expected or [] if entry_matches(e, s, unit, prog)), None)
-        matches.append(Match(s, unit, entry, prog, key_port(s, span)))
+        either = named._replace(names=named.names + s.names)    # a list line may give either name
+        entry = next((e for e in expected or [] if entry_matches(e, either, unit, prog)), None)
+        matches.append(Match(named, unit, entry, prog, key_port(named, span)))
     return matches
 
 
@@ -236,14 +249,15 @@ def unexpected(m, tapped):
     return m.entry is None and match_key(m) not in tapped
 
 
-def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid: None, span=None):
+def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid: None, span=None,
+          exe=lambda pid: None):
     """Findings: a warn per unexpected listener key (proto, port or EPHEMERAL, program), and a note when the host has no
-    list (expected is None). `tapped` holds housekeepd's Expected keys; `cmdline(pid)` gives a process's argv or None;
-    `span` is the host's ephemeral range (read_port_range), or None."""
+    list (expected is None). `tapped` holds housekeepd's Expected keys; `cmdline`, `span` and `exe` as classify takes
+    them."""
     findings = []
     shown = {}    # a process's command line as it is shown, by its pid: masked once, however many ports it holds
     groups = {}
-    for m in classify(socks, expected, sockets, cmdline, span):
+    for m in classify(socks, expected, sockets, cmdline, span, exe):
         if unexpected(m, tapped):
             groups.setdefault((m.sock.proto, m.where, m.prog), []).append(m)
     for (proto, where, prog), ms in sorted(groups.items(),
@@ -255,7 +269,7 @@ def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid:
                     names.append(n)
         units = sorted(set(m.unit for m in ms if m.unit))
         cmd = ""    # last, so the port survives a cut (a summary push's 160 characters)
-        if names == ["systemd"] and units:
+        if units:
             who = ", ".join(units)
         else:
             who = ", ".join(clean_name(n) for n in names)
@@ -482,15 +496,21 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
     expected = load_expected(Path(expected_dir or Path(__file__).resolve().parent / "expected") / (name + ".txt"), list_errors)
     tunnels, silent = published(run, root)
     ctrs = tunnel_containers(tunnels, run)
-    argvs = {}
+    argvs, exes = {}, {}
 
     def cmdline(pid):    # read once a run, so the card and the warns key a process alike
         if pid not in argvs:
             argvs[pid] = read_cmdline(pid)
         return argvs[pid]
 
+    def exe(pid):    # once a run too
+        if pid not in exes:
+            exes[pid] = hkinv.read_exe(pid, at(root, "/proc"))
+        return exes[pid]
+
     span = read_port_range(root)    # read once a run, so the card and the warns key a port alike
-    matches = classify(socks, expected, sockets_text, cmdline, span)
+    matches = classify(socks, expected, sockets_text, cmdline, span, exe)
+    named = [as_known(s, exe, cmdline) for s in socks]    # for the words of what a tunnel publishes
     tapped = expected_keys(hktool.args(argv).get("expected"))
     report = Report()
     report.md(card_line(matches, tapped))
@@ -506,8 +526,8 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
     if silent:
         report.md("Tunnels not read: " + ", ".join(silent))
     for f in list_findings(list_errors) + no_list_findings(tunnels, tapped) + unknown_findings(tunnels.unknown, tapped) + \
-            target_findings(tunnels, expected, tapped, socks, ctrs) + \
-            judge(socks, expected, name, sockets_text, tapped, cmdline, span):
+            target_findings(tunnels, expected, tapped, named, ctrs) + \
+            judge(socks, expected, name, sockets_text, tapped, cmdline, span, exe):
         if f.key.startswith(("listen:", TUNNEL + ":")):
             report.status(f.level, f.text, f.key, kind="security", known="warn")
         else:
@@ -515,7 +535,7 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
     if hktool.detail(argv):
         report.log(detail_lines(matches, tapped), "listeners beyond loopback and the tailnet")
         if tunnels.targets:
-            report.log(tunnel_detail(tunnels, expected, tapped, socks, ctrs), "targets published by a tunnel")
+            report.log(tunnel_detail(tunnels, expected, tapped, named, ctrs), "targets published by a tunnel")
     if silent:
         report.status("note", "Tunnels not read: " + ", ".join(silent), "tunnels")
     report.emit(out)
