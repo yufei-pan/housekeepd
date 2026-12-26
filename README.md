@@ -333,8 +333,9 @@ stops reporting it, and a later Look into it opens a new case. A detector's warn
 on it, your look or the one the detector opens by itself, closes on your word the same way and stays the warn's own, so
 while the warn goes on at the same level no other case opens for it, and you go on in that one. A finding that has a case
 links to it, as always.
-Claude's text arrives as it is written, and the page follows it only while you are at the bottom: scroll up to read and
-it stays put. The tool it is running shows as `Running: <command> (3 min)`, and each finished tool is a folded line with
+Claude's text arrives as it is written, and the page follows it while you are at the bottom: scroll up to read and it
+stays put. With no turn running it follows only if you had scrolled there, so a verdict that lands on a case that fits
+the screen leaves its why in view. The tool it is running shows as `Running: <command> (3 min)`, and each finished tool is a folded line with
 its output on the timeline. While a turn has shown nothing yet (Claude is thinking), the page and `hk ask` say `Claude
 is working…`. **Stop** ends the turn, or what is queued or waiting out a limit; the case shows the limit in the server's
 words, and so does the ask box. The line `In a terminal: …` is the command that resumes the conversation; it goes while a
@@ -495,8 +496,8 @@ less) Resolve is in a bar along the case's bottom edge, full width, on screen wh
 line where the taps' words appear; the other taps stay at the end of the case. The bar is 69 px high with no words and
 grows with them, up to 4 lines of words (147 px): a longer answer scrolls inside the bar, and a check's whole answer is
 also in the case's timeline. A tap that closes the case (Resolve does) leaves the bar with just its answer, in view. An
-open case with Resolve shows the words of any tap (Look into it, Noise's Done., a fix's Started) in the bar, above
-Resolve; a case with no Resolve has no bar, and its taps' words are the last line of the case. While a text field in the
+open case with Resolve shows the words of any tap (Look into it, Noise's Done., a fix's Started and then how it went)
+in the bar, above Resolve; a case with no Resolve has no bar, and its taps' words are the last line of the case. While a text field in the
 case has focus (the reply box, a reason), the bar is hidden, so the box and its Send get its room; it comes back when
 the field loses focus. On a phone Send stands at the right of its box, on the box's row (the case's reply box and the
 home page's ask box alike), because the browser scrolls the focused box into view above the keyboard and takes what is

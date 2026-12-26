@@ -1550,6 +1550,7 @@ test("a tapped fix says Started until its result lands, asked for as often as a 
   pollAnswers.push(polledOf(started, [result]));
   await fire();
   assert.match(byClass(panelBody(), "timeline")[0].textContent, /Restart smbd worked/);
+  assert.equal(barSays(), "Restart smbd worked");
   assert.equal(pollTimers[0].ms, 1500);    // once more: its offer is made a moment after the result
   const offered = { ...started, lines: [...started.lines, result], offer: { ...OFFER, words: "restart smbd by itself" } };
   gets["/api/cases/441"] = offered;
@@ -1557,8 +1558,52 @@ test("a tapped fix says Started until its result lands, asked for as often as a 
   await fire();
   await settle();
   assert.match(panelBody().textContent, /restart smbd by itself/);
+  assert.equal(barSays(), "Restart smbd worked");    // the redraw the offer brought keeps it
   assert.deepEqual(pollTimers.map((t) => t.ms), [15000]);
   document.getElementById("panel-close").click();
+  pollTimers.length = 0;
+});
+
+// the words over (or under) the case's taps
+const barSays = () => byClass(panelBody(), "tap-say").map((e) => e.textContent).join("");
+
+async function tapFixOn(id, after) {
+  const c = { ...CASE, id, lines: [ln(1, "opened", "fail smbd"), ln(2, "fix", "fix offered: Restart smbd")], offer: null };
+  await showCase(c);
+  calm();
+  gets[`/api/cases/${id}`] = { ...c, fix: null, lines: [...c.lines, ...after] };
+  answers.push({ status: 202, body: { case: id } });
+  nextStatus();
+  named(panelBody(), "Run: unit-restart restic").click();
+  await settle();
+  await settle();
+  return gets[`/api/cases/${id}`];
+}
+
+test("a fix that was done by the tap's own draw shows how it went at once, and the quick poll ends", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  await tapFixOn(442, [ln(3, "fix", "fix started: Restart smbd"), ln(4, "fix", "Restart smbd worked")]);
+  assert.equal(barSays(), "Restart smbd worked");
+  assert.equal(pollTimers.at(-1).ms, 15000);
+  leave();
+});
+
+test("a fix that fails later says so where it said Started", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const now = await tapFixOn(443, [ln(3, "fix", "fix started: Restart smbd")]);
+  assert.match(barSays(), /^Started:/);
+  pollTimers.splice(0, pollTimers.length - 1);
+  const changed = ln(4, "fix", "fix changed: Restart smbd no longer matches the card's button");
+  pollAnswers.push(polledOf(now, [changed]));
+  await fire();
+  assert.match(barSays(), /^Started:/);    // a button offered or changed meanwhile ends nothing
+  pollAnswers.push(polledOf(now, [ln(5, "fix", "Restart smbd failed: exit 1")]));
+  await fire();
+  assert.equal(barSays(), "Restart smbd failed: exit 1");
+  await showCase(now);    // another tap's words would take the bar; a page opened again starts clean
+  leave();
   pollTimers.length = 0;
 });
 
@@ -1737,6 +1782,50 @@ test("the conversation follows new text only while the reader is at the bottom",
   pollAnswers.push(answer(c, {}, [ln(4, "claude", "four")]));
   await fire();
   assert.equal(panelBody().scrollTop, 2000);
+});
+
+// a panel whose whole page is on screen, or a few px more than that
+const fits = (panel, over = 0) => {
+  panel.scrollHeight = 500 + over;
+  panel.clientHeight = 500;
+  panel.scrollTop = 0;
+};
+
+test("a page that fits its panel is not scrolled past its verdict when it lands, only while a turn runs", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = talk(423, { state: "idle", session: SID, resume_cmd: RESUME }, { lines: [ln(1, "claude", "one")] });
+  await showCase(c);
+  fits(panelBody(), 35);    // at the end of it without having gone there
+  const landed = answer(c, {}, [ln(1, "claude", "one"), ln(2, "verdict", "a stale lock")], { verdict: { why: ["a stale lock"] } });
+  gets["/api/cases/423"] = landed;
+  pollAnswers.push(answer(landed, {}, [ln(2, "verdict", "a stale lock")]));
+  await fire();    // new lines, and the redraw they bring
+  await settle();
+  assert.match(panelBody().textContent, /a stale lock/);
+  assert.equal(panelBody().scrollTop, 0);
+  leave();
+
+  await pollWith({});
+  const d = talk(424, { state: "running", session: SID, resume_cmd: RESUME }, { lines: [ln(1, "claude", "one")] });
+  await showCase(d);
+  fits(panelBody());
+  pollAnswers.push(answer(d, {}, [ln(2, "claude", "two")]));
+  await fire();
+  assert.equal(panelBody().scrollTop, 500);    // a turn's new words are followed
+  leave();
+});
+
+test("an empty poll moves nothing, a reader a little short of the end included", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = talk(425, { state: "running", session: SID, resume_cmd: RESUME }, { lines: [ln(1, "claude", "one")] });
+  await showCase(c);
+  scrolls(panelBody(), 1470);
+  pollAnswers.push(answer(c, {}, []));
+  await fire();
+  assert.equal(panelBody().scrollTop, 1470);
+  leave();
 });
 
 test("a redraw keeps a reader up the page where they are and one at the bottom there", async () => {

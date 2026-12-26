@@ -1427,10 +1427,17 @@ let caseView = null;    // its view, once it is drawn
 let drawSeq = 0;    // only the latest draw asked for lands
 const caseViews = new Map();    // case id -> what outlives a redraw: the reply box's draft, the live and prompt regions
 
-// The reader is at the bottom of the panel (a little short of it counts), so new text should be followed. One who has
-// scrolled up is reading something: the scroll stays where it is.
+// The reader is at the bottom of the panel (a little short of it counts). One who has scrolled up is reading something:
+// the scroll stays where it is.
 function atBottom(panel) {
   return panel.scrollHeight - panel.scrollTop - panel.clientHeight <= 40;
+}
+
+// Whether what comes next is followed to the panel's end: only for a reader at the end who had scrolled there, or while a
+// turn runs (of the agent before or after it). A page that fits its panel is at its end without anyone going there: a
+// verdict that lands on it must not scroll the why away.
+function following(panel, ...agents) {
+  return atBottom(panel) && (panel.scrollTop > 0 || agents.some((a) => turnOn(a.state)));
 }
 
 export async function openCase(id) {
@@ -1447,8 +1454,8 @@ function viewOf(cid) {
   let v = caseViews.get(cid);
   if (!v) {
     v = { cid, live: el("div", { class: "agent-live" }), prompts: el("div", { class: "agent-prompts" }), reply: null,
-      whole: new Map(), review: null, timeline: null, after: 0, key: "", agent: null, liveSig: "", run: 0, fixing: false,
-      checking: false };
+      whole: new Map(), review: null, timeline: null, say: null, after: 0, key: "", agent: null, liveSig: "", run: 0,
+      fix: null, checking: false };
     caseViews.set(cid, v);
   }
   return v;
@@ -1478,8 +1485,8 @@ async function drawCase(cid, signal, message = "") {
   const view = viewOf(cid);
   const body = $("panel-body");
   const top = body.scrollTop;
-  if (caseView !== view) view.fixing = false;    // opened again: a fix tapped back then has long told how it went
-  const follow = caseView === view && atBottom(body);
+  if (caseView !== view) view.fix = null;    // opened again: a fix tapped back then has long told how it went
+  const follow = caseView === view && following(body, view.agent, c.agent);
   const open = caseView === view ? foldsOpen() : new Set();
   const busy = turnOn(c.agent.state) || c.agent.prompts.length > 0;
   const opened = caseView !== view;
@@ -1514,7 +1521,19 @@ function turnOn(state) {
 }
 
 function pollEvery(view) {
-  return TURN_STATES.has(view.agent.state) || view.fixing ? CASE_POLL_MS : CASE_IDLE_MS;
+  return TURN_STATES.has(view.agent.state) || (view.fix && !view.fix.words) ? CASE_POLL_MS : CASE_IDLE_MS;
+}
+
+const STARTED = "Started: the result lands here and in a push.";    // said until the fix's own line is in
+
+// How the fix tapped on this open page went, once one of `lines` says it: its own line, in the server's words, which the
+// bar over the taps then shows. A line that only tells of a start, an offer or a changed button is no end. True when
+// this call found it.
+function hearFix(view, lines) {
+  if (!view.fix || view.fix.words) return false;
+  const end = lines.find((ln) => ln.kind === "fix" && ln.id > view.fix.after && !/^fix (started|offered|changed): /.test(ln.text));
+  if (end) view.fix.words = end.text;
+  return Boolean(end);
 }
 
 // What a poll can't just append: when it changes, the case is drawn again. Of the conversation, its state's kind; of the
@@ -1559,15 +1578,16 @@ function liveEl(agent, now) {
   return box;
 }
 
-// Replaces the live region, only when what it says changed. `lost`: why the last poll got no answer.
+// Replaces the live region, only when what it says changed (true then). `lost`: why the last poll got no answer.
 function drawLive(view, agent, now, lost = "") {
   view.agent = agent;
   const sig = JSON.stringify([agent && agent.live, agent && agent.working, lost]);
-  if (sig === view.liveSig) return;
+  if (sig === view.liveSig) return false;
   view.liveSig = sig;
   const box = liveEl(agent, now);
   view.live.replaceChildren(...(box ? [box] : []),
     ...(lost ? [el("p", { class: "dim" }, `Not updating (${lost}): trying again.`)] : []));
+  return true;
 }
 
 // A question's form: each question's options as buttons, with an Other box beside them. A typed text and a chosen option
@@ -1828,13 +1848,15 @@ function pollCase(cid, signal) {
       const panel = $("panel-body");
       drawHeld(() => {
         const now = serverNow();
-        const follow = atBottom(panel);
+        const follow = following(panel, view.agent, c.agent);
         appendLines(view.timeline, c.lines, now, modelName(c));
         view.after = highestLine(c.lines, view.after);
-        drawLive(view, c.agent, now);
+        if (hearFix(view, c.lines)) setText(view.say, view.fix.words);
+        const live = drawLive(view, c.agent, now);
         const known = new Set(view.whole.keys());
         takePrompts(view, whole, new Set(c.agent.prompts.map((p) => p.id)));
-        if (follow) {
+        // an empty poll moves nothing
+        if (follow && (c.lines.length || live || [...view.whole.keys()].some((id) => !known.has(id)))) {
           panel.scrollTop = panel.scrollHeight;
           // a new prompt whose head is then above the panel's top is read from its head, not from Allow; measured,
           // since a command's length in characters says nothing of its height (blank lines, a heredoc)
@@ -1843,7 +1865,6 @@ function pollCase(cid, signal) {
           if (cut) cut[1].el.scrollIntoView?.({ block: "start" });
         }
       });
-      if (c.lines.some((ln) => ln.kind === "fix")) view.fixing = false;    // "fix started" came with the tap's own draw
       if (pollKey(c) !== view.key && await drawCase(cid, signal)) return;
     } else {
       drawHeld(() => drawLive(view, view.agent, serverNow(), lost));
@@ -2013,8 +2034,11 @@ function caseEls(c, now, message, view) {
   } else if (c.no_verdict) {    // the server's reason; none means this case has no verdict to wait for
     out.push(el("p", { class: "why dim" }, withDates(`No verdict yet: ${c.no_verdict}`)));
   }
-  const say = el("p", { class: `tap-say${message && view.sayTone ? " " + view.sayTone : ""}`, role: "status" }, message || "");
+  hearFix(view, c.lines);
+  const words = message || (view.fix ? view.fix.words || STARTED : "");
+  const say = el("p", { class: `tap-say${message && view.sayTone ? " " + view.sayTone : ""}`, role: "status" }, words);
   view.sayTone = "";
+  view.say = say;
   out.push(...reviewEls(c, view));
   const suggestions = c.verdict && Array.isArray(c.verdict.suggestions) ? c.verdict.suggestions : [];
   if (suggestions.length) out.push(suggestionsEl(suggestions, say));
@@ -2024,11 +2048,12 @@ function caseEls(c, now, message, view) {
     const a = { tool: c.fix.tool, host: c.fix.host, args: c.fix.args || {}, fix_label: c.fix.confirm_label };
     const fix = tapButton(c.fix.label || "Run the fix", "fix-run", say,
       async () => {
+        const after = view.after;    // the fix's own lines come after what is drawn now
         const r = await postJSON(`/api/fix/${encodeURIComponent(c.fix.code)}`);
         if (r.ok) {
-          setText(say, "Started: the result lands here and in a push.");
-          view.fixing = true;    // until the poll brings it
-          refreshCase(c.id, say.textContent);
+          setText(say, STARTED);
+          view.fix = { after, words: "" };
+          refreshCase(c.id, "");
           poll();
         }
         return r;
@@ -2109,7 +2134,7 @@ function caseEls(c, now, message, view) {
   // words. A case with no Resolve has no bar, and its taps' words (Look into it, Stop, a fix's Started) are the
   // case's last line, as before the bar; on an open case with Resolve the words of any tap go in the bar, above Resolve
   // (the user's pick, "Sticky bar above Resolve").
-  const bar = !idea && (main.length || (closed && message))
+  const bar = !idea && (main.length || (closed && words))
     ? el("div", { class: "taps-bar" }, say, main.length ? el("div", { class: "actions" }, main) : null) : null;
   const row = bar ? [] : main;
   const tapRow = !feedback.length && !closing.length && !row.length ? null : el("div", { class: "actions taps" },

@@ -3772,7 +3772,7 @@ with no `no_verdict` from the server draws no "No verdict yet", and `claude_labe
 Code` and `Claude looked`.
 
 `pollCase` runs by `setTimeout` for whatever case is on the page, open or closed: every 1.5 s in `queued`, `running`,
-`waiting` and `closing` and after a tapped fix until its result is in, and every 15 s otherwise (`CASE_IDLE_MS`, the home
+`waiting` and `closing` and after a tapped fix until its own line is in, and every 15 s otherwise (`CASE_IDLE_MS`, the home
 page's own pace), with `after` set to the highest line id seen; a detail with `after` carries no `evidence` (up to 64 KB,
 read by nobody polling) and cut prompts. It appends new lines and replaces the live and prompt regions only. Each new
 prompt id, cut or not, is shown from one fetch of the case without `after`, kept by id until the poll stops listing
@@ -3793,7 +3793,11 @@ every access in a try/catch), so a
 reload brings it back, and a successful send clears it. The reply box and the live and prompt regions belong to a
 per-case view (`caseViews`) and stay in the panel through a draw (`syncChildren`), so the draft, focus and caret are
 never touched; the scroll position and open folds (`data-fold`, by line id) are put back. New text is followed only
-while the reader is at the bottom of the panel (within 40 px): one who scrolled up to read keeps the scroll. A newer
+for a reader at the bottom of the panel (within 40 px) who had scrolled there, or while a turn runs (`following`): one
+who scrolled up to read keeps the scroll, a page that fits its panel is not scrolled past its why when the verdict
+lands, and a poll that brings nothing moves nothing. After a tapped fix the bar over the taps says `Started: …` until
+the fix's own line is in the timeline, and then that line, a failure's too (`hearFix`: a fix line after the tap that is
+none of `fix started`, `fix offered` and `fix changed`). A newer
 draw, another panel or a close ends the running poll: the panel's signal aborts, or `view.run` moved on.
 
 ## hk and hwstat
