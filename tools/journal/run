@@ -147,7 +147,7 @@ def container_lines(out, err):
             entries[-1].append(line)
     entries.sort(key=lambda entry: entry[0][:30])    # 30: the time's own length, so equal times keep each stream's order
     for entry in entries:
-        if not DOCKER_STAMP.match(entry[0]):    # only the first can lack it, as podman under docker's name writes times
+        if not DOCKER_STAMP.match(entry[0]):    # only the first can lack it (podman under docker's name writes another time)
             continue
         try:
             at = datetime.datetime.fromisoformat(entry[0][:19] + "+00:00").astimezone()
@@ -187,8 +187,8 @@ def main(argv=None, run=run_cmd, out=None, now=None):
     kept = container_lines(text, err) if container else [l for l in oldest_first(text) if l != "-- No entries --"]
     stamps = [m.group(0) for m in (STAMP.match(l) for l in kept) if m]
     # docker's `--tail` counts its own entries, each behind a time: a line over 16 KB is several, with their times inside it
-    entries = len(DOCKER_STAMP.findall(text + err)) if container else 0
-    cut = max(len(stamps), entries) >= asked    # all that was asked for came: older lines may be there too
+    records = len(DOCKER_STAMP.findall(text + err)) if container else 0
+    cut = max(len(stamps), records) >= asked    # all that was asked for came: older lines may be there too
     if grep:
         needles = [t.casefold() for t in grep]
         kept = [l for l in kept if any(n in l.casefold() for n in needles)]
