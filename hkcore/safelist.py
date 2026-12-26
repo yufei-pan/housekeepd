@@ -382,8 +382,8 @@ class SafeList:
 
     def consider(self, tool, host, row, actions, now):
         """A run of card `tool` on `host` shows the open finding `row` with these buttons (its own, from this run;
-        maybe none; one that only reads is no fix, and counts as none): the start of an auto-run, {"run", "entry", "tool", "host", "args"}, for the engine to run and
-        report with run_done; or None. A problem that came back pushes and pauses here only when the run shows the
+        maybe none; one that only reads is no fix, and counts as none): the start of an auto-run, {"run", "entry", "tool",
+        "host", "args"}, for the engine to run and report with run_done; or None. A problem that came back pushes and pauses here only when the run shows the
         entry's own button, or none; a run starts only for an entry whose button is among them, and one that can't
         run pushes and pauses. Called under the engine's lock."""
         if row is None:

@@ -1,7 +1,8 @@
 // The page: the verdict, the open Claude Code sessions, the ask box, the findings with their fix buttons, the notes, the
-// scout's suggestions and tasks, one card per watched thing, the cases, the tools with a form each (docs/design.md, The page and the API). `#case/<id>` opens a case in the panel, short
-// verdict on top; `#card/<id>` and `#card/<id>/<host>` a card's detail; `#cases` goes to the cases list; `#safe` opens the safe list (the fixes housekeepd runs by itself,
-// and the open offers) in the panel. Data comes from the same-origin JSON API
+// scout's suggestions and tasks, one card per watched thing, the cases, the tools with a form each (docs/design.md, The
+// page and the API). `#case/<id>` opens a case in the panel, short verdict on top; `#card/<id>` and `#card/<id>/<host>` a
+// card's detail; `#cases` goes to the cases list; `#safe` opens the safe list (the fixes housekeepd runs by itself, and
+// the open offers) in the panel. Data comes from the same-origin JSON API
 // (hkcore/web.py); every POST that changes something carries the run code from /api/status.
 //
 // The page's own markup is built with DOM calls, and every text it writes itself goes through el(), setText() or
@@ -235,8 +236,8 @@ function actionButton(a, of) {
   if (typeof a.fix_label === "string" && a.fix_label) action.fix_label = a.fix_label;    // the server's words
   if (a.reads === true) action.reads = true;
   if (of) action.for = { tool: String(of.tool ?? ""), host: String(of.host ?? ""), key: String(of.key ?? "") };
-  return el("button", { class: action.reads ? "action reads" : "action", type: "button", "data-action": JSON.stringify(action) },
-    a.label);
+  const cls = action.reads ? "action reads" : "action";
+  return el("button", { class: cls, type: "button", "data-action": JSON.stringify(action) }, a.label);
 }
 
 function sinceText(since, now) {
@@ -612,8 +613,10 @@ function renderCards(s) {
     const hit = cardCache.get(card.id);
     if (hit && hit.sig === sig) {    // unchanged: keep its DOM (open folds, a selection, the focus)
       hit.card = card;
-      const ran = card.sections || [];
-      hit.el.querySelectorAll(".age[data-updated]").forEach((span, i) => { span.dataset.updated = (ran[i] && ran[i].updated) || ""; });
+      const secs = card.sections || [];    // one age each, in their order (cardEl)
+      hit.el.querySelectorAll(".age[data-updated]").forEach((span, i) => {
+        span.dataset.updated = (secs[i] && secs[i].updated) || "";
+      });
       fillCharts(hit.el);    // its charts' history grows with each run (chartData asks once a minute at most)
       return hit.el;
     }
@@ -973,8 +976,8 @@ function onlyReads(a) {
   return a.reads === true || Boolean(t && !t.changes && !t.needs_confirm);
 }
 
-// A button's run, after its one confirm (onlyReads: none). In a card's detail it runs in place: its line and output in a box right
-// under the button's row (the action fence's own element, md.js actionBlock), which a new tap in that row replaces;
+// A button's run, after its one confirm (onlyReads: none). In a card's detail it runs in place: its line and output in a
+// box right under the button's row (the action fence's own element, md.js actionBlock), which a new tap in that row replaces;
 // the panel, its title and the rest of the detail stay, so the next button is a tap away, and the box says what
 // happened. Once the detail's own run has ended nothing draws it again; a tap before then (milliseconds for the
 // shipped cards, whose tools print their whole detail as they exit) can lose its box when that run's stream draws
@@ -2413,7 +2416,7 @@ function openCard(address) {
   const card = (lastStatus.cards || []).find((c) => c && c.id === id);
   const hosts = card ? (card.sections || []).map((s) => s.host).filter((h) => h && (!host || h === host)) : [];
   if (hosts.length) openDetail(card, hosts);
-  else openPanel("No such card").body.append(el("p", { class: "dim" }, "It was turned off or removed, or the address is wrong."));
+  else openPanel("No such card").body.append(el("p", {}, "It was turned off or removed, or the address is wrong."));
 }
 
 export function route() {

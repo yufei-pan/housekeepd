@@ -529,8 +529,8 @@ function actionBlock(body, ctx) {
 
 // -- the whole stream -------------------------------------------------------------------------------------
 
-// ctx: {runId, card, host, tool, textOnly, noButtons}: `host` and `tool` are the run's that printed the text. ctx.worst is set to the worst status level seen ("ok" when there is
-// none). textOnly is for a conversation's words, which a person answers, allows or accepts: nothing in them goes unseen.
+// ctx: {runId, card, host, tool, textOnly, noButtons}: `host` and `tool` are the run's that printed the text. ctx.worst is
+// set to the worst status level seen ("ok" when there is none). textOnly is for a conversation's words, which a person answers, allows or accepts: nothing in them goes unseen.
 // Every fence is plain code, under its first line's words when it has any; spans, a single * or _ and __ stay as written,
 // and so does an image, or a link with a title, no label or a target that isn't http(s). noButtons is for output kept
 // in a timeline fold: an action fence is plain code.
