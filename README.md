@@ -578,7 +578,7 @@ lists only the entries that need you; a suggestion naming no item of the review 
 
 **The daily look.** At `look_at` (07:30) the model looks over each host: processes, services, its findings and
 recent cases, and the inbox notes that are due. It writes a few lines into the digest, which waits up to 15
-minutes for it. Nothing in it pushes: what it finds that needs you, a security problem included, is the first thing in
+minutes for it. Nothing in it pushes: what it raises for you, a security problem included, is the first thing in
 the digest, never cut for size, and the tools' own security alerts push at once, by themselves. Anything that needs you
 opens a case. An item opens none when you already
 have it: open as a case, or on the page as a finding with its own fix button, at any level (a reboot pending, with its
