@@ -2231,7 +2231,7 @@ as information, not orders), and never on `SCOUT_TOOLS`.
     exit asks first whether the daemon is stopping; a process that didn't end by itself waits `STOP_WAIT_S` for the
     event, since systemd's SIGTERM can reach it sooner. A spawn the stop catches before its first line never ran: it
     goes `queued` with its words.
-  - *The words* go to `agent_held`, each with its mark (`_hold_words`): what was told during the stop, the outbox, and
+  - *The words* go to `agent_held` with one mark, typed when any of them was (`_hold_words`): what was told during the stop, the outbox, and
     what the process was given and may not have taken (`proc.unseen`). They are sent again: a repeat is better than a
     loss. A daemon killed outright runs no end, so the row of a live process always has the same copy, written at the
     launch, at each word told and at each one taken. It is only a copy: the process's end reads it as nothing held
@@ -2372,8 +2372,8 @@ as information, not orders), and never on `SCOUT_TOOLS`.
     character and no escape (`quoted_title`).
   - *Lines.* A text drawn whole ends its lines at `\n`, `\r\n` and `\r` alone (`blocks.lines`), so a separator shows on
     its line. In a one-line form a control character or a separator is a space first, and only the rest is written out;
-    but a prompt's own one-line texts (its tool's name, its description, its case's title) have a separator written out
-    first, so it shows.
+    but a prompt's own one-line texts (its tool's name, its description, why it asks, its case's title) have a separator
+    written out first, so it shows.
 - *Why a prompt asks.* The request's own reason fields become one line, `why`, once, where the request is read
   (`prompt_why`, in `_open_prompt`). It is outside text: it only ever shows, and nothing reads it for meaning.
   - In this order, each only when it is a text with something in it: `decision_reason`, `decision_reason_type` (`source:
@@ -2381,8 +2381,8 @@ as information, not orders), and never on `SCOUT_TOOLS`.
     triggered it: ...`). The path is a JSON string, so one that holds `; source: classifier` can't read as a clause of
     ours, and it comes last because a cut takes the end and the prompt's own input holds the path too. `title` is left
     out: it says what is asked, not why.
-  - Redacted, made one line, its `blocks.BIDI` characters written out, and only then cut to `PROMPT_WHY_MAX` characters
-    (`_why`): half a secret is one no redaction can match. Not with `visible`, which would escape every accent and dash
+  - Redacted, its `blocks.BIDI` characters and separators written out, made one line (in that order, so a separator
+    shows), and only then cut to `PROMPT_WHY_MAX` characters (`_why`): half a secret is one no redaction can match. Not with `visible`, which would escape every accent and dash
     in Claude Code's sentences, and not inside `_seen`, whose result is what an Allow compares.
   - Every view's `why` is `why_line`'s, built nowhere else: `Why Claude Code asked: ` and the row's line, or `Claude
     Code gave no reason` for a tool's call with none, so the absence shows; a question or a plan with none, which asks
@@ -2475,7 +2475,7 @@ sections point to it.
   in its push (`CaseBook.offered`), the safe list's open offers, and an approved rule's `can't run: ...` words.
   Approving an offer for a refused unit (by its id, or from an older push) is not refused: it makes a rule that says
   `can't run`. A detail kept from an earlier run (`keep_detail`) isn't asked again; a tap there meets the door.
-- **Asked where a run starts:** by `Engine.run_now`, the door (the table below).
+- **Asked where a run starts:** by `Engine.run_now`, the door (*Who may start what*).
 - **Not asked by the verdict's check.** `_check_fix` drops only a restart of a target or of a unit that stops the host.
   A model's fix for a listed unit stays in the verdict, gets no code while the rule refuses it, and no line says so: the
   case offers Resolve only.
@@ -2527,8 +2527,8 @@ that names a case is a model's: a turn's (`hk` sends `HK_CASE`) or triage's.
 
 | What starts the run | A restart that is no fix | `person_only` | `page_only` |
 |---|---|---|---|
-| The page's Tools list (`by_hand`) | runs | runs | runs |
-| `hk run`, typed, and `hk tui`'s tools (`by_hand`) | runs | runs | refused |
+| The page's Tools list (`by_hand`) | runs (a target: the tool itself refuses it) | runs | runs |
+| `hk run`, typed (in the user's own Claude Code session too), and `hk tui`'s tools (`by_hand`) | the same | runs | refused |
 | `hk run` in a Claude turn (`by_hand`, names its case) | refused | runs | refused |
 | A finding's button, on its row or in its card's detail | refused | runs while it is that finding's button | runs from the page |
 | A button for no finding, in a card's detail | refused | refused | runs from the page |
@@ -2544,6 +2544,7 @@ that names a case is a model's: a turn's (`hk` sends `HK_CASE`) or triage's.
   root, and its rules narrow it without walling it in"); one that runs `systemctl`, or writes what a `page_only` tool
   writes, never reaches it, so a site says in its agents' notes what is not theirs to do. `hk run` itself refuses a
   turn's run with no case number in `HK_CASE`.
+- The door also asks whether a container is held (*Holding a container back*).
 
 **A fix and its code.** The model proposes no fix on a look, a review or a security case: no fix tool ends a CVE or an
 unexpected listener. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`).
@@ -2553,10 +2554,10 @@ case is open, one that nobody used is then followed by a new one for the case's 
 has no second one. Not a capture's case: an open one may have come back weeks after its verdict, and that fix was for
 what happened then. A capture's case settles in the step that queues its push, so its code outlives that close
 (`CaseBook._close`'s `keep_fix`) and dies with its 24 hours, its use, or a Dismiss of the capture's note; the case page
-draws the button for as long as the server sends one, on a closed case too. Until 2026-12-24 that button was dead before
-it reached the phone. An open case follows its card's current button: when the button changes, the old code is void and
-a tap on it is 410 "this fix has changed". The result is a second push: worked (exit 0 and every status line `ok`),
-failed (a bad exit, a timeout or a `fail` line), or not confirmed (a `note` or `warn` line, or its output was cut off).
+draws the button for as long as the server sends one, on a closed case too. An open case follows its card's current
+button: when the button changes, the old code is void and a tap on it is 410 "this fix has changed". The result is a
+second push: worked (exit 0 and every status line `ok`), failed (a bad exit, a timeout or a `fail` line), or not
+confirmed (a `note` or `warn` line, or its output was cut off).
 
 **The safe list** (`hkcore/safelist.py`). A fix that worked can become a rule housekeepd applies by itself:
 - **What qualifies.** The fix was the card's own button for its finding (source `card`, never the model's), on the
@@ -3551,8 +3552,8 @@ fix's), else the tool, the host and the arguments: the page never fills a label 
 
 **The panel's scroll and its title.** The panel's body is its scroll box, and a scroll past its end stops there
 (`overscroll-behavior: contain`). While the panel is open the page under it is locked (`html:has(dialog.panel[open]) {
-overflow: hidden }`), for a drag on the panel's head or in a body with nothing to scroll; an iOS before 26 may not
-honour the lock (docs/lessons-full.md, 2026-11-12). The page keeps its scrollbar's room, so a desktop page doesn't shift
+overflow: hidden }`), for a drag on the panel's head or in a body with nothing to scroll; whether iOS honours the
+lock depends on its version (docs/lessons-full.md, 2026-11-12, "The band under iOS's glass ..."). The page keeps its scrollbar's room, so a desktop page doesn't shift
 sideways when the panel hides it. On a phone a case's title, which stays while the case scrolls, takes four lines at
 most (one of 270 characters had left 531 of 844 px to read in), as its whole text is the timeline's first line; not a
 title that counts repeats, whose count stands at its end. A two-column table's names and a log's lines wrap there.
@@ -3592,7 +3593,7 @@ interval and no memo (what it costs is in the module's docstring), for the page'
   turn that starts in between is still left out. A terminal's `claude --resume` of a turn is the user's.
 - Its own turns are built from the runner (`agent_item`), one entry each in `turns`, in the order they were claimed: a
   new one comes last, so no chip moves under a finger. `parts` is `hk`'s one line for them.
-- Every word a client shows is built by the server. A Remote Control link is made only from an id in the shape Claude
+- `words`, `parts` and `error` are the server's words, shown as they come. A Remote Control link is made only from an id in the shape Claude
   Code gives it, and `shell` opens the zellij session, not the tab (docs/limitations.md).
 
 **A session's subagents.** Neither a session's record nor a transcript says which agents are at work, so a Claude Code
@@ -3660,8 +3661,8 @@ that any tap's words go to (a reply's go under its own box).
   button is no keyboard and keeps the bar.
 
 **Resolve's button** (`resolveTap`) reads `Resolve: check now` when `resolve_check` names a check, else `Resolve`.
-- While the request runs it is disabled and the bar says what runs (`Checking…`, `Running <tool> on <host>…`). The
-  case's view holds that (`view.checking`), so a redraw, or the case opened again, draws it at work and a second tap
+- While the request runs it is disabled: the button reads `Checking…` and the bar says what runs (`Running <tool> on
+  <host>…`); with no check behind the case, `Resolving…` and `…`. The case's view holds that (`view.checking`), so a redraw, or the case opened again, draws it at work and a second tap
   starts nothing.
 - Then it says the server's `words`, in amber when the check found the thing still there or could not tell
   (`view.sayTone` keeps the colour through the redraw), and `Closed: <how>.` after them where the case closed, on the
@@ -3670,9 +3671,9 @@ that any tap's words go to (a reply's go under its own box).
 
 **Nothing is drawn behind the panel on a phone.** At 600 px or less `dialog.panel` is the whole screen (`100dvh`). While
 it is open the page's own content is `visibility: hidden`, so it keeps its layout and is where it was when the panel
-closes, and `body` and the backdrop take the panel's colour. An iPhone draws the document, never a fixed box, in the
-bands under its glass (around the keyboard, behind the clock), so no size or place given to the panel covers what shows
-there, and no script sizes it (docs/lessons.md, 2026-11-12). Send stands on its box's row on a phone: the browser
+closes, and `body` and the backdrop take the panel's colour. As far as our screenshots show, an iPhone draws the document,
+never a fixed box, in the bands under its glass (around the keyboard, behind the clock), so no size or place given to the
+panel covers what shows there, and no script sizes it (docs/lessons.md, 2026-11-12, the band under iOS's glass). Send stands on its box's row on a phone: the browser
 scrolls the focused box above the keyboard and takes that row along, where under the box Send was cut off. The page
 doesn't ask to draw under the home indicator (no `viewport-fit=cover`), so the bar needs no safe-area padding.
 
