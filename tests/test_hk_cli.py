@@ -1745,7 +1745,12 @@ def test_a_turns_hk_safe_is_told_in_the_turns_name(safe_srv):
     assert re.search(r"approved \S+ \S+ by Claude Code, working on case 12 · not run yet$", out.strip()), out
     code, out, _ = run_hk(["safe", "pause", "1"], head=False, env=agent("12"))
     assert code == 0 and out.rstrip().endswith(": paused by Claude Code, working on case 12")
-    assert run_hk(["safe"], head=False, env=agent(""))[0] == 0    # a read needs no name
+    assert "resumed" not in out
+    by = r" · resumed \d{4}-\d\d-\d\d \d\d:\d\d by Claude Code, working on case 12 · "
+    code, out, _ = run_hk(["safe", "resume", "1"], head=False, env=agent("12"))
+    assert code == 0 and re.search(r" approved [^·]+" + by, out), out
+    code, out, _ = run_hk(["safe"], head=False, env=agent(""))    # a read needs no name
+    assert code == 0 and re.search(by, out), out
 
 
 @pytest.mark.parametrize("env", [{}, {"HK_CASE": ""}, {"HK_CASE": "  "}, {"HK_CASE": "x"}, {"HK_CASE": "-1"},

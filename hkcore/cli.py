@@ -1214,8 +1214,9 @@ SAFE_HELP = """%s
 
 The safe list: each entry is a fix housekeepd runs by itself, at most once a day, when its card finds that problem
 again; an offer is a fix that worked once, waiting for your approval. With no action (or `list`, `ls`), one line per
-entry (its state, host, card, key and fix, when and how it was approved, its last run, and why it is paused or can't
-run), then the open offers (approve one with its id; the page and the push approve them too).
+entry (its state, host, card, key and fix, when and how it was approved and resumed, its last run,
+and why it is paused or can't run), then the open offers (approve one with its id; the page and the
+push approve them too).
   pause ENTRY      stop running it until resumed
   resume ENTRY     run it again, from the next time the problem appears (also: unpause)
   remove ENTRY     forget it (also: rm, delete)
@@ -1978,11 +1979,17 @@ def _left(ts):
     return term._age(ts - time.time()).removesuffix(" ago") if isinstance(ts, (int, float)) else "?"
 
 
+def _who_when(word, tap):
+    """`approved <when> via push`, `resumed <when> by Claude Code, working on case 12`: a tap on the safe list."""
+    via = str(tap.get("via"))
+    return "%s %s %s" % (word, _stamp(tap.get("at")), "via " + via if via in VIAS else via)
+
+
 def _safe_entry_line(e):
-    approved = e.get("approved") or {}
-    via = str(approved.get("via"))
-    line = "#%s %s · %s · approved %s %s" % (    # the rule's words, as the page shows them
-        e.get("id"), e.get("state"), e.get("words"), _stamp(approved.get("at")), "via " + via if via in VIAS else via)
+    line = "#%s %s · %s · %s" % (    # the rule's words, as the page shows them
+        e.get("id"), e.get("state"), e.get("words"), _who_when("approved", e.get("approved") or {}))
+    if e.get("resumed"):
+        line += " · " + _who_when("resumed", e["resumed"])
     last = e.get("last_run")
     if isinstance(last, dict):
         runs = e.get("runs") or 0

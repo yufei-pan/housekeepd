@@ -436,8 +436,9 @@ and the open offers; an entry can be paused, resumed or removed (`/api/safe/entr
 can approve an open offer by its id (`/api/safe/offer/<id>/approve`): `hk safe` lists them, `hk safe pause 3`,
 `hk safe resume 3` and `hk safe remove 3` change entry 3, and `hk safe approve 5` approves offer 5. A paused entry's
 rule gets **Resume auto-fix** instead. There is no way to write an entry by hand. The page's **Safe list** (linked
-at the top and from the tools) shows each entry, its state, who approved it and when, its last run and its runs,
-with Pause, Resume and Remove (Remove asks once), and the open offers with Approve.
+at the top and from the tools) shows each entry, its state, who approved it and when (and who resumed it), its last
+run and its runs, with Pause, Resume and Remove (Remove asks once), and the open offers with Approve; `hk safe` says the
+same of each.
 
 **Auto-fixes.** An active entry runs its fix by itself, at once, without waiting for triage, when the same problem
 comes back: a new finding with that host, card and key, seen in two card runs in a row (a `warn` waits for that too),
