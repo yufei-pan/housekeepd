@@ -2405,7 +2405,8 @@ def _tool_remove(client, found, positional):
         say(json.dumps(answer) + "\n")
     else:
         on = "".join("; %s is on" % x for x in answer.get("on") or ())
-        say(term.safe("%s is removed%s" % (answer.get("tool"), on)) + "\n")
+        live = "is removed" if answer.get("loaded") else "is removed, not live yet: %s" % answer.get("note")
+        say(term.safe("%s %s%s" % (answer.get("tool"), live, on)) + "\n")
     return 0
 
 

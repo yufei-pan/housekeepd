@@ -1415,7 +1415,9 @@ its folder and row go and the repo tool stays. `clear_replaced_by` turns on what
 tool that was off loses its own row, unless a repo tool of that name owns the row now. A tool turned off by hand stays off.
 A new version proposed without `--replaces` leaves what the earlier one replaced off, and its review says so. A folder
 nobody approved (a crash, a hand) is removed too. With no row and no such folder: a repo tool is a 400 pointing at
-`hk tool disable`, anything else a 404. On a local Monday the digest names the agent tools, `Only on this machine: a, b`.
+`hk tool disable`, anything else a 404. When the tools do not load after it, the server's `note` is said with it: the page's
+`Done, but <note>`, `hk tool rm`'s `is removed, not live yet: <note>`, in the words of `hk tool approve`. On a local Monday
+the digest names the agent tools, `Only on this machine: a, b`.
 
 **Off is a state, not a file.** A row in `tool_states` (name, why, `replaced_by`, who, when) turns a tool off, a repo or an
 agent one; the folder stays, and `make install` leaves the row alone. `Engine._apply_tool_states()` sets each `Tool.off`

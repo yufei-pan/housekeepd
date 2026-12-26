@@ -3029,7 +3029,7 @@ def test_tool_approve_reject_rm(cli_agent, tmp_path):
     assert code == 0 and "rejected" in out
     assert cli_agent.store.proposal(2)["reason"] == "too --broad for me"
     code, out, _ = run_hk(["tool", "rm", "mine"], cli_agent)
-    assert code == 0 and "mine is removed" in out and "app is on" in out
+    assert code == 0 and out == "mine is removed; app is on\n"
     assert cli_agent.store.agent_tool("mine") is None
     for verb in ("remove", "delete"):
         code, _, err = run_hk(["tool", verb, "mine"], cli_agent)
@@ -3038,6 +3038,16 @@ def test_tool_approve_reject_rm(cli_agent, tmp_path):
     assert code == 2 and "hk tool disable" in err
     code, _, err = run_hk(["tool", "approve", "x"], cli_agent)
     assert code == 2 and "number" in err
+
+
+def test_tool_rm_says_that_the_tools_did_not_load(cli_agent, tmp_path, monkeypatch):
+    """As `approve` does and the page does: the tool is gone from the disk, and the old set of tools still runs."""
+    run_hk(["tool", "propose", str(_folder(tmp_path))], cli_agent)
+    assert run_hk(["tool", "approve", "1"], cli_agent)[0] == 0
+    why = "the tools did not load, the old ones stay: boom"
+    monkeypatch.setattr(cli_agent.engine, "reload_tools", lambda: {"ok": False, "note": why})
+    code, out, _ = run_hk(["tool", "rm", "mine"], cli_agent)
+    assert (code, out) == (0, "mine is removed, not live yet: %s\n" % why)
 
 
 def test_tool_approve_is_refused_under_hk_agent(cli_agent, tmp_path):
