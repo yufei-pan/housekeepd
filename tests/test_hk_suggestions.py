@@ -791,7 +791,7 @@ def test_a_turns_accept_held_among_a_persons_words_keeps_whose_each_is(live, tmp
     cid = idea_in(live)
     live.agent.ask(cid, "is this safe?", time.time())
     wait_until(lambda: (live.agent.tick(time.time()), live.store.case(cid)["agent_state"] == "closing")[1])
-    live.agent.ask(cid, "and on the other host?", time.time())
+    live.agent.ask(cid, "and on the other host?\n", time.time())    # a Return before Send
     live.accept_case(cid, time.time(), turn_name(7))
     live.agent.ask(cid, "tell me first", time.time())
     exit_gate.write_text("")

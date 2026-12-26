@@ -2111,8 +2111,10 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   between DATA markers, and `OURS_END` comes after the last of them. One with no words of a person's is one line, which
   starts the turn. The notes only ever stand at the start of what a process is given, so `without_notes` tells them from
   the words; a turn's decision may wait among a person's words, so `turns_part` tells it by its form, a paragraph of one
-  line that starts with the turn's name; and nothing is stored for either. Not probed on the real CLI when built: that the
-  merged line has no `init` or `result` of its own (one with `num_turns` 0 would be read as a `--resume`'s empty turn is).
+  line, the turn's name and one of the two sentences housekeepd writes for one (an Accept, a tool taken back); a person's
+  paragraph that only starts with the name is theirs, and nothing is stored for either. Not probed on the real CLI when
+  built: that the merged line has no `init` or `result` of its own (one with `num_turns` 0 would be read as a
+  `--resume`'s empty turn is).
   `client_composed` delivers
   a text as written, with no `@path` in it expanded and no leading `/` run as a command. By Claude Code's own text (read in
   its binary, not probed) it also leaves out what Claude Code adds at a turn's start, the lists of skills and tools, which

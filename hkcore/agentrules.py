@@ -77,8 +77,9 @@ def deny_rules(hosts):
     command, so it makes no rule (the prompt still lists it). A walk that reaches such a path without naming it (`find /`,
     `du /`, a star or a command on the folder it sits in) is the mode's and the prompt's, by no rule of ours: rules on
     those words refused only commands that mentioned them (the user's pick of 2026-12-24, "Both go"). No rule names an
-    `hk` verb: the CLI refuses what is the user's (`cli.agent_refusal`, and a run that names no case, `cli.cmd_run`) at the
-    source, while `HK_AGENT` is set, however the verb is quoted or escaped. Every rule appears once."""
+    `hk` verb: the CLI refuses what is the user's (`cli.agent_refusal`, and a run or a tap that names no case,
+    `cli.cmd_run` and `cli._tap_body`) at the source, while `HK_AGENT` is set, however the verb is quoted or escaped. Every
+    rule appears once."""
     rules = {}
     for host in hosts:
         for glob in host.off_limits:
@@ -357,29 +358,34 @@ def without_notes(words):
             return words
 
 
-# What a Claude turn decided, as a conversation is told it (accept_message, tool_verdict_message): a paragraph of one line
-# that starts with the turn's name. It is housekeepd's own message, never a person's words.
-_TURN_SAID = re.compile(re.escape(TURN) + r"\d+, .*")
+# What a Claude turn decided, as a conversation is told it (accept_message, tool_verdict_message): a paragraph of one line,
+# the turn's name and one of these sentences. It is housekeepd's own message, never a person's words. The reader is made of
+# the same words the two builders write; a person's paragraph that only starts with the name is theirs.
+_ACCEPTS = ", accepted this suggestion. Work out the steps and carry them out."
+_WITHDREW, _IT_SAID = ", withdrew your tool ", " It said: "
+_TURN_SAID = re.compile(re.escape(TURN) + r"\d+(?:%s|%s\S+\.(?:%s.*)?)" % (
+    re.escape(_ACCEPTS), re.escape(_WITHDREW), re.escape(_IT_SAID)))
 
 
 def turns_part(words):
-    """(what Claude turns decided, the person's words) of what waits for a conversation, which may hold both, in any order."""
+    """(what Claude turns decided, the person's words) of what waits for a conversation, which may hold both, in any order.
+    Each message follows the last after a blank line, so words that end in line breaks leave some in front of the next."""
     parts = words.split("\n\n")
-    turns = [bool(_TURN_SAID.fullmatch(part)) for part in parts]
-    return ("\n\n".join(part for part, its in zip(parts, turns) if its),
+    turns = [bool(_TURN_SAID.fullmatch(part.lstrip("\n"))) for part in parts]
+    return ("\n\n".join(part.lstrip("\n") for part, its in zip(parts, turns) if its),
             "\n\n".join(part for part, its in zip(parts, turns) if not its).strip())
 
 
 def accept_message(by):
     """What starts the work on a suggestion `by` accepted: the user's word, or a Claude turn's in its own name."""
-    return ACCEPT_WORDS if by == USER else "%s, accepted this suggestion. Work out the steps and carry them out." % by
+    return ACCEPT_WORDS if by == USER else by + _ACCEPTS
 
 
 def tool_verdict_message(name, approved, reason, by=USER):
     """What the agent is told when the user decides on a tool it proposed, or a Claude turn (`by`) takes one back, whose
     word is no user's No: the tool may come again."""
     if by != USER:
-        return "%s, withdrew your tool %s.%s" % (by, name, " It said: %s." % reason.rstrip(". ") if reason else "")
+        return "%s%s%s.%s" % (by, _WITHDREW, name, "%s%s." % (_IT_SAID, reason.rstrip(". ")) if reason else "")
     said = " They said: %s." % reason.rstrip(". ") if reason else ""
     if approved:
         return "The user approved your tool %s, and it is installed.%s" % (name, said)

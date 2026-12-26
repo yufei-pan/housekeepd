@@ -556,6 +556,28 @@ def test_a_turns_decision_is_told_from_a_persons_words_wherever_it_stands():
         assert turns_part(theirs) == ("", theirs)    # a person's own, though it quotes one
 
 
+def test_a_turns_decision_is_told_behind_words_that_end_in_line_breaks():
+    """A person's words may end in any number of them (a Return before Send), which then stand in front of the decision."""
+    said = accept_message(turn_name(7))
+    for breaks in ("\n", "\n\n", "\n\n\n", "\r\n", "\r\n\r\n"):
+        turns, theirs = turns_part("tell me first%s\n\n%s" % (breaks, said))
+        assert (turns, theirs) == (said, "tell me first"), repr(breaks)
+
+
+def test_each_builders_output_is_known_for_what_it_is_and_a_persons_own_paragraph_is_not():
+    """Every sentence the two builders write in a turn's name is read back as a turn's; a paragraph that only starts with
+    the name is the person's."""
+    by = turn_name(12)
+    for said in (accept_message(by), tool_verdict_message("disk-check", False, "a typo.", by),
+                 tool_verdict_message("disk-check", False, "", by), tool_verdict_message("disk-check", False, "..", by),
+                 tool_verdict_message("disk-check", True, "", by)):
+        assert turns_part(said) == (said, ""), said
+    for theirs in (by + ", why did you accept this? Stop and do not run it.",
+                   by + ", accepted this suggestion. Do not run it.", accept_message(by) + " But not yet.",
+                   by + ", withdrew your tool disk-check. Why?", by + ", withdrew your tool."):
+        assert turns_part(theirs) == ("", theirs), theirs
+
+
 def test_agentrules_is_never_imported_by_cli():
     assert "agentrules" not in (HK / "hkcore" / "cli.py").read_text()
 
