@@ -2962,7 +2962,7 @@ it; the scout reviews it, through `listeners:<host>`.
   `detail` and outlives its case, for `ASK_CODE_TTL_S`.
 - **A turn's result** pushes (kind `agent`, body `agent_why` or "open the case", title `Claude finished: <the case's
   title>` or `Claude failed: <...>`, `security` for a security note; `agent_why` is the first line of Claude's last words, as
-  plain text: no marks of bold or code, what stands between backticks as written, cut at a word, `_why_of`) at the turn's end when a person asked for the turn `TYPED_PUSH_S` or more before it
+  plain text: outside any fence, no marks of bold or code, what stands between backticks as written, cut at a word, `_why_of`) at the turn's end when a person asked for the turn `TYPED_PUSH_S` or more before it
   (`agent_asked_at`: *Whose turn it is*, in *Running Claude Code*), or when `agent_push_result` says to (`_wants_result`).
   A failed turn's body is always "open the case", since `agent_why` may still hold an older turn's. `agent_push_result` is 1
   when a tap on a push asked for the result (`look(push_result=True)`, also on a turn already running or waiting) and 2

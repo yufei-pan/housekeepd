@@ -2392,6 +2392,20 @@ def test_settled_note_shows_one_inbox_line_and_no_push(store, book, notifier):
     assert notifier.calls == []
 
 
+def test_a_settled_notes_line_and_a_scouts_are_words_and_no_line_of_a_fence(store, book, notifier):
+    chart = '```chart\n{"metric": "power.soc_pct"}\n```\n'
+    cid = live_note(store, book)
+    book.settle_note(cid, chart + "It was at 31 % at midnight.", NOW + 10)
+    assert json.loads(store.case(cid)["verdict"])["why"] == ["It was at 31 % at midnight."]
+    cid = live_note(store, book)
+    book.settle_note(cid, "```\nall fine\n```", NOW + 20)    # nothing else said: an answer still shows
+    assert json.loads(store.case(cid)["verdict"])["why"] == ["```", "all fine", "```"]
+    scout = book.open_scout(NOW)
+    book.add_agent_line(scout, NOW + 1, "claude", chart + "Nothing new today.")
+    book.close_scout(scout, NOW + 2)
+    assert json.loads(store.case(scout)["verdict"])["why"] == ["Nothing new today."]
+
+
 def test_settling_keeps_a_decision_already_made(store, book, notifier):
     cid = live_note(store, book)
     book.verdict(cid, Verdict(["can't tell"], settled=False, push=True), None, NOW + 1)

@@ -20,7 +20,7 @@ import traceback
 import urllib.parse
 
 from hkcore import scrub
-from hkcore.blocks import _BIDI_CHARS, one_line, strip_spans
+from hkcore.blocks import _BIDI_CHARS, one_line, prose, strip_spans
 from hkcore.config import find_host
 from hkcore.notify import ACTIONS_MAX, BODY_MAX, LINE_MAX, PRIORITY, clean_text, cut_marked, cut_words
 from hkcore.store import IDEA_PREFIX, KEEP_30D, MODEL
@@ -805,13 +805,13 @@ class CaseBook:
         return text
 
     def close_scout(self, case_id, now):
-        """A good scout turn ended: its closing text's first line is the case's why, and it closes `looked`. Nothing
-        happens on a closed case."""
+        """A good scout turn ended: its closing text's first line outside a fence is the case's why, and it closes `looked`.
+        Nothing happens on a closed case."""
         with self._locked():
             case = self.store.case(case_id)
             if case is None or case["closed"] is not None:
                 return
-            first = [line.strip() for line in self._closing_text(case_id).splitlines() if line.strip()][:1]
+            first = [line.strip() for line in prose(self._closing_text(case_id)).splitlines() if line.strip()][:1]
             self.store.update_case(case_id, verdict=json.dumps({"why": first, "by": SETTLED_BY}))
             self._close(self.store.case(case_id), "looked", now)
 
@@ -1878,7 +1878,7 @@ class CaseBook:
                 raise ValueError("case %d is a security note: it stays open for the user" % case_id)
             if case["agent_state"] not in ("running", "waiting"):
                 raise ValueError("Claude isn't running on case %d" % case_id)
-            why = [line.strip() for line in body.splitlines() if line.strip()][:3]
+            why = [line.strip() for line in (prose(body) or body).splitlines() if line.strip()][:3]
             decided = {"decided": "digest", "decided_at": now} if case["decided"] is None else {}
             self.store.update_case(case_id, verdict=json.dumps({"why": why, "settled": True, "by": SETTLED_BY}), **decided)
             self.store.add_line(case_id, now, "settled", body)    # the whole answer, under its own name: not triage's
