@@ -959,7 +959,8 @@ def test_a_chat_with_no_answer_is_a_silence_though_the_models_list_answers(world
     llm.replies = [reply, reply]
     t.run_one(book.next_triage())
     assert t.llm.alive() and book.unanswered() == (NOW, why, 1)
-    book.retry_ready(NOW, probed=True)
+    t.clock = lambda: NOW + 600    # the second chat fails ten minutes on: the silence is still the first one's
+    book.retry_ready(NOW + 600, probed=True)
     t.run_one(book.next_triage())
     assert store.case(cid)["triage"] == "gave-up" and book.unanswered() == (NOW, why, 0)
 

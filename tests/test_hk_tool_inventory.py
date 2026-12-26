@@ -1998,6 +1998,7 @@ def test_a_service_a_launcher_starts_says_what_its_program_exposes(tool, tunnel)
     assert r.flags("binary", "proc", "python+gunicorn") == ["running", "exposed:tunnel/41013"]
     own, launcher = r.row("binary", "proc", "python+gunicorn")[3], r.row("binary", "proc", "board.service")[3]
     assert own.startswith("sha256:") and launcher.startswith("sha256:") and own != launcher
+    assert r.parsed.metrics["running_unowned"] == 3    # the tunnel's program, the launcher and its child, once each
 
 
 def test_a_unit_whose_first_program_a_package_owns_has_no_version_and_its_children_have_their_own_rows(tool, world):

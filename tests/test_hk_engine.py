@@ -2591,6 +2591,7 @@ def test_pushes_told_to_fail_fail_until_one_goes_out(engine, tmp_path, told):
     assert store.cancel_push(pid)    # its finding cleared
     assert health(at_ten + 60) == says
     assert engine.self_stats(at_ten)["pushes"]["failing"] == (says and says + " (ntfy unreachable: x)")
+    Notifier(store, engine.config)    # the daemon's next start: a URL is set, so what was told stands
     again = make_engine(tmp_path / "again", store=store)
     try:
         assert health(at_ten + 120, again) == says
@@ -2644,6 +2645,12 @@ def test_a_told_outage_with_nothing_left_to_send_ends_with_one_quiet_push(engine
             # a refused alert whose problem is still there is not sent again either: the words don't say it was over
             assert said == ["Alerts that could not go out meanwhile are not sent again. The page shows what is open."]
             assert health(at_ten + 63, again) == ""
+            later = at_ten + 90000    # the next outage, the first one's push still on record
+            pid = store.queue_push("fail", "u", "b", 4, later - GREY_WARN_S)
+            store.update_push(pid, attempts=4, next_try=later + 900, error="ntfy unreachable: x")
+            assert health(later, again) == "pushes failing since " + at(later - GREY_WARN_S)
+            assert store.cancel_push(pid)
+            assert health(later + 1, again) and backs() == [("sent", 2), ("queued", 2)]
         else:
             for t in (120, 3600, 86400):
                 assert health(at_ten + t, again) == says

@@ -1460,6 +1460,16 @@ def test_the_notes_come_back_when_the_buttons_made_room_for_them():
     assert "4 notes: hk status" in out and not any("more lines" in l for l in out)
 
 
+def test_the_notes_stay_a_count_where_whole_they_would_cut_a_card_further():
+    """Its tall card is cut whatever the head does: dropping the buttons makes room in the head's half of the rows, not in
+    the card, so the notes don't come back."""
+    st = _need_with_buttons(n=6, per=1)
+    st["findings"] += [_note("h%d" % i, "reboot pending (kernel 7.2.%d -> 7.2.%d)" % (i, i + 1)) for i in range(4)]
+    out = render_dashboard(st, 80, False, rows=26).splitlines()
+    assert not any("→" in l for l in out) and any("more lines" in l for l in out)    # no buttons, a cut card
+    assert "4 notes: hk status" in out and not [l for l in out if l.startswith("● note: ")]
+
+
 def test_the_buttons_stay_while_the_head_fits_half_the_rows():
     st = _need_with_buttons()    # a head of 25 lines: the verdict, 8 findings, their 16 buttons
     for rows, buttons in ((60, 16), (51, 16), (50, 0)):    # half the frame's lines: 25 at 51 rows, so it fits; 24 at 50

@@ -383,6 +383,24 @@ def test_a_listener_on_container_networks_only_is_named_on_the_card_and_is_no_fi
     assert text.count("port 410") == mod.ALONE_SHOWN == 14 and "port 41013/tcp and 3 more\n" in text
 
 
+@pytest.mark.parametrize("exe", ["/usr/local/bin/node", "/usr/local/bin/node (deleted)"], ids=["as installed", "replaced"])
+def test_a_listener_on_container_networks_only_goes_by_its_exes_name_too(vps_env, tmp_path, exe):
+    """Node names its main thread: its exe says it is node, one that an upgrade has replaced since too, so a list line
+    covers it and the card names no `MainThread`."""
+    (tmp_path / "root" / "run" / "systemd" / "system").mkdir(parents=True)
+    (tmp_path / "root" / "proc" / "42").mkdir(parents=True)
+    os.symlink(exe, tmp_path / "root" / "proc" / "42" / "exe")
+    (tmp_path / "vps.txt").write_text("tcp 22 sshd\ntcp 41931 node\n")
+    here = ss(SSHD, tcp("198.51.100.1:41931", 'users:(("MainThread",pid=42,fd=3))'),
+              tcp("198.51.100.1:41932", 'users:(("MainThread",pid=42,fd=4))'))
+    out = io.StringIO()
+    rc = mod.main(["--detail"], run=fake_run(here, ip=(0, DOCKER)), expected_dir=tmp_path, out=out,
+                  read_cmdline={42: ["node", "/srv/site/serve.mjs"]}.get, root=str(tmp_path / "root"))
+    text = strip_spans(out.getvalue())
+    assert rc == 0 and "MainThread" not in text and "= tcp 41931 node" in text
+    assert "not on the list: node on 198.51.100.1 port 41932/tcp\n" in text
+
+
 def test_the_detail_lists_them_apart_and_a_list_line_or_a_tap_covers_one(vps_env, tmp_path):
     (tmp_path / "vps.txt").write_text("tcp 22 sshd\ntcp 41931 testd  # mine\n")
     here = ss(SSHD, tcp("198.51.100.1:41931", u("testd")), tcp("198.51.100.1:41932", u("other")), tcp("198.51.100.1:41933", u("tapped")))

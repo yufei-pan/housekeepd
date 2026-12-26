@@ -1763,6 +1763,19 @@ def test_a_wrong_close_comes_back_the_next_morning(store, book):
     assert last["ident"] == "attention:%d:0" % look4["id"]
 
 
+def test_the_digest_names_the_hosts_with_no_look_before_what_the_looks_closed(store, book):
+    look = look_of(store, book, "vps", NOW)
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "Reboot pending on vps"}]), None, NOW + 60)
+    reboot = items_on(store)["Reboot pending on vps"]
+    day = NOW + DAY
+    book.maybe_look(day)
+    [vps] = [c for c in store.triage_rows(("queued",)) if c["host"] == "vps"]    # the others' looks never come
+    book.verdict(vps["id"], Verdict(["ok"], resolved=[{"id": reboot["id"], "why": "rebooted at 03:00"}]), None, day + 60)
+    missing, closed = book.digest_parts(day, day + 120)["look_first"]
+    assert missing.startswith("No daily look in time at ")
+    assert closed == "Closed by the daily look: 1 (vps: Reboot pending on vps)"
+
+
 def test_the_digest_says_in_one_line_what_the_looks_closed_after_what_needs_you(store, book):
     look = look_of(store, book, "vps", NOW)
     book.verdict(look["id"], Verdict(["x"], attention=[{"title": "Reboot pending on vps"}]), None, NOW + 60)

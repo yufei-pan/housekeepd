@@ -1282,6 +1282,18 @@ def test_digest_inbox_and_look_lines_are_not_cut_at_300():
     assert line in body and "vps: " + "l" * 600 in body
 
 
+def test_every_line_of_what_the_looks_say_needs_you_leads_a_full_digest():
+    """Nothing a look says pushes, so the digest's cap on the looks' own lines is none for these: all of them, first,
+    above what Claude waits on, however full the body."""
+    first = ["host%d: needs you: item %d" % (n, n) for n in range(12)]
+    waits = ["hub: Claude is waiting: Which disk should go first?"]
+    status = {"verdict": {"text": "60 things need you", "need_you": 60, "notes": 0},
+              "findings": [{"tool": "t", "host": "vps", "key": str(i), "level": "warn", "text": "x" * 200} for i in range(60)]}
+    body = digest_text(status, {}, 0, PAGE, extras=dict(EXTRAS, look_first=first, prompt_lines=waits))[1]
+    assert body.splitlines()[:14] == first + ["Claude waits for your answer:"] + waits
+    assert "more on the page" in body and len(body.encode()) <= BODY_MAX
+
+
 def test_what_claude_waits_on_leads_the_digest_and_is_never_cut():
     waits = ["hub: Claude is waiting: Which disk should go first?", "vps: Claude wants to run on hub: systemctl restart x"]
     status = {"verdict": {"text": "60 things need you", "need_you": 60, "notes": 0},
