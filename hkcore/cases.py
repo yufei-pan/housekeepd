@@ -2136,8 +2136,9 @@ class CaseBook:
 
     def detail(self, case_id, now, with_code=False, after=None):
         """The case with its evidence, verdict, timeline and fix ({"label", "confirm_label", "tool", "host", "args",
-        "code"} while a code is valid; `confirm_label` is the label uncut, None for a tool without one; the code only
-        `with_code`, for the page), its open safe-list offer (`offer`, the code likewise
+        "code"} while a code is valid; `label` is the button's own when the fix is its card's button, so one fix has one
+        name there and on its finding's row; `confirm_label` is the tool's label uncut, None for a tool without one; the
+        code only `with_code`, for the page), its open safe-list offer (`offer`, the code likewise
         only `with_code`), the entry for its finding (`safe`: {"entry", "state", "pause_reason", "words"}) and
         whether an auto-fix holds it (`autofix_running`: the page hides the fix button then), and its conversation
         (`agent`: AgentRunner.view, or None with no runner) and a tool case's review (`proposal`: Proposals.review,
@@ -2151,7 +2152,10 @@ class CaseBook:
         if code is not None:
             args = _json_of(code["args"], {})
             tool = self.tools.get(code["tool"])    # the confirm's words: the whole argument, never cut like a push's
-            fix = {"label": code["label"], "tool": code["tool"], "host": code["host"], "args": args,
+            this = _fix_key(code["tool"], code["host"], args)
+            own = next((a["label"] for a in _json_of(case.get("actions"), []) if isinstance(a, dict) and a.get("label")
+                        and _fix_key(a.get("tool"), a.get("host") or case["host"], a.get("args") or {}) == this), None)
+            fix = {"label": own or code["label"], "tool": code["tool"], "host": code["host"], "args": args,
                    "confirm_label": fix_label(tool, code["tool"], args, cut=False) if tool and tool.label else None,
                    **({"code": code["code"]} if with_code else {})}
         verdict = _verdict_of(case)

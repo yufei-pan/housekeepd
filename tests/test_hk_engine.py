@@ -3919,8 +3919,18 @@ def test_case_fix_ships_an_uncut_confirm_label_but_the_push_label_stays_cut(labe
     cid, code = app_case(labelled, unit=unit)
     fix = labelled.cases.detail(cid, labelled.clock.t, with_code=True)["fix"]
     assert fix["confirm_label"] == "Restart " + unit
-    assert fix["label"].endswith("\u2026") and len(fix["label"]) <= len("Restart ") + 80    # the push's button
-    assert labelled.notifier.extras[0]["actions"][0]["label"] == fix["label"]
+    pushed = labelled.notifier.extras[0]["actions"][0]["label"]    # a push's button has no row beside it: the tool's words
+    assert pushed.endswith("\u2026") and len(pushed) <= len("Restart ") + 80
+
+
+def test_a_cards_fix_has_the_name_of_its_button_on_the_case_page_too(labelled):
+    cid, code = app_case(labelled)
+    [f] = [f for f in labelled.status(labelled.clock.t)["findings"] if f["key"] == "unit:app.service"]
+    fix = labelled.cases.detail(cid, labelled.clock.t)["fix"]
+    assert (f["actions"][0]["label"], f["actions"][0]["fix_label"]) == ("Restart it", "Restart app.service")
+    assert (fix["label"], fix["confirm_label"]) == ("Restart it", "Restart app.service")    # one button, one confirm
+    labelled.store.update_case(cid, actions=None)    # a fix that is no card's button keeps the tool's words
+    assert labelled.cases.detail(cid, labelled.clock.t)["fix"]["label"] == "Restart app.service"
 
 
 def test_open_case_takes_its_cards_current_button(labelled):
@@ -3930,7 +3940,7 @@ def test_open_case_takes_its_cards_current_button(labelled):
     feed(labelled, "host", "vps", [APP], extra=button("b.service"))    # the card's next run: another button
     assert labelled.store.fix_code(code)["void"] == "changed"
     fix = labelled.cases.detail(cid, labelled.clock.t, with_code=True)["fix"]
-    assert (fix["args"], fix["label"]) == ({"unit": "b.service"}, "Restart b.service") and fix["code"] != code
+    assert (fix["args"], fix["confirm_label"]) == ({"unit": "b.service"}, "Restart b.service") and fix["code"] != code
     assert labelled.store.fix_code(fix["code"])["source"] == "card"
     with pytest.raises(PermissionError) as e:
         labelled.run_fix(code, labelled.clock.t)
