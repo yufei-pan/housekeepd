@@ -339,7 +339,9 @@ def test_a_host_whose_every_port_and_target_is_expected_has_nothing_to_read(monk
     assert tunnel_go(tunnel_host, app, expected_dir=lists(tmp_path, "tcp 6543 appd\n"))[2].quiet is False    # the target
     assert tunnel_go(tunnel_host, app, expected_dir=lists(tmp_path, "tunnel 6543\n"))[2].quiet is False    # the port
     seeded = lists(tmp_path, "tcp 6543 appd  # seeded 2026-11-01, not reviewed\ntunnel 6543\n")
-    assert tunnel_go(tunnel_host, app, expected_dir=seeded)[2].quiet is False
+    assert tunnel_go(tunnel_host, app, expected_dir=seeded)[2].quiet is False    # the socket's line
+    seeded = lists(tmp_path, "tcp 6543 appd\ntunnel 6543  # seeded 2026-11-01, not reviewed\n")
+    assert tunnel_go(tunnel_host, app, expected_dir=seeded)[2].quiet is False    # the target's line
     nothing = lists(tmp_path, "tunnel 6543\n")
     assert tunnel_go(tunnel_host, ss(LOOPBACK_APP), expected_dir=nothing)[2].quiet is True    # no port at all is fine too
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: None)    # no list of tunnel programs, and that is Expected
