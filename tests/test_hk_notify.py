@@ -211,6 +211,23 @@ def test_queue_only_enqueues(ntfy, store):
     assert store.due_pushes(T)[0]["id"] == pid
 
 
+def test_a_push_withdrawn_while_the_round_sends_the_ones_before_it_is_not_sent(ntfy, store):
+    """A finding can clear while an earlier push of the same round is on its way: the round read its list before that."""
+    sent = []
+
+    def send(url, title, body, priority, click, timeout=10, actions=None):
+        sent.append(title)
+        if title == "first":
+            assert n.withdraw(second) == "cancelled"
+
+    n = make(store, ntfy, send=send)
+    store.queue_push("fail", "first", "b", 4, T)
+    second = store.queue_push("fail", "second", "b", 4, T)
+    store.queue_push("fail", "third", "b", 4, T)
+    n.pump(T)
+    assert sent == ["first", "third"] and statuses_of(store) == ["sent", "cancelled", "sent"]
+
+
 def test_window_sends_four_then_one_summary(ntfy, store):
     n = make(store, ntfy)
     for i in range(7):
@@ -605,7 +622,7 @@ def test_digest_text_lists_warns_then_notes_and_cuts(ntfy):
     assert len(body.encode()) <= BODY_MAX and body.endswith(PAGE)
     lines = body.splitlines()
     shown = sum(l.startswith("note ") for l in lines)
-    assert lines[shown] == "... and %d more on the page" % (100 - shown) and 0 < shown < 100
+    assert lines[shown] == "... and %d more notes on the page" % (100 - shown) and 0 < shown < 100
 
 
 def cleared_row(store, host, text, opened, closed, level="warn", tool="host"):
@@ -965,6 +982,38 @@ def test_digest_trims_cleared_then_look_then_inbox_then_findings(ntfy):
     assert not any(l.startswith("warn h: c") for l in lines)    # the cleared lines went first
     shown = sum(l.startswith("vps: ") for l in lines)
     assert 0 < shown < 8 and "… %d more on the page" % (8 - shown) in lines
+
+
+@pytest.mark.parametrize("wide", [80, 400])    # a look's line: all eight fit once some notes went; not even with none left
+def test_digest_trims_plain_notes_before_what_a_person_can_act_on(wide):
+    """A morning's digest held 13 plain notes and three lines of the look, with 16 more on the page."""
+    warns = [{"tool": "t", "host": "web1", "key": "w%d" % i, "level": level, "text": "u%d failed" % i}
+             for i, level in enumerate(("warn", "fail", "warn"))]
+    plain = [{"tool": "t", "host": "hub", "key": "n%d" % i, "level": "note", "text": "%d " % i + "n" * 200}
+             for i in range(13)]
+    extras = dict(EXTRAS, look_lines=["vps: " + "l" * (wide - 5)] * 8, inbox_lines=["asked: " + "i" * 190] * 3,
+                  suggestion_lines=["idea: " + "s" * 190] * 3)
+    cleared = [{"level": "warn", "host": "h9", "text": "over", "first_seen": T - 600, "closed": T}]
+    _, body = digest_text(dict(STATUS, findings=plain + warns), {}, 0, PAGE, cleared=cleared, extras=extras)
+    assert len(body.encode()) <= BODY_MAX and "warn h9: over" not in body    # what is over still goes first
+    lines = body.splitlines()
+    assert lines[:3] == ["fail web1: u1 failed", "warn web1: u0 failed", "warn web1: u2 failed"]
+    kept = sum(l.startswith("note hub: ") for l in lines)
+    assert lines[3 + kept] == "... and %d more notes on the page" % (13 - kept)    # still true: each hidden one is counted
+    look = sum(l.startswith("vps: ") for l in lines)
+    assert (0 < kept < 13 and look == 8) if wide == 80 else (kept == 0 and 0 < look < 8), (kept, look)
+    assert sum(l.startswith("asked: ") for l in lines) == sum(l.startswith("idea: ") for l in lines) == 3
+
+
+@pytest.mark.parametrize("level,words", [("note", "more notes"), ("warn", "more")])
+def test_digest_says_when_only_notes_were_cut(level, words):
+    """Under the warnings, "14 more on the page" read as 14 more warnings when only notes were left out."""
+    findings = [{"tool": "t", "host": "h", "key": "w", "level": "warn", "text": "first"}]
+    findings += [{"tool": "t", "host": "h", "key": "k%d" % i, "level": level, "text": "x" * 300} for i in range(30)]
+    _, body = digest_text(dict(STATUS, findings=findings), {}, 0, PAGE)
+    lines = body.splitlines()
+    shown = sum(l.startswith(("warn h: ", "note h: ")) for l in lines)
+    assert 1 < shown < 31 and lines[shown] == "... and %d %s on the page" % (31 - shown, words)
 
 
 def test_digest_counts_quiet_captures_and_hogs_with_link(ntfy, store):

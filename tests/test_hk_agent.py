@@ -4764,7 +4764,9 @@ def test_credits_that_are_running_low_read_as_near_the_limit(runner, fake, clock
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
     assert runner.status_part()["limit"]["status"] == "allowed_warning"
-    assert runner.status_part()["limit_text"] == "near the limit" and not runner.limit_reached(clock.t)
+    # the plan's window is used up and the credits are what runs low: the words say when the window is back, no more
+    assert runner.status_part()["limit_text"] == "near the limit; the 5-hour window resets at %s" % hhmm(runner, clock.t + 3600)
+    assert not runner.limit_reached(clock.t)
 
 
 @pytest.mark.parametrize("using", [False, "true", 1, None])
@@ -4794,7 +4796,7 @@ def test_limit_shows_in_status_when_not_plainly_allowed(runner, fake, clock):
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: runner.status_part()["limit"])
     assert runner.status_part()["limit"] == {"status": "allowed_warning", "resets_at": reset, "kind": "five_hour"}
-    assert runner.status_part()["limit_text"] == "near the limit"
+    assert runner.status_part()["limit_text"] == "near the limit; the 5-hour window resets at %s" % hhmm(runner, reset)
     settle(runner, clock, cid)
     runner.ask(cid, "more", clock.t)
     settle(runner, clock, cid)
@@ -4871,6 +4873,21 @@ def test_a_reset_days_away_names_the_day(runner, clock):
     words = runner.limit_words({"status": "rejected", "resets_at": far, "kind": "seven_day"}, None)
     day = datetime.datetime.fromtimestamp(far, runner.config.zone).strftime("%a")
     assert words == "out of limit, carries on at %s %s" % (day, hhmm(runner, far))
+
+
+@pytest.mark.parametrize("kind, ahead, words", [
+    ("five_hour", 3600, "near the limit; the 5-hour window resets at {hhmm}"),
+    ("seven_day", 3 * 86400, "near the limit; the weekly window resets at {day} {hhmm}"),
+    ("seven_day_opus", 3600, "near the limit; the weekly window resets at {hhmm}"),
+    ("a_new_kind", 3600, "near the limit; it resets at {hhmm}"), ("", 3600, "near the limit; it resets at {hhmm}"),
+    ("five_hour", None, "near the limit"), ("five_hour", -60, "near the limit"), ("five_hour", 0, "near the limit")])
+def test_near_the_limit_names_the_window_and_when_it_resets(runner, clock, kind, ahead, words):
+    """`near the limit` alone left open whether it is over in an hour or on Thursday. A window we don't know is not named,
+    and a reset that is missing or past says nothing of when."""
+    reset = None if ahead is None else clock.t + ahead
+    day = datetime.datetime.fromtimestamp(reset or 0, runner.config.zone).strftime("%a")
+    assert runner.limit_words({"status": "allowed_warning", "resets_at": reset, "kind": kind}) == words.format(
+        day=day, hhmm=hhmm(runner, reset or 0))
 
 
 def test_a_limit_past_its_reset_stops_showing_but_a_limited_case_still_says_so(runner, fake, clock):

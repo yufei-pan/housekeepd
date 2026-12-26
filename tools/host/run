@@ -1487,6 +1487,7 @@ def judge_units(failed, states, core, containers=None):
     for name, running in sorted((containers or {}).items()):
         if running is False and not updating:
             j.add("fail", "container:" + name, "%s is not running" % cell(name, 80))
+            j.log_button("docker:" + name, "container:" + name)
     return j
 
 

@@ -96,7 +96,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (no feed covers a pacman host's packages, so its card says they are not asked; the running kernel of a pacman host is judged by the known-exploited list's kernel entries, and that of a RHEL-family host by Red Hat's record of each for its main product, which Rocky and Alma follow, an entry Red Hat doesn't judge for its release counted as not judged; a RHEL host on extended support may see a kernel flaw it already fixed shown as open, naming the main release's newer build or, where the main product says the flaw stands, no build ("no fix yet" with Red Hat's word, or "no fix" for Will not fix and Out of support scope), until it runs the main release's fix, once Red Hat lists one there); pushes only what is known to be exploited and runs (a flaw nobody is known to exploit comes with the nightly update, and the scout reads for the rare one that can't wait); its card is one summary line (counting what it could not tell), the findings, and two lines where they apply (a source that didn't answer; a known-exploited push Debian rates unimportant), and its detail names the rest |
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
 | `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files (a container store in a folder of its own is one finding, with its count; a walk that was cut short warns), new ssh login addresses, disks filling fast (from the host card's fill samples over 6 h; a filesystem whose trend it can't know, as one the host card could not read in the last 15 min, holds its finding) |
-| `journal`, `unit-status` | read-only evidence the triage model may ask for |
+| `journal`, `unit-status` | read-only evidence the triage model may ask for; `journal` reads a container's log too (`unit=docker:web-db`) |
 | `unit-restart` | restarts one unit that is meant to run (it runs, failed, is enabled or generated, or has run since boot), on your tap or by a rule you approved; any other unit only by hand, and a target never |
 | `update-retry` | reruns a failed daily update, only its failed steps, on your tap or by a rule you approved |
 | `container-updates` | on demand (`hk read container-updates <host>`), no card: the compose containers that have a newer image than the one they run, by `dockcheck.sh -n`, each with both images' created time and version, revision and source labels and its mount points inside the container; it updates nothing (see Container updates) |
@@ -110,8 +110,8 @@ A tap on a card opens its detail, each host's tool run live with `--detail`. A t
 its card is grey, why no run since replaced it), with Run now for a fresh one; `hk read <tool> <host> --detail` prints
 it the same way. A button in a detail runs right there, after its one confirm: what ran and what it said show under the
 button's row, and the detail stays open, so the next button is one tap away; a new tap in the same row replaces that
-row's result. A button of a tool that only reads (the **Log** of a failed or stopped unit, which is `hk run journal unit=...`) runs with no
-confirm, on the home page too. An item you answered keeps its buttons until the panel closes, and a second tap runs it again, behind its
+row's result. A button of a tool that only reads (the **Log** of a failed or stopped unit, which is `hk run journal unit=...`,
+or of a container that is down, `unit=docker:<name>`) runs with no confirm, on the home page too. An item you answered keeps its buttons until the panel closes, and a second tap runs it again, behind its
 confirm. A tap before the detail has finished printing (a moment, for the shipped cards) can lose what it shows, though
 the run happens. Closing the panel stops showing a run that is still going, not the run.
 
@@ -305,8 +305,10 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   run), what was fixed automatically (not also listed as cleared), every paused auto-fix (in each digest until it is
   resumed or removed), how many events and hogs the model kept quiet, one `Scout:` line on what it looked at (how many
   of its suggestions it withdrew, or that it is still running, waiting for the usage limit, failed, or has stopped filing because the list is full) and, on a
-  Monday, `Tasks: n waiting`. Nothing kept quiet is lost: its case stands under Closed. An event's note stays on the page
-  for its day; a hog judged harmless goes from it.
+  Monday, `Tasks: n waiting`. An inbox answer too long for a few lines is cut, with its case's number. A digest too long
+  for one push leaves out what has cleared first, then plain notes, and open warnings last, and says how many more the page
+  has. Nothing kept quiet is lost: its case stands under Closed. An event's note stays on the page for its day; a hog
+  judged harmless goes from it.
 - At most 4 pushes in 10 minutes; the rest merge into one summary. At most 100 a day; the rest are held back and
   counted in the digest, and the first one held back in a day sends one line that says so. A security alert and the
   digest are never held back.
@@ -502,7 +504,8 @@ stays.
 
 **Expected.** On a security case, **Expected** (or `hk case <id> expected`) marks its item fine from then on, and takes
 back an alert of its case that has not gone out yet. On a group it marks all of them, and a later new one still alerts. The
-item's card runs again 10 seconds after your last such tap, so many in a row run it once.
+item's card runs again 10 seconds after your last such tap, so many in a row run it once. The mark lives in housekeepd's
+database, not in your expected lists: add a listener, or a tunnel's target, to its host's list to keep it for good.
 
 **Resolve.** When you or Claude fixed what a case is about, tap **Resolve** (or `hk resolve <id> [reason]`). On a case
 about a finding (a failing check, a security item, a hog) it runs that finding's check on its host now, and the case
@@ -1509,11 +1512,6 @@ Each is explained in `docs/limitations.md`.
 - A shut-down XFS at an off-limits path gets no finding: off-limits paths are never touched.
 - While a FUSE daemon holds a request it took and never answers, one stuck host-tool process (about 8 MB, adding 1 to
   the load average) stays per such filesystem, until the daemon answers or dies or the kernel cuts the connection off.
-- The upgrade that gives each mount a metric name of its own renames, once, the disk metrics of every mount whose path
-  holds a character other than ASCII letters, digits and `/`, whose slug is over 54 characters, or that is `/root`:
-  its old series stops and a new one starts, and `disk-trend` judges it again after 4 h (at 80% full or more it prints
-  an `unknown` line until then). Deploy with no `disk-fast:` finding open and no two mounts on a host whose old names
-  match.
 - On a host whose update program reboots it (`hktool.REBOOT_UPDATER`) and whose journal lives in RAM, the Updates card
   reads "update ok" after any reboot: a failed update followed by another reboot shows "update ok" and closes its
   warn, until the next scheduled run.
@@ -1535,8 +1533,6 @@ Each is explained in `docs/limitations.md`.
 - Anyone who reads your ntfy topic can copy a fix button into a fake push. It still runs only that one proposed
   fix, once, on your tap from a `page_devices` device. A prompt's push carries the whole command too, and a copied
   Allow answers only that one open prompt, once, from such a device. A CVE push names the CVE and the host on the topic.
-- Expected taps live in housekeepd's database, not in your expected lists. Add an item to the list to keep it for
-  good.
 - `hk tell` works only on the hub, as root.
 - A listener that names itself, or its script, like a known program on that port doesn't push.
 - Once a program's UDP ports in the ephemeral range are Expected (`listen:udp/ephemeral:<program>`), a new UDP port it

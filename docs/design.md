@@ -243,7 +243,7 @@ name, the key of its `disk-fast:` finding. A slug holds no `-`, so a kept name n
 share a name only through a hash collision. Two names meet where a reader puts them together: `disk-trend`, over the
 names with a sample in its 6 h window (a false trend), and the store, which keeps a name's series for a year (`hk
 history` reads any span). Two of n hashed names share a hash with odds about n² / 2³³. For scale, one host's own
-`disk_pct` names in the store (the old names, so a guide, not a bound): about 1,090 in its busiest 6 h (nearly all
+`disk_pct` names in the store (by an older rule, so a guide, not a bound): about 1,090 in its busiest 6 h (nearly all
 throwaway mounts of tests), about 1 in 7,000 at that n; 1,533 in all, about 1 in 3,650. So `/srv/a_b`, `/srv/a-b` and `/root` are
 hashed, and never `/srv/a/b`'s `srv_a_b` or the root's `root`.
 `disk-trend` judges each filesystem from 6 h of its `disk_pct` samples and reads the `disk_gap` names with a sample in
@@ -257,20 +257,6 @@ known yet); below 80% they could make no finding and are skipped. `disk-trend` e
 answer, the card is not reporting, or a history can't be read. It takes a name as it is, and its words say `/` for
 `root` and the name for any other: none is turned back into a path, as a hashed one can't be and one an older card
 wrote (a slug) may hold an `_` that was not a `/`.
-The names before this one (the slug of each path, cut at 64 with its family) are replaced once, at the upgrade. A
-mount gets new names if its path (as mountinfo gives it, with no empty part) holds a character other than ASCII
-letters, digits and `/`, if its slug is over 54 characters, or if it is `/root`; every other mount keeps its names. A renamed mount's new series starts under its new
-name (the store keeps the old one, and `hk history` reads either); `disk-trend` judges it after 4 h of samples, and
-until then prints `unknown [disk-fast:<new name>]` for it where it is at 80% or more. Where no other mount keeps its
-old name, the old series stops, and an open `disk-fast:` finding under that name is held by `unknown` lines while its
-last sample is in the 6 h window (if that was at 80% or more), then closes. Where two mounts shared a name before and
-one keeps it, the kept name's series goes on with the keeper's fill:
-- the renamed one's open `disk-fast:` finding under that name is judged on the keeper's trend from then on, so it
-  closes once that trend makes none, though the renamed mount may be as full as before;
-- the keeper's 6 h window holds the name's samples from before the upgrade, which were each run's last value written
-  under the name (in path order, so often the other mount's: `/root` sorts after `/`, `/srv/a_b` after `/srv/a/b`).
-  Where those sit below the keeper's own fill, its series steps up, and for up to 6 h `disk-trend` can print a false
-  "fills in about N h" for the keeper where it is at 80% or more.
 
 **An SSD that can't be read.** SMART health is read with `smartctl -n standby,3`, so a disk that sleeps is never woken
 for it: it answers with exit status 3 (`SSD_ASLEEP`), as does one whose question about the power mode fails, which
@@ -285,6 +271,15 @@ gets no line, so its fail closes.
 docker has no container of is not running; no answer (a dead daemon, a timeout) is unknown, and the run exits 3.
 While `update.service` runs, a container that is not up is not judged: the run says `unknown [container:<name>]`, so a
 fail from before the update holds through it and none opens for one the update is recreating.
+A container that is down has a Log button, as a failed unit has: `journal unit=docker:<name>`. Docker's default keeps a
+container's log in a file of its own, not in the journal, so `journal` reads it with `docker logs --timestamps --since
+--tail` (`container_lines`): both streams as one log by docker's time for each line, shown in the host's own time, colour
+codes taken out as journalctl takes them out, with the journal's own search, counts and cuts, through the one door every
+tool's output passes. The name is checked by `hktool.container_name`. `--tail` counts Docker's entries, and a line over
+16 KB is several, so a read is cut when docker's times in both raw streams reach the number asked for; a cut one says that
+only a search (`grep`) reaches further back, since a shorter `since` keeps the same newest lines. An update makes a
+container anew with an empty log, and `max-size`, where set, drops the oldest lines, so an answer that was not cut says
+that neither is in it.
 
 **An NVMe drive's lifetime writes.** The host card writes `nvme_written_bytes.<name>` for each NVMe controller whose
 SMART log (`nvme smart-log`, read every run for the health columns) holds a Data Units Written count that reads as a
@@ -2168,8 +2163,8 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   row's; a live row's copy reads as nothing, so nothing is named twice). A word written to Claude Code waits
   in its own queue, where forgetting it drops nothing: a plain interrupt ends the turn and the CLI then runs what was
   queued, even with stdin closed at once (probed on 2.1.325, 2026-11-14). So when this process's `init` listed
-  `interrupt_cancel_queued_v1` (`CANCELS`, not in the public docs), the interrupt says `cancel_queued: true`; the CLI
-  then drops what waits and answers `{"still_queued": [], "cancelled": [<uuids>]}`, and no queued turn runs (the user's
+  `interrupt_cancel_queued_v1` (`CANCELS`: in the Agent SDK's docs, 2.1.219 on), the interrupt says `cancel_queued:
+  true`; the CLI then drops what waits and answers `{"still_queued": [], "cancelled": [<uuids>]}`, and no queued turn runs (the user's
   pick 2026-11-14, "Cancel queued words"). Nothing but the first message is written before the first `init`
   (`_flush`), so before it nothing has listed the capability and the interrupt goes plain: it aborts the first
   message's turn before any model call (probed, 2.1.325), which is the stopped turn's, and the CLI ends with its
@@ -2219,7 +2214,9 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   `limit_words` builds the sentence for `view` and `status_part`: `carries on at T` when the reset is the next try,
   `tries again at T, carries on by R` when a retry comes first, `tries again at T` when there is no reset to name. A
   limit whose time has passed shows as none, and a `limited` case always says so, whatever a later event said, naming
-  its try and never calling it a reset. The status names the earliest next try of the `limited` cases, so it reads as
+  its try and never calling it a reset. Any other status but `allowed` reads `near the limit; the 5-hour window resets at
+  T` (`the weekly window` for a `seven_day` kind, `it` for a kind we don't know), or `near the limit` alone with no reset
+  ahead: on bought credits the window named is the one used up, so the words don't say which of the two runs low. The status names the earliest next try of the `limited` cases, so it reads as
   theirs do. A time is `HH:MM`, with the weekday from a day ahead.
 - *Restart.* `start(stop)` runs after the sockets listen and before anything is served, so it runs alone, and a
   continued turn's `hk` waits in the backlog for a moment. While the stop event is set, or after `close()`, the runner
@@ -2904,7 +2901,7 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   confirm reads it. And each has `reads` (`toolspec.only_reads`: a known tool that loaded, with neither `changes` nor
   `needs_confirm`; `/api/tools` gives each tool the same `reads`, and the page draws a button in a card's detail by it,
   whatever the run's own text claims),
-  true for a look such as the Log of a failed or stopped unit (`journal`, from the host card): the page and `hk tui` run it at one tap,
+  true for a look such as the Log of a failed or stopped unit or container (`journal`, from the host card): the page and `hk tui` run it at one tap,
   with no confirm and no `for`, and it is never a case's fix (`CaseBook.fix_of`) nor a button of the problem to the safe
   list (`SafeList.consider`), where it would stand for a different fix. A case's fix likewise ships `confirm_label` (uncut), which the case page's fix confirm reads, beside its
   `label`: the button's own when the fix is its card's button, so "Upgrade now" on the finding's row is "Upgrade now" on
@@ -3117,7 +3114,9 @@ it; the scout reviews it, through `listeners:<host>`.
   (`notify.summary_text`). A prompt's push (kind `prompt`) and the digest neither count toward the 4 nor wait for them
   (`WINDOW_FREE`): a person is blocked on a prompt, and a summary can't carry its Allow. In the measured week only prompts
   were ever held by it.
-- The pump runs every second (`PUMP_S`): at 15 s every push waited 9.4 s at the median for it.
+- The pump runs every second (`PUMP_S`): at 15 s every push waited 9.4 s at the median for it. A round reads the due
+  pushes once and sends them one by one, and looks before each that it is still queued: one withdrawn while the ones
+  before it were being sent is not sent.
 - **A group's case** pushes once for each run that brings a new member. On an open case that is one more push
   (`CaseBook.group_changed`): the title has the new count and the body starts `<n> more since the last push`. A case
   that hasn't pushed yet does nothing more: its one push carries the count. New means no item and not on the case's
@@ -3200,8 +3199,8 @@ it; the scout reviews it, through `listeners:<host>`.
   `see the page` when not; then `Claude waits for your answer:`, one line per prompt that had no push (above). Then open
   warnings, the daily look's own digest lines (`Daily look:`, host order, at most 8, then `… N more on the page`), inbox
   answers, the notes waiting for a person, the counts of what the local model kept quiet, and what cleared since the last
-  digest. Until 2026-12-24 a look's `needs you` lines stood in the `Daily look:` section, which the size cut takes before any
-  open finding: with two dozen findings open, none of its lines was left (the digests of 12-22 to 12-25 showed none). From
+  digest. Until 2026-12-24 a look's `needs you` lines stood in the `Daily look:` section, which the size cut then took before
+  any open finding: with two dozen findings open, none of its lines was left (the digests of 12-22 to 12-25 showed none). From
   the safe list
   (`SafeList.digest_parts`): "Fixed automatically", one line per run judged worked since the last digest
   (`safe_runs.judged`, the verdict time: the finding closing while the tool is still running is judged when the
@@ -3231,9 +3230,13 @@ it; the scout reviews it, through `listeners:<host>`.
   `max_waiting` set and reached it starts `it has stopped filing: n are waiting`, whether or not there was a look; then
 `withdrew n suggestions`, those closed `withdrawn` since the last digest. On a local
   Monday, `Tasks: n waiting`. A CVE has no line of its own here: it shows as an open finding. Over the size limit,
-  cleared lines go first, then the look's, the fixed ones, the host lines, the suggestions, the inbox's, then the open
-  findings; a paused line, the `Off:` lines and the `Scout:` and `Tasks:` lines are never dropped. No line is cut by a
-  count of its own: each is whole or gone, with the count of what went. A host line's cut says no
+  cleared lines go first, then the open notes, then the look's, the fixed ones, the host lines, the suggestions, the
+  inbox's, and last the open warn and fail lines: what a person can act on stays longer than what they can only know (a
+  digest once kept 13 notes and cut the look to three lines); a paused line, the `Off:` lines and the `Scout:` and
+  `Tasks:` lines are never dropped. No line is cut by a count of its own: each is whole or gone, with the count of what went.
+  One kind of line has a length of its own: an inbox line over 700 characters (`INBOX_LINE_MAX`) is cut at a word and
+  followed by `(case <id>)`, so that one long answer does not fill the digest; the case holds the whole of it. A host line's
+  cut says no
   number (`… more in hk inventory --changes 1d`), since the list may end in a count of its own. `send_ntfy` makes the
   last cut of every push with `cut_marked` at `BODY_MAX`, so a digest whose never-dropped lines pass it alone ends in `…`.
 

@@ -3367,3 +3367,19 @@ entries go last, in the same commit as the change:
   know, while the server's tool list, read for another reason just before, said it.
 - Lesson: a command shown to a person is one they can paste. Where a part of it is unknown, look for the answer that is
   already at hand before a placeholder goes in.
+
+## 2026-12-26 One question about a log is one tool, wherever the log is kept
+- Changed: the `journal` tool's `unit` takes `docker:<name>` (and `container:<name>`, the key of that container's finding):
+  the container's log, read with `docker logs`, with the same `since`, `grep`, `lines` and words about what was cut. The
+  host card's row of a watched container that is down has a Log button for it.
+- Why we had to change: a failed unit's row led to its log in one tap and a container's row led nowhere. Asked by hand,
+  `unit=container:web` passed for a unit's name and answered "0 lines", which reads as a quiet container.
+- Original design was wrong because: the parameter was named and checked for what systemd knows, and Docker's default
+  keeps a container's log in a file of its own.
+- Lesson: when a reader's question is asked of a second kind of thing, that kind gets a prefix in the same parameter, with
+  the same bounds and the same way out, and no tool of its own. A name of that kind is read where its log is kept or
+  refused, never looked up in the wrong place and answered with "0 lines".
+- The second kind also counts in its own way. `docker logs --tail` counts its entries, and a line over 16 KB is several, so
+  a read cut by the cap came back short of the number asked for and passed for the whole log. Its lines keep their colour
+  codes too, which journalctl takes out. What "the same bounds" means is checked against what the second program really
+  writes, and the stand-in for it in the tests writes it the same way.

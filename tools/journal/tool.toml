@@ -1,11 +1,11 @@
 title = "Journal"
-description = "Recent journal lines from one host: all units or one, since a time, optionally only lines containing a plain text, or any of several split by |."
+description = "Recent journal lines from one host, all units or one, or one container's log: since a time, optionally only lines containing a plain text, or any of several split by |."
 changes = false
 host = "any"
 timeout = "60s"    # some measured runs ran to the old inner 25 s; the run's own TIMEOUT_S is 55
 
 [params]
-unit = { type = "text", default = "all", description = "systemd unit, e.g. smbd or smbd.service; kernel for the kernel's own lines; or all" }
+unit = { type = "text", default = "all", description = "systemd unit, e.g. smbd or smbd.service; docker:NAME for a container's log; kernel for the kernel's own lines; or all" }
 since = { type = "text", default = "1h", description = "how far back: 30m, 2h, 3d, 60d, today, yesterday or a date (2026-11-24)" }
 grep = { type = "text", default = "", description = "keep only lines containing this plain text, in any case; not a pattern, but a | between texts keeps lines containing any of them (error|fail)" }
 lines = { type = "int", default = "400", description = "the last this many lines (at most 400)" }
