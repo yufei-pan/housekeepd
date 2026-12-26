@@ -3059,3 +3059,15 @@ entries go last, in the same commit as the change:
 - Lesson: before a silence becomes an alert, count from the store how often it would have fired and why. Let the read that
   fails say it, not the time since the last good one, and ask a slow source again soon after a failure: the second answer
   tells a cut run from a source that is gone.
+
+## 2026-12-25 What had no push goes where no size cut reaches
+- Changed: the digest's first lines are what the daily looks raised that still needs the user and the one line for what they
+  closed (`CaseBook.digest_parts`' `look_first`), and no size cut drops them. The looks' own digest lines stay in the
+  `Daily look:` section, at most 8, cut as before.
+- Why we had to change: with the daily look's push gone, the digest was where its finds went, and the digest cuts that
+  section before any open finding. With two dozen findings open, as on four mornings in a row, not one of its lines was
+  left, so an item a look raised reached the phone in no form.
+- Original design was wrong because: "its items lead the digest" was true inside the look's section, and of the list the
+  section is built from. No test read the body that is pushed, and the one that said it did read that list.
+- Lesson: when a push is replaced by a line in a summary, follow the line into the pushed body, on a summary as full as the
+  real ones, and put what had no push where nothing cuts it.
