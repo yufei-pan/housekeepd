@@ -1564,6 +1564,20 @@ test("a tapped fix says Started until its result lands, asked for as often as a 
   pollTimers.length = 0;
 });
 
+test("a close alone draws the open case again", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = { ...CASE, id: 444, fix: null, proposal: null, lines: [ln(1, "opened", "fail smbd")] };
+  await showCase(c);
+  const closed = { ...c, closed: T - 5, close_reason: "resolved by itself" };
+  gets["/api/cases/444"] = closed;
+  pollAnswers.push(polledOf(closed, []));    // no line, and nothing else differs
+  await fire();
+  await settle();
+  assert.match(panelBody().textContent, /closed: resolved by itself/);
+  leave();
+});
+
 // the words over (or under) the case's taps
 const barSays = () => byClass(panelBody(), "tap-say").map((e) => e.textContent).join("");
 
@@ -2687,6 +2701,8 @@ test("a form's list opens on choose… or on the default, never on the last choi
   const chosen = toolRow("restart").descendants().filter((e) => e.tagName === "SELECT")
     .map((s) => s.children.filter((o) => "selected" in o.attrs).map((o) => o.textContent));
   assert.deepEqual(chosen, [[], [], ["Mid"]]);    // the host, unit, level: with none selected the first shows, choose…
+  const firsts = toolRow("restart").descendants().filter((e) => e.tagName === "SELECT").map((s) => s.children[0].textContent);
+  assert.deepEqual(firsts, ["choose…", "choose…", "low"]);
 });
 
 test("tool rows offer turn off, turn on and remove as they should", async () => {
@@ -4515,7 +4531,8 @@ test("on a phone the strip is two chips a row, and each chip is one 44 px tap", 
   assert.match(phone, /\.sessions \{ display: grid; grid-template-columns: repeat\(2, minmax\(0, 1fr\)\); \}/);
   assert.match(phone, /\.sess \{ position: relative; min-height: 44px;/);
   assert.match(phone, /a\.sess-name::after \{ content: ""; position: absolute; inset: 0; \}/);    // the name's link is the whole chip
-  assert.match(phone, /\.sess-shell \{ position: absolute; inset: 0 0 0 auto;/);    // but `shell`, a tap of its own at the right
+  assert.match(phone, /\.sess-shell \{ position: absolute; top: 0; right: 0; height: 44px;/);    // but `shell`, a tap of its own
+  assert.match(phone, /\.sess:has\(\.sess-shell\) \.sess-name \{ padding-right: 40px; \}/);    // beside the name, not the state
   assert.match(phone, /\.sess-agent, \.sess-note, \.sess-label \{ grid-column: 1 \/ -1; \}/);
 });
 
@@ -5199,12 +5216,12 @@ async function goTo(hash) {
 test("a finding with no case leads to its card's detail on its host, one with a case to its case", async () => {
   statuses.length = 0;
   const f = (tool, host, more = {}) => ({ ...NOTE, tool, host, key: `${tool}-${host}`, text: `${tool} on ${host}`, ...more });
-  statuses.push({ ...status(T, [f("updates", "vps"), f("host", "vps"), f("updates", "hub", { case: 511 }), f("hk", "nas")]),
-    run_code: "code-9", cards: [TWO_HOSTS, PER_HOST] });
+  statuses.push({ ...status(T, [f("updates", "vps"), f("host", "vps"), f("updates", "hub", { case: 511 }), f("hk", "nas"),
+    f("updates", "nas")]), run_code: "code-9", cards: [TWO_HOSTS, PER_HOST] });
   await poll();
   await settle();
   const links = document.getElementById("notes").children.map((li) => linksIn(li).map((a) => a.attrs.href));
-  assert.deepEqual(links, [["#card/updates/vps"], ["#card/host%40vps/vps"], ["#case/511"], []]);    // no card shows the last
+  assert.deepEqual(links, [["#card/updates/vps"], ["#card/host%40vps/vps"], ["#case/511"], [], []]);    // no card, or no such host on it
 });
 
 test("a card has an address, for the whole card or one host of it, and a page opened there waits for its first status", async () => {
@@ -5360,12 +5377,38 @@ test("a card whose tool ran again and says the same keeps its element, and its a
   const first = await shows({}, { updated: T - 600, run_id: 1 });
   const ages = (e) => byClass(e, "age").map((a) => a.textContent);
   assert.deepEqual(ages(first), ["10 min ago", "10 min ago"]);
+  const charted = [];
+  const real = FakeEl.prototype.querySelectorAll;
+  FakeEl.prototype.querySelectorAll = function (sel) {
+    if (sel === "figure.chart[data-spec]") charted.push(this);
+    return real.call(this, sel);
+  };
   const again = await shows({}, { updated: T - 120, run_id: 2 });
+  FakeEl.prototype.querySelectorAll = real;
   assert.equal(again, first);    // a selection in it, a table scrolled sideways, the focus: all as they were
+  assert.ok(charted.includes(first));    // its charts' history grows with each run
   assert.deepEqual(ages(first), ["2 min ago", "2 min ago"]);
   assert.notEqual(await shows({ color: "red" }, { updated: T - 120, run_id: 3 }), first);
   const drawn = await shows({}, { markdown: "![load](load.png)", run_id: 4 });
   assert.notEqual(await shows({}, { markdown: "![load](load.png)", run_id: 5 }), drawn);    // an image's address names its run
+});
+
+test("a first open while housekeepd is down says No status, not Loading", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    if (url === "/api/status") throw new TypeError("down");
+    return realFetch(url, opts);
+  };
+  window.location.hash = "";
+  document.getElementById("verdict-text").textContent = "Loading…";
+  try {
+    await import("../../web/app.js?down");
+    await settle();
+    assert.equal(document.getElementById("verdict-text").textContent, "No status");
+    assert.match(document.getElementById("banner").textContent, /Status unavailable/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 // The last test of the file: the module it loads takes over the page's listeners from the first.
