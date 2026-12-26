@@ -465,9 +465,10 @@ auto-fix is running for this problem"). The home page marks a covered finding "(
 
 **Teaching the model.** Cases where the model decides get **Noise** and **Should have pushed** taps. A tap adds one
 line to that host's notes, which the model reads in every triage. On a process that kept the CPU or the memory busy the
-line names the job, its name and its command (`noise: "python3 busy on the CPU: python3 /srv/backup/verify.py --all"`), so
-it stands for the job's later runs too, and not for another command of the same program. You can also edit the notes on
-the page or with `hk notes`.
+line names the job, its name and the first 160 characters of its command (`noise: "python3 busy on the CPU: python3
+/srv/backup/verify.py --all"`), with no pid, share or age, so the model can take it for the job's later runs. The model
+decides that each time, and two commands of one program that differ only past those characters read alike to it. You can
+also edit the notes on the page or with `hk notes`.
 
 **Dismissing a note.** An event (a firewatcher capture) shows as a note for a day, beside its capture case, which closes
 by itself once the model has judged it. **Dismiss** on the note (or `hk case <id> dismiss`, with the case `hk status`
@@ -637,9 +638,10 @@ Claude no longer has starts a new one with the case's evidence again, and that a
 starting (after the message that started it) starts `--resume` with that message when it ends before its first `init`. Words you sent that a failed turn may have read wait
 for your next message (a line says so), behind a note telling Claude to check what was done before repeating anything. `/api/status` says whether the agent is on, and
 why not. Each message to Claude Code says whose words it holds: what you typed or tapped is marked as yours, and the
-quoted case and housekeepd's own notes are marked as not yours. What you type reaches Claude as written: a `/skill` or
-an `@file` in it is text, not a command or an attachment. A turn has only the built-in tools housekeepd names for it
-(`--tools`, `AGENT_TOOLS` in `hkcore/agentrules.py`), whatever its permission rules say: no crons, no routines;
+quoted case, housekeepd's own notes and what a Claude turn decided by a tap of its own are marked as not yours. What you
+type reaches Claude as written: a `/skill` or an `@file` in it is text, not a command or an attachment. A turn has only
+the built-in tools housekeepd names for it (`--tools`, `AGENT_TOOLS` in `hkcore/agentrules.py`), whatever its permission
+rules say: no crons, no routines;
 messaging your other live sessions is allowed (the scout's turn has neither tool); a built-in tool a new Claude Code
 adds stays out until it is added there. `--tools` does not name MCP tools, so every turn also passes
 `--strict-mcp-config` and starts with no MCP server, neither yours nor your account's. To give the turns one back, name

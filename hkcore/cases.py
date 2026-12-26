@@ -65,8 +65,9 @@ SENT_HOST_MAX = 253    # characters of the host name an event's sender gave: the
 HOST_NOTES_MAX = 8192    # bytes (UTF-8) of one host's notes for the triage model
 #   over 4 times the longest of three hosts' notes, 1,694 bytes (2026-12-25)
 TITLE_IN_NOTE = 80    # characters of a case title quoted in a Noise or Should-have-pushed line
-JOB_IN_NOTE = 210    # and of a hog's job there, which is so never cut again: the command as the host tool gives it (160), the
-#   process's name (30 at most) and our words between the two (20 at most)
+JOB_IN_NOTE = 210    # and of a hog's job there, which is so hardly ever cut again: the command as the host tool gives it
+#   (160), the process's name (30 at most) and our words between the two (20 at most). The host tool writes each `|` as
+#   `\|` after its cuts, so a command with many pipes can come to more
 FIX_GONE = "this fix was already used or has expired"
 FIX_CHANGED = "this fix has changed: open the case for the current one"
 TEACH = {"noise": "noise", "quiet": "noise", "should-push": "should-push", "missed": "should-push",

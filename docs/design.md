@@ -1843,9 +1843,9 @@ host's notes name, and of several that fit the one that already came back, else 
 count. `CaseBook._repeatable` is the one rule for what it is shown and what counts: on the same host, a suggestion that
 names it (the newest filing of its key; one about several hosts counts on each), a plain item a daily look raised, or a
 capture that pushed and was not itself counted on another case; open, or closed in the last 30 days (`REPEAT_S`) by
-anything but the user's own word or the scout's withdrawal (`_ended_by_word`), and never a capture whose note the user
-dismissed after it had settled (its `dismissed` line; its close reason stays `settled`), nor one of the same capture's own
-events, or a case that such an event counts on already. `CaseBook._count` runs before the
+anything but a word of the user's or of a Claude turn, or the scout's withdrawal (`_ended_by_word`), and never a capture
+whose note was dismissed after it had settled (its `dismissed` line; its close reason stays `settled`), nor one of the
+same capture's own events, or a case that such an event counts on already. `CaseBook._count` runs before the
 push, and only for a verdict that says push: the named case gets an `again` line at the capture's time (`case <n>: <first
 why line>`) and, if it had closed by itself, opens again; the capture gets a `repeats` line with that case's id, title and
 count, so a wrong id shows as one, or with why it was not counted. There is no column for the count: `CaseBook.came_back`
@@ -2118,10 +2118,10 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   `client_composed` delivers
   a text as written, with no `@path` in it expanded and no leading `/` run as a command. By Claude Code's own text (read in
   its binary, not probed) it also leaves out what Claude Code adds at a turn's start, the lists of skills and tools, which
-  then come with the first tool result: so on a turn that starts on a line of ours alone, a pick-up's or the scout's. It is
-  on every line of housekeepd's, and on a person's only where their words hold one of the two (a pasted log line,
-  `_ACTED_ON`): Claude Code's own description of the field calls such a message content the user did not type, which
-  contradicts `origin` human beside it.
+  then come with the first tool result: so on a turn that starts on a line of ours alone, such as a pick-up's, the scout's,
+  or one that a Claude turn's Accept or withdrawal starts. It is on every line of housekeepd's, and on a person's only
+  where their words hold one of the two (a pasted log line, `_ACTED_ON`): Claude Code's own description of the field calls
+  such a message content the user did not type, which contradicts `origin` human beside it.
 - *The lock* is a leaf: under it only memory and the store. Upcalls to the CaseBook, pipe writes and `Popen` come after
   its release, since `status` and `detail` read through it. A spawn marks the case `running` and registers the process
   under the lock first, so a message that arrives during `Popen` waits in that process's outbox. Each process has its
