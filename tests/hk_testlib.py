@@ -566,6 +566,8 @@ class FakeEngine:
 
     def unexpect(self, tool, host, key):
         self._call("unexpect", tool, host, key)
+        if (tool, host, key) not in self.items | self.expected:
+            raise LookupError("no baseline item %s on %s: %s" % (tool, host, key))
         gone = (tool, host, key) in self.expected
         self.expected.discard((tool, host, key))
         return gone

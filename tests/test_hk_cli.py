@@ -1197,6 +1197,9 @@ def test_hk_expected_and_undo(srv):
     assert code == 0 and json.loads(out) == {"ok": True, "changed": True} and not srv.engine.expected
     code, out, _ = run_hk(["expected", "--undo", "hub", "security", "listen:tcp/9090:cockpit.socket"], srv)
     assert code == 0 and "nothing to undo" in out
+    for slip in (["hubb", "security", "listen:tcp/9090:cockpit.socket"], ["hub", "security", "listen:tcp/909"]):
+        code, out, err = run_hk(["expected", *slip, "--undo"], srv)    # never "nothing to undo" for a name nobody knows
+        assert (code, out, err) == (2, "", "hk: no baseline item security on %s: %s\n" % (slip[0], slip[2]))
     # the old port-only form: housekeepd names the one item on that port, and hk prints its full key
     code, out, err = run_hk(["expected", "hub", "security", "listen:tcp/9090"], srv)
     assert (code, out, err) == (0, "hub security listen:tcp/9090:cockpit.socket: expected\n", "")
@@ -2754,7 +2757,7 @@ def test_tool_takes_the_verb_and_the_name_in_either_order(cli_agent):
     assert cli_agent.store.tool_state("app")["why"] == "no feed"
     assert run_hk(["tool", "app", "ON"], cli_agent)[:2] == (0, "app is on\n")
     assert run_hk(["tool", "app", "disable", "--json"], cli_agent)[0] == 0
-    assert run_hk(["tool", "on", "off"], cli_agent)[:2] == (0, "off was not off\n")    # the verb first wins
+    assert run_hk(["tool", "on", "off"], cli_agent) == (2, "", "hk: unknown tool 'off'\n")    # the verb first wins
     assert cli_agent.store.tool_state("app") is not None
 
 

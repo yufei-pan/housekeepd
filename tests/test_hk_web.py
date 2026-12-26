@@ -342,8 +342,8 @@ def test_tool_routes_for_names_they_cant_use(real_srv):
     install_tool(real_srv, "app")
     auth, sock = user(real_srv), real_srv.sock
     assert unix_request(sock, "POST", "/api/tools/nope/disable", {}, auth)[0] == 404
-    code, _, answer = unix_request(sock, "POST", "/api/tools/nope/enable", {}, auth)
-    assert (code, json.loads(answer)) == (200, {"ok": True, "changed": False})
+    code, _, answer = unix_request(sock, "POST", "/api/tools/nope/enable", {}, auth)    # a slip is told, on as off
+    assert code == 404 and json.loads(answer)["error"] == "unknown tool 'nope'"
     code, _, answer = unix_request(sock, "POST", "/api/tools/app/enable", {}, auth)    # installed, with no row
     assert (code, json.loads(answer)) == (200, {"ok": True, "changed": False})
     assert unix_request(sock, "POST", "/api/tools/app/nonsense", {}, auth)[0] == 400
@@ -1776,7 +1776,8 @@ def test_expected_via_api_closes_the_case_without_resolved(tool_srv):
     expected = get(tool_srv, "/api/notes")[1]["expected"]["hub"]
     assert sorted(i["key"] for i in expected) == ["listen:tcp/4444", "listen:tcp/9090"]
     assert post(tool_srv, "/api/expected", {**item, "expected": False}) == (200, {"ok": True, "changed": True})
-    assert post(tool_srv, "/api/expected", {**item, "expected": "no"}) == (200, {"ok": True, "changed": False})
+    status, said = post(tool_srv, "/api/expected", {**item, "expected": "no"})    # forgotten: until it is seen again, as a
+    assert (status, said["error"]) == (404, "no baseline item security on hub: listen:tcp/9090")    # name nobody knows
     assert post(tool_srv, "/api/expected", {**item, "key": "listen:tcp/1"})[0] == 404
     assert post(tool_srv, "/api/expected", {"host": "hub"})[0] == 400
 

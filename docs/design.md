@@ -1409,7 +1409,8 @@ rule would otherwise sit active and dead. Undoing the swap turns the card back o
 (`off` too, any case; `hk` takes the verb and the name in either order, an agent's `hk` too), and so
 does `POST /api/tools/<name>/disable` (the name is in the path). One reason is kept: disabling it again with new words
 replaces the reason (the date stays), with none changes nothing, and a replacement takes over. `enable` or `on`
-deletes the row, installed or not, and makes the tool due at once.
+deletes the row, installed or not, and makes the tool due at once; a name that is no tool's, here or off, is a 404 on
+either, so a slip never reads as "not off".
 
 **It is never quiet.** `status` builds `tools_off` (name, why, since) and `tools_off_line`, `Off: a (replaced by b), c
 (why)`, from the rows and never from a tool, so turning off the `housekeepd` card can't hide it. `hk` shows that line
@@ -1595,7 +1596,8 @@ the server's: a case's page and `hk` don't carry it.
 
 **Expected.** A tap on a security case stores its item as expected in the `items` table. The engine passes the
 host's expected keys to the tool in its `expected` param on every run, and the tool counts them like a line of its
-list. Undo removes the item. The case's alerts that still wait to go out (ntfy away, the window full) are cancelled
+list. Undo removes the item; of a name that is no item's it is a 404 as Expected is (`hk`: exit 2), and "nothing to undo"
+is said only of an item nobody marked. The case's alerts that still wait to go out (ntfy away, the window full) are cancelled
 (`CaseBook.expected`); what else the case pushed (Claude's question, a fix's result) still goes. On a group it marks every
 current member and closes the row and case quietly. A later new
 member is a new item: a new case and a push. Undo by the group's key forgets all its expected members. `hk expected`

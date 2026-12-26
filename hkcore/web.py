@@ -1228,7 +1228,8 @@ class _Handler(BaseHTTPRequestHandler):
         return {"held": req["container"].strip(), "host": req["host"].strip(), "words": words}
 
     def _expected(self, req, now):
-        """{"host", "tool", "key", "expected"}: Expected by item (true, the default) or its Undo (false)."""
+        """{"host", "tool", "key", "expected"}: Expected by item (true, the default) or its Undo (false). 404 for no such
+        item, either way."""
         fields = {}
         for name in ("host", "tool", "key"):
             value = req.get(name)
@@ -1240,9 +1241,9 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError as e:
             raise _Reply(400, "expected: %s" % e)
         engine = self.server.engine
-        if not want:
-            return {"ok": True, "changed": engine.unexpect(fields["tool"], fields["host"], fields["key"])}
         try:
+            if not want:
+                return {"ok": True, "changed": engine.unexpect(fields["tool"], fields["host"], fields["key"])}
             key = engine.expect(fields["tool"], fields["host"], fields["key"], now)
         except LookupError as e:
             raise _Reply(404, str(e))

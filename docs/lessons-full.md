@@ -3378,3 +3378,14 @@ entries go last, in the same commit as the change:
   host named an unknown metric and a quiet one gave the same empty list.
 - Lesson: an empty answer reads as "I looked, and there is nothing". A read that takes a name first checks that the name
   exists, and refuses it otherwise, naming the command that lists the names there are.
+
+## 2026-12-26 An undo of a name nobody knows is refused, as the act it undoes is
+- Changed: `POST /api/expected` with `expected: false` and `POST /api/tools/<name>/enable` answer 404 for a name that is no
+  item's and no tool's (`hk expected ... --undo`, `hk tool on`: exit 2). Both said `changed: false`, exit 0. So an Undo
+  sent twice is a 404 the second time, until the item is seen again: the first forgot it.
+- Why we had to change: with the host, the port or the tool mistyped, `hk` said "nothing to undo" and "was not off", and
+  the item stayed silent or the tool off, though both help texts promised exit 2.
+- Original design was wrong because: the marking form had to find the item and so refused, while the undo only deleted
+  what matched, and "nothing matched" was taken for "it was undone before".
+- Lesson: an act and its undo check the name they are given by the same rule. "Nothing to do" is an answer about a thing
+  that was found.

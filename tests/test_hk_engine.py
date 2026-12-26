@@ -3030,8 +3030,14 @@ def test_expected_on_a_fail_security_finding_sends_no_resolved(engine):
 def test_unexpect_makes_the_item_new_again(engine):
     case = new_listener_pushed(engine)
     engine.mark_expected(case["id"], engine.clock.t)
+    for tool, host, key in (("securty", "hub", "listen:tcp/4444"), ("security", "hubb", "listen:tcp/4444"),
+                            ("security", "hub", "listen:tcp/444")):    # a slip is told, and the mark stays
+        with pytest.raises(LookupError, match="no baseline item %s on %s: %s$" % (tool, host, key)):
+            engine.unexpect(tool, host, key)
+    assert engine.store.item("security", "hub", "listen:tcp/4444")["state"] == "expected"
     assert engine.unexpect("Security", "HUB", "listen:tcp/4444") is True
-    assert engine.unexpect("security", "hub", "listen:tcp/4444") is False
+    with pytest.raises(LookupError):    # forgotten until its next sighting: as a name nobody knows
+        engine.unexpect("security", "hub", "listen:tcp/4444")
     assert engine.store.item("security", "hub", "listen:tcp/4444") is None
     feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
     feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
@@ -3783,7 +3789,6 @@ def test_expected_and_undo_rerun_the_card(engine):
     assert engine.next_due[key] == engine.clock.t + EXPECT_SETTLE_S and key in engine._rerun
     engine._slot_free(engine.tools["security"], key, None)
     assert engine.next_due[key] == engine.clock.t + EXPECT_SETTLE_S and key not in engine._rerun and key not in engine._running
-    assert not engine.unexpect("security", "hub", "listen:tcp/4444")
 
 
 def test_many_expected_taps_in_a_row_rerun_their_card_once(engine):
@@ -4031,7 +4036,8 @@ def test_undo_by_group_key_makes_them_new_again(watch):
     case = pushed_group(watch, 1, 2)
     watch.mark_expected(case["id"], watch.clock.t)
     assert watch.unexpect("cve", "hub", GROUP_KEY) is True and watch.store.items() == []
-    assert watch.unexpect("cve", "hub", GROUP_KEY) is False
+    with pytest.raises(LookupError):
+        watch.unexpect("cve", "hub", GROUP_KEY)
     grouped(watch, 1, 2)
     wait(watch)
     assert kinds(watch) == ["security", "security"] and calls(watch)[1][1] == "hub: 2 " + HEAD_WORDS
@@ -4096,9 +4102,9 @@ def test_hk_expected_by_the_id_alone_marks_that_cve_on_every_carrier_and_undo_un
     assert {i["key"] for i in watch.store.items() if i["state"] == "expected"} == set(keys)
     assert watch.store.item("cve", "hub", cve_key(2))["state"] == "known"    # another CVE of the package stays
     assert watch.unexpect("cve", "hub", EVERY) is True and [i["key"] for i in watch.store.items()] == [cve_key(2)]
-    assert watch.unexpect("cve", "hub", EVERY) is False
-    with pytest.raises(LookupError):
-        watch.expect("cve", "hub", EVERY, watch.clock.t)
+    for tap in (watch.unexpect, lambda *item: watch.expect(*item, watch.clock.t)):    # nothing carries it now
+        with pytest.raises(LookupError):
+            tap("cve", "hub", EVERY)
 
 
 @pytest.mark.parametrize("key, every", [
@@ -5627,7 +5633,8 @@ def test_enable_of_a_tool_not_off_changes_nothing(engine):
         future.result(10)
     due = dict(engine.next_due)
     assert engine.set_tool_on("updates", engine.clock.t) is False
-    assert engine.set_tool_on("no-such-tool", engine.clock.t) is False
+    with pytest.raises(LookupError, match="unknown tool 'updats'"):    # never "was not off" for a name that is no tool's
+        engine.set_tool_on("updats", engine.clock.t)
     assert engine.next_due == due
 
 
