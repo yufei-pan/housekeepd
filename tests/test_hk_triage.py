@@ -1284,9 +1284,18 @@ def test_a_captures_kernel_trace_is_whole_or_nothing(excerpt, trace):
     assert triage.kernel_trace(excerpt) == trace
 
 
+ID = "4f3a9c0d1234abcd" * 4    # as long as a container's: 64 hex digits, some runs of them all decimal
+
+
 @pytest.mark.parametrize("line, wording", [
     ("2026-11-01T08:00:00-08:00 vps kernel: [1234567]  1234 1234567  1100  300  70 0 bash", "# vps kernel: [#] # # # # # # bash"),
-    ("oom: killed 2345678 (bash) anon-rss:312kB in docker-0123456789abcdef0123.scope", "oom: killed # (bash) anon-rss:#kB in docker-#.scope"),
+    ("oom: killed 2345678 (bash) anon-rss:312kB in docker-0123456789ab.scope", "oom: killed # (bash) anon-rss:#kB in docker-#.scope"),
+    # a container's whole id says whose kill it was, whatever stands before it
+    ("task_memcg=/docker/%s,docker-%s.scope sha256:%s id %s" % ((ID,) * 4),
+     "task_memcg=/docker/%s,docker-%s.scope sha256:%s id %s" % ((ID,) * 4)),
+    ("kill in /lxc/101 and /qemu.slice/105.scope, postgresql@14, sd 2:0:0:0, dev 8:16",
+     "kill in /lxc/101 and /qemu.slice/105.scope, postgresql@14, sd #, dev #"),
+    ("INFO: task jbd2 pid:1234 blocked at 1700000000000000000", "INFO: task jbd2 pid:# blocked at #"),
     ("copy_page+0x2c/0x60 RAX: 00007fff00001000 log_2026-11-01T08_00_00.log", "copy_page+#/# RAX: # log_#log"),
     ("nvme nvme1: I/O 12 QID 3 timeout, sd 4:0:0:0: [sdb1] md127 dm-3", "nvme nvme1: I/O # QID # timeout, sd #: [sdb1] md127 dm-3"),
     ("firewatcher[99]: took 99.log, then 4242.log", "firewatcher[#]: took #.log, then #.log"),
@@ -1322,10 +1331,9 @@ def test_the_reports_that_joined_a_capture_are_one_question(world):
     said = quoted.split("The user's own notes")[0]
     assert first in said and said.count("\n-> ") == 1    # one trace, the first's
     rest = said.split("Another report, ")[1:]
-    head = "capture from hub-firewatcher with the same kernel trace: hub kernel: Call Trace:"
-    assert rest[0] == "2026-11-01 08:00 UTC: %s\n" % head
+    assert rest[0] == "2026-11-01 08:00 UTC:\n"    # its time: the sentence above says the rest
     assert rest[1].splitlines()[:3] == [
-        "2026-11-01 08:01 UTC: " + head, "2026-11-01T08:01:20+00:00 vps kernel: Workqueue: writeback wb_workfn (flush-8:32)",
+        "2026-11-01 08:01 UTC:", "2026-11-01T08:01:20+00:00 vps kernel: Workqueue: writeback wb_workfn (flush-8:32)",
         "2026-11-01T08:01:20+00:00 vps kernel: sdc: rejecting I/O to offline device"]
     assert [c[0] for c in notifier.calls] == ["capture"] and store.case(cid)["decided"] == "push"
 

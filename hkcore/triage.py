@@ -824,25 +824,29 @@ def kernel_trace(excerpt):
     return tuple(found)
 
 
-# What changes from one report of a happening to the next: times, addresses, hashes, pids, sizes, counts. A short number that
-# is part of a name stays (`nvme1n1`, `flush-8:208`), since it says which device; four digits or more are a pid or a size.
-_CHANGES = re.compile(r"\d{4}-\d\d-\d\d[T_ ][\d_:.+-]*|0x[0-9a-f]+|(?<![0-9a-z])[0-9a-f]{8,}(?![0-9a-z])|\d{4,}|\d+(?=kB)|"
-                      r"(?<![\w:-])\d+(?:[.:]\d+)*")
+# What changes from one report of a happening to the next: times, addresses, hashes, pids, sizes, counts. What says which
+# thing stays: a number under four digits inside a name or a path (`nvme1n1`, `flush-8:208`, `/lxc/101`, `101.scope`,
+# `postgresql@14`), and a long id (a container's 64 hex digits: the group below). What goes all the same: a bare number
+# after a space, a SCSI or device address too (`sd 2:0:0:0`, `dev 8:16`), four digits or more (a pid, a size), and 8 to 16
+# hex digits (a hash, a kernel address).
+_CHANGES = re.compile(r"(?<![0-9a-z])((?=\d*[a-f])[0-9a-f]{17,}(?![0-9a-z]))|\d{4}-\d\d-\d\d[T_ ][\d_:.+-]*|0x[0-9a-f]+|"
+                      r"(?<![0-9a-z])[0-9a-f]{8,16}(?![0-9a-z])|\d{4,}|\d+(?=kB)|(?<![\w:/@-])\d+(?:[.:]\d+)*")
 
 
 def _wording(line):
-    return " ".join(_CHANGES.sub("#", line).split())
+    return " ".join(_CHANGES.sub(lambda m: m[1] or "#", line).split())
 
 
 def joined_reports(lines, zone, known=()):
-    """The reports that joined a capture's case (its `joined` lines among `lines`), as text for a model: each one's time and
-    line, then those of its excerpt's lines whose wording no report before it had. At most TOOL_OUTPUT_CAP bytes, as a
-    tool's output: the most that one case of a real storm had was 4.3 KB, for 14 reports (2026-12-23)."""
+    """The reports that joined a capture's case (its `joined` lines among `lines`), as text for a model: each one's time,
+    then those of its excerpt's lines whose wording no report before it had. At most TOOL_OUTPUT_CAP bytes, as a tool's
+    output. Measured by replaying the stored storm of 2026-12-23: with a model taking 60 s a question the largest case's
+    came to 2.7 KB, and at 600 s a question, with up to 26 reports on one case, to 5.9 KB."""
     said = {_wording(x) for ln in lines if ln["kind"] == "opened" for x in (ln["detail"] or "").split("\n")}
     out = []
     for ln in lines:
         if ln["kind"] == "joined":
-            out.append("Another report, %s: %s" % (_local(ln["ts"], zone), ln["text"]))
+            out.append("Another report, %s:" % _local(ln["ts"], zone))
             for x in (ln["detail"] or "").split("\n"):
                 if _wording(x) not in said:
                     said.add(_wording(x))

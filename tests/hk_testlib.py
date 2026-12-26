@@ -318,7 +318,8 @@ def captured_trace(names=STALLED, *, at="08:00:00", unit="flush-8:16", end=" </T
     them, and `extra` lines after. `at`, `pid` and the addresses change from one report to the next."""
     stamp = "2026-11-01T%s+00:00 vps " % at
     frames = [stamp + "kernel:  %s+0x%x/0x%x" % (n, pid % 97 + 16, 4096) for n in names]
-    frames.insert(2, stamp + "firewatcher[%d]: Capturing logs to /var/log/captured/%d.log" % (pid, pid))
+    frames.insert(2, stamp + "firewatcher[%d]: Capturing logs to /var/log/captured/2026-11/trace_2026-11-01T%s+0000.log"
+                  % (pid, at.replace(":", "_")))    # as firewatcher names a capture: by its month and time
     return "\n".join(["Matched pattern: *Call Trace*", "Captured at: 2026-11-01T%s.%06d" % (at, pid),
                       stamp + "kernel: CPU: %d UID: 0 PID: %d Comm: kworker" % (pid % 7, pid),
                       stamp + "kernel: Workqueue: writeback wb_workfn (%s)" % unit,

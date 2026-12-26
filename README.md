@@ -271,7 +271,8 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   verdict in time they go to the digest, and a late "push" verdict still pushes them once. A pushed event's title is the
   first sentence of the model's why, and its body holds the whole why. Reports with the same kernel trace that come while the
   first still waits for the model join its case, a `joined` line each with its excerpt, and get one verdict: a storm of them
-  is one note and one question. One sent with `always_notify` never joins.
+  is one note and one question, and its push ends `and N more reports, on the case`. One sent with `always_notify` never
+  joins.
 - A **problem that comes back** is counted on one case. When the model pushes an event and names an earlier case of that
   host as the same problem (a suggestion, what a daily look raised, or an event that pushed), that case opens again and
   waits under Needs you with its count, as in `(came back 4 times since 03-02, last 03-19 14:05)`; the push says it too

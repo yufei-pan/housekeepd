@@ -1089,7 +1089,8 @@ def test_reports_of_one_happening_are_one_case(judged):
     assert len(e.store.events(0)) == 5 and case["deadline"] == NOW + WAIT_S    # each is counted, and none puts it off
     e.cases.verdict(case["id"], Verdict(["one test's memory cap"], push=True), None, NOW + WAIT_S)
     assert calls(e) == [("capture", "vps: one test's memory cap",
-                         "one test's memory cap\nMatched: *Call Trace*\nkernel: Call Trace:\n/var/log/captured/%d.log" % NOW, 4)]
+                         "one test's memory cap\nMatched: *Call Trace*\nkernel: Call Trace:\n/var/log/captured/%d.log\n"
+                         "and 4 more reports, on the case" % NOW, 4)]
 
 
 @pytest.mark.parametrize("second", [
@@ -1150,6 +1151,7 @@ def test_a_report_that_joins_and_one_that_repeats_are_two_things(judged):
     send(e, at + 2)
     assert len(lines_of(e, new, "joined")) == 1
     e.cases.verdict(new["id"], Verdict(["the disk stalled again"], push=True, repeats=old["id"]), None, at + 60)
+    assert calls(e)[-1][2].endswith("\nand 1 more report, on the case")
     assert len(lines_of(e, old, "again")) == 1    # one happening, however many reports it made
     assert e.store.case(old["id"])["closed"] is None    # it counts now, and waits for the user
     send(e, at + 120)    # nor does a case that is open to count take a report: this one is judged by itself

@@ -1688,17 +1688,22 @@ note of its own (its event is stored and counted as ever).
   report is put off: the verdict comes when the first one's does, and the push at the first one's deadline at the latest.
 - **Never one sent with `always_notify`,** as the first or as a later one: that is the operator's word that it pushes.
 - **What the model is shown** (`triage.full_evidence`, Claude Code too): the first excerpt whole, and of each other report its
-  time, its line and those of its lines whose wording no report before it had (`joined_reports`, capped as a tool's output
-  is). `_wording` leaves out what changes each time (times, addresses, hashes, pids, sizes) and keeps a short number that is
-  part of a name (`nvme1n1`, `flush-8:208`), so another disk shows. One sentence outside the quotes asks for one verdict on
-  them all, a push when any one needs the user, and the name of one that is a different problem.
+  time and those of its lines whose wording no report before it had (`joined_reports`). `_wording` leaves out what changes
+  each time (times, addresses, hashes, pids, sizes) and keeps what says which thing: a number under four digits inside a name
+  or a path (`nvme1n1`, `flush-8:208`, `/lxc/101`, `postgresql@14`) and a container's 64-digit id, so another disk or another
+  container shows. A bare number after a space goes, a SCSI address (`sd 2:0:0:0`) and a device number (`dev 8:16`) too. One
+  sentence outside the quotes asks for one verdict on them all, a push when any one needs the user, and the name of one that
+  is a different problem. The push of such a case ends `and N more reports, on the case`: the log path above that line is
+  the first report's.
 - **Measured** on the 421 captures the local store held (52 days), through this code with a model that takes 60 s a
   question: 65 joined, all on that evening, whose 138 questions became 73. The median wait for a verdict fell from 1,021 s to 148
   and none passed half an hour (39 did). None of the 65 had been worth a push. No disk stall, no I/O error and no
   `always_notify` capture joined or was joined, and no verdict came later than without it. On the real model a joined storm of 15 was
   kept quiet in one question of 45 s, and one with a database's kill put among a test's 11 was pushed, naming it.
 - **What it can hide:** two stalls with one trace inside three minutes share a question, and the model may miss what tells
-  them apart. Both stand whole on the case.
+  them apart. And what it is shown of the later reports is capped as a tool's output is (`TOOL_OUTPUT_CAP`, 16 KB): past
+  that the middle is cut, so among very many reports that each say something new, one can be left out. Every report stands
+  whole on the case.
 
 A report that joins and one that repeats (next) are two things, and neither takes the other's: joining is decided by the
 trace, before any verdict, on a case nobody has judged; counting is decided by a verdict, on a case that was decided `push`.

@@ -1311,6 +1311,9 @@ class CaseBook:
             event = self.store.event(case["event_id"]) if case.get("event_id") is not None else None
             lines.append(_first_paragraph(case["evidence"]) if case["source"] == "scout" else
                          (event or {}).get("body") or "")
+        more = self.reports_joined(case)    # the body above is the first report's, and the why may be about another
+        if more:
+            lines.append("and %d more report%s, on the case" % (more, "" if more == 1 else "s"))
         kind = PUSH_KIND.get(case["kind"], case["kind"])
         page = self.config.page_url
         fix = None if self._spent(case) else self._ensure_fix(case, verdict, now)    # no button that dies at once
