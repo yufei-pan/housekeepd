@@ -4023,6 +4023,9 @@ def test_hog_hidden_until_hold_then_one_case_a_day(engine):
     for _ in range(31):    # back within the day: shown as a note after its hold, no second case
         feed_kind(engine, "host", "vps", HOG, [BUSY])
     assert len(engine.store.cases(limit=10)) == 1 and [f["key"] for f in findings(engine)] == ["hog:cpu:sd-cli"]
+    engine.clock.t = case["opened"] + 86400 - 60    # a day after it opened, not yet after it closed: none
+    feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert len(engine.store.cases(limit=10)) == 1
     engine.clock.t = engine.store.case(case["id"])["closed"] + 86400
     for _ in range(3):    # a day after that one closed: one case, however many runs find it open
         feed_kind(engine, "host", "vps", HOG, [BUSY])
@@ -6859,6 +6862,7 @@ def test_the_reason_of_a_resolve_stands_where_the_case_stays_open_or_had_closed_
     engine.runner = _During(engine, before, "")
     answer = engine.resolve_case(case["id"], engine.clock.t, "restarted it again")
     assert (answer["check"], answer["closed"]) == ("fixed", "resolved")
+    assert engine.store.lines(case["id"])[-1]["text"].endswith("; the user said: restarted it again")
 
 
 @pytest.mark.parametrize("how, words", [

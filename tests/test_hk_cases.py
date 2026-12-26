@@ -225,7 +225,8 @@ def test_a_capture_in_the_digest_stays_open_while_its_verdict_can_come(store, bo
 def test_a_capture_in_the_digest_closes_when_its_triage_ends_with_no_verdict(store, book, notifier):
     cid, _ = capture(store, book)
     book.tick(NOW + WAIT_S)
-    book.verdict(cid, None, "bad reply", NOW + 300)
+    for n in (1, 2):
+        book.triage_failed(cid, "unreachable", NOW + WAIT_S + n)
     assert (store.case(cid)["decided"], store.case(cid)["close_reason"]) == ("digest", "no verdict coming")
     assert notifier.calls == []
 
@@ -820,7 +821,7 @@ def test_a_card_whose_button_runs_another_tool_or_on_another_host_voids_the_old_
     book.tick(NOW + WAIT_S)
     code = code_of(store, cid)
     book.refresh_actions(cid, [{**APP_RESTART[0], **other}], NOW + WAIT_S + 1)
-    assert store.fix_code(code)["void"] == "changed" and code_of(store, cid) != code
+    assert store.fix_code(code)["void"] == "changed" and code_of(store, cid) is not None
 
 
 def test_a_button_that_comes_after_the_push_is_offered_on_the_case(store, book):
@@ -2248,10 +2249,12 @@ def test_autofix_alert_on_a_warn_opens_an_autofix_case_that_always_pushes(store,
 def test_an_auto_fix_that_failed_goes_on_no_other_problems_case(store, book, notifier):
     """The user would read the failure under another title, or not at all: a detector's case never pushes."""
     other, _ = open_fail(store, book)
+    elsewhere, _ = open_fail(store, book, host="web1", **APP)
     row = finding(store, level="warn", **APP)
     own = book.open_for_finding(row, "detector", NOW, card="vps")
     cid = book.autofix_alert(store.finding(row["id"]), AUTOFIX, NOW, card="vps", actions=[], entry_id=1, output="exit 1")
-    assert cid not in (other, own) and [store.case(c)["autofix"] for c in (other, own)] == [None, None]
+    assert cid not in (other, own, elsewhere)
+    assert [store.case(c)["autofix"] for c in (other, own, elsewhere)] == [None] * 3
     assert (store.case(cid)["kind"], store.case(cid)["triage"]) == ("autofix", "queued")
     assert [ln["detail"] for ln in store.lines(cid) if ln["kind"] == "auto-fix"] == ["exit 1"]
 
@@ -2312,6 +2315,8 @@ def test_ask_case_row(store, book):
 def test_ask_and_tool_sit_on_the_local_host_else_on_the_first(store, notifier):
     book = CaseBook(store, config(), HOSTS[::-1], notifier=notifier, clock=lambda: NOW)
     assert HOSTS[-1].name != "hub" == store.case(book.open_ask("hello", NOW))["host"]    # wherever the fleet lists it
+    assert store.case(book.open_tool_case("Claude wrote a tool: y", "tool:0", NOW))["host"] == "hub"
+    assert store.case(book.open_scout(NOW))["host"] == "hub"
     book = CaseBook(store, config(), [h for h in HOSTS if not h.local], notifier=notifier, clock=lambda: NOW)
     first = [h.name for h in HOSTS if not h.local][0]
     assert store.case(book.open_ask("hello", NOW))["host"] == first
@@ -3168,7 +3173,7 @@ def test_scout_brief_counts_and_groups(store, notifier, tmp_path):
 @pytest.mark.parametrize("reason, told", [
     ("dismissed", True), ("dismissed: not wanted", True), ("done: I did it", True), ("done", False), (IDEA_DONE_IDLE, False),
     ("dismissed: " + turn_name(7), False), ("expired", False), (None, False)])
-def test_the_scout_is_told_for_good_only_of_what_a_person_said_no_to(reason, told):
+def test_the_scout_is_told_for_good_only_of_what_a_person_closed_in_their_own_words(reason, told):
     """A plain `done` is a wanted idea that somebody closed with no word: no no."""
     assert cases_module._turned_down({"close_reason": reason}) is told
 

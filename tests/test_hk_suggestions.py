@@ -324,6 +324,8 @@ def test_only_what_is_open_is_counted_as_waiting_or_kept(book, scout):
     assert book.suggestion_counts(NOW) == {"waiting": 1, "today": 3, "tasks": 1}
     book.dismiss(kept, NOW)
     assert book.suggestion_counts(NOW) == {"waiting": 1, "today": 3, "tasks": 0}
+    book.dismiss(waiting, NOW)
+    assert book.suggestion_counts(NOW) == {"waiting": 0, "today": 3, "tasks": 0}
 
 
 def test_no_cap_by_default_files_past_the_old_ones(store, notifier):
