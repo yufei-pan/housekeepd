@@ -12,6 +12,7 @@ import time
 import unicodedata
 from types import SimpleNamespace
 
+from hkcore import charts
 from hkcore.blocks import (DESCRIPTION_LEAD, SPAN, SPAN_LEVELS, Settler, bidi_escaped, lines, parse, segments,
                            span_level, verdict_text)
 from hkcore.config import find_host
@@ -260,6 +261,33 @@ def wrap(text, width, indent=""):
 
 # -- sparkline --------------------------------------------------------------------------------------
 
+def _bars(values, lo, hi):
+    """One of ▁▂▃▄▅▆▇█ a value, on a scale from `lo` to `hi`; None is a blank."""
+    if hi == lo:
+        return "".join(" " if x is None else SPARKS[3] for x in values)
+    return "".join(" " if x is None else SPARKS[round((x - lo) / (hi - lo) * (len(SPARKS) - 1))] for x in values)
+
+
+def over_time(data, width):
+    """An answer of GET /api/history (hkcore/charts.py) as bars in exactly `width` columns, its window from edge to edge, on
+    the scale it came with: a column is the average of what was measured in it, the last value where the metric comes less
+    often than the columns, and a blank in a hole and where nothing has been measured yet, or not any more."""
+    start, span = data["from"], max(1, data["to"] - data["from"])
+    cols, last, value = [None] * width, 0, None
+    for t, _, avg, _ in data["points"]:
+        if avg is None:
+            value = None
+            continue
+        k = min(width - 1, int((t - start) / span * width))
+        if value is not None:
+            for i in range(last + 1, k):
+                cols[i] = value
+        total, n = (total + avg, n + 1) if value is not None and k == last else (avg, 1)
+        last, value = k, total / n
+        cols[k] = value
+    return _bars(cols, data["scale"][0], data["scale"][-1])
+
+
 def sparkline(values, width):
     """`values` as ▁▂▃▄▅▆▇█ in exactly `width` columns: averaged down when there are more points than columns,
     stretched when there are fewer. Values that are not finite numbers are left out; "" when none is left, or when they
@@ -274,10 +302,7 @@ def sparkline(values, width):
                  for i in range(width)]
         else:
             v = [v[i * n // width] for i in range(width)]
-        lo, hi = min(v), max(v)
-        if hi == lo:
-            return SPARKS[3] * width
-        return "".join(SPARKS[round((x - lo) / (hi - lo) * (len(SPARKS) - 1))] for x in v)
+        return _bars(v, min(v), max(v))
     except (OverflowError, ValueError):
         return ""
 
@@ -404,37 +429,68 @@ def _code(out, body, wrap_to):
         _emit(out, line, None, wrap_to, "clip")
 
 
-def _numbers(values):
-    return [x for x in values if isinstance(x, (int, float))] if isinstance(values, list) else None
+BARS = 40    # columns of a chart's bars where there is room: a day in steps of about half an hour
+BARS_WITH_WORDS = 24    # the least beside the words that follow them, one an hour of a day: narrower, the words go
+BARS_MIN = 8    # and the least of all, a day in steps of three hours
+
+
+def _chart_line(label, room, data=None, numbers=None):
+    """`Battery 72 %  ▆▆▅▄▂▁▂▃▅▆▆  31 to 80 %, lowest 05:10`: the last value, the bars, and what they range over. `data` is an
+    answer of GET /api/history, `numbers` a tool's own, which have no unit and no times. In a narrow place first the words
+    after the bars go, then bars, down to BARS_MIN."""
+    nothing = safe(label) + ": (no data)"
+    try:
+        if data and data["points"]:
+            last, low, high, unit = data["last"][1], data["low"][1], data["high"][1], data["unit"]
+            lowest, most = ", lowest " + charts.when(data["low"][0], time.time()), BARS
+        else:
+            numbers = [float(x) for x in numbers if isinstance(x, (int, float)) and not isinstance(x, bool)
+                       and math.isfinite(x)] if isinstance(numbers, list) else []
+            if not numbers:
+                return nothing
+            last, low, high, unit = numbers[-1], min(numbers), max(numbers), ""
+            lowest, most = "", min(BARS, len(numbers))    # a few are not stretched across the line
+        head = "%s %s" % (safe(label), charts.amount(last, unit))
+        words = "  no change" if low == high else "  " + charts.spread(low, high, unit) + lowest
+        spare = room - vwidth(head) - 2
+        if spare - vwidth(words) < min(most, BARS_WITH_WORDS):
+            words = ""
+        wide = max(BARS_MIN, min(most, spare - vwidth(words)))
+        bars = sparkline(numbers, min(wide, len(numbers))) if numbers else over_time(data, wide)
+        return "%s  %s%s" % (head, bars, words) if bars else nothing
+    except (OverflowError, ValueError):    # numbers past what a float can scale
+        return nothing
 
 
 def _chart(out, spec, width, history, wrap_to):
-    """One `title: sparkline` line per series. A chart block is JSON in one of two forms:
-      {"title": T, "metric": M | "metrics": [M, ...], "host": H, "since": "24h" | "from": T, "to": T}
-          the numbers come from the history store through the `history` callback;
+    """One line per series (_chart_line). A chart block is JSON in one of two forms:
+      {"title": T, "metric": M, "name": N | "metrics": [M, ...], "names": [N, ...], "host": H,
+       "since": "24h", "to": T | "from": T, "to": T}
+          the numbers come from the history store through the `history` callback; a name is what a person reads for its
+          metric, which is its own name without one;
       {"title": T, "series": {"name": [number, ...], ...}}
-          data the tool computed itself, drawn as it is. The web page draws the same two forms."""
-    title, more = str(spec.get("title") or ""), 0
+          data the tool computed itself, drawn as it is. The web page draws the same two forms (web/chart.js)."""
+    title, more, own = str(spec.get("title") or ""), 0, False
     if isinstance(spec.get("series"), dict):
-        series = [(str(name), _numbers(vals)) for name, vals in spec["series"].items()]
+        series = [(str(name), {"numbers": vals}) for name, vals in spec["series"].items()]
     else:
-        names = spec.get("metrics") if isinstance(spec.get("metrics"), list) else [spec.get("metric")]
-        names = [str(n) for n in names if n]
-        series, more = [], max(0, len(names) - MAX_METRICS)
-        for name in names[:MAX_METRICS]:
+        many = isinstance(spec.get("metrics"), list)
+        metrics = [str(m) for m in (spec["metrics"] if many else [spec.get("metric")]) if m]
+        names = spec.get("names") if many else [spec.get("name")]
+        names = [n if isinstance(n, str) else "" for n in names] if isinstance(names, list) else []
+        own = any(names)
+        series, more = [], max(0, len(metrics) - MAX_METRICS)
+        for metric, name in zip(metrics[:MAX_METRICS], names + [""] * MAX_METRICS):
             try:
-                vals = history(name, spec) if history else None
+                data = history(metric, spec) if history else None
             except Exception:    # a chart that cannot be drawn is "(no data)", never a failed run
-                vals = None
-            series.append((name, vals))
-    if len(series) > 1 and title:
+                data = None
+            series.append((name or metric, {"data": data}))
+    if title and (len(series) > 1 or own):
         _emit(out, title, "bold", wrap_to, "clip")
-    for name, vals in series:
-        label = title if len(series) == 1 and title else name
-        room = (wrap_to or width) - vwidth(safe(label)) - 2
-        cap = max(8, min(40, room))    # a few points are not stretched across the line
-        drawn = sparkline(vals, min(cap, len(vals))) if vals else ""
-        _emit(out, safe(label) + ": " + (drawn or "(no data)"), None, wrap_to, "clip")
+    for name, values in series:
+        label = title if title and len(series) == 1 and not own else name
+        _emit(out, _chart_line(label, wrap_to or width, **values), None, wrap_to, "clip", ready=True)
     if more:
         _emit(out, "… %d more not shown" % more, "dim", wrap_to, "clip")
 

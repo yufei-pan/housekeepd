@@ -223,7 +223,7 @@ change takes it. Reviewers read this first and don't raise these again.
 - Kind: known limitation.
 - What the operator sees: inside a case's fold of a triage tool's output, or of a Resolve check's run, a planted line
   could draw a coloured span or a status row, such as a green row inside a failing case. It can never draw a button.
-  Claude's conversation lines, and a capture's excerpt, are plain text.
+  Claude's conversation lines, but for a chart they ask for, and a capture's excerpt are plain text.
 - Why: those colours, charts and images are what makes tool output readable, and nothing there can be tapped.
 - Revisit when: a planted row misleads someone.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)"; widened to a Resolve check's fold 2026-11-07, "Widen it

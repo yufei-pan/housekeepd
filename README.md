@@ -923,7 +923,8 @@ marked seeded and not reviewed.
     hk run <tool> [k=v ...]  run a tool now and stream its output; a terminal shows what the card's detail view on the
                              page shows but its metrics table, every line of a log included, and a pipe gets the markdown
                              as it is
-    hk history <metric>      a metric's history as a sparkline; a name no host has is refused
+    hk history <metric>      a metric's history as a line of bars, with its last value, its min and max with their times and
+                             its average; a name no host has is refused
     hk history [--host H]    the names of the metrics there are, each with its hosts
     hk inventory [HOST] [WORDS...] [--host H] [--kind K] [--changes 7d] [--limit N] [--json]   what the inventory tool
                              stored (also: inv): bare or with a host alone, the counts per host and every row but
@@ -1101,8 +1102,15 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
     r.md("2 logins today")
     r.status("warn", "disk 91 % full", key="disk:/srv")
     r.metric("disk_pct", 91)
+    r.chart({"metric": "mytool.disk_pct", "name": "Disk, last 7 days", "since": "7d"})
     r.emit()
 
+- A chart is of any metric that is stored (`hk history` lists them), of the host the run is on unless it says `"host"`:
+  `metric` and `name`, or `metrics` and `names` for up to eight, one under the other, over `since` (`24h`, `7d`) or `from`
+  and `to`, with a `title` over them; or the tool's own numbers, `{"title": ..., "series": {"grid": [1, 5, 3]}}`. A metric's
+  unit is the ending of its name: `_pct`, `_v`, `_a`, `_w`, `_c` (°C), `_s`, `_bytes`, `_mb`, `_bps` (bytes a second), `_mhz`,
+  `_tps` (tokens a second), `_usd`. In a card's detail (`--detail`) a block over `24h`, `7d`, `30d` or `365d` gets a row to
+  choose between those four, so its names say no time there.
 - Exit 0 when the run is whole. Exit 3 (`hktool.INCOMPLETE`) when one of its sources did not answer: housekeepd
   keeps the findings it printed but closes none for being missing, so a silent source never sends a false
   "Resolved". A card whose read gives no answer on such a run may print one line naming that read instead, and no

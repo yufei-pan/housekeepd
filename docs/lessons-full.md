@@ -3554,3 +3554,29 @@ entries go last, in the same commit as the change:
   (2026-11-06, "never a mark each writer must carry", said so already), and a write at the asking needs no such list. Ask
   what each way of asking (a word, a tap, an answer) should get, from the start: a rule written for one of them misses the
   others in silence.
+
+## 2026-12-26 What a chart says is worked out where the numbers are
+- Changed: `GET /api/history` says of a window what a chart of it shows: `from`, `to`, `unit`, `last`, `low`, `high`, `scale` and
+  `first` beside `points`, and takes `points=N` for that many slices, with a row of nulls in a hole. `since` counts back from
+  `to` when both are given. A `chart` block takes `name` or `names`. `term`'s `history` callback gives back that answer, and no
+  longer a list of averages; a chart's line in a terminal is `<name> <last value>  <bars>  <range>, lowest <time>`, and `hk
+  history` prints the times, the unit and no count of points.
+- Why we had to change: a chart had no unit, no time of its extremes and nothing to read under a finger. A day of 74 to 76 %
+  filled the drawing's whole height, a week's line ran straight through an hour without samples, a day that wasn't over
+  ended at its last sample, and a week cost 317 KB each time a card asked.
+- Original design was wrong because: the route gave rows and left the meaning to whoever drew them. So the page and the
+  terminal each had a scale and a way to thin, and each guessed at holes from the spacing it saw after thinning, where a
+  short one can no longer be told from a slow metric.
+- Lesson: what a series of numbers says (its unit, its extremes, where it has a hole, the scale it is read on) is worked out
+  once, where every sample is and where it is known how often one comes, and is sent beside a thinned copy. A client left
+  with rows alone guesses, and two clients guess differently.
+
+## 2026-12-26 Words written about "now" keep the time they were written
+- Changed: in a case's timeline a chart that counts back from now ends when its line was written (`md.js` `at`), in Claude's
+  words and in a tool's kept output.
+- Why we had to change: charts came to Claude's answers, and "it went down to 31 % at 05:10" would have stood over another
+  curve the next day. A tool's chart in a fold had been such a one since the folds: it drew today under a run of last week.
+- Original design was wrong because: `since` was read when the chart was drawn, and a card is drawn when its tool has just
+  run, so the two times were the same until a chart stood in a record.
+- Lesson: a relative time in something that is kept (a window, an age, "today") is counted from when it was written. Ask of
+  each relative value what "now" is for a reader who comes next week.

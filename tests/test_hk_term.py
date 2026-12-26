@@ -1,11 +1,12 @@
 """hkcore.term: sparkline, the markdown stream in a terminal, and the dashboard boxes (pure functions)."""
+import datetime
 import json
 import re
 import unicodedata
 
 import pytest
 
-from hk_testlib import HK, as_streamed
+from hk_testlib import HK, as_streamed, history_answer
 from hkcore import sessions, term
 from hkcore.blocks import BIDI
 from hkcore.cases import needs_you
@@ -85,7 +86,7 @@ def test_a_history_chart_asks_for_the_pages_number_of_metrics_at_most_and_says_h
     names = ["m%d" % i for i in range(term.MAX_METRICS + 3)]
     asked = []
     out = render_stream("```chart\n%s\n```\n" % json.dumps({"title": "T", "metrics": names}), 80, False,
-                        lambda name, spec: asked.append(name) or [1, 2])
+                        lambda name, spec: asked.append(name) or history_answer([1, 2]))
     assert asked == names[:term.MAX_METRICS] and out.splitlines()[-1] == "… 3 more not shown"
     assert "more not shown" not in render_stream('```chart\n{"metrics": ["a", "b"]}\n```\n', 80, False)
 
@@ -98,19 +99,19 @@ def test_render_stream_action_and_chart():
 
     def history(metric, spec):
         calls.append((metric, spec.get("host"), spec.get("since")))
-        return [1, 2, 3, 4, 5, 6, 7, 8] if metric != "a.y" else None
+        return history_answer([0, 1, 2, 3, 4, 5, 6, 7.5], "power.soc") if metric != "a.y" else None
 
     out = render_stream(text, 80, False, history=history, host="hub")
     assert "[Restart smbd] hk run unit-restart --host hub unit=smbd" in out    # the host the run was on
     inside = '````detail\n```action\n{"label": "R", "tool": "t", "args": {"host": "vps"}}\n```\n````\n'
     assert "[R] hk run t --host hub\n" in render_stream(inside, 80, False, host="hub")    # whatever its arguments say
     assert "[R] hk run t --host '<host>'\n" in render_stream(inside, 80, False)    # a run typed with no host
-    assert "Pack voltage: " + "▁▂▃▄▅▆▇█" in out
-    assert "Two\n" in out and "a.x: ▁" in out and "a.y: (no data)" in out
+    assert re.search(r"^Pack voltage 7\.5  ▁+▂+▃+▄+▅+▆+▇+█+  0 to 7\.5, lowest \d\d:\d\d$", out, re.M), out
+    assert "Two\n" in out and "a.x 7.5  ▁" in out and "a.y: (no data)" in out
     assert calls == [("power.pack_v", "hub", "24h"), ("a.x", "hub", None), ("a.y", "hub", None)]    # the run's host
     assert "(no data)" in render_stream('```chart\n{"metric": "m"}\n```\n', 80, False)    # no callback
     inline = render_stream('```chart\n{"series": {"load": [1, 5, 3]}}\n```\n', 80, False)
-    assert "load: " in inline and "(no data)" not in inline
+    assert inline == "load 3  ▁█▅  1 to 5\n"    # a tool's own numbers: no unit, no times, on their own scale
 
 
 def test_a_dashboard_box_draws_no_button_and_its_finding_keeps_its_own():
@@ -127,8 +128,50 @@ def test_a_dashboard_box_draws_no_button_and_its_finding_keeps_its_own():
 def test_a_cards_chart_asks_for_the_history_of_its_sections_host():
     st, asked = host_status(), []
     st["cards"][0]["sections"][0]["markdown"] = '```chart\n{"title": "Pack", "metric": "power.pack_v"}\n```\n'
-    out = render_dashboard(st, 80, False, history=lambda metric, spec: asked.append((metric, spec["host"])) or [1, 2])
-    assert asked == [("power.pack_v", "hub")] and "Pack: ▁█" in out
+    out = render_dashboard(st, 80, False, history=lambda metric, spec: asked.append((metric, spec["host"])) or history_answer([1, 2]))
+    assert asked == [("power.pack_v", "hub")] and "Pack 2  ▅" in out
+
+
+def _line(answer, width, **spec):
+    text = "```chart\n%s\n```\n" % json.dumps({"metric": "power.soc_pct", **spec})
+    return render_stream(text, width, False, lambda metric, spec: answer).rstrip("\n")
+
+
+def test_a_charts_line_says_the_last_value_its_range_and_the_time_of_the_lowest():
+    noon = datetime.datetime.combine(datetime.date.today(), datetime.time(12)).timestamp()
+    day = history_answer([80] * 30 + [31] + [40] * 30, "power.soc_pct", step=60, end=int(noon))
+    wide = _line(day, 200, name="Battery")
+    assert re.fullmatch(r"Battery 40 %  ▇{19,20}[▃▄▅]+  31 to 80 %, lowest 11:30", wide), wide
+    assert len(wide.split("  ")[1]) == term.BARS
+    # narrower: the bars give way first, down to an hour a column, then the words go, then the bars again, down to eight
+    full = len(wide)
+    assert [len(_line(day, w, name="Battery").split("  ")[1]) for w in (full, full - 10, full - 16, full - 17, 24, 10)] == [40, 30, 24, 40, 10, 8]
+    assert "lowest" in _line(day, full - 16, name="Battery") and "to" not in _line(day, full - 17, name="Battery")
+    assert all(len(_line(day, w, name="Battery")) <= w for w in range(22, 220))
+    flat = history_answer([0] * 30, "host.cpu_w")
+    assert _line(flat, 80, name="Idle") == "Idle 0 W  %s  no change" % ("▁" * 40)
+    assert _line(history_answer([]), 80, name="Idle") == "Idle: (no data)"
+
+
+def test_a_charts_bars_stand_on_its_scale_and_a_hole_is_blank():
+    bars = lambda values, metric="power.soc_pct", **how: term.over_time(history_answer(values, metric, **how), 24)
+    assert set(bars([74, 75, 76] * 20)) == {"▆"}    # percents stand on 0 to 100: a day of 74 to 76 is no swing
+    assert set(bars([74, 75, 76] * 20, "cve.known")) <= set("▆▇█")    # so do amounts, from 0
+    day = bars([50] * 600 + [None] * 120 + [50] * 720)
+    assert day == "▅" * 10 + " " * 2 + "▅" * 12
+    assert bars([1, 1, 1, 1], "cve.known", step=6 * 3600) == "█" * 24    # sparser than the bars: its last value stands
+    late = {**history_answer([50] * 60, "power.soc_pct")}
+    late["to"] += 60 * 60    # a window that isn't over yet
+    assert term.over_time(late, 24) == "▅" * 12 + " " * 12
+
+
+def test_a_charts_names_and_title_are_drawn_as_the_page_draws_them():
+    a = history_answer([1, 1], "x.y")
+    draw = lambda **spec: [l.split("  ")[0] for l in render_stream("```chart\n%s\n```\n" % json.dumps(spec), 80, False, lambda m, s: a).splitlines()]
+    assert draw(metric="x.y") == ["x.y 1"] and draw(metric="x.y", title="T") == ["T 1"]
+    assert draw(metric="x.y", name="N") == ["N 1"] and draw(metric="x.y", name="N", title="T") == ["T", "N 1"]
+    assert draw(metrics=["x.y", "x.z", "x.w"], names=["N", "", "\x1b[31mM"], title="T") == ["T", "N 1", "x.z 1", "\ufffd[31mM 1"]
+    assert draw(metrics=["x.y", "x.z"], names="NM") == ["x.y 1", "x.z 1"] == draw(metrics=["x.y", "x.z"], names=[7, None])
 
 
 def test_a_button_of_a_tool_only_the_page_runs_is_drawn_without_a_command(monkeypatch):

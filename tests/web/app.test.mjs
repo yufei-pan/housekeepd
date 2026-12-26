@@ -1972,20 +1972,223 @@ test("a report that joined a capture's case is a fold with its excerpt as plain 
   assert.equal(fold.children[1].textContent, "a\n{{ok:b}}\n**c**");
 });
 
-test("a chart fence in a fold is filled in, not left at loading", async () => {
+// The stand-in keeps markup as text, so the figures a browser would have made of it are made here, once for each markup that
+// is set: `run` gets `asked` (the query of each history asked for) and `at(root)`, the figures under an element.
+async function withCharts(run, says = () => ({})) {
+  const made = new WeakMap();    // an element -> the markup its figures were made of
+  const figuresOf = (root) => {
+    for (const e of [root, ...root.descendants()]) {
+      if (!e.html || made.get(e) === e.html) continue;
+      made.set(e, e.html);
+      for (const m of e.html.matchAll(/<figure class="([^"]*)" data-spec="([^"]*)"><div class="plot">([^<]*)<\/div><\/figure>/g)) {
+        const [fig, plot] = [new FakeEl("figure"), new FakeEl("div")];
+        fig.className = m[1];
+        fig.setAttribute("data-spec", m[2].replace(/&quot;/g, '"').replace(/&#61;/g, "=").replace(/&amp;/g, "&"));
+        fig.append(plot);
+        plot.text = m[3];
+        fig.querySelector = () => plot;
+        fig.plot = plot;
+        e.append(fig);
+      }
+    }
+    return root.descendants().filter((e) => e.tagName === "FIGURE");
+  };
+  const [all, fetched] = [FakeEl.prototype.querySelectorAll, globalThis.fetch];
   const asked = [];
-  const real = FakeEl.prototype.querySelectorAll;
   FakeEl.prototype.querySelectorAll = function (sel) {
-    if (sel === "figure.chart[data-spec]") asked.push(this.className);
-    return real.call(this, sel);
+    return sel === "figure.chart[data-spec]" ? figuresOf(this) : all.call(this, sel);
+  };
+  globalThis.fetch = async (url, opts) => {
+    if (!url.startsWith("/api/history?")) return fetched(url, opts);
+    const q = Object.fromEntries(new URLSearchParams(url.split("?")[1]));
+    const nth = asked.push(q);
+    const said = await says(q);
+    if (said === "lost") throw new TypeError("network");
+    if (said.error) return { ok: false, status: 404, statusText: "x", json: async () => said };
+    const value = nth;
+    return { ok: true, status: 200, json: async () => ({ metric: q.metric, host: q.host || "hub", unit: "%", first: null, from: T - 86400, to: T,
+      last: [T, value], low: [T - 3600, 1], high: [T, value], scale: [0, 50, 100], points: [[T - 3600, 1, 1, 1], [T, value, value, value]] }) };
   };
   try {
-    await showCase(talk(402, {}, { lines: [ln(1, "tool", "power ran", '```chart\n{"title":"t","metrics":["load"]}\n```')] }));
+    await run({ asked, at: figuresOf });
   } finally {
-    FakeEl.prototype.querySelectorAll = real;
+    FakeEl.prototype.querySelectorAll = all;
+    globalThis.fetch = fetched;
   }
-  assert.ok(asked.includes("md"), asked.join(","));    // asked of the fold's own body
+}
+const CHART = (spec) => "```chart\n" + JSON.stringify(spec) + "\n```\n";
+// a chart's words as the page draws them: its name and its last value
+const said = (fig) => [...(fig.plot.html || fig.plot.text).matchAll(/class="ch-[nv]">([^<]*)</g)].map((m) => m[1]).join(" ")
+  || fig.plot.textContent.replace(/<[^>]*>/g, "");
+
+test("a chart in a line of a timeline ends when the line was written, in Claude's words and in a tool's output", () => withCharts(async ({ asked, at }) => {
+  const line = ln(1, "claude", "low.\n" + CHART({ metric: "power.soc_pct", name: "Battery", host: "hub" }), null, T - 7 * 86400);
+  const c = talk(402, { state: "running" }, { lines: [line, ln(2, "tool", "power ran", CHART({ metric: "load", since: "7d" }), T - 6 * 86400)] });
+  pollTimers.length = 0;
+  await showCase(c);
+  await settle();
+  assert.deepEqual(asked, [{ metric: "power.soc_pct", points: "173", host: "hub", since: "24h", to: String(T - 7 * 86400) },
+    { metric: "load", points: "173", since: "7d", to: String(T - 6 * 86400) }]);
+  const [claude, tool] = at(panelBody());
+  assert.equal(said(claude), "Battery 1 %");
+  assert.match(claude.plot.html, /<p class="ch-src">power\.soc_pct on hub<\/p>/);    // the name is Claude's, what was measured is not
+  assert.ok(!tool.plot.html.includes("ch-src") && !claude.plot.html.includes("ranges") && !tool.plot.html.includes("ranges"));
+  // a line that a poll brings is drawn; what Claude is still writing stays code until it is a line
+  const live = { text: "and\n" + CHART({ metric: "power.pack_v" }), tool: null };
+  pollAnswers.push(answer(c, { state: "running", live }, [ln(3, "claude", CHART({ metric: "power.pack_v" }))]));
+  await fire();
+  await settle();
+  assert.equal(at(panelBody()).length, 3);
+  assert.equal(said(at(panelBody())[2]), "power.pack_v 3 %");
+  assert.match(byClass(panelBody(), "live")[0].descendants().find((e) => e.html).html, /class="code"/);
+  assert.equal(asked.length, 3);    // the lines that stood are not asked for again
+  pollTimers.length = 0;    // that turn's next poll
+  // opened again: the lines are new, and what was asked for a moment ago stands in them at once
+  await showCase({ ...c, id: 404 });
+  assert.deepEqual([asked.length, said(at(panelBody())[0])], [3, "Battery 1 %"]);
+  pollTimers.length = 0;
+}));
+
+test("a chart that housekeepd did not answer for is asked again when it answers, in a case that is open", async () => {
+  let says = () => "lost";
+  await withCharts(async ({ asked, at }) => {
+    const c = talk(405, { state: "running" }, { lines: [ln(1, "claude", CHART({ metric: "ran.away", since: "7d" }))] });
+    pollTimers.length = 0;
+    await showCase(c);
+    await settle();
+    assert.match(said(at(panelBody())[0]), /^ran\.away: no data \(could not load\)/);
+    says = () => ({});
+    pollAnswers.push(answer(c, {}, []));
+    await fire();
+    await settle();
+    assert.deepEqual([asked.length, said(at(panelBody())[0])], [2, "ran.away 2 %"]);
+    pollTimers.length = 0;
+  }, (q) => says(q));
 });
+
+test("a card's chart is asked for once a minute, drawn once for each answer, and moves over when its card is drawn anew", async () => {
+  const realNow = Date.now;
+  let ahead = 0;
+  let says = () => ({});
+  Date.now = () => realNow() + ahead;
+  const card = (text) => ({ id: "power", tool: "power", title: "Power", order: 1, color: "green",
+    sections: [{ host: "hub", run_id: 1, updated: T, grey: null, color: "green", markdown: text + "\n\n" + CHART({ metric: "power.soc_pct", name: "Battery", since: "24h" }) }] });
+  const shows = async (text) => {
+    statuses.length = 0;
+    statuses.push({ ...status(T, []), run_code: "code-9", cards: [card(text)] });
+    await poll();
+    await settle();
+  };
+  try {
+    await withCharts(async ({ asked, at }) => {
+      const cards = document.getElementById("cards");
+      await shows("72 %");
+      const [fig] = at(cards);
+      const first = fig.plot.html;
+      assert.deepEqual([asked, said(fig)], [[{ metric: "power.soc_pct", points: "173", host: "hub", since: "24h" }], "Battery 1 %"]);
+      assert.ok(!first.includes("ranges"));    // a card has no row of ranges
+      let draws = 0;
+      const drawn = (plot) => { const real = Object.getOwnPropertyDescriptor(FakeEl.prototype, "innerHTML").set;
+        Object.defineProperty(plot, "innerHTML", { configurable: true, set(v) { draws++; real.call(this, v); } }); };
+      drawn(fig.plot);
+      ahead = 45000;
+      await shows("72 %");    // three polls later: nothing asked, nothing drawn again
+      assert.deepEqual([asked.length, draws, at(cards)[0]], [1, 0, fig]);
+      ahead = 61000;
+      await shows("72 %");
+      assert.deepEqual([asked.length, draws, said(fig)], [2, 1, "Battery 2 %"]);
+      // the card says something new and is a new element: its chart moves over, drawn as it is, and is asked for again
+      let release;
+      const held = new Promise((r) => { release = r; });
+      says = async () => (await held, {});
+      ahead = 130000;
+      const card1 = cards.children[0];
+      await shows("71 %");
+      const [next] = at(cards);
+      assert.ok(cards.children[0] !== card1 && next === fig);
+      assert.deepEqual([asked.length, draws, said(next)], [3, 1, "Battery 2 %"]);
+      // under the mouse it stays as it is, the new answer waits
+      const box = { className: "ch-p", parentNode: { dataset: { i: "0" } }, getBoundingClientRect: () => ({ left: 0 }), added: [],
+        append(...els) { this.added.push(...els); } };
+      const target = { closest: (sel) => (sel === ".ch-p" ? box : null) };
+      const tip = () => box.added.filter((e) => e.className === "ch-tip").at(-1);
+      next.plot.on.pointermove({ target, pointerType: "touch", clientX: 330 });
+      assert.equal(box.added.length, 0);    // a finger's tap on a card opens it
+      next.plot.on.pointermove({ target, pointerType: "mouse", clientX: 330 });
+      assert.equal(tip().textContent, "2 % 00:00".replace("00:00", tip().textContent.split(" ").at(-1)));
+      release();
+      await settle();
+      assert.equal(said(next), "Battery 2 %");
+      next.plot.on.pointermove({ target, pointerType: "mouse", clientX: 5 });    // and it reads what it shows
+      assert.match(tip().textContent, /^1 % /);
+      next.plot.on.pointerleave({ pointerType: "mouse" });
+      assert.equal(said(next), "Battery 3 %");
+      // a daemon that is starting anew takes nothing off the page, and is asked again at the next poll
+      says = () => "lost";
+      ahead = 200000;
+      await shows("71 %");
+      assert.deepEqual([asked.length, said(next)], [4, "Battery 3 %"]);
+      says = () => ({});
+      await shows("71 %");
+      assert.deepEqual([asked.length, said(next)], [5, "Battery 5 %"]);
+    }, (q) => says(q));
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("a card's detail has the row of ranges, a tool's run and a block with its own dates have none", () => withCharts(async ({ asked, at }) => {
+  const block = CHART({ metrics: ["power.soc_pct", "power.pack_v"], names: ["Battery", "Pack voltage"], since: "24h" });
+  gets.keptAnswer = { ...KEPT, output: block + CHART({ metric: "load", from: "2026-11-01" }) + CHART({ metric: "load", since: "6h" }) + CHART({ series: { a: [1, 2] } }) };
+  await openCve(true);
+  await settle();
+  const [fig, ...others] = at(panelBody());
+  const pressed = () => fig.plot.html.match(/data-since="(\w+)" aria-pressed="true"/)[1];
+  assert.equal(pressed(), "24h");
+  assert.ok(others.length === 3 && others.every((f) => f.plot.html && !f.plot.html.includes("ranges")));
+  assert.equal(said(others[2]), "a 2");
+  // a tap: the row says it at once, the drawing changes when its answer is there
+  asked.length = 0;
+  const tap = (since) => fig.plot.on.click({ target: { closest: (sel) => (sel === ".range" ? { dataset: { since } } : null) } });
+  tap("7d");
+  assert.deepEqual([pressed(), said(fig)], ["7d", "Battery 1 % Pack voltage 2 %"]);
+  await settle();
+  assert.deepEqual(asked.map((q) => [q.metric, q.since]), [["power.soc_pct", "7d"], ["power.pack_v", "7d"]]);
+  tap("7d");    // the one shown
+  tap("24h");    // asked for less than a minute ago
+  await settle();
+  assert.deepEqual([asked.length, pressed(), said(fig)], [2, "24h", "Battery 1 % Pack voltage 2 %"]);
+  tap("30d");
+  tap("365d");    // before the month's answer: the last tap is what is shown
+  await settle();
+  assert.deepEqual([asked.length, pressed()], [6, "365d"]);
+  // a finger reads, and what it read stays when it lifts, until a tap elsewhere
+  const gone = [];
+  const box = { parentNode: { dataset: { i: "1" } }, getBoundingClientRect: () => ({ left: 0 }), append(...els) { for (const e of els) e.remove = () => gone.push(e.className); } };
+  fig.plot.on.pointerdown({ target: { closest: (sel) => (sel === ".ch-p" ? box : null) }, pointerType: "touch", clientX: 300 });
+  fig.plot.on.pointerleave({ pointerType: "touch" });
+  assert.deepEqual(gone, []);
+  listeners.pointerdown({ target: panelBody() });
+  assert.deepEqual(gone, ["ch-x", "ch-dot", "ch-tip"]);
+  // Tools > Run: the same block, and no row
+  runs.push({ lines: [{ out: block }, DONE] });
+  statuses.push({ ...status(T, []), run_code: "code-kept", cards: [cveCard(true)] });
+  posts.length = 0;
+  tapFixOf({ label: "Look", tool: "power", host: "hub", args: {}, reads: true });
+  await settle();
+  await settle();
+  const ran = at(panelBody());
+  assert.ok(ran.length === 1 && !ran[0].plot.html.includes("ranges"), ran.length);
+}));
+
+// a tap on a button that a renderer made: it opens the panel for its run
+function tapFixOf(action) {
+  const b = new FakeEl("button");
+  b.className = "action";
+  b.setAttribute("data-action", JSON.stringify(action));
+  new FakeEl("div").append(b);
+  listeners.click({ target: { closest: (sel) => (sel === "button.action" ? b : null) }, preventDefault() {} });
+}
 
 test("no fence form draws a button in a conversation's words or a fold", async () => {
   const j = '{"label":"Planted","tool":"unit-restart","args":{"unit":"app"}}';
@@ -4942,7 +5145,8 @@ test("the case panel never reads or listens to the visual viewport", async () =>
   }
   const code = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
   assert.doesNotMatch(code, /visualViewport|fitPanel|followViewport|releaseViewport|--vv-/);
-  assert.deepEqual(code.match(/\.style\.\w+/g), [".style.gridRowEnd"]);    // the card packing's: no script sizes the panel
+  // the card packing's, a loading chart's height and where a chart's box stands: no script sizes the panel
+  assert.deepEqual([...new Set(code.match(/\.style\.\w+/g))].sort(), [".style.gridRowEnd", ".style.left", ".style.minHeight", ".style.top"]);
 });
 
 // -- hkcore/blocks.py BIDI is drawn written out, and kept as it came in an edit box and in what the page sends ---------

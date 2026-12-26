@@ -544,9 +544,11 @@ def test_history_query(srv):
     e.history_result = {("power.batt_v", "hub"): [(100, 1.0, 2.0, 3.0)], ("disk.used_pct", "vps"): [(5, 1, 1, 1)]}
     get = lambda q: unix_request(srv.sock, "GET", "/api/history?" + q, headers=user(srv))
     code, _, body = get("metric=power.batt_v&since=24h")
-    assert code == 200 and json.loads(body) == {"metric": "power.batt_v", "host": "hub",
-                                                "points": [[100, 1.0, 2.0, 3.0]]}
+    got = json.loads(body)
     _, metric, host, since, until = e.calls[-1]
+    assert code == 200 and got == {"metric": "power.batt_v", "host": "hub", "unit": "V", "first": None, "from": round(since),
+                                   "to": round(until), "last": [100, 2.0], "low": [100, 1.0], "high": [100, 3.0],
+                                   "scale": [1.0, 2.0, 3.0], "points": [[100, 1.0, 2.0, 3.0]]}
     assert abs(until - time.time()) < 5 and abs(until - since - 86400) < 1e-6
     get("metric=power.batt_v")    # since defaults to 24 h
     assert abs(e.calls[-1][4] - e.calls[-1][3] - 86400) < 1e-6
@@ -564,7 +566,8 @@ def test_history_query(srv):
         assert code == 404 and json.loads(body)["error"] == "no history for nothing.here: hk history lists the names"
     e.history_result[("power.batt_v", "hub")] = []    # there, with no sample in that time: an answer
     code, _, body = get("metric=power.batt_v&host=hub")
-    assert code == 200 and json.loads(body) == {"metric": "power.batt_v", "host": "hub", "points": []}
+    got = json.loads(body)
+    assert code == 200 and got["points"] == [] and got["last"] is got["low"] is got["high"] is got["scale"] is None
     assert get("")[0] == 400
     assert get("metric=power.batt_v&since=soon")[0] == 400
     assert get("metric=power.batt_v&from=yesterday")[0] == 400
@@ -574,12 +577,38 @@ def test_history_query(srv):
     e.hosts = [Host("vps", False, "192.0.2.74", [], False, ["web"])]
     for typed in ("web", "192.0.2.74", "root@WEB"):
         code, _, body = get("metric=disk.used_pct&host=" + typed)
-        assert code == 200 and json.loads(body) == {"metric": "disk.used_pct", "host": "vps", "points": [[5, 1, 1, 1]]}
+        assert code == 200 and (json.loads(body)["host"], json.loads(body)["points"]) == ("vps", [[5, 1, 1, 1]])
     code, _, body = get("metric=disk.used_pct&host=vsp")
     assert code == 404 and json.loads(body)["error"] == "no host named vsp (vps)"
     code, _, body = get("metric=power.batt_v&host=vps")    # another host's metric: this one has no sample of it
     assert code == 200 and json.loads(body)["points"] == []
     assert get("metric=disk.used_pct&host=hub")[0] == 200    # a host that left the fleet keeps its history
+
+
+def test_a_history_in_slices_counts_back_from_its_end_and_begins_no_earlier_than_the_metric(srv):
+    e = srv.engine
+    e.metric_hosts_result = {"power.soc_pct": ["hub"]}
+    get = lambda q: unix_request(srv.sock, "GET", "/api/history?metric=power.soc_pct&" + q, headers=user(srv))
+    end = 1793523600
+    e.history_result = {("power.soc_pct", "hub"): [(end - 86400 + 60 * i, i / 10, i / 10, i / 10) for i in range(1440)]}
+    code, _, body = get("since=24h&to=%d&points=48" % end)
+    got = json.loads(body)
+    assert e.calls[-1][3:] == (end - 86400, end) and (got["from"], got["to"]) == (end - 86400, end)
+    assert code == 200 and len(got["points"]) == 48 and got["points"][0] == [end - 86400 + 870, 0.0, 1.45, 2.9]
+    assert got["last"] == got["high"] == [end - 60, 143.9] and got["scale"] == [0, 50, 100, 150]
+    get("to=%d" % end)    # a day when nothing says how long
+    assert e.calls[-1][3:] == (end - 86400, end)
+    # a metric younger than the window: it begins at the first sample there is, but not where the asked start is a date
+    e.first_result = {("power.soc_pct", "hub"): end - 86400}
+    got = json.loads(get("since=365d&to=%d&points=48" % end)[2])
+    assert got["first"] == got["from"] == end - 86400 and len(got["points"]) == 48
+    got = json.loads(get("from=%d&to=%d&points=48" % (end - 10 * 86400, end))[2])
+    assert got["first"] is None and got["from"] == end - 10 * 86400
+    e.first_result = {("power.soc_pct", "hub"): end - 86400 + 600}    # the oldest rows of a year go daily: no gap to see
+    assert json.loads(get("since=24h&to=%d" % end)[2])["first"] is None
+    for bad in ("0", "-1", "1.5", "x", "9" * 5000, "%C2%B2"):
+        code, _, body = get("points=" + bad)
+        assert (code, json.loads(body)["error"]) == (400, "points: expected a whole number above 0"), bad[:9]
 
 
 def test_api_metrics_lists_the_names_of_a_host_or_of_every_host(srv):

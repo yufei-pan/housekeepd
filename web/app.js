@@ -13,7 +13,8 @@
 // with the tool, host and arguments it will run (or, for a tool with a `label`, the server's filled-in label, the host
 // and the tool's description).
 import { bidiEscaped, confirmText, renderMarkdown, safeHref, Settler } from "./md.js";
-import { chartMetrics, hourLabel, makeLimiter, renderChart, setZone, wall } from "./chart.js";
+import { chartMetrics, hourLabel, makeLimiter, ownNumbers, RANGES, readChart, renderChart, saidChart, setZone,
+  wall } from "./chart.js";
 
 const POLL_MS = 15000;
 const CHART_CACHE_MS = 60000;
@@ -39,7 +40,7 @@ let pollAgain = false;    // a poll asked for while one was in flight (a tap's):
 let drawn = false;    // the home page's first draw is done: it holds nothing, as no thumb was aimed at what it replaced
 const cardCache = new Map();    // card id -> {sig, el}
 const findingCache = new Map();    // tool|host|key -> {sig, el}: an unchanged finding keeps its DOM (focus, a tap)
-const chartCache = new Map();    // data-spec -> {at, data}
+const chartCache = new Map();    // since and data-spec -> {at, data, asked}: a chart's history, and when it was asked for
 let panelAbort = null;
 let detailShown = false;    // the panel shows a card's detail: a button in it runs in place (runAction)
 let closedCases = [];    // the cases closed in the last 24 h, from /api/cases
@@ -632,7 +633,6 @@ function cardEl(card) {
     if (sec.markdown) {
       const body = el("div", { class: "md" });
       body.innerHTML = renderMarkdown(sec.markdown, { runId: sec.run_id, card: true, host: sec.host });
-      fillCharts(body);
       box.append(body);
     } else if (!sec.grey) {
       box.append(el("p", { class: "dim" }, "no data yet"));
@@ -663,12 +663,12 @@ function renderCards(s) {
       hit.el.querySelectorAll(".age[data-updated]").forEach((span, i) => {
         span.dataset.updated = (secs[i] && secs[i].updated) || "";
       });
-      fillCharts(hit.el);    // its charts' history grows with each run (chartData asks once a minute at most)
       return hit.el;
     }
     let e;
     try {
       e = cardEl(card);
+      if (hit) keepCharts(hit.el, e);
     } catch (err) {
       console.error("housekeepd card:", err);
       e = el("article", { class: "card c-grey", "data-id": card.id }, el("header", { class: "chead" },
@@ -685,6 +685,7 @@ function renderCards(s) {
     }
   }
   syncChildren($("cards"), els);
+  for (const e of els) fillCharts(e);    // in their place, so before the cards are packed; a chart's history grows with each run
   for (const e of els) packObserver?.observe(e);    // a no-op for a card already observed
   // at once, not at the observer's turn: the tap rule measures right after this draw, and a card just built has one
   // row until it is packed, which moves every card below it for that moment
@@ -728,65 +729,180 @@ function updateAges() {
 
 // -- charts ---------------------------------------------------------------------------------------------------
 
-function historyUrl(metric, spec) {
-  const q = new URLSearchParams({ metric: String(metric) });
-  if (spec.host) q.set("host", String(spec.host));
-  if (spec.from || spec.to) {
-    if (spec.from) q.set("from", String(spec.from));
-    if (spec.to) q.set("to", String(spec.to));
-  } else {
-    q.set("since", String(spec.since || "24h"));
+const charts = new WeakMap();    // a figure's .plot -> what it is and shows (fillCharts)
+let reading = null;    // {c, els}: the chart a finger or the mouse is on, and what it drew over it
+const chartSizes = typeof ResizeObserver === "function" ? new ResizeObserver((seen) => requestAnimationFrame(() => {
+  for (const { target } of seen) {    // its place got a width (a fold opened), or another one: drawn for it
+    const c = charts.get(target);
+    if (!target.isConnected) chartSizes.unobserve(target);
+    else if (c.data || ownNumbers(c.spec)) drawChart(c);
+    else loadChart(c);
   }
+})) : null;
+const CHART_PX = 186;    // a drawing with its words, the most common height: the text under a chart that loads doesn't jump
+
+function historyUrl(metric, spec, since, points) {
+  const q = new URLSearchParams({ metric, points: String(points) });
+  if (spec.host) q.set("host", String(spec.host));
+  if (spec.from) q.set("from", String(spec.from));
+  else q.set("since", since);
+  if (spec.to) q.set("to", String(spec.to));
   return "/api/history?" + q.toString();
 }
 
-async function chartData(spec, key) {
-  const hit = chartCache.get(key);
-  if (hit && Date.now() - hit.at < CHART_CACHE_MS) return hit.data;
-  const { names } = chartMetrics(spec);
-  const data = await Promise.all(names.map(async (name) => {
+// /api/history's answer for each metric of a chart, in their order: {error} for a refusal, and {error, lost: true} where
+// nothing answered at all. As many slices as its place shows, one every two pixels.
+function askHistory(c, since) {
+  const points = Math.round((c.plot.clientWidth || 346) / 2);
+  return Promise.all(chartMetrics(c.spec).metrics.map(async (metric) => {
     try {
-      const res = await historyLimit(() => fetch(historyUrl(name, spec), { credentials: "same-origin" }));
-      if (!res.ok) return { name: String(name), points: [], error: await errorText(res) };
-      const body = await res.json();
-      return { name: String(name), points: Array.isArray(body.points) ? body.points : [] };
-    } catch (e) {
-      return { name: String(name), points: [], error: "could not load" };
+      const res = await historyLimit(() => fetch(historyUrl(metric, c.spec, since, points), { credentials: "same-origin" }));
+      return res.ok ? await res.json() : { error: await errorText(res) };
+    } catch {
+      return { error: "could not load", lost: true };
     }
   }));
-  chartCache.set(key, { at: Date.now(), data });
-  return data;
 }
 
-function chartFailed(plot, err) {
-  console.error("housekeepd chart:", err);
-  setText(plot, `chart unavailable: ${err && err.message ? err.message : err}`);    // text, never markup
+// A card is drawn anew when its text changes, and the Power card's does each minute: its charts move over as they are, with
+// their drawing and what the mouse reads in it.
+function keepCharts(from, to) {
+  const old = [...from.querySelectorAll("figure.chart[data-spec]")];
+  for (const fig of to.querySelectorAll("figure.chart[data-spec]")) {
+    const i = old.findIndex((f) => f.dataset.spec === fig.dataset.spec);
+    if (i >= 0) fig.replaceWith(...old.splice(i, 1));
+  }
 }
 
-// Draws every chart placeholder under `root` (a card, or a finished run: a run's charts wait for its end).
-function fillCharts(root) {
+// Shows a chart what its window has, asked for once a minute at most: where a figure is new and its history was asked for
+// before (a case drawn again, a card opened again), that is drawn at once and the new answer in its place. A daemon that
+// doesn't answer (it restarts) takes no drawing away, and is asked again at the next poll. A figure with no width yet (a
+// closed fold has none in some browsers) asks when it gets one (chartSizes).
+async function loadChart(c) {
+  if (chartSizes && !c.plot.clientWidth) return;
+  const { since } = c;
+  const key = `${since} ${c.key}`;
+  let hit = chartCache.get(key);
+  if (hit && hit.data) showChart(c, hit.data);
+  if (!hit || Date.now() - hit.at >= CHART_CACHE_MS) {
+    const before = hit && hit.data;
+    hit = { at: Date.now(), data: before };
+    chartCache.set(key, hit);
+    hit.asked = askHistory(c, since).then((data) => {
+      const lost = data.some((d) => d.lost);
+      if (lost) chartCache.delete(key);
+      hit.data = lost && before ? before : data;
+      return hit.data;
+    });
+  }
+  const data = await hit.asked;
+  if (c.since === since) showChart(c, data);
+}
+
+function showChart(c, data) {
+  c.data = data;
+  if (reading && reading.c === c) return;    // not under a finger: drawn when it goes (unread)
+  drawChart(c);
+}
+
+// Draws a chart for the width of its place, once for the same data and width.
+function drawChart(c) {
+  const width = c.plot.clientWidth || (chartSizes ? 0 : 346);
+  const range = c.ranged ? c.since : "";
+  const shows = [c.data, width, range];
+  if (!width || (!c.data && !ownNumbers(c.spec)) || (c.drawn && c.drawn.every((x, i) => x === shows[i]))) return;
+  if (reading && reading.c === c) reading = null;    // its marks go with the old drawing
+  c.drawn = shows;
+  const chosen = c.plot.contains(document.activeElement);    // a range's button, tapped with the keyboard
+  try {
+    c.plot.innerHTML = renderChart(c.spec, c.data, { width, now: serverNow(), range, said: c.said });
+    c.plot.style.minHeight = "";
+  } catch (err) {
+    console.error("housekeepd chart:", err);
+    setText(c.plot, `chart unavailable: ${err && err.message ? err.message : err}`);    // text, never markup
+  }
+  if (chosen) c.plot.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
+}
+
+// Draws every chart placeholder under `root`, which is on the page by then (a card, a finished run, new lines of a case), so
+// that what was asked for before is there with no moment of "loading". `ranged`: a card's detail, whose charts have the row of
+// ranges over them where the block counts back one of those; the chosen one stays while this figure does.
+function fillCharts(root, ranged = false) {
   for (const fig of root.querySelectorAll("figure.chart[data-spec]")) {
     const plot = fig.querySelector(".plot");
+    let c = charts.get(plot);
+    if (c) {    // a card's follows its metric (loadChart asks once a minute at most); any other stands as it was opened
+      if (c.card || (c.data && c.data.some((d) => d.lost))) loadChart(c);
+      continue;
+    }
     let spec;
     try {
       spec = JSON.parse(fig.dataset.spec);
     } catch {
       continue;
     }
-    try {
-      if (spec.series && typeof spec.series === "object") {
-        plot.innerHTML = renderChart(spec);
-        continue;
-      }
-    } catch (err) {
-      chartFailed(plot, err);
+    const since = String(spec.since || "24h");
+    c = { spec, key: fig.dataset.spec, plot, since, data: null, drawn: null, card: Boolean(fig.closest(".card")),
+      said: fig.classList.contains("said"),
+      ranged: ranged && !ownNumbers(spec) && !spec.from && !spec.to && RANGES.some(([r]) => r === since) };
+    charts.set(plot, c);
+    chartSizes?.observe(plot);
+    for (const type of ["pointerdown", "pointermove"]) plot.addEventListener(type, (e) => readUnder(c, e));
+    // what a finger read stays when it lifts
+    plot.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") unread(); });
+    plot.addEventListener("pointercancel", unread);    // the finger scrolls after all
+    if (ownNumbers(spec)) {
+      drawChart(c);
       continue;
     }
-    chartData(spec, fig.dataset.spec).then((data) => {
-      plot.innerHTML = renderChart(spec, data);
-    }).catch((err) => chartFailed(plot, err));
+    plot.style.minHeight = `${chartMetrics(spec).metrics.length * CHART_PX}px`;
+    if (c.ranged) {
+      plot.addEventListener("click", (e) => {
+        const b = e.target.closest(".range");
+        if (!b || b.dataset.since === c.since) return;
+        c.since = b.dataset.since;
+        drawChart(c);    // the row says it at once; the old drawing stays until the new one is there
+        loadChart(c);
+      });
+    }
+    loadChart(c);
   }
 }
+
+// The value under a finger or the mouse: a line at the nearest moment, a dot on the value and a box with both, inside the
+// drawing. On a card only a mouse reads: a finger's tap opens the card.
+function readUnder(c, e) {
+  const box = e.target.closest(".ch-p");
+  if (!box) unread();
+  if (!box || (c.card && e.pointerType !== "mouse")) return;
+  const [data, width] = c.drawn;
+  const at = readChart(c.spec, data, Number(box.parentNode.dataset.i), e.clientX - box.getBoundingClientRect().left,
+    { width, now: serverNow() });
+  if (!at) return;
+  const line = el("div", { class: "ch-x" });
+  const dot = el("div", { class: "ch-dot" });
+  const tip = el("div", { class: "ch-tip" }, el("b", {}, at.value), at.time ? el("span", {}, ` ${at.time}`) : null,
+    at.range ? el("div", {}, at.range) : null);
+  if (reading && reading.c !== c) unread();
+  for (const old of reading ? reading.els : []) old.remove();
+  reading = { c, els: [line, dot, tip] };
+  box.append(line, dot, tip);
+  line.style.left = `${at.x}px`;
+  dot.style.left = `${at.x}px`;
+  dot.style.top = `${at.y}px`;
+  const room = tip.offsetWidth + 10;    // beside the line, on the side that has the room
+  tip.style.left = `${Math.max(0, Math.min(at.x + room <= width ? at.x + 10 : at.x - room, width - room + 10))}px`;
+}
+
+function unread() {
+  if (!reading) return;
+  const { c, els } = reading;
+  reading = null;
+  for (const e of els) e.remove();
+  drawChart(c);    // what came in the meantime
+}
+
+document.addEventListener("pointerdown", (e) => { if (reading && !reading.c.plot.contains(e.target)) unread(); });
 
 // -- streamed runs --------------------------------------------------------------------------------------------
 
@@ -813,7 +929,7 @@ async function refreshRunCode() {
 }
 
 // POSTs `req` to /api/run and draws the output into `box` as it arrives. Resolves to the `done` object, or null.
-async function streamRun(box, req, signal, { quietDone = false } = {}) {
+async function streamRun(box, req, signal, { quietDone = false, ranged = false } = {}) {
   const out = el("div", { class: "md" });
   const tail = el("div", { class: "md" });
   const foot = el("p", { class: "run-foot" }, "Running…");
@@ -857,7 +973,7 @@ async function streamRun(box, req, signal, { quietDone = false } = {}) {
     tail.replaceChildren();
     out.innerHTML = renderMarkdown(text, ctx());
     out.querySelectorAll("details").forEach((d, i) => { if (open[i]) d.open = true; });
-    fillCharts(out);
+    fillCharts(out, ranged);
   };
   let res;
   for (let attempt = 0; ; attempt++) {
@@ -971,7 +1087,7 @@ function openDetail(card, hosts) {
 
 // A card's detail run, live, as the panel always ran one: resolves to its `done`, or null.
 function runDetail(box, tool, host, signal) {
-  return streamRun(box, { tool, host, detail: true }, signal, { quietDone: true });
+  return streamRun(box, { tool, host, detail: true }, signal, { quietDone: true, ranged: true });
 }
 
 // The detail housekeepd kept from the last run of a tool that keeps it (the section's `detail_kept`, GET
@@ -1005,7 +1121,7 @@ async function showKept(box, tool, host, signal) {
   const out = el("div", { class: "md" });
   out.innerHTML = renderMarkdown(kept.output, { runId: kept.run_id, host, tool, reads: readsTool });
   box.replaceChildren(el("div", { class: "kept-head" }, when, again), out);
-  fillCharts(out);
+  fillCharts(out, true);
 }
 
 // What a fix's confirm says: the server's filled-in label (a finding button's `fix_label`, or `label` when the
@@ -1313,8 +1429,7 @@ function foldEl(summary, ln) {
   const d = el("details", { class: "tl-fold", "data-fold": ln.id }, el("summary", {}, summary));
   if (ln.detail) {
     const body = el("div", { class: "md" });
-    body.innerHTML = renderMarkdown(String(ln.detail), { runId: ln.run_id, noButtons: true });
-    fillCharts(body);    // a chart fence in a tool's kept output is drawn, not left at "loading chart…"
+    body.innerHTML = renderMarkdown(String(ln.detail), { runId: ln.run_id, noButtons: true, at: ln.ts });
     d.append(body);
   } else {
     d.append(el("p", { class: "dim" }, String(ln.gone ?? "no output")));
@@ -1349,7 +1464,7 @@ function lineEl(ln, now, name, spoke = false) {
     let body;
     if (ln.kind === "claude") {
       body = el("div", { class: "md tl-claude" });
-      body.innerHTML = renderMarkdown(text, { textOnly: true });
+      body.innerHTML = renderMarkdown(text, { textOnly: true, at: ln.ts, said: saidChart });
     } else {
       body = el("div", { class: "tl-x tl-you" }, text);
     }
@@ -1455,6 +1570,7 @@ function appendLines(list, lines, now, name) {
   }
   const drawn = [...list.children].reverse().find((li) => li.dataset.spoke !== undefined);    // the offer li has none
   list.append(...timelineEls(rest, now, name, null, !!(drawn && drawn.dataset.spoke)));
+  fillCharts(list);
 }
 
 let caseShown = null;    // the id of the case the panel shows
@@ -1533,6 +1649,7 @@ async function drawCase(cid, signal, message = "") {
       el("span", { class: counts ? "case-title counts" : "case-title" }, `${hostsText(c) || "?"} · ${c.title || "case " + cid}`));
     syncChildren(body, caseEls(c, now, message, view));
     for (const d of body.querySelectorAll(".tl-fold[data-fold]")) if (open.has(d.dataset.fold)) d.open = true;
+    fillCharts(body);
     const toBottom = follow || (caseView !== view && busy);
     caseView = view;
     view.after = highestLine(c.lines, 0);

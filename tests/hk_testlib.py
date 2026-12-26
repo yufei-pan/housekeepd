@@ -389,6 +389,19 @@ def as_streamed(text, size):
     return out
 
 
+def history_answer(values, metric="m", host="hub", step=60, end=None):
+    """What GET /api/history says of `values` (None: no sample), one every `step` seconds, the last at `end` (now): what a
+    `history` callback of term gives back."""
+    from hkcore import charts, term
+    end = int(time.time()) if end is None else end
+    start = end - step * (len(values) - 1)
+    rows = [(start + i * step, v, v, v, 1) for i, v in enumerate(values) if v is not None]
+    said = charts.answer(rows, start, end, term.BARS)
+    unit = charts.unit_of(metric)
+    return {"metric": metric, "host": host, "unit": unit, "first": None,
+            "scale": charts.scale(said["low"][1], said["high"][1], unit) if rows else None, **said}
+
+
 class FakeEngine:
     """Stands in for hkcore.engine.Engine behind hkcore.web.make_servers: scripted answers, recorded calls.
     Set status_result, inventory_result, self_result, metric_hosts_result {metric: [host]} (else who has a metric is read
@@ -421,6 +434,7 @@ class FakeEngine:
         self.self_result = {"pid": 1}
         self.metric_hosts_result = {}
         self.history_result = {}
+        self.first_result = {}    # {(metric, host): the time of its oldest sample}
         self.runs = {}
         self.kept = {}    # (tool, host) -> what kept_detail answers, or an exception it raises
         self.tools = {}    # name -> toolspec.Tool, for code that reads engine.tools
@@ -478,7 +492,10 @@ class FakeEngine:
 
     def history(self, metric, host, since, until):
         self._call("history", metric, host, since, until)
-        return list(self.history_result.get((metric, host), []))
+        return [(*p, 1)[:5] for p in self.history_result.get((metric, host), [])]    # samples a row: 1 unless it says
+
+    def first_sample(self, metric, host):
+        return self.first_result.get((metric, host))
 
     def metric_names(self, host, prefix, since=None):
         """`metric_names_result[host]` is a list of names, or a {name: time of its newest sample} dict, which `since`

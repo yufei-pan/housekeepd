@@ -1,29 +1,61 @@
-// Chart blocks as inline SVG (docs/design.md, The markdown stream). Two forms (hkcore/term.py _chart):
-//   {"title", "metric" | "metrics": [...], "host", "since" | "from", "to"}: history from /api/history,
-//     drawn per metric as a min..max band with the average as a line, on an axis of the hub's time;
-//   {"title", "series": {"name": [numbers, ...]}}: numbers the tool computed itself, drawn as given.
-// Each series gets its own small chart (its own scale), stacked: pack volts, SOC and load share no axis.
-// Every name and label goes through esc().
+// Chart blocks (docs/design.md, The markdown stream). Two forms (hkcore/term.py _chart):
+//   {"title", "metric", "name" | "metrics": [...], "names": [...], "host", "since", "to" | "from", "to"}: history from
+//     /api/history (hkcore/charts.py): what it was last, lowest and highest and the scale come with it, never worked out
+//     here again. A name is what a person reads for its metric;
+//   {"title", "series": {"name": [numbers, ...]}}: numbers the tool computed itself, drawn as given, with no times.
+// Each series gets its own small drawing (its own scale), one under the other: pack volts, percent and load share no axis.
+// The words are the page's own text and only the lines are a picture, drawn at the width of its place in real pixels, so
+// no text is ever scaled. Every name and label goes through esc().
 import { esc } from "./md.js";
 
-const W = 400;
-const H = 104;
-const LEFT = 46;
-const RIGHT = 8;
-const TOP = 18;
-const BOTTOM = 18;
+const HEIGHT = 132;    // px of one drawing, its time labels included: three or four lines, and four of these on a phone's screen
+const TOP = 8;    // half a label's height, and the last value's dot at the top line
+const BOTTOM = 20;    // the time labels
+const RIGHT = 16;    // half of "00:00", so that a day's last midnight has its label
+const BAND_PX = 12;    // a slice's lowest and highest this far apart are drawn, a tenth of the plot: less is the line's own slope
+const CHAR = 6.7;    // px of a digit at the labels' 12 px, in the widest of the page's fonts
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-const MAX_ROWS = 600;
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const DAY_S = 86400;
+const MAX_ROWS = 600;    // drawn of a tool's own numbers: more than a laptop's panel has pixels for, at two a value
 export const MAX_METRICS = 8;    // per chart: a tool's chart block cannot fan out into many history requests
+// The row over the charts of a card's detail: how far back they go, as /api/history takes it, and its button.
+export const RANGES = [["24h", "24 h"], ["7d", "7 days"], ["30d", "30 days"], ["365d", "1 year"]];
 
 const finite = (v) => typeof v === "number" && Number.isFinite(v);
+export const ownNumbers = (spec) => Boolean(spec.series) && typeof spec.series === "object" && !Array.isArray(spec.series);
 
-// The metric names a history chart asks for: at most MAX_METRICS, and how many more were left out.
+// The metrics a history chart asks for, at most MAX_METRICS, with the name of each, how many more were left out, and
+// whether the block names them itself (`own`).
 export function chartMetrics(spec) {
-  const names = (Array.isArray(spec.metrics) ? spec.metrics : [spec.metric])
-    .filter((n) => (typeof n === "string" && n) || finite(n)).map(String);
-  return { names: names.slice(0, MAX_METRICS), more: Math.max(0, names.length - MAX_METRICS) };
+  const many = Array.isArray(spec.metrics);
+  const metrics = (many ? spec.metrics : [spec.metric]).filter((n) => (typeof n === "string" && n) || finite(n)).map(String);
+  const given = many ? spec.names : [spec.name];
+  const name = (i) => (Array.isArray(given) && typeof given[i] === "string" ? given[i] : "");
+  return { metrics: metrics.slice(0, MAX_METRICS), names: metrics.slice(0, MAX_METRICS).map((m, i) => name(i) || m),
+    more: Math.max(0, metrics.length - MAX_METRICS), own: metrics.some((_, i) => name(i)) };
+}
+
+// The chart a `chart` fence in Claude's words asks for, or null: a history chart whose every key is known and says a text
+// (or a list of them). Anything else stays the plain code it is, so nothing in Claude's words goes unseen: numbers of its
+// own, a key we don't draw, a name with no metric.
+const TEXTS = ["title", "metric", "name", "host", "since", "from", "to"];
+export function saidChart(seg) {
+  let spec;
+  try {
+    spec = JSON.parse(seg.body);
+  } catch {
+    return null;
+  }
+  if (seg.info.toLowerCase() !== "chart" || !spec || typeof spec !== "object" || Array.isArray(spec)) return null;
+  const text = (v) => typeof v === "string" && v.trim() !== "";
+  const known = ([k, v]) => (k === "metrics" || k === "names" ? Array.isArray(v) && v.length > 0 && v.every(text)
+    : TEXTS.includes(k) && text(v));
+  if (!Object.entries(spec).every(known)) return null;
+  const { metric, metrics, name, names } = spec;
+  const whole = metrics ? !metric && !name && metrics.length <= MAX_METRICS && (names || []).length <= metrics.length
+    : metric && !names;
+  return whole && !(spec.since && spec.from) ? spec : null;
 }
 
 // limit(fn) runs fn() with at most `n` of them in flight at once (page-wide, for history fetches).
@@ -45,16 +77,11 @@ export function makeLimiter(n) {
   });
 }
 
-export function fmt(v) {
-  if (!finite(v)) return "";
-  const a = Math.abs(v);
-  if (a >= 10000) return String(Math.round(v));
-  return String(Number(v.toPrecision(4)));
-}
+// -- the hub's clock ------------------------------------------------------------------------------------------
 
 // The hub's wall clock. Every time the page draws is read here, in the zone the server's own words are in ("since 14:05"),
 // wherever the phone is; the server names it (`zone`, in the status and in a case's detail).
-const clockIn = (timeZone) => new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", month: "numeric",
+const clockIn = (timeZone) => new Intl.DateTimeFormat("en-US", { timeZone, hourCycle: "h23", year: "numeric", month: "numeric",
   day: "numeric", hour: "numeric", minute: "numeric" });
 let clock = clockIn();
 
@@ -66,7 +93,7 @@ export function setZone(name) {
   }
 }
 
-// {month, day, hour, minute} at `t` (seconds).
+// {year, month, day, hour, minute} at `t` (seconds).
 export function wall(t) {
   return Object.fromEntries(clock.formatToParts(t * 1000).map((p) => [p.type, Number(p.value)]));
 }
@@ -74,162 +101,234 @@ export function wall(t) {
 const pad = (n) => String(n).padStart(2, "0");
 export const hourLabel = (d) => `${pad(d.hour)}:${pad(d.minute)}`;
 const dateLabel = (d) => `${MONTHS[d.month - 1]} ${d.day}`;
+const dayNumber = (d) => Date.UTC(d.year, d.month - 1, d.day) / (DAY_S * 1000);    // 1970-01-01, a Thursday, is 0
+const weekday = (d) => DAYS[(((dayNumber(d) + 4) % 7) + 7) % 7];
 
-// Tick times (seconds) and labels on the wall clock's own boundaries, at most about six.
-export function timeTicks(t0, t1) {
+// hkcore/charts.py when(): `14:38` today, `yesterday 14:38`, else `Mon, Dec 21, 12:59`. `clocked` false: the day alone.
+export function when(t, now, clocked = true) {
+  const d = wall(t);
+  const days = dayNumber(wall(now)) - dayNumber(d);
+  const day = days === 0 ? "" : days === 1 ? "yesterday" : `${weekday(d)}, ${dateLabel(d)}`;
+  if (!clocked) return day || "today";
+  return `${day}${day ? (days === 1 ? " " : ", ") : ""}${hourLabel(d)}`;
+}
+
+// Tick times (seconds) and labels on the wall clock's own boundaries, as many as fit `width` pixels: hours up to two days,
+// then days (by their names while no name comes twice), then months. `day`: a day, a week or a month begins there.
+export function timeTicks(t0, t1, width) {
   const span = t1 - t0;
-  if (!(span > 0)) return [];
+  if (!(span > 0) || span > 800 * DAY_S) return [];    // a year is stored: past two, an axis has nothing to mark
+  const step = (steps, unit, px) => steps.find((n) => (span / unit / n) * px <= width) || steps[steps.length - 1];
   const ticks = [];
-  const minuteSteps = [5, 10, 15, 30, 60, 120, 180, 360, 720];
-  const step = minuteSteps.find((m) => span / 60 / m <= 6);
-  if (step !== undefined) {
-    const inc = step < 60 ? 60 : 900;    // check every minute, or every quarter hour (half-hour zones too)
+  if (span <= 2 * DAY_S) {
+    const every = step([5, 10, 15, 30, 60, 120, 180, 360, 720], 60, 50);    // "18:00" is 34 px
+    const inc = every < 60 ? 60 : 900;    // check every minute, or every quarter hour (half-hour zones too)
     for (let t = Math.ceil(t0 / inc) * inc; t <= t1; t += inc) {
       const d = wall(t);
-      if (step < 60 ? d.minute % step === 0 : d.minute === 0 && d.hour % (step / 60) === 0) {
+      if (every < 60 ? d.minute % every === 0 : d.minute === 0 && d.hour % (every / 60) === 0) {
         const midnight = d.hour === 0 && d.minute === 0;
-        ticks.push({ t, label: midnight && span > 86400 ? dateLabel(d) : hourLabel(d) });
+        ticks.push({ t, label: midnight && span > DAY_S + 7200 ? dateLabel(d) : hourLabel(d), day: midnight });
       }
     }
     return ticks;
   }
-  const days = [1, 2, 7, 14, 30, 61, 91, 183].find((n) => span / 86400 / n <= 6) || 365;
+  const named = span <= 8 * DAY_S;
+  // past 100 days a date every few weeks says less than a month's name
+  const months = span > 100 * DAY_S ? step([1, 2, 3, 6, 12], 30.5 * DAY_S, 34) : 0;
+  const days = months ? 1 : step([1, 2, 3, 7, 14, 28], DAY_S, named ? 36 : 52);    // "Wed" is 26 px, "Dec 21" 40
   let t = Math.ceil(t0 / 900) * 900;
   for (let k = 0; ; k += 1) {
     while (wall(t).day === wall(t - 900).day) t += 900;    // to the first quarter hour of a day
     if (t > t1) return ticks;
-    if (k % days === 0) ticks.push({ t, label: dateLabel(wall(t)) });
+    const d = wall(t);
+    if (months ? d.day === 1 && (d.month - 1) % months === 0 : k % days === 0) {
+      ticks.push({ t, label: months ? MONTHS[d.month - 1] : named ? weekday(d) : dateLabel(d), day: true });
+    }
     t += 23 * 3600;    // the shortest day there is, where a clock goes forward
   }
 }
 
-// Runs of points without a big gap (a host that was off is not bridged by a straight line).
-function runs(xs) {
-  if (xs.length < 3) return [xs.map((_, i) => i)];
-  const gaps = xs.slice(1).map((x, i) => x - xs[i]).sort((a, b) => a - b);
-  const limit = Math.max(gaps[Math.floor(gaps.length / 2)] * 5, 1e-9);
-  const out = [[0]];
-  for (let i = 1; i < xs.length; i += 1) {
-    if (xs[i] - xs[i - 1] > limit) out.push([]);
-    out[out.length - 1].push(i);
+// -- the words ------------------------------------------------------------------------------------------------
+
+// hkcore/charts.py amount() and spread(), held to them by a test: the terminal writes the same.
+const SIZES = { B: ["B", "KiB", "MiB", "GiB", "TiB", "PiB"], "B/s": ["B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s", "PiB/s"] };
+const TIMES = [[DAY_S, "d"], [3600, "h"], [60, "min"], [1, "s"]];
+const fixed = (v, places) => (v >= 1e15 ? v.toExponential(3) : v.toFixed(places));
+const digits = (v, places) => {
+  const s = fixed(v, places);
+  return s.includes(".") && !s.includes("e") ? s.replace(/0+$/, "").replace(/\.$/, "") : s;
+};
+
+export function amount(v, unit) {
+  let a = Math.abs(v);
+  let number;
+  let of = unit;
+  if (SIZES[unit]) {
+    let k = 0;
+    for (; a >= 1024 && k < 5; k += 1) a /= 1024;
+    [number, of] = [digits(a, 1), SIZES[unit][k]];
+  } else if (unit === "s") {
+    const [size, name] = TIMES.find(([s]) => a >= s) || TIMES[TIMES.length - 1];
+    [number, of] = [digits(a / size, size > 1 ? 1 : 0), name];
+  } else if (unit === "$") {
+    [number, of] = [`$${fixed(a, 2)}`, ""];
+  } else {
+    number = digits(a, a >= 1000 ? 0 : a >= 100 || unit === "%" || unit === "°C" ? 1 : a >= 10 ? 2 : 3);
+  }
+  return `${v < 0 && /[1-9]/.test(number) ? "-" : ""}${number}${of ? ` ${of}` : ""}`;
+}
+
+export function spread(lo, hi, unit) {
+  const [a, b] = [amount(lo, unit), amount(hi, unit)];
+  const of = (s) => s.split(" ").slice(1).join(" ");
+  return `${of(a) === of(b) ? a.split(" ")[0] : a} to ${b}`;
+}
+
+// -- the drawing ----------------------------------------------------------------------------------------------
+
+// At most `n` rows of a tool's own numbers: equal parts of the list, each its lowest, its average and its highest.
+export function downsample(values, n = MAX_ROWS) {
+  const out = [];
+  const count = Math.min(n, values.length);
+  for (let i = 0; i < count; i += 1) {
+    const first = Math.floor((i * values.length) / count);
+    const part = values.slice(first, Math.floor(((i + 1) * values.length) / count));
+    out.push({ x: first + (part.length - 1) / 2, lo: Math.min(...part), avg: part.reduce((s, v) => s + v, 0) / part.length,
+      hi: Math.max(...part) });
   }
   return out;
+}
+
+// What each drawing of a block shows: a name, and its rows ({x, lo, avg, hi}, a hole's avg null), last, low, high, scale and
+// window; none of those when it has no data (`error` says why). `data`: /api/history's answers, or {error}, in the metrics'
+// order.
+function chartItems(spec, data) {
+  if (ownNumbers(spec)) {
+    return Object.entries(spec.series).slice(0, MAX_METRICS).map(([name, values]) => {
+      const nums = Array.isArray(values) ? values.filter(finite) : [];
+      if (!nums.length) return { name };
+      let [low, high] = [nums[0], nums[0]];
+      for (const v of nums) {    // a loop, not Math.min(...nums): spreading 100k+ arguments throws
+        if (v < low) low = v;
+        if (v > high) high = v;
+      }
+      return { name, unit: "", rows: downsample(nums), from: 0, to: Math.max(1, nums.length - 1), low: [0, low],
+        high: [0, high], last: [nums.length - 1, nums[nums.length - 1]],
+        scale: high > low ? [low, high] : [low - 1, high + 1] };
+    });
+  }
+  const { metrics, names } = chartMetrics(spec);
+  return metrics.map((metric, i) => {
+    const d = (Array.isArray(data) && data[i]) || {};
+    const source = `${d.metric || metric}${d.host ? ` on ${d.host}` : ""}`;
+    if (!d.last) return { name: names[i], error: d.error, source };
+    const rows = d.points.map(([x, lo, avg, hi]) => ({ x, lo, avg, hi }));
+    const [at, v] = d.last;    // the line ends at the last sample itself, where its dot is, not at its slice's middle
+    if (at > rows[rows.length - 1].x) rows.push({ x: at, lo: v, avg: v, hi: v });
+    return { ...d, name: names[i], source, rows, timed: true };
+  });
+}
+
+// Where an item's values stand in a drawing `width` px wide.
+function placed(item, width) {
+  const labels = item.scale.map((v) => amount(v, SIZES[item.unit] || item.unit === "s" || item.unit === "$" ? item.unit : ""));
+  const left = Math.ceil(Math.max(...labels.map((s) => s.length)) * CHAR) + 8;
+  const [bottom, top] = [item.scale[0], item.scale[item.scale.length - 1]];
+  const wide = Math.max(1, width - left - RIGHT);
+  const Y = (v) => TOP + ((top - v) / (top - bottom)) * (HEIGHT - TOP - BOTTOM);
+  return { labels, left, wide, Y, zero: Y(Math.min(Math.max(0, bottom), top)),
+    X: (x) => left + ((x - item.from) / Math.max(1, item.to - item.from)) * wide };
 }
 
 const n1 = (v) => v.toFixed(1);
 
-function line(pts) {
-  if (pts.length === 1) return `M${n1(pts[0][0])} ${n1(pts[0][1])}h0.1`;    // a single point shows as a dot
-  return pts.map(([x, y], i) => `${i ? "L" : "M"}${n1(x)} ${n1(y)}`).join("");
-}
-
-// At most `n` rows: equal slices of the x range, each the min of its lows, the mean of its averages and the
-// max of its highs (a year of 5-minute history is ~105k rows; the chart is 346 units wide).
-export function downsample(rows, n = MAX_ROWS) {
-  if (rows.length <= n) return rows;
-  const x0 = rows[0].x;
-  const span = rows[rows.length - 1].x - x0 || 1;
-  const out = [];
-  let cur = null;
-  let slot = -1;
-  for (const r of rows) {
-    const k = Math.min(n - 1, Math.floor(((r.x - x0) / span) * n));
-    if (k !== slot) {
-      if (cur) out.push({ x: cur.x / cur.n, lo: cur.lo, avg: cur.sum / cur.n, hi: cur.hi });
-      cur = { x: 0, n: 0, lo: Infinity, sum: 0, hi: -Infinity };
-      slot = k;
-    }
-    cur.x += r.x;
-    cur.n += 1;
-    cur.sum += r.avg;
-    if (r.lo < cur.lo) cur.lo = r.lo;
-    if (r.hi > cur.hi) cur.hi = r.hi;
-  }
-  out.push({ x: cur.x / cur.n, lo: cur.lo, avg: cur.sum / cur.n, hi: cur.hi });
-  return out;
-}
-
-// One series as an <svg>. rows: [{x, lo, avg, hi}] sorted by x; timed: x is a Unix time.
-function plot(name, all, timed) {
-  const rows = downsample(all);
-  const xs = rows.map((r) => r.x);
-  let lo = Infinity;
-  let hi = -Infinity;
-  for (const r of rows) {    // a loop, not Math.min(...rows): spreading 100k+ arguments throws
-    if (r.lo < lo) lo = r.lo;
-    if (r.hi > hi) hi = r.hi;
-  }
-  const [ymin, ymax] = hi > lo ? [lo, hi] : [lo - 1, hi + 1];
-  const x0 = xs[0];
-  const x1 = xs[xs.length - 1];
-  const pw = W - LEFT - RIGHT;
-  const ph = H - TOP - BOTTOM;
-  const X = (x) => LEFT + (x1 > x0 ? ((x - x0) / (x1 - x0)) * pw : pw / 2);
-  const Y = (v) => TOP + ((ymax - v) / (ymax - ymin)) * ph;
-  const last = all[all.length - 1].avg;
-  const parts = [
-    `<svg class="plot-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(name)}">`,
-    `<title>${esc(name)}</title>`,
-    `<text class="series" x="${LEFT}" y="12">${esc(name)}</text>`,
-    `<text class="last" x="${W - RIGHT}" y="12" text-anchor="end">${esc(fmt(last))}</text>`,
-    `<line class="grid" x1="${LEFT}" y1="${TOP}" x2="${W - RIGHT}" y2="${TOP}"></line>`,
-    `<line class="grid" x1="${LEFT}" y1="${TOP + ph}" x2="${W - RIGHT}" y2="${TOP + ph}"></line>`,
-    `<text class="ylabel" x="${LEFT - 4}" y="${TOP + 4}" text-anchor="end">${esc(fmt(ymax))}</text>`,
-    `<text class="ylabel" x="${LEFT - 4}" y="${TOP + ph}" text-anchor="end">${esc(fmt(ymin))}</text>`,
-  ];
-  const groups = runs(xs);
-  if (rows.some((r) => r.hi > r.lo)) {
-    for (const g of groups) {
-      if (g.length < 2) continue;
-      const top = g.map((i) => `${n1(X(rows[i].x))},${n1(Y(rows[i].hi))}`);
-      const bottom = g.slice().reverse().map((i) => `${n1(X(rows[i].x))},${n1(Y(rows[i].lo))}`);
-      parts.push(`<polygon class="band" points="${top.concat(bottom).join(" ")}"></polygon>`);
+function plot(item, width, words) {
+  const { labels, left, wide, X, Y, zero } = placed(item, width);
+  const parts = [`<svg class="plot-svg" width="${width}" height="${HEIGHT}" viewBox="0 0 ${width} ${HEIGHT}" role="img" ` +
+    `aria-label="${esc(words)}">`];
+  item.scale.forEach((v, i) => {
+    const y = n1(Y(v));
+    parts.push(`<line class="grid" x1="${left}" y1="${y}" x2="${width - RIGHT}" y2="${y}"></line>`,
+      `<text class="ylabel" x="${left - 6}" y="${n1(Y(v) + 4)}" text-anchor="end">${esc(labels[i])}</text>`);
+  });
+  for (const { t, label, day } of item.timed ? timeTicks(item.from, item.to, wide) : []) {
+    const x = X(t);
+    if (day) parts.push(`<line class="grid" x1="${n1(x)}" y1="${TOP}" x2="${n1(x)}" y2="${HEIGHT - BOTTOM}"></line>`);
+    const half = (label.length * CHAR) / 2;    // a label the edge would cut is left out
+    if (x - half >= 0 && x + half <= width + 1) {
+      parts.push(`<text class="tlabel" x="${n1(x)}" y="${HEIGHT - 4}" text-anchor="middle">${esc(label)}</text>`);
     }
   }
-  const d = groups.map((g) => line(g.map((i) => [X(rows[i].x), Y(rows[i].avg)]))).join("");
-  parts.push(`<path class="avg" d="${d}"></path>`);
-  if (timed) {
-    for (const { t, label } of timeTicks(x0, x1)) {
-      const x = X(t);
-      const anchor = x < LEFT + 16 ? "start" : x > W - RIGHT - 16 ? "end" : "middle";
-      parts.push(`<line class="tick" x1="${n1(x)}" y1="${TOP + ph}" x2="${n1(x)}" y2="${TOP + ph + 3}"></line>`);
-      parts.push(`<text class="tlabel" x="${n1(x)}" y="${H - 3}" text-anchor="${anchor}">${esc(label)}</text>`);
+  const groups = [[]];
+  for (const r of item.rows) {
+    if (r.avg === null) groups.push([]);
+    else groups[groups.length - 1].push(r);
+  }
+  // a light wash between the line and zero (or the nearest there is to it), and around the line what each slice's values range over, where that shows
+  const banded = item.rows.some((r) => r.avg !== null && Y(r.lo) - Y(r.hi) > BAND_PX);
+  const at = (r, v) => `${n1(X(r.x))} ${n1(Y(v))}`;
+  let line = "";
+  for (const g of groups.filter((x) => x.length)) {
+    const along = g.map((r) => at(r, r.avg)).join("L");
+    line += `M${along}${g.length > 1 ? "" : "h0.1"}`;    // one alone shows as a dot
+    if (g.length < 2) continue;
+    parts.push(`<path class="wash" d="M${along}L${n1(X(g[g.length - 1].x))} ${n1(zero)}L${n1(X(g[0].x))} ${n1(zero)}Z"></path>`);
+    if (banded) {
+      const around = g.map((r) => at(r, r.hi)).concat(g.map((r) => at(r, r.lo)).reverse());
+      parts.push(`<path class="band" d="M${around.join("L")}Z"></path>`);
     }
   }
-  parts.push("</svg>");
+  parts.push(`<path class="avg" d="${line}"></path>`,
+    `<circle class="last" cx="${n1(X(item.last[0]))}" cy="${n1(Y(item.last[1]))}" r="5"></circle></svg>`);
   return parts.join("");
 }
 
-function noData(name, why) {
-  return `<p class="nodata">${name ? `${esc(name)}: ` : ""}${esc(why || "no data")}</p>`;
+const noData = (name, why) => `<p class="nodata">${name ? `${esc(name)}: ` : ""}no data${why ? ` (${esc(why)})` : ""}</p>`;
+
+function itemHtml(item, i, width, now, said) {
+  const source = said ? `<p class="ch-src">${esc(item.source)}</p>` : "";    // the name is Claude's: what was measured is ours
+  if (!item.rows) return noData(item.name, item.error) + source;
+  const at = (what) => (item.timed ? ` (${when(what[0], now)})` : "");
+  const words = item.low[1] === item.high[1] ? ["no change"]
+    : [`lowest ${amount(item.low[1], item.unit)}${at(item.low)}`, `highest ${amount(item.high[1], item.unit)}${at(item.high)}`];
+  if (item.first) words.unshift(`since ${when(item.first, now)}`);
+  const last = amount(item.last[1], item.unit);
+  return `<div class="ch" data-i="${i}">` +
+    `<div class="ch-h"><span class="ch-n">${esc(item.name)}</span> <span class="ch-v">${esc(last)}</span></div>` +
+    `<p class="ch-s">${words.map((w) => `<span class="nowrap">${esc(w)}</span>`).join("&nbsp;· ")}</p>` +
+    `<div class="ch-p">${plot(item, width, `${item.name}: ${last}, ${words.join(", ")}`)}</div>${source}</div>`;
 }
 
-// seriesData (the history form): [{name, points: [[ts, min, avg, max], ...], error?}]. For the inline
-// form it is not needed: the numbers are in spec.series.
-export function renderChart(spec, seriesData) {
-  const items = [];
-  let more = 0;
-  if (spec && spec.series && typeof spec.series === "object" && !Array.isArray(spec.series)) {
-    const all = Object.entries(spec.series);
-    more = Math.max(0, all.length - MAX_METRICS);
-    for (const [name, values] of all.slice(0, MAX_METRICS)) {
-      const nums = Array.isArray(values) ? values.filter(finite) : [];
-      items.push({ name, rows: nums.map((v, i) => ({ x: i, lo: v, avg: v, hi: v })), timed: false });
-    }
-  } else {
-    more = spec ? chartMetrics(spec).more : 0;
-    for (const s of (Array.isArray(seriesData) ? seriesData : []).slice(0, MAX_METRICS)) {
-      const rows = (Array.isArray(s.points) ? s.points : [])
-        .filter((p) => Array.isArray(p) && p.length >= 4 && finite(p[0]) && finite(p[1]) && finite(p[2]) && finite(p[3]))
-        .map(([x, lo, avg, hi]) => ({ x, lo: Math.min(lo, avg, hi), avg, hi: Math.max(lo, avg, hi) }))
-        .sort((a, b) => a.x - b.x);
-      items.push({ name: String(s.name ?? ""), rows, timed: true, error: s.error });
-    }
+// A block's charts as markup. `width`: of their place, in px; `now`: the hub's time; `range`: the window the detail's row
+// has chosen ("": no row); `said`: the block is Claude's.
+export function renderChart(spec, data, { width = 346, now = Date.now() / 1000, range = "", said = false } = {}) {
+  const items = chartItems(spec, data);
+  const own = ownNumbers(spec);
+  const { own: named, more: left } = own ? {} : chartMetrics(spec);
+  const title = typeof spec.title === "string" ? spec.title : "";
+  // one chart that isn't named goes by the block's title
+  if (title && items.length === 1 && !named) items[0].name = title;
+  const more = own ? Math.max(0, Object.keys(spec.series).length - MAX_METRICS) : left;
+  return (title && (items.length !== 1 || named) ? `<p class="ch-t">${esc(title)}</p>` : "") +
+    (range ? `<div class="ranges" role="group" aria-label="How far back">${RANGES.map(([since, label]) =>
+      `<button type="button" class="range" data-since="${since}" aria-pressed="${since === range}">${label}</button>`).join("")}</div>` : "") +
+    (items.length ? items.map((item, i) => itemHtml(item, i, width, now, said)).join("") : noData("", "")) +
+    (more ? `<p class="nodata">… ${more} more not shown</p>` : "");
+}
+
+// What stands under a finger or the mouse `px` from the left of drawing `i`: {x, y} of the nearest row there, its value, what
+// it ranges over within its slice ("" when that says the same) and its time. null where nothing is drawn.
+export function readChart(spec, data, i, px, { width, now }) {
+  const item = chartItems(spec, data)[i];
+  if (!item || !item.rows) return null;
+  const { X, Y } = placed(item, width);
+  let best = null;
+  for (const r of item.rows) {
+    if (r.avg !== null && (!best || Math.abs(X(r.x) - px) < Math.abs(X(best.x) - px))) best = r;
   }
-  const note = more ? `<p class="nodata">\u2026 ${more} more not shown</p>` : "";
-  if (!items.some((it) => it.rows.length)) {
-    const why = items.map((it) => it.error).find(Boolean);
-    return noData("", why ? `no data (${why})` : "no data") + note;
-  }
-  return items.map((it) => (it.rows.length ? plot(it.name, it.rows, it.timed) : noData(it.name, it.error))).join("") + note;
+  const value = amount(best.avg, item.unit);
+  const range = spread(best.lo, best.hi, item.unit);
+  const clocked = (item.to - item.from) / item.rows.length < DAY_S;    // a slice of days has no time of day
+  return { x: X(best.x), y: Y(best.avg), value, range: range === spread(best.avg, best.avg, item.unit) ? "" : range,
+    time: item.timed ? when(best.x, now, clocked) : "" };
 }
