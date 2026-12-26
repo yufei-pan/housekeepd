@@ -325,13 +325,26 @@ def test_a_resolved_in_a_summary_counts_as_told_and_its_newer_fail_in_one_drops_
     """A fail that went out in a summary overtakes the older "Resolved" as one that went out alone does; a "Resolved" of
     something else, or of a fail that never got out, still goes."""
     n = make(store, ntfy)
-    for title in ("Resolved: web1: a", "Resolved: web1: b", "Resolved: web1: c"):
-        store.update_push(store.queue_push("resolved", title, "b", 3, T), attempts=1, next_try=T + 960, error="x")
-    store.update_push(store.queue_push("fail", "web1: a", "b", 4, T + 1), status="merged")
-    store.update_push(store.queue_push("fail", "web1: c", "b", 4, T + 1), status="cancelled")    # it cleared unsent
+
+    def case(unit, host="web1"):
+        return store.add_case(host=host, source="finding", kind="rule", ident="host/unit:" + unit, title=unit, opened=T)
+
+    for unit in "abcd":
+        store.update_push(store.queue_push("resolved", "Resolved: web1: " + unit, "b", 3, T, case_id=case(unit)), attempts=1,
+                          next_try=T + 960, error="x")
+    for unit, status, host in (("a", "merged", "web1"), ("c", "cancelled", "web1"), ("d", "sent", "web2")):    # c cleared unsent
+        store.update_push(store.queue_push("fail", "%s: %s" % (host, unit), "b", 4, T + 1, case_id=case(unit, host)),
+                          status=status, sent=T + 1)
     n.pump(T + 960)
-    assert [p[1]["Title"] for p in ntfy.posts] == ["Resolved: web1: b", "Resolved: web1: c"]
-    assert statuses_of(store)[:3] == ["cancelled", "sent", "sent"]
+    assert [p[1]["Title"] for p in ntfy.posts] == ["Resolved: web1: b", "Resolved: web1: c", "Resolved: web1: d"]
+    assert statuses_of(store)[:4] == ["cancelled", "sent", "sent", "sent"]
+
+
+def test_a_resolved_from_before_pushes_named_their_case_still_goes(ntfy, store):
+    n = make(store, ntfy)
+    store.queue_push("resolved", "Resolved: web1: a", "b", 3, T)
+    n.pump(T)
+    assert statuses_of(store) == ["sent"]
 
 
 def test_refused_is_not_retried_and_errors_are(ntfy, store):
@@ -814,12 +827,14 @@ def _pump_of(n, store):
     return lambda: note.pump(T)
 
 
-@pytest.mark.parametrize("make_act", [_digest_of, _summary_of, _pump_of])
-def test_the_digest_the_summary_and_the_pump_cost_their_lines(make_act, store):
-    """Past what a body can hold, more lines add only their own reading: four times as many cost under eight times the
-    CPU time (a cost that grows with the lines is about 4 of those times, one that grows with their square about 16)."""
+@pytest.mark.parametrize("make_act, more", [(_digest_of, 20000), (_summary_of, 20000), (_pump_of, 40000)])
+def test_the_digest_the_summary_and_the_pump_cost_their_lines(make_act, more, store):
+    """Past what a body can hold, more lines add only their own reading: `more` cost under eight times the CPU time of 5,000
+    (four times as many lines are about 4 of those times when the cost grows with them, and about 16 when it grows with their
+    square). The pump's own reading hides a search through what it merged at 20,000: at 40,000 it costs 5 times as much
+    without one and 13 with it."""
     small = _cpu(make_act(5000, store))    # over BODY_MAX lines
-    act = make_act(20000, store)
+    act = make_act(more, store)
     assert _cpu(act) <= 8 * max(small, 0.02)    # 0.02 s: under it a reading is the clock's blur (test_hk_one_pass.py)
 
 

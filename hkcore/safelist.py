@@ -49,6 +49,8 @@ CHECK_RUNS, CHECK_MIN_S, CHECK_MAX_S = 3, 300, 1800    # the check deadline: CHE
 # results of a run whose tool started: they count for came back ("unchecked" ran too, and "at most once a day" counts it)
 RAN = ("running", "checking", "worked", "failed", "unchecked")
 AFTER_RESTART = "judged by the finding after a restart"
+CARD_OFF = "its card was turned off"    # why a run ends unchecked
+UNSEEN = "its finding was closed with no run seeing it clear"    # the other why: Expected, a person's word, a host gone
 PAUSED = ". Auto-fix paused."
 HOST_DOWN_TWICE = "the host stopped answering during the fix, twice"
 
@@ -485,25 +487,25 @@ class SafeList:
             self._note(run["case_id"], now, "auto-fix ran: %s%s; the finding decides" % (
                 entry["label"], not_confirmed(reason)), output)
 
-    def finding_closed(self, row, now, off=False):
-        """The finding closed: a run being checked for it worked (its digest line), unless `off`: its card was turned
-        off, so nothing says the fix worked and the run ends unchecked. Called under the engine's lock, before its
-        case closes."""
+    def finding_closed(self, row, now, off=False, unseen=False):
+        """The finding closed: a run being checked for it worked (its digest line), unless `off` (its card was turned
+        off) or `unseen` (closed quietly, with no run seeing it clear): then nothing says the fix worked and the run ends
+        unchecked. Called under the engine's lock, before its case closes."""
         with self._lock():
             for run in self.store.safe_runs(host=row["host"], key=row["ident"], open_only=True):
                 if run["finding_id"] == row["id"] and run["result"] == "checking":
-                    if off:
-                        self._unchecked(run, now)
+                    if off or unseen:
+                        self._unchecked(run, now, CARD_OFF if off else UNSEEN)
                     else:
                         self._worked(run, now)
                         self._note(run["case_id"], now, "auto-fix worked: the finding cleared"
                                    + not_confirmed(run["reason"], run["ended"] is not None))
 
-    def _unchecked(self, run, now, **fields):
-        """The finding closed because its card was turned off: nothing says the fix worked, so the run ends unchecked
-        (never counted worked, never in the digest's fixed lines)."""
-        self.store.update_safe_run(run["id"], result="unchecked", judged=now, reason="its card was turned off", **fields)
-        self._note(run["case_id"], now, "auto-fix not checked: its card was turned off")
+    def _unchecked(self, run, now, why=CARD_OFF, **fields):
+        """Nothing says whether the fix worked (`why`), so the run ends unchecked: never counted worked, never in the
+        digest's fixed lines, and no failure either, so no push and no pause."""
+        self.store.update_safe_run(run["id"], result="unchecked", judged=now, reason=why, **fields)
+        self._note(run["case_id"], now, "auto-fix not checked: " + why)
 
     def _worked(self, run, now):
         """The run worked. Its host and key stay held until the verdict time plus the largest check window among
@@ -515,10 +517,11 @@ class SafeList:
         self.store.update_safe_run(run["id"], result="worked", deadline=now + window, judged=now)
 
     def tick(self, now):
-        """Runs past their deadline are judged by their finding: closed, it worked; still open, it failed (a push,
-        and the entry pauses); gone altogether (thinned), it failed too. Each run is judged in its own try: one bad
-        row never stops the others, and the first error is raised once all have been judged. Called under the
-        engine's lock."""
+        """Runs past their deadline are judged by their finding: closed, it worked; seen again since the fix, it failed (a
+        push, and the entry pauses); gone altogether (thinned), it failed too. Still open and not seen since, nobody
+        knows yet: the run stays `checking` until a run of its card has looked, and holds nothing past its deadline, so
+        the finding's case decides as any does. Each run is judged in its own try: one bad row never stops the others,
+        and the first error is raised once all have been judged. Called under the engine's lock."""
         with self._lock():
             first = None
             for run in self.store.safe_runs(open_only=True):
@@ -544,6 +547,9 @@ class SafeList:
         if finding["closed"] is not None:
             self._worked(run, now)
             return
+        # a tool that never reported was over by its timeout, or by the restart that cut it: the deadline counts from there
+        if finding["last_seen"] <= (run["ended"] or run["deadline"] - CHECK_MAX_S):
+            return    # nobody looked since the fix, or no run could tell: a later tick judges, once one has
         text = one_line(finding["text"] or "")
         if run["ended"] is None:    # the tool never reported (a restart, or a run that never came back)
             why = "auto-fix failed: %s ran, but %s is still there" % (entry["label"], text)

@@ -8,6 +8,8 @@ import sys
 import hktool
 from hktool import Report, run_cmd
 
+RESTART_S = 90    # how long systemctl restart is waited for. A start that waits for one of its parts to fail took 62 s
+#   (2026-12-25): at 40 s the answer was "is still restarting", and not that failure
 SUFFIXES = (".service", ".socket", ".timer", ".mount", ".automount", ".target", ".path", ".slice", ".scope", ".swap", ".device")
 
 
@@ -70,7 +72,9 @@ def main(argv=None, run=run_cmd, out=None):
                          "it by hand)\n" % (unit, why))
         return 2
     report = Report()
-    rc, _, err = run(["systemctl", "restart", "--", unit], timeout=40)
+    report.md("Restarting `%s`, for %d s at most." % (unit, RESTART_S))
+    report.emit(out)    # at once: whoever watches the run sees something while systemctl waits
+    rc, _, err = run(["systemctl", "restart", "--", unit], timeout=RESTART_S)
     _, status, _ = run(["systemctl", "status", "--no-pager", "-n", "20", "--", unit], timeout=10)
     report.log(status.splitlines() or ["(no status output)"], unit)
     if rc != 0:

@@ -296,7 +296,8 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   still pushes); the page has it at once.
 - A push that ntfy didn't take is tried again until it goes out or its problem clears, at the latest every 16 minutes.
   While pushes fail, the housekeepd card says since when and why, and once that has lasted 10 minutes the watchdog
-  (below) tells you from another host.
+  (below) tells you from another host, until a push goes out again. When nothing else is left to send, a quiet push
+  that says "pushes go out again" is sent for that.
 
 Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns copied from claude-scrub). It also
 takes out the exact contents of the files under `secret_paths` (your key folder, say; not what is public in them: a
@@ -418,7 +419,11 @@ whose card's latest run shows exactly that button. One already open when you app
 once a day, and only one fix runs or is checked per host and key at a time, whichever entries or cards share it: the
 others wait, and their cases take the normal path. Its verdict comes from the finding: it worked when the finding
 clears by the check deadline, three card runs after the fix, but at least 5 and at most 30 minutes after it. A fix
-that worked sends no push. A fix that fails, a finding still there at that time, a problem that comes back within 26
+that worked sends no push. When no run of the card saw the finding after the fix (its host didn't answer, say), nobody knows
+whether it worked yet: the case pushes as it would without a fix, and the run goes on being checked until a run of the
+card has looked. If the finding is still there then, the fix failed; if it has cleared, it worked. A finding that is
+closed without any run seeing it clear (marked Expected, or closed on your word) ends the check as not checked. A fix
+that fails, a finding still there at that time, a problem that comes back within 26
 hours of the last run ("again the next night" for a daily job; a different fix button for the same problem is a
 different rule, not a comeback), or a fix that can't run (its tool is gone, broken or
 no longer `auto`) sends one push at fail priority and pauses the entry until you resume or remove it. A host that is
@@ -465,8 +470,9 @@ no Dismiss, and neither does a hog (the model decides whether its case pushes) o
 clears); a look you opened at a warn or a fail, and a detector's case, take Dismiss on the case, and the finding
 stays.
 
-**Expected.** On a security case, **Expected** (or `hk case <id> expected`) marks its item fine from then on. On a
-group it marks all of them, and a later new one still alerts.
+**Expected.** On a security case, **Expected** (or `hk case <id> expected`) marks its item fine from then on, and takes
+back an alert of its case that has not gone out yet. On a group it marks all of them, and a later new one still alerts. The
+item's card runs again 10 seconds after your last such tap, so many in a row run it once.
 
 **Resolve.** When you or Claude fixed what a case is about, tap **Resolve** (or `hk resolve <id> [reason]`). On a case
 about a finding (a failing check, a security item, a hog) it runs that finding's check on its host now, and the case
@@ -649,7 +655,7 @@ security notes first and then oldest first, with no daily cap and, unless `max_r
 changes the mode decides: the classifier in `auto`, a tap in `default`. If Claude settles the note, that is one Inbox line in the digest and no push. If it needs you, its
 prompt pushes. If it ends with the note open, the note stays under "Needs you", labelled `Claude looked`, and an
 urgent or security note pushes the result. One try only: a pick-up that fails stays there too, labelled `for Claude
-Code`, and Ask Claude tries again. After a failed turn nobody typed, no note is picked up for an hour, with one push
+Code`, and Ask Claude tries again. After a failed turn nobody asked for, no note is picked up for an hour, with one push
 saying so, so a login or network outage doesn't spend every waiting note's only try; after that hour one note tries at
 a time until a turn ends well, so a long outage costs a note an hour and one push. The digest's "Needs Claude Code"
 counts the notes labelled `for Claude Code`, not those Claude looked at.
@@ -831,8 +837,9 @@ and pushes at once, whatever the hour, with its first paragraph. Past 4 pushes i
 
 The scout looks once a day at `[scout] at`, taking a slot like any turn nobody asked for; `hk scout` starts one now, beside
 that, and needs no `at`. One runs at a time: one still on at the next `at` is replaced by the new one (its prompts denied, saying a newer run took over). A good turn closes its case, and its closing
-text is what the next run reads. A failed one is the usual "Claude Code is failing" push and stays open until the next `at`, which closes it and tries again; out of
-limit is `limited`, as anywhere.
+text is what the next run reads. A failed one stays open until the next `at`, which closes it and tries again; out of
+limit is `limited`, as anywhere. A failed look that nobody started or answered is the usual "Claude Code is failing" push; one you started with
+`hk scout` or the page, or whose prompt you answered, says so on its case alone.
 
 The scout's turn runs in `[agent] turn_mode`, as every turn does, with an allow list of its own and every turn's
 asks and denies, and `Bash`, `Read`, `WebSearch` and `WebFetch` its only tools: it reads the fleet through `hk`, the web
@@ -858,7 +865,8 @@ marked seeded and not reviewed.
                              next line and each digest say so
     hk tool enable <name>    turn it back on, due at once (also: on)
     hk tool propose <folder> [--replaces TOOL]...   send a tool for review (what Claude Code runs; nothing runs until
-                             you approve). Its name must be new; --replaces turns that repo tool off when approved
+                             you approve). An approved tool's own name again is a new version of it; a repo tool's
+                             name is refused: a new name with --replaces turns that one off when approved
     hk tool approve <proposal>   install exactly what was reviewed (<proposal> is the proposal's number, not the
                              case's: `hk case <case>` shows the review and says which)
     hk tool reject <proposal> [reason...]   say no; Claude Code is told not to propose it again unless asked
@@ -1091,9 +1099,11 @@ safe-list rule, and triage never proposes one.
   The card finds the names in lines of three shapes: `  FAILED  <name>`, `== <name>: FAILED` and
   `!! <name> failed`, in the failed run's own journal (what its processes logged, and systemd's own lines about the run,
   so a run killed before it printed still shows why in `--detail`), or in the unit's last 400 lines when systemd gives no
-  run id (a run's journal with no lines names no step). When journalctl gives no answer, the card is one line, `update status not read:
-  journalctl for <unit>'s log gave no answer`, with exit 3 and no finding or button: a journal not read is no list of
-  steps, and an open case keeps the Retry it had. The card's other reads work the same way (systemctl for the unit's
+  run id (a run that logged nothing itself names no step). When journalctl gives no answer, the card is one line,
+  `update status not read: journalctl for <unit>'s log gave no answer`, with exit 3 and no finding or button: a journal
+  not read is no list of steps, and an open case keeps the Retry it had. A journal that answers with no line at all for
+  the run, not even systemd's own (it lost them), still leaves the unit's own verdict: a failed run is a failed run,
+  with no step named and no Retry. The card's other reads work the same way (systemctl for the unit's
   timer, for `update.service` beside apt or dnf, and for the failed run's id; journalctl for how the last run ended,
   after a reboot): no answer is never "never ran" or no apps line. The reads made only for a run's notes are an
   exception (see "The update run's notes"), and so is the pending-reboot check: the card shows everything else and one
@@ -1121,8 +1131,9 @@ safe-list rule, and triage never proposes one.
     journal, by exact message, whatever the journal's length. Without it, a run that otherwise ended success
     was whole, and the tool reports `fail … the update script did not take the step hand-off, so every step ran`.
     This covers a script that never reads the file and one that ignored a stale file. A run that failed keeps its
-    own `fail` text, with `; the step hand-off was not taken` appended. When the run's invocation can't be found or
-    journalctl fails, a run that ended success gets `note … could not tell whether the step hand-off was taken`.
+    own `fail` text, with `; the step hand-off was not taken` appended. When the run's invocation can't be found,
+    journalctl fails or the journal holds not one line of the run, a run that ended success gets
+    `note … could not tell whether the step hand-off was taken`.
   - The 120 s age starts when `update-retry` writes the file. A unit whose start waits on an `After=` dependency
     for longer than that runs every step, and is reported the same way.
 
@@ -1160,7 +1171,8 @@ safe-list rule, and triage never proposes one.
     at the check deadline);
   - `fail the update script did not take the step hand-off, so every step ran`, for a run that otherwise ended
     success (a failed run gets its own text plus `; the step hand-off was not taken`);
-  - `note could not tell whether the step hand-off was taken`, which is not a confirmation;
+  - `note could not tell whether the step hand-off was taken`, which is not a confirmation (no invocation id, a
+    journalctl that fails, or a journal that holds not one line of the new run);
   - `note <unit> is still running after 85 min`, which is not a confirmation: the Updates card judges the run;
   - `note <unit> is running now, so nothing was started; the Updates card will judge it`: no start, no hand-off file,
     and no pause at once of an approved auto-fix (the finding decides at the check deadline).
@@ -1199,7 +1211,8 @@ The shape is a contract between the card and the scripts:
 - The card reads the run the way it reads a failed one: by the run's id, or the unit's last 400 lines when systemd
   gives none. Those lines can hold an earlier run's summary too, so its notes show with the last run's, and close
   only once its lines are no longer among the 400.
-- When a read made only for the notes gives no answer (systemctl for the run's id, or journalctl), the card prints
+- When a read made only for the notes gives no answer (systemctl for the run's id, or journalctl), or not one line
+  for the run (systemd logs some about every run, so the journal lost them), the card prints
   what it has read and exits 3, so no note closes for that. A read that a failed run's steps (and so its Retry) or a
   stale run's `--detail` log needs still makes the card one line, as above: an open case keeps the Retry it had.
 - Only `update.service` is read for notes. The distribution's own units are not, whatever their journals hold.

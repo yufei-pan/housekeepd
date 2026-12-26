@@ -84,7 +84,8 @@ UNHELD_IN_CONTAINERS = "what no package holds inside containers (an image's own 
 UNCAPPED = 1 << 16    # a cell's limit when nothing is to be cut
 KERNEL = "linux"    # the carrier of the running kernel's known-exploited hits on a pacman host, whatever package it came
 #   from: the key holds when an upgrade replaces the package while the old kernel still runs
-KERNEL_RECORDS = "the kernel's known-exploited records"    # the source the kernel's canary vouches for
+KERNEL_RECORDS = "the kernel's known-exploited records"    # the source the kernel's canary vouches for, OSV's records of
+#   the list's kernel entries: a name of their own, so that one not read costs no other question
 OSV_NO_RANGES, OSV_NO_RECORD = "no version data the rule reads", "OSV has no record"    # why a pacman host's kernel
 #   entry is not judged
 REDHAT = "Red Hat"    # the source of a RHEL-family host's kernel records, as `Not answered:` names it
@@ -420,8 +421,9 @@ def kernel_subject(r, kev, release):
     An open entry is a hit on one subject, `linux` at the upstream version, which runs (the running kernel always
     does): its key is the same whatever package the kernel came from. A record with no version data, or OSV's own 404,
     is not judged, counted on the card and named in --detail. A record read that fails stops the reading (`Run.ask`):
-    hits judged before it stand, and the card prints no count of the kernel's. A release that names no upstream version
-    (a release candidate, an odd string) is Not asked; with no list nothing is asked."""
+    hits judged before it stand, and the card prints no count of the kernel's. It is the kernel's alone, though OSV
+    answers for the rest too: the host's programs and tools and the containers are asked all the same. A release that
+    names no upstream version (a release candidate, an odd string) is Not asked; with no list nothing is asked."""
     version = cvefeeds.upstream_version(release)
     if version is None:
         r.named["the running kernel"] = 1
@@ -435,8 +437,8 @@ def kernel_subject(r, kev, release):
         return
     k = Kernel(release, version, not_judged={OSV_NO_RANGES: [], OSV_NO_RECORD: []})
     for cve in [canary] + [c for c in entries if c != canary]:
-        record = r.ask("OSV", r.feeds.osv_record, cve)
-        if r.facts.missed("OSV"):
+        record = r.ask(KERNEL_RECORDS, r.feeds.osv_record, cve)
+        if r.facts.missed(KERNEL_RECORDS):
             return
         if cve == canary:
             check = cvefeeds.kernel_verdict(record, at) if record else None

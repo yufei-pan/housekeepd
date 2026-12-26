@@ -646,6 +646,11 @@ def test_clean_out_takes_only_digit_named_run_folders_and_counts_only_those_towa
     assert sorted(p.name for p in state.iterdir()) == sorted(others + ["5", "history.sqlite"])
 
 
+def test_the_store_is_thinned_once_a_day():
+    """Every keep time is in days, and a pass holds the store's lock while it reads both metric tables."""
+    assert _daemon_module().THIN_S == 86400 and 'every("thin", THIN_S, store.thin, stop)' in DAEMON.read_text()
+
+
 def test_digest_extras_merge_the_cases_the_safe_list_and_what_claude_waits_on():
     module = _daemon_module()
     asked = []

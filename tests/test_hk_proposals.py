@@ -430,6 +430,26 @@ def test_a_frozen_copy_gone_cant_be_approved(engine):
     assert not installed(engine).exists()
 
 
+def test_a_proposal_that_no_longer_loads_says_so_and_cant_be_approved(engine):
+    """A host its tool.toml names left the fleet while it waited. What the file says after the error is unread, so no fact is
+    shown for it (they would read "Runs on no host", "Has no schedule"), and an Approve would install a broken tool."""
+    toml = 'title = "Mine"\ncard = true\nevery = "5m"\nhost = "gpu1"\nchanges = false\n'
+    made = propose(engine, files={**FILES, "tool.toml": toml})
+    assert review_of(engine, made)["facts"]["hosts"] == ["gpu1"]
+    gone = next(h for h in engine.hosts if h.name == "gpu1")
+    engine.hosts.remove(gone)
+    review = review_of(engine, made)
+    assert review["words"][0].startswith("It doesn't load any more: ") and "gpu1" in review["words"][0]
+    assert review["words"][1] == "A new tool" and review["facts"] == {} and review["facts_words"] == []
+    assert {f["path"] for f in review["files"]} == {"run", "tool.toml", "lib/help.txt"}    # the files still show
+    with pytest.raises(ProposalRefused) as e:
+        engine.proposals.approve(made["proposal"], "page", NOW)
+    assert str(e.value) == review["words"][0]
+    assert not installed(engine).exists() and engine.store.proposal(made["proposal"])["state"] == "open"
+    engine.hosts.append(gone)
+    assert engine.proposals.approve(made["proposal"], "page", NOW)["tool"] == "mine"    # it can wait for the host
+
+
 def test_approve_twice_is_gone(engine):
     made = propose(engine)
     engine.proposals.approve(made["proposal"], "page", NOW)

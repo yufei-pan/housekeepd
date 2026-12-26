@@ -412,6 +412,14 @@ def test_system_file_covers_the_specs_list_and_names_no_path():
     assert not re.search(r"(?<![\w.`])/[a-z]+/", text)
 
 
+def test_system_file_says_how_a_tool_is_changed_as_the_code_takes_it():
+    """The same name again is a new version (Proposals.propose refuses only a repo tool's name); a turn told that a name must
+    be new left the user with two versions, two cards and two schedules."""
+    text = " ".join((HK / "hkcore" / "agent-system.md").read_text().split())
+    assert "must be new" not in text and "To change a tool you wrote, propose the same name again" in text
+    assert "A repo tool's name is refused: propose a new name with `--replaces <repo tool>`" in text
+
+
 def test_system_file_says_what_is_the_users_what_is_refused_and_what_a_subagent_is_told():
     """No `hk` write takes a tap by a rule of ours: the standing changes wait for the user's words. What `hk` refuses is
     named with no spelling to get round it, and no text tells a turn to respell a word. A subagent gets none of this

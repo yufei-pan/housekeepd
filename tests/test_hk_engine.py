@@ -16,9 +16,9 @@ from hk_testlib import HOSTS_TOML, FakeNtfy, make_tool, wait_until
 from hkcore.blocks import segments, strip_spans
 from hkcore.cases import HOG_AGAIN_S, WAIT_S
 from hkcore.config import AgentConfig, Config, find_host, load_hosts
-from hkcore.engine import (CUT_NOTE, DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, HEALTH_STALE_S, METRICS_MAX, UNREACHABLE,
-                           UNREACHABLE_AFTER_S, Engine, fold_notes)
-from hkcore.notify import digest_text
+from hkcore.engine import (CUT_NOTE, DEBOUNCE_RUNS, EVENT_KEEP_S, EXPECT_SETTLE_S, GREY_WARN_S, HEALTH_STALE_S,
+                           METRICS_MAX, UNREACHABLE, UNREACHABLE_AFTER_S, Engine, fold_notes)
+from hkcore.notify import Notifier, PushError, digest_text
 from hkcore.runner import RunResult
 from hkcore.store import Store
 from hkcore.term import render_dashboard
@@ -518,6 +518,60 @@ def test_after_an_outage_the_phones_last_word_is_true(tmp_path, then_clears):
         ntfy.stop()
 
 
+@pytest.mark.parametrize("how", ["another number", "through a warn", "another finding"])
+def test_a_resolved_is_matched_to_its_newer_fail_by_what_they_are_about(tmp_path, how):
+    """The newer fail reads otherwise (`resets in 5d0h`, then `4d20h`), and is a finding of its own, or the same one after a
+    warn: its push went out, so the "Resolved" still waiting would read as its end. Another finding's fail ends nothing."""
+    from hkcore.notify import Notifier
+    sent, down = [], []
+
+    def send(url, title, *a, **kw):
+        if down:
+            raise PushError("ntfy unreachable: x")
+        sent.append(title)
+
+    engine = make_engine(tmp_path)
+    notifier = engine.notifier = engine.cases.notifier = Notifier(engine.store, engine.config, clock=engine.clock, send=send)
+    line = "fail [quota] the quota resets in %s"
+    try:
+        fail_twice(engine, "vps", line % "5d0h")
+        notifier.pump(engine.clock.t)
+        down.append(1)
+        if how == "through a warn":
+            feed(engine, "host", "vps", [line.replace("fail", "warn") % "5d0h"])
+        else:
+            cleared(engine)
+        notifier.pump(engine.clock.t)    # the "Resolved" fails, and retries on a clock of its own
+        [resolved] = [p for p in engine.store.unsent_pushes() if p["kind"] == "resolved"]
+        engine.store.update_push(resolved["id"], next_try=engine.clock.t + 3600)
+        down.clear()
+        fail_twice(engine, "vps", line % "4d20h" if how != "another finding" else FRPS)
+        notifier.pump(engine.clock.t)
+        engine.clock.t += 3600
+        notifier.pump(engine.clock.t)
+        news = ["vps: the quota resets in 5d0h", "vps: the quota resets in 4d20h"]
+        assert sent == (news if how != "another finding" else
+                        [news[0], "vps: frps.service failed", "Resolved: " + news[0]])
+    finally:
+        engine.close()
+        engine.store.close()
+
+
+def test_an_expected_tap_withdraws_the_alerts_that_still_wait(engine):
+    """ntfy was away, or the window held them: nine alerts of findings just marked Expected went out in a summary. What
+    else its case pushes (Claude's question, say) still goes, and so does another case's alert."""
+    from hkcore.notify import Notifier
+    engine.notifier = engine.cases.notifier = Notifier(engine.store, engine.config, clock=engine.clock)
+    case = new_listener_pushed(engine)
+    engine.store.queue_push("security", "hub: one more", "b", 4, engine.clock.t, case_id=case["id"])    # its group grew
+    engine.store.queue_push("prompt", "hub: Claude asks", "b", 4, engine.clock.t, case_id=case["id"])
+    engine.store.queue_push("security", "hub: another", "b", 4, engine.clock.t, case_id=case["id"] + 1)
+    engine.mark_expected(case["id"], engine.clock.t)
+    rows = engine.store._dicts("SELECT kind, status FROM pushes ORDER BY id")
+    assert [(r["kind"], r["status"]) for r in rows] == [("security", "cancelled"), ("security", "cancelled"),
+                                                        ("prompt", "queued"), ("security", "queued")]
+
+
 def test_warn_and_note_never_push(engine):
     for _ in range(4):
         feed(engine, "updates", "gpu1", ["warn [update] daily update failed", "note [reboot] reboot pending"])
@@ -680,9 +734,26 @@ def test_a_run_that_never_left_hub_does_not_reach_the_host(engine, capsys):
     assert not due(engine, "updates", "router")    # nothing marked due either
     unreachable_minutes(engine, "router", 1)
     assert kinds(engine) == ["fail"]    # still the one open finding: no second push
-    feed(engine, "host", "router", [], exit=None, timed_out=True, reason="timed out after 55 s")    # router answered
-    assert kinds(engine) == ["fail", "resolved"]
     assert "fork failed" in capsys.readouterr().err
+
+
+def test_a_run_the_core_had_to_kill_is_no_answer_from_the_host(engine):
+    """Nothing came back in the core's own time (`exit` None): the host may be gone and its ssh connection not know it yet.
+    The wrapper's timeout, on the host, is one: exit 124."""
+    unreachable_minutes(engine, "router", 7)    # its case pushed at minute 6
+    assert kinds(engine) == ["fail"]
+    feed(engine, "host", "router", [], exit=None, timed_out=True, reason="timed out after 55 s")
+    assert kinds(engine) == ["fail"] and level_of(engine, "router", "hk:unreachable") == "fail"
+    feed(engine, "host", "router", [], exit=124, timed_out=True, reason="timed out after 30 s")
+    assert kinds(engine) == ["fail", "resolved"] and level_of(engine, "router", "hk:unreachable") is None
+
+
+def test_killed_runs_do_not_put_a_hosts_outage_off(engine):
+    feed(engine, "host", "router", [])
+    for _ in range(3):
+        feed(engine, "updates", "router", [], exit=None, timed_out=True, reason="timed out after 55 s")
+    feed(engine, "host", "router", [], exit=255, unreachable=True, reason=NO_ROUTE)    # 240 s since it last answered
+    assert level_of(engine, "router", "hk:unreachable") == "fail"
 
 
 def test_a_tool_unreachable_on_a_host_others_reach_warns_after_ten_minutes(engine):
@@ -1765,6 +1836,38 @@ def test_broken_card_tool_is_grey(tmp_path):
 # -- scheduling and errors ------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("then", ["reached", "raised", "failed"])
+def test_a_run_that_never_reached_its_host_is_due_again_in_a_minute(engine, then):
+    """A reboot cuts the runs that started beside it: a card with a ten-minute or a daily pace must not show what it read
+    before the reboot for a whole pace more. One that did reach its host waits its pace, whatever its tool did."""
+    key = ("updates", "router")
+    engine.runner.script[key] = result("updates", "router", NOW, exit=255, unreachable=True, reason="unreachable: ssh exit 255")
+
+    def run_all():
+        for f in engine.tick(engine.clock.t):
+            f.result(10)
+
+    run_all()
+    assert engine.next_due[key] == NOW + 60 and engine.next_due[("updates", "gpu1")] == NOW + 600
+    engine.clock.t += 60
+    engine.runner.script[key] = {"reached": "", "raised": OSError("fork failed"),
+                                 "failed": result("updates", "router", NOW, exit=1, reason="exit 1")}[then]
+    run_all()
+    assert engine.next_due[key] == NOW + 660
+
+
+def test_a_host_that_is_down_is_not_asked_every_minute_by_its_slow_cards(engine):
+    """Its unreachable finding is open, so all its cards are due as soon as one run reaches it: nothing to hurry for."""
+    key = ("updates", "router")
+    unreachable_minutes(engine, "router", 4)
+    engine.runner.script[key] = result("updates", "router", NOW, exit=255, unreachable=True, reason=NO_ROUTE)
+    engine._running.add(key)
+    engine._scheduled_run(engine.tools["updates"], host_of("router"))
+    assert engine.next_due[key] == engine.clock.t + 600
+    feed(engine, "host", "router", [])
+    assert due(engine, "updates", "router")
+
+
 def test_tick_runs_due_instances_once_and_skips_running(engine):
     engine.runner.gate = threading.Event()
     futures = engine.tick(NOW)
@@ -1955,6 +2058,99 @@ def test_health_and_the_card_say_that_pushes_fail(engine):
     feed(engine, "host", "hub", [], step=720)
     engine.last_tick = engine.clock.t
     assert engine.health(engine.clock.t) == ""
+
+
+@pytest.mark.parametrize("told", [True, False])
+def test_pushes_told_to_fail_fail_until_one_goes_out(engine, tmp_path, told):
+    """The one failing push is withdrawn with ntfy still away: once health has said it, it still says it, a restart too, for
+    a watchdog would tell the phone "works again". Before that (a short outage) there is nothing to take back."""
+    store = engine.store
+    pid = store.queue_push("fail", "t", "b", 4, NOW)
+    store.update_push(pid, attempts=4, next_try=NOW + 900, error="ntfy unreachable: x")
+    at_ten = NOW + (GREY_WARN_S if told else GREY_WARN_S - 1)
+
+    def health(t, e=engine):
+        e.last_tick = e.started = t
+        return e.health(t)
+
+    says = "pushes failing since " + at(NOW) if told else ""
+    assert health(at_ten) == says
+    assert store.cancel_push(pid)    # its finding cleared
+    assert health(at_ten + 60) == says
+    assert engine.self_stats(at_ten)["pushes"]["failing"] == (says and says + " (ntfy unreachable: x)")
+    again = make_engine(tmp_path / "again", store=store)
+    try:
+        assert health(at_ten + 120, again) == says
+        store.update_push(store.queue_push("fail", "u", "b", 4, NOW + 1000), status="queued", attempts=1,
+                          next_try=NOW + 1060, error="ntfy answered 500")    # the next one fails too: the same outage
+        assert health(NOW + 1010, again) == says
+        store.update_push(store.queue_push("digest", "d", "b", 3, NOW + 1020), status="sent", sent=NOW + 1020)
+        assert health(NOW + 1021, again) == "" and again.self_stats(NOW + 1021)["pushes"]["failing"] == ""
+        assert health(NOW + 1000 + GREY_WARN_S, again) == ""    # and it stays over, a month on too, with that push's row gone
+        store.thin(NOW + 40 * 86400)
+        assert store.push_counts(0) == {} and health(NOW + 40 * 86400, again) == ""
+    finally:
+        again.close()
+
+
+@pytest.mark.parametrize("ntfy_takes_it", [True, False], ids=["ntfy is back", "ntfy refuses"])
+def test_a_told_outage_with_nothing_left_to_send_ends_with_one_quiet_push(engine, tmp_path, ntfy_takes_it):
+    """The one failing push is withdrawn, so nothing would ever go out to end what health was told: the watchdog would wait
+    for the next digest, and say nothing of a second trouble meanwhile. One push an outage, refused or not, and no second
+    one after a restart."""
+    store, sent = engine.store, []
+
+    def send(url, title, body, priority, click, timeout=10, actions=None):
+        if not ntfy_takes_it:
+            raise PushError("ntfy answered 403", 403)
+        sent.append((title, priority))
+
+    def health(t, e=engine):
+        e.last_tick = e.started = t
+        return e.health(t)
+
+    def backs():
+        return [(p["status"], p["priority"]) for p in store._dicts("SELECT * FROM pushes WHERE kind = 'back'")]
+
+    notifier = Notifier(store, engine.config, send=send)
+    pid = store.queue_push("fail", "t", "b", 4, NOW)
+    store.update_push(pid, attempts=4, next_try=NOW + 900, error="ntfy unreachable: x")
+    at_ten, says = NOW + GREY_WARN_S, "pushes failing since " + at(NOW)
+    assert health(at_ten - 1) == "" and backs() == []    # not told yet: nothing to end
+    assert health(at_ten) == says and backs() == []    # the failing push still waits
+    assert store.cancel_push(pid)    # its finding cleared
+    assert [health(at_ten + t) for t in (1, 61)] == [says, says] and backs() == [("queued", 2)]
+    notifier.pump(at_ten + 62)
+    again = make_engine(tmp_path / "again", store=store)
+    try:
+        if ntfy_takes_it:
+            assert sent == [("housekeepd: pushes go out again", 2)] and backs() == [("sent", 2)]
+            assert health(at_ten + 63, again) == ""
+        else:
+            for t in (120, 3600, 86400):
+                assert health(at_ten + t, again) == says
+                notifier.pump(at_ten + t)
+            assert backs() == [("refused", 2)]
+            store.update_push(store.queue_push("digest", "d", "b", 3, at_ten + 90000), status="sent", sent=at_ten + 90000)
+            assert health(at_ten + 90001, again) == "" and backs() == [("refused", 2)]
+    finally:
+        again.close()
+
+
+def test_a_told_outage_is_over_once_no_ntfy_url_is_set(engine):
+    """A URL taken out turns the waiting pushes off: put back days later, the old mark would read "pushes failing since
+    weeks ago" with no push behind it."""
+    pid = engine.store.queue_push("fail", "t", "b", 4, NOW)
+    engine.store.update_push(pid, attempts=4, next_try=NOW + 900, error="ntfy unreachable: x")
+    engine.last_tick = NOW + GREY_WARN_S
+    assert engine.health(NOW + GREY_WARN_S) != ""
+    url, engine.config.ntfy_url = engine.config.ntfy_url, ""
+    Notifier(engine.store, engine.config).pump(NOW + 1000)    # the start with no URL: what waited is turned off
+    engine.config.ntfy_url = url
+    Notifier(engine.store, engine.config)    # the start with it back
+    later = NOW + 40 * 86400
+    engine.last_tick = engine.started = later
+    assert engine.health(later) == "" and engine.self_stats(later)["pushes"]["failing"] == ""
 
 
 def test_own_cpu_over_the_last_hour(engine, monkeypatch):
@@ -2876,17 +3072,43 @@ def test_run_on_local_runs_once_per_host_locally_and_never_marks_reachability(tm
         e.store.close()
 
 
-def test_expected_and_undo_rerun_the_card_at_once(engine):
+def test_expected_and_undo_rerun_the_card(engine):
+    key = ("security", "hub")
     case = new_listener_pushed(engine)
-    engine.next_due[("security", "hub")] = engine.clock.t + 300
+    engine.next_due[key] = engine.clock.t + 300
     engine.mark_expected(case["id"], engine.clock.t)
-    assert due(engine, "security", "hub")
-    engine.next_due[("security", "hub")] = engine.clock.t + 300
-    engine._running.add(("security", "hub"))    # a run in flight starts again once it ends
+    assert engine.next_due[key] == engine.clock.t + EXPECT_SETTLE_S
+    engine.next_due[key] = engine.clock.t + 300
+    engine._running.add(key)    # a run in flight starts again once it ends
     assert engine.unexpect("security", "hub", "listen:tcp/4444")
-    assert due(engine, "security", "hub") and ("security", "hub") in engine._rerun
-    engine._running.discard(("security", "hub"))
+    assert engine.next_due[key] == engine.clock.t + EXPECT_SETTLE_S and key in engine._rerun
+    engine._slot_free(engine.tools["security"], key, None)
+    assert engine.next_due[key] == engine.clock.t + EXPECT_SETTLE_S and key not in engine._rerun and key not in engine._running
     assert not engine.unexpect("security", "hub", "listen:tcp/4444")
+
+
+def test_many_expected_taps_in_a_row_rerun_their_card_once(engine):
+    """138 taps two seconds apart had run one host's scan 138 times. The card's text leaves each line out at its tap."""
+    def ran():
+        return sum(c[:2] == ("security", "hub") for c in engine.runner.calls)
+
+    def ticks(seconds):
+        for _ in range(seconds):
+            engine.clock.t += 1
+            for f in engine.tick(engine.clock.t):
+                f.result(10)
+
+    lines = ["warn [listen:tcp/%d:nc] nc listens on * port %d/tcp" % (p, p) for p in range(7000, 7020)]
+    feed_kind(engine, "security", "hub", SEC, lines)    # the baseline: known, amber
+    for tool, host in engine.instances():
+        engine.next_due[(tool.name, host.name)] = engine.clock.t + 3600
+    for port in range(7000, 7020):
+        engine.expect("security", "hub", "listen:tcp/%d:nc" % port, engine.clock.t)
+        assert "port %d/" % port not in section(engine, "security", "hub")["markdown"]
+        ticks(2)
+    assert ran() == 0
+    ticks(EXPECT_SETTLE_S)
+    assert ran() == 1
 
 
 def test_a_security_case_closed_while_its_finding_stays_never_pushes_again(engine):
@@ -4012,7 +4234,8 @@ def test_expect_by_item_reaches_a_known_listener_and_undo_forgets_it(engine):
     assert level_of(engine, "hub", "listen:tcp/9090") == "warn"
     engine.expect("Security", "HUB", "listen:tcp/9090", engine.clock.t)
     assert engine.store.item("security", "hub", "listen:tcp/9090")["state"] == "expected"
-    assert level_of(engine, "hub", "listen:tcp/9090") is None and due(engine, "security", "hub")
+    assert level_of(engine, "hub", "listen:tcp/9090") is None
+    assert engine.next_due[("security", "hub")] == engine.clock.t + EXPECT_SETTLE_S
     feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])
     assert level_of(engine, "hub", "listen:tcp/9090") is None and calls(engine) == []
     [mine] = engine.notes()["expected"]["hub"]
@@ -4197,212 +4420,66 @@ def test_a_rule_fail_that_clears_still_does_not_push(engine):    # a rule fail t
     assert calls(engine) == [] and engine.store.cases()[0]["decided"] == "none"
 
 
-# -- 2026-11-03: listener keys name the program; old port-only items carry over ------------------------------
+# -- 2026-11-03: listener keys name the program -------------------------------------------------------------
 
-# Today's live shapes on hub (the item texts as stored): the old tool's keys, and the same listeners from the new
-# tool, whose key takes an interpreter's script or module.
-HTTP_LIVE = ("warn [listen:tcp/48123] python3 listens on 0.0.0.0 port 48123/tcp, not on the expected list "
-             "(/usr/bin/python3 -m http.server 48123 --bind 0.0.0.0)")
-OLD = [COCKPIT, HTTP_LIVE,
-       "warn [listen:tcp/8000] docker-proxy listens on 0.0.0.0, [::] port 8000/tcp, not on the expected list "
-       "(/usr/bin/docker-proxy -proto tcp -host-ip 0.0.0.0 -host-port 8000 -container-ip 192.0.2.30 -contain…)",
-       "warn [listen:tcp/9443] docker-proxy listens on 0.0.0.0, [::] port 9443/tcp, not on the expected list"]
-TEST_OLD = ("warn [listen:tcp/47123] python3 listens on 0.0.0.0 port 47123/tcp, not on the expected list "
-            "(python3 -m http.server 47123 --bind 0.0.0.0)")
-
-
-def new_form(line, prog):
-    head, _, rest = line.partition("] ")
-    return "%s:%s] %s" % (head, prog, rest)
+HTTP_LIVE = ("warn [listen:tcp/48123:python3+http.server] python3 listens on 0.0.0.0 port 48123/tcp, not on the expected "
+             "list (/usr/bin/python3 -m http.server 48123 --bind 0.0.0.0)")
+LIVE = [COCKPIT.replace("9090]", "9090:cockpit.socket]"), HTTP_LIVE,
+        "warn [listen:tcp/8000:docker-proxy] docker-proxy listens on 0.0.0.0, [::] port 8000/tcp, not on the expected list "
+        "(/usr/bin/docker-proxy -proto tcp -host-ip 0.0.0.0 -host-port 8000 -container-ip 192.0.2.30 -contain…)",
+        "warn [listen:tcp/9443:docker-proxy] docker-proxy listens on 0.0.0.0, [::] port 9443/tcp, not on the expected list"]
+EVIL_LIVE = HTTP_LIVE.replace("http.server]", "evil.py]").replace("-m http.server 48123 --bind 0.0.0.0", "/tmp/evil.py")
+NC_LIVE = "warn [listen:tcp/48123:nc] nc listens on 0.0.0.0 port 48123/tcp, not on the expected list (nc -l 48123)"
+REST = [line for line in LIVE if "48123" not in line]
 
 
-NEW = [new_form(l, p) for l, p in zip(OLD, ("cockpit.socket", "python3+http.server", "docker-proxy", "docker-proxy"))]
-TEST_NEW = new_form(TEST_OLD, "python3+http.server")
-
-
-def live_old_state(engine):
-    """The baseline as it is live: four known listeners, and 47123 pushed once (seen), its case still open."""
+@pytest.mark.parametrize("line", [NC_LIVE, EVIL_LIVE], ids=["another program", "another script of the interpreter"])
+def test_a_different_program_on_a_known_port_pushes_once(engine, line):
     for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, OLD)
+        feed_kind(engine, "security", "hub", SEC, LIVE)    # the baseline: four known listeners
     for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, OLD + [TEST_OLD])
+        feed_kind(engine, "security", "hub", SEC, [*REST, line])
+    wait(engine)
+    words = line.partition("] ")[2]
+    assert kinds(engine) == ["security"] and calls(engine)[-1][1].endswith(words)
+    assert engine.store.item("security", "hub", "listen:tcp/48123:python3+http.server")["state"] == "known"
+    for _ in range(2):    # http.server back, then the other again: neither is new any more
+        feed_kind(engine, "security", "hub", SEC, LIVE)
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [*REST, line])
     wait(engine)
     assert kinds(engine) == ["security"]
-    return {i["key"]: (i["state"], i["first_seen"]) for i in engine.store.items()}
 
 
-def test_old_rekeyed_items_carry_over_with_no_burst(engine):
-    before = live_old_state(engine)
-    first = {r["ident"]: r["first_seen"] for r in open_rows(engine)}
-    [case] = sec_cases(engine)
-    for _ in range(3):
-        feed_kind(engine, "security", "hub", SEC, NEW + [TEST_NEW])
-    wait(engine)
-    assert kinds(engine) == ["security"] and sec_cases(engine) == [engine.store.case(case["id"])]    # nothing new
-    after = {i["key"]: (i["state"], i["first_seen"]) for i in engine.store.items()}
-    rename = {"listen:tcp/9090": "cockpit.socket", "listen:tcp/48123": "python3+http.server",
-              "listen:tcp/8000": "docker-proxy", "listen:tcp/9443": "docker-proxy", "listen:tcp/47123": "python3+http.server"}
-    assert before["listen:tcp/47123"][0] == "seen" and before["listen:tcp/9090"][0] == "known"
-    assert after == {"%s:%s" % (k, rename[k]): v for k, v in before.items()}    # same states, same first sightings
-    rows = {r["ident"]: r for r in open_rows(engine)}
-    assert set(rows) == {"listen:tcp/9090:cockpit.socket", "listen:tcp/48123:python3+http.server", "listen:tcp/8000:docker-proxy",
-                         "listen:tcp/9443:docker-proxy", "listen:tcp/47123:python3+http.server"}
-    assert rows["listen:tcp/9090:cockpit.socket"]["first_seen"] == first["listen:tcp/9090"]    # the same finding
-    assert rows["listen:tcp/47123:python3+http.server"]["kind"] == "security"    # still the open security case's finding
-    c = engine.store.case(case["id"])
-    assert c["ident"] == "security/listen:tcp/47123:python3+http.server" and c["closed"] is None
-    assert engine.cases.expectable_items(c)[0]["key"] == "listen:tcp/47123:python3+http.server"    # its Expected tap still works
-
-
-def test_an_old_expected_item_stays_expected_under_its_new_key(engine):
-    live_old_state(engine)
-    engine.expect("security", "hub", "listen:tcp/48123", engine.clock.t)
-    engine.run_now("security", "hub", {}, False, None, by_hand=False)
-    assert engine.runner.calls[-1][2]["expected"] == "listen:tcp/48123"
+def test_a_key_from_before_a_listener_named_its_program_is_no_items_but_its_own(engine):
+    """A store may still hold one, port alone: it gives the program there now neither its state nor its Expected."""
     for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, NEW)    # the first new run still prints it (the param was old)
-    wait(engine)
-    assert engine.store.item("security", "hub", "listen:tcp/48123:python3+http.server")["state"] == "expected"
-    assert "listen:tcp/48123:python3+http.server" not in open_idents(engine) and kinds(engine) == ["security"]
-    engine.run_now("security", "hub", {}, False, None, by_hand=False)
-    assert engine.runner.calls[-1][2]["expected"] == "listen:tcp/48123:python3+http.server"    # the item's new key, with its program
-
-
-def test_a_different_program_on_a_known_port_pushes_once(engine):
-    live_old_state(engine)
-    feed_kind(engine, "security", "hub", SEC, NEW)    # the deploy: re-keyed
-    nc = "warn [listen:tcp/48123:nc] nc listens on 0.0.0.0 port 48123/tcp, not on the expected list (nc -l 48123)"
+        feed_kind(engine, "security", "hub", SEC, LIVE)
+    engine.store.set_item("security", "hub", "listen:tcp/47123", "expected", "nc listens on * port 47123/tcp", engine.clock.t)
     for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, [l for l in NEW if "48123" not in l] + [nc])
+        feed_kind(engine, "security", "hub", SEC, LIVE + [NC_LIVE.replace("48123", "47123")])
     wait(engine)
-    assert kinds(engine) == ["security", "security"] and "nc listens" in calls(engine)[-1][1]
-    for _ in range(2):    # http.server back, then nc again: neither is new any more
-        feed_kind(engine, "security", "hub", SEC, NEW)
-    for _ in range(3):
-        feed_kind(engine, "security", "hub", SEC, [l for l in NEW if "48123" not in l] + [nc])
-    wait(engine)
-    assert kinds(engine) == ["security", "security"]
+    assert kinds(engine) == ["security"]
+    assert engine.store.item("security", "hub", "listen:tcp/47123")["state"] == "expected"
 
 
-NC_47123 = "warn [listen:tcp/47123:nc] nc listens on 0.0.0.0 port 47123/tcp, not on the expected list (nc -lk 47123 -e /bin/sh)"
-
-
-def test_another_program_on_an_old_port_is_new_and_pushes(engine):
-    """listen:tcp/47123 is seen for the python3 test; an nc there later must not inherit it."""
-    live_old_state(engine)
-    [case] = sec_cases(engine)
-    engine.store.update_case(case["id"], closed=engine.clock.t, close_reason="dismissed")    # live: case 2 is closed
-    for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, NEW + [NC_47123])
-    wait(engine)
-    assert kinds(engine) == ["security", "security"] and "nc listens on" in calls(engine)[-1][1]
-    assert engine.store.item("security", "hub", "listen:tcp/47123")["state"] == "seen"    # the old item stays
-    assert engine.store.item("security", "hub", "listen:tcp/47123:nc")["state"] == "seen"
-    assert engine.store.case(case["id"])["ident"] == "security/listen:tcp/47123"    # history is not rewritten
-    # the same program as the old item carries over, silently, and its closed case follows
-    for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, NEW + [TEST_NEW])
-    wait(engine)
-    assert kinds(engine) == ["security", "security"]
-    assert engine.store.item("security", "hub", "listen:tcp/47123") is None
-    assert engine.store.item("security", "hub", "listen:tcp/47123:python3+http.server")["state"] == "seen"
-    assert engine.store.case(case["id"])["ident"] == "security/listen:tcp/47123:python3+http.server"
-
-
-def test_two_programs_on_one_port_at_the_deploy(engine):
-    live_old_state(engine)
-    nc = "warn [listen:tcp/48123:nc] nc listens on 0.0.0.0 port 48123/tcp, not on the expected list"
-    for _ in range(2):    # nc first in the run's order: it still does not take python3's item
-        feed_kind(engine, "security", "hub", SEC, [nc] + NEW)
-    wait(engine)
-    assert kinds(engine) == ["security", "security"] and "nc listens on" in calls(engine)[-1][1]
-    assert engine.store.item("security", "hub", "listen:tcp/48123:python3+http.server")["state"] == "known"
-    assert level_of(engine, "hub", "listen:tcp/48123:python3+http.server") == "warn"
-
-
-def test_carry_who_reads_the_old_texts():
-    from hkcore.engine import carry_who
-    assert carry_who("listen:tcp/9090:cockpit.socket", "cockpit.socket listens on * port 9090/tcp, not on the expected list")
-    assert carry_who("listen:tcp/8000:docker-proxy", "docker-proxy listens on 0.0.0.0, [::] port 8000/tcp, not on the l")
-    assert carry_who("listen:tcp/22:sshd", "sshd, systemd listens on 0.0.0.0 port 22/tcp, not on the expected list")
-    assert carry_who("listen:tcp/7001:pveproxy_worker", "pveproxy worker listens on * port 7001/tcp")
-    assert not carry_who("listen:tcp/47123:nc", "python3 listens on 0.0.0.0 port 47123/tcp, not on the expected list")
-    assert not carry_who("listen:tcp/47123:python3+http.server", "")
-    assert not carry_who("setuid:/a:b", "anything listens on")
-
-
-def test_old_key_is_only_for_rekeyed_prefixes():
+def test_old_key_is_only_for_listed_prefixes():
     from hkcore.engine import old_key
     assert old_key("listen:tcp/9090:cockpit.socket") == "listen:tcp/9090"
     assert old_key("listen:tcp/9090") is None
-    assert old_key("setuid:/usr/bin/sudo:x") is None    # a setuid path with a colon never inherits another's state
+    assert old_key("setuid:/usr/bin/sudo:x") is None    # a setuid path with a colon is no port with a program
     assert old_key("login:root@2001:db8::1") is None
 
 
 def test_expect_takes_a_listeners_old_port_only_key(engine):
-    live_old_state(engine)
-    feed_kind(engine, "security", "hub", SEC, NEW)
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, LIVE)
     assert engine.expect("security", "hub", "listen:tcp/9090", engine.clock.t) == "listen:tcp/9090:cockpit.socket"
     assert engine.unexpect("security", "hub", "listen:tcp/9090") is True
     assert engine.store.item("security", "hub", "listen:tcp/9090:cockpit.socket") is None
     engine.store.set_item("security", "hub", "listen:tcp/9443:nc", "seen", "x", engine.clock.t)
     with pytest.raises(LookupError):    # two programs on that port: the short form names neither
         engine.expect("security", "hub", "listen:tcp/9443", engine.clock.t)
-
-
-EVIL_47123 = ("warn [listen:tcp/47123:python3+evil.py] python3 listens on 0.0.0.0 port 47123/tcp, not on the expected "
-              "list (python3 /tmp/evil.py)")
-
-
-def test_another_script_of_the_same_interpreter_is_new_and_pushes(engine):
-    """Round 2: python3 running evil.py on 47123, where the python3 http.server test was, pushes; so does it on
-    48123, a known port."""
-    live_old_state(engine)
-    for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, NEW + [EVIL_47123])
-    wait(engine)
-    assert kinds(engine) == ["security", "security"] and "evil.py" in calls(engine)[-1][1]
-    assert engine.store.item("security", "hub", "listen:tcp/47123")["state"] == "seen"    # not carried over
-    evil = new_form(HTTP_LIVE, "python3+evil.py").replace("-m http.server 48123 --bind 0.0.0.0", "/tmp/evil.py")
-    for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, [l for l in NEW if "48123" not in l] + [evil])
-    wait(engine)
-    assert kinds(engine) == ["security"] * 3
-    assert engine.store.item("security", "hub", "listen:tcp/48123:python3+http.server")["state"] == "known"
-    assert engine.store.item("security", "hub", "listen:tcp/48123:python3+evil.py")["state"] == "seen"
-
-
-def test_another_script_on_a_known_port_at_the_deploy_pushes(engine):
-    live_old_state(engine)
-    evil = new_form(HTTP_LIVE, "python3+evil.py").replace("-m http.server 48123 --bind 0.0.0.0", "/tmp/evil.py")
-    for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, [l for l in NEW if "48123" not in l] + [evil])
-    wait(engine)
-    assert kinds(engine) == ["security", "security"]
-    assert engine.store.item("security", "hub", "listen:tcp/48123")["state"] == "known"    # waits for http.server
-
-
-def test_an_unreadable_command_line_does_not_carry_an_interpreter_over(engine):
-    live_old_state(engine)
-    plain = new_form(HTTP_LIVE, "python3").rsplit(" (", 1)[0]    # the tool could not read its command line
-    for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, [l for l in NEW if "48123" not in l] + [plain])
-    wait(engine)
-    assert kinds(engine) == ["security", "security"]
-
-
-def test_carry_who_reads_interpreter_scripts_from_the_old_texts():
-    from hkcore.engine import carry_who
-    live = HTTP_LIVE.partition("] ")[2]
-    assert carry_who("listen:tcp/48123:python3+http.server", live)
-    assert not carry_who("listen:tcp/48123:python3+evil.py", live)
-    assert not carry_who("listen:tcp/48123:python3", live)
-    assert carry_who("listen:tcp/1:bash+inline", "bash listens on * port 1/tcp, not on the expected list (bash -c nc -l 1)")
-    assert carry_who("listen:tcp/1:node+server.js",
-                     "node listens on * port 1/tcp, not on the expected list (node --require x /srv/server.js)")
-    assert carry_who("listen:tcp/1:python3", "python3 listens on * port 1/tcp, not on the expected list")    # no cmd
-    assert carry_who("listen:tcp/61209:glances", "glances listens on 0.0.0.0 port 61209/tcp, not on the expected "
-                     "list (/opt/uv/tools/glances/bin/python /usr/local/bin/glances -s)")
 
 
 def test_a_cut_off_fix_without_a_fail_line_is_not_confirmed():

@@ -27,6 +27,7 @@ class Fake:
         self.prev, self.show_rc_after = prev, show_rc_after    # prev: the InvocationID before any start ("" never ran)
         self.skipped, self.err, self.ran = skipped, err, False    # skipped: the start makes no new run (id unchanged)
         self.printed = ""    # what the script's only_read printed to the journal
+        self.own = "Finished Daily update.\n"    # systemd's own lines about a run, all there is for one that logged nothing
         self.calls, self.seen = [], None    # seen: the hand-off file's text and mode when the unit started
 
     def __call__(self, argv, timeout=10):
@@ -56,8 +57,8 @@ class Fake:
                 return self.journalctl_rc, ("%s\n" % exact[0]) if exact[0] in text.split("\n") else "", ""
             if argv[1] == "-u" and self.older is not None:
                 return 0, self.older, ""
-            if argv[1].startswith("_SYSTEMD_INVOCATION_ID=") and self.log_rc:
-                return self.log_rc, "", ""
+            if argv[1].startswith("_SYSTEMD_INVOCATION_ID="):
+                return self.log_rc, "" if self.log_rc else text or self.own, ""
             return 0, text, ""
         return 127, "", "not found"
 
@@ -185,15 +186,30 @@ def test_a_read_after_the_start_with_no_answer_leaves_the_verdict_to_the_start(t
         assert not [a for a, _ in fake.calls if a[:2] == ["journalctl", "-u"]]
 
 
-def test_a_new_run_that_logged_nothing_names_no_step_of_an_older_run(tmp_path):
-    """The new run's own journal answers with no lines (it failed before it logged) while the unit's last 400 lines hold
-    an older run's failed step: the report names no step, and those lines are never read."""
+@pytest.mark.parametrize("own, log", [
+    ("Failed to start Daily update.\n", "```log apt-daily-upgrade.service, last 40 journal lines\nFailed to start Daily "
+     "update.\n```\n\n"),
+    ("", ""),
+], ids=["systemd's own lines", "not even those: the journal lost them"])
+def test_a_new_run_that_logged_nothing_names_no_step_of_an_older_run(tmp_path, own, log):
+    """The new run failed before it logged while the unit's last 400 lines hold an older run's failed step: the report names
+    no step, and those lines are never read."""
     only = str(tmp_path / "update-only")
     fake = Fake(only, result="exit-code", journal="", start_rc=1)
-    fake.older = "!! old-step failed\n"
+    fake.older, fake.own = "!! old-step failed\n", own
     code, out = go(["unit=apt-daily-upgrade.service"], fake, tmp_path)
-    assert code == 0 and out == "```status\nfail [retry] apt-daily-upgrade.service ended 'exit-code'\n```\n"
+    assert code == 0 and out == log + "```status\nfail [retry] apt-daily-upgrade.service ended 'exit-code'\n```\n"
     assert not [a for a, _ in fake.calls if a[:2] == ["journalctl", "-u"]]
+
+
+def test_a_journal_that_lost_the_run_cannot_say_the_hand_off_was_not_taken(tmp_path):
+    only = str(tmp_path / "update-only")
+    fake = Fake(only, journal="")    # the unit ran and ended well; not one line of the run can be read back
+    fake.own = ""
+    rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
+    assert rc == 0 and fake.seen is not None
+    assert "note [retry] could not tell whether the step hand-off was taken" in out
+    assert "did not take" not in out and "ok [retry]" not in out
 
 
 def test_retry_does_not_start_when_systemctl_does_not_answer(tmp_path):

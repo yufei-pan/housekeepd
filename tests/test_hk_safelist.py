@@ -8,11 +8,11 @@ import pytest
 
 from hk_testlib import make_tool
 from hkcore.cases import WAIT_S
-from hkcore.safelist import AGAIN_S, CHECK_MAX_S, CHECK_MIN_S
+from hkcore.safelist import AFTER_RESTART, AGAIN_S, CHECK_MAX_S, CHECK_MIN_S, SafeList
 from hkcore.store import SAFE_RUNS_KEEP_S, Store
 from hkcore.toolspec import load_tools
 from test_hk_engine import (APP, HOSTS, LABELLED_RESTART, PAGE, RUN, button, feed, make_engine, make_tools, result,
-                            wait_for)
+                            status_block, wait_for)
 
 DAY_S = 86400
 WORDS = "From now on, on vps: when the host card finds `app.service failed`, Restart app.service, at most once a day."
@@ -761,6 +761,112 @@ def test_tool_ok_but_finding_stays_fails_at_the_check_deadline(engine):
     assert runs(engine)[0]["result"] == "failed" and engine.store.entry(eid)["state"] == "paused"
 
 
+def no_look(e, card):
+    """A run of the card after the fix that says nothing about its finding."""
+    if card == "its host is away":
+        feed(e, "host", "vps", [], exit=255, unreachable=True, reason="unreachable: no route")
+    elif card == "it can't look there":
+        feed(e, "host", "vps", ["unknown [%s] systemctl did not answer" % KEY])
+    else:
+        feed(e, "host", "vps", [])    # gone once: the second run that would close it is yet to come
+
+
+def unseen_past_the_deadline(e, line=APP, card="its host is away"):
+    """A fix whose run is past its check deadline with no run of its card having seen the finding since."""
+    eid = add_entry(e)
+    sight(e, line)
+    settled(e)
+    no_look(e, card)
+    e.clock.t = runs(e)[0]["deadline"]
+    ticks(e)
+    return eid
+
+
+@pytest.mark.parametrize("line", [APP, WARN], ids=["fail", "warn"])
+@pytest.mark.parametrize("card", ["its host is away", "it can't look there", "it was gone once"])
+@pytest.mark.parametrize("reported", [True, False], ids=["the tool said ok", "a restart cut the run"])
+def test_a_fix_is_judged_by_the_first_run_that_looks_however_late(engine, card, reported, line):
+    """The finding is still open at the check deadline only because no run of its card saw it since the fix: the host
+    didn't answer, the tool says it could not look, or one run no longer had it and the second is yet to come. That is no
+    "still there" yet: the rule stays on and nothing pushes a failed fix, while a fail's own push goes at its time. The
+    first run that sees the finding again fails the fix, a warn's too, which has no case to push it otherwise."""
+    eid = add_entry(engine)
+    sight(engine, line)
+    settled(engine)
+    if not reported:    # as SafeList's start leaves a run that was under way
+        engine.store.update_safe_run(runs(engine)[0]["id"], result="checking", ended=None, reason=AFTER_RESTART,
+                                     deadline=engine.clock.t + CHECK_MAX_S)
+    no_look(engine, card)
+    engine.clock.t = runs(engine)[0]["deadline"]
+    ticks(engine)
+    ticks(engine, DAY_S)    # however long nobody looks
+    [run] = runs(engine)
+    assert (run["result"], run["judged"]) == ("checking", None) and engine.store.entry(eid)["state"] == "active"
+    assert engine.store.safe_hold("vps", KEY, engine.clock.t) is None    # and nothing is held any more
+    assert [p[1] for _, p in fail_pushes(engine)] == (["vps: app.service failed"] if line == APP else [])
+    sight(engine, line, times=1)    # the first run that sees it again
+    ticks(engine)
+    ticks(engine, WAIT_S)
+    [run] = runs(engine)
+    assert run["result"] == "failed" and engine.store.entry(eid)["state"] == "paused"
+    said = "reported ok, but" if reported else "ran, but"
+    assert fail_pushes(engine)[-1][1][1] == (    # a case of its own: the fail's case has said its piece
+        "vps: auto-fix failed: Restart app.service %s app.service failed is still there. Auto-fix paused." % said)
+    assert len(fail_pushes(engine)) == (2 if line == APP else 1) and len(restarts(engine)) == 1
+
+
+@pytest.mark.parametrize("line", [APP, WARN], ids=["fail", "warn"])
+def test_a_finding_that_clears_before_any_run_saw_it_again_was_fixed(engine, line):
+    eid = unseen_past_the_deadline(engine, line)
+    ticks(engine, DAY_S)
+    gone(engine)
+    [run] = runs(engine)
+    assert run["result"] == "worked" and engine.store.entry(eid)["state"] == "active"
+    assert len(engine.safe.digest_parts(0, engine.clock.t + 1)["autofix_lines"]) == 1
+    assert not [p for _, p in fail_pushes(engine) if "auto-fix" in p[2]]
+
+
+def test_a_card_turned_off_before_any_run_saw_the_finding_again_ends_the_check(engine):
+    eid = unseen_past_the_deadline(engine, WARN)
+    engine.set_tool_off("host", "noisy", "cli", engine.clock.t)
+    [run] = runs(engine)
+    assert (run["result"], run["reason"]) == ("unchecked", "its card was turned off")
+    assert engine.store.entry(eid)["state"] == "active" and fail_pushes(engine) == []
+
+
+def test_a_finding_closed_on_a_persons_word_says_nothing_about_the_fix(engine):
+    """No run saw it clear: the check behind Resolve could not look at the unit, so the finding closed on the person's
+    word, and whatever they did, the digest must not call it fixed by the rule."""
+    eid = unseen_past_the_deadline(engine, card="it can't look there")
+    engine.runner.script[("host", "vps")] = status_block(["unknown [%s] systemctl did not answer" % KEY])
+    answer = engine.resolve_case(rule_case(engine)["id"], engine.clock.t)
+    assert answer["words"].endswith("; closed on your word")
+    [run] = runs(engine)
+    assert (run["result"], run["reason"]) == (
+        "unchecked", "its finding was closed with no run seeing it clear")
+    assert engine.store.entry(eid)["state"] == "active"
+    assert engine.safe.digest_parts(0, engine.clock.t + 1)["autofix_lines"] == []
+
+
+def test_a_look_made_while_the_fix_still_ran_is_no_look_after_a_restart(engine):
+    """A run that a restart cut has no time it ended: it was over by the restart, so only a later run of the card says
+    whether the fix worked."""
+    eid = add_entry(engine)
+    gate = gated(engine)
+    sight(engine)
+    assert wait_for(lambda: len(restarts(engine)) == 1)
+    sight(engine, times=1)    # seen while the fix was still running
+    SafeList(engine.store, engine.config, engine.cases, engine.tools, clock=engine.clock)    # as a start finds it
+    gate.set()
+    assert wait_for(lambda: not [t for t in threading.enumerate() if t.name == "hk-autofix"])
+    ticks(engine, CHECK_MAX_S)
+    [run] = runs(engine)
+    assert run["result"] == "checking" and engine.store.entry(eid)["state"] == "active"
+    sight(engine, times=1)
+    ticks(engine)
+    assert runs(engine)[0]["result"] == "failed" and engine.store.entry(eid)["state"] == "paused"
+
+
 def test_not_confirmed_fix_that_leaves_the_finding_says_so_not_reported_ok(engine):
     """The tool answered with a note ("nothing was started"), so the fix is not confirmed: when the finding is still
     there at the check deadline, the push says it could not confirm the fix, not that it reported ok."""
@@ -984,6 +1090,7 @@ def test_one_bad_run_row_does_not_stop_the_others_verdicts(engine):
     eid = add_entry(engine)
     sight(engine)
     settled(engine)
+    sight(engine, times=1)    # still there after the fix
     engine.store.add_safe_run(entry_id=9999, host="vps", key="k", finding_id=9999, started=1.0, deadline=2.0,
                               result="checking")    # an orphan row older than the real one
     with pytest.raises(Exception):
@@ -1649,7 +1756,6 @@ def test_a_run_the_restart_cut_off_is_fixed_without_words_when_its_finding_clear
     restart", so nothing says it was not confirmed. The finding clears after the restart: the timeline, the digest
     line, `hk safe` and the page (`last_run.reason`) carry no "not confirmed" words."""
     from hkcore.engine import Engine
-    from hkcore.safelist import AFTER_RESTART
     from test_hk_engine import Clock, FakeNotifier, FakeRunner
     folder = tmp_path / "tools"
     make_tools(folder)

@@ -26,11 +26,10 @@ GREP_SPLIT = re.compile(r"\\?\|")
 #   as either-or having worked
 PATTERN_CHARS = frozenset(".*+?()[]{}^$\\")
 #   a pattern's other characters: a search holding one says it was matched as plain text, for the same reason
-SINCE_MAX_S = 7 * 86400
-#   a week, the triage design's line (a call)
 LINE_MAX = 1000        # characters per line shown
 TIMEOUT_S = 55         # inside the tool's 60 s, with run_cmd's 4 s to end it: some measured runs reached the old 25 s
 STAMP = re.compile(r"\d{4}-\d\d-\d\dT[0-9:.]+(?:[+-][0-9:]+|Z)?(?=\s)")    # a short-iso line's time
+DAY = re.compile(r"\d{4}-\d\d-\d\d(?!\d)")    # a `since` that starts as a date (2026-11-24, 2026-11-24 10:00)
 KERNEL_WORDS = ("kernel", "k", "dmesg")
 #   the kernel's lines belong to no unit: `-u kernel` matched nothing and read as a quiet kernel (2026-11-11)
 KERNEL_MATCH = "_TRANSPORT=kernel"
@@ -43,8 +42,10 @@ class BadParam(ValueError):
 
 
 def since_epoch(text, now):
-    """The start time as an epoch: now minus a duration (30m, 2h, 1h30m, 1w; 7 days at most), or today's or
-    yesterday's local midnight. journalctl's own relative forms work too: -2h, 2h ago, 2 hours ago."""
+    """The start time as an epoch: now minus a duration (30m, 2h, 1h30m, 60d), today's or yesterday's local midnight,
+    or a date, with a time or without (2026-11-24, 2026-11-24 10:00), in the host's own time. journalctl's own relative
+    forms work too: -2h, 2h ago, 2 hours ago. No cap: `-n` and TIMEOUT_S bound the read however far back it starts
+    (60 days of a 3.9 GB journal took 0.2 s, 2026-12-25), and a cut one says so."""
     word = str(text).strip().lower()
     if word.endswith("ago"):
         word = word[:-3].strip()
@@ -56,12 +57,17 @@ def since_epoch(text, now):
             midnight -= datetime.timedelta(days=1)
         return int(midnight.timestamp())
     try:
-        span = hktool.seconds(word)
-    except ValueError:
-        raise BadParam("since: use a duration such as 30m, 2h or 3d (at most 7 days), today or yesterday")
-    if not 0 < span <= SINCE_MAX_S:
-        raise BadParam("since: %r is not between 1 s and 7 days" % text)
-    return int(now - span)
+        try:
+            span = hktool.seconds(word)    # first: a bare number is seconds, on every Python
+        except ValueError:
+            if not DAY.match(word):
+                raise
+            span = now - datetime.datetime.fromisoformat(word).timestamp()
+    except (ValueError, OverflowError):
+        raise BadParam("since: use a duration such as 30m, 2h or 60d, today, yesterday or a date such as 2026-11-24")
+    if span <= 0:
+        raise BadParam("since: %r is no time ago" % text)
+    return int(max(0, now - span))    # not past the epoch, where journalctl reads no time
 
 
 def grep_texts(grep):
@@ -95,6 +101,30 @@ def parse(argv, now):
     return unit, since, grep_texts(grep.strip()), min(lines, MAX_LINES)
 
 
+def starts_later(run, since, timeout):
+    """The journal holds nothing from before `since` (its size limit took it, or it lives in memory and the host booted
+    since): then "0 lines" says nothing of the time before its first one. False too when that can't be told. With `-r`:
+    without it, systemd 252 finds no line before a time although the journal has some."""
+    rc, out, _ = run(["journalctl", "--no-pager", "-r", "-o", "short-iso", "-n", "1", "--until", "@%d" % since],
+                     timeout=timeout)
+    return rc == 0 and not any(STAMP.match(l) for l in out.splitlines())
+
+
+def oldest_first(text):
+    """The lines of a `journalctl -r` answer, oldest first again. By entry, not by line: the further lines of a message
+    of several carry no time and follow its first. A boot marker stands alone, without its id, which names the other
+    side of the reboot when read this way round."""
+    entries = []
+    for line in text.splitlines():
+        if line.startswith("-- Boot "):
+            line = "-- Reboot --"
+        if not entries or STAMP.match(line) or line == "-- Reboot --":
+            entries.append([line])
+        else:
+            entries[-1].append(line)
+    return [line for entry in reversed(entries) for line in entry]
+
+
 def clip(line):
     return line if len(line) <= LINE_MAX else line[:LINE_MAX - 1] + "…"
 
@@ -108,18 +138,20 @@ def main(argv=None, run=run_cmd, out=None, now=None):
         sys.stderr.write("journal: %s\n" % e)
         return 2
     kernel = unit == KERNEL_MATCH
-    cmd = ["journalctl", "--no-pager", "-o", "short-iso", "--since", "@%d" % since]
+    # -r, from the newest back: without it, systemd 252 gives `--since` with `-n` the first lines after it, not the last
+    cmd = ["journalctl", "--no-pager", "-r", "-o", "short-iso", "--since", "@%d" % since]
     if unit and not kernel:
         cmd += ["-u", unit]
     cmd += ["-n", str(GREP_READ if grep else lines)]
     if kernel:
         cmd += [KERNEL_MATCH]
+    ends = time.monotonic() + TIMEOUT_S
     rc, text, err = run(cmd, timeout=TIMEOUT_S)
     if rc != 0:
         why = "timed out after %d s" % TIMEOUT_S if rc == 124 else (err.strip() or "exited %d" % rc)
         sys.stderr.write("journal: journalctl %s\n" % why)
         return 1
-    kept = [l for l in text.splitlines() if l != "-- No entries --"]
+    kept = [l for l in oldest_first(text) if l != "-- No entries --"]
     stamps = [m.group(0) for m in (STAMP.match(l) for l in kept) if m]
     asked = GREP_READ if grep else lines
     cut = len(stamps) >= asked    # journalctl gave all it was asked for: older lines may be there too
@@ -137,6 +169,8 @@ def main(argv=None, run=run_cmd, out=None, now=None):
     if cut:    # a read cut by the cap says so, so "0 lines" never reads as "none since then"
         head += ("; searched only the last %d lines, back to %s; name a unit or a shorter since to reach further"
                  % (asked, stamps[0]))
+    elif starts_later(run, since, max(1, ends - time.monotonic())):
+        head += "; the journal here starts later than that"
     report.md(head)
     texts = " or ".join('"%s"' % t for t in grep)    # quoted, so a text holding "or" reads as one text
     report.log(kept or ["(no lines)"], ("%s, containing %s" % (label, texts)) if grep else label)

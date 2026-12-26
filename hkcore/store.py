@@ -293,7 +293,9 @@ class Store:
             db.execute("DELETE FROM findings WHERE closed IS NOT NULL AND closed < ? AND id NOT IN "
                        "(SELECT finding_id FROM cases WHERE closed IS NULL AND finding_id IS NOT NULL)", (old,))
             db.execute("DELETE FROM events WHERE ts < ?", (old,))
-            db.execute("DELETE FROM pushes WHERE created < ?", (old,))
+            # the alert of a finding still open stays: "Resolved" follows only one that reached the phone, and asks its row
+            db.execute("DELETE FROM pushes WHERE created < ? AND id NOT IN "
+                       "(SELECT push_id FROM findings WHERE closed IS NULL AND push_id IS NOT NULL)", (old,))
             db.execute("UPDATE timeline SET detail=NULL WHERE ts < ? AND detail IS NOT NULL", (old,))
             gone = now - CASES_KEEP_S
             # a case an open finding still points at stays (a dismissed or quiet case whose finding goes on);
@@ -446,6 +448,14 @@ class Store:
                            "actions, security, case_id) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)",
                            (now, kind, title, body, priority, now, click, actions, int(bool(security)), case_id))
 
+    def queue_push_once(self, kind, title, body, priority, now, since) -> None:
+        """Queues a push unless some push still waits, or one of this kind was made at or after `since`. One statement, so
+        two that ask at once queue one."""
+        self._write("INSERT INTO pushes (created, kind, title, body, priority, status, next_try) "
+                    "SELECT ?, ?, ?, ?, ?, 'queued', ? WHERE NOT EXISTS "
+                    "(SELECT 1 FROM pushes WHERE status='queued' OR (kind=? AND created >= ?))",
+                    (now, kind, title, body, priority, now, kind, since))
+
     def due_pushes(self, now: float) -> list:
         return self._dicts("SELECT * FROM pushes WHERE status='queued' AND next_try <= ? ORDER BY id", (now,))
 
@@ -459,11 +469,18 @@ class Store:
         rows = self._query("SELECT status FROM pushes WHERE id=?", (push_id,))
         return rows[0][0] if rows else None
 
-    def overtaken(self, push_id: int, title: str) -> bool:
-        """Whether a fail's push queued after push `push_id` has gone out (alone or in a summary) with the title that
-        `title`, a "Resolved: <title>", ends."""
-        return bool(self._query("SELECT 1 FROM pushes WHERE kind='fail' AND status IN ('sent', 'merged') AND id > ? "
-                                "AND 'Resolved: ' || title = ? LIMIT 1", (push_id, title)))
+    def cancel_case_pushes(self, case_id: int, kind: str) -> None:
+        """Marks each push of this kind that the case queued and that still waits `cancelled`."""
+        self._write("UPDATE pushes SET status='cancelled' WHERE case_id=? AND kind=? AND status='queued'", (case_id, kind))
+
+    def overtaken(self, push_id: int, case_id) -> bool:
+        """Whether an alert queued after push `push_id` about the finding of case `case_id` has gone out, alone or in a
+        summary. A finding that comes back has a case of its own with the same ident, so the ident ties them, never a
+        title: it may hold a number that moves ("resets in 5d0h")."""
+        return bool(self._query(
+            "SELECT 1 FROM cases was JOIN cases c ON c.ident = was.ident AND c.host = was.host AND c.source = was.source "
+            "JOIN pushes p ON p.case_id = c.id WHERE was.id = ? AND was.source = 'finding' AND p.id > ? "
+            "AND p.kind IN ('fail', 'security') AND p.status IN ('sent', 'merged') LIMIT 1", (case_id, push_id)))
 
     def update_push(self, push_id: int, **fields) -> None:
         _check_fields("update_push", fields, PUSH_FIELDS)
@@ -641,22 +658,6 @@ class Store:
             args.append(state)
         with self._lock, self._db:
             return self._db.execute(sql, args).rowcount > 0
-
-    def rekey_item(self, tool: str, host: str, old: str, new: str) -> bool:
-        """Moves the item `old` to the key `new`, with its open finding (ident and key) and its cases (ident
-        `<tool>/<key>`), in one transaction, so its state, first sighting and Expected tap carry over. False (and
-        nothing changes) when there is no `old` item, or a `new` one exists already."""
-        with self._lock, self._db:
-            if self._db.execute("SELECT 1 FROM items WHERE tool=? AND host=? AND key=?", (tool, host, new)).fetchone():
-                return False
-            if not self._db.execute("UPDATE items SET key=? WHERE tool=? AND host=? AND key=?",
-                                    (new, tool, host, old)).rowcount:
-                return False
-            self._db.execute("UPDATE findings SET ident=?, key=? WHERE tool=? AND host=? AND ident=? AND closed IS NULL",
-                             (new, new, tool, host, old))
-            self._db.execute("UPDATE cases SET ident=? WHERE host=? AND source='finding' AND ident=?",
-                             ("%s/%s" % (tool, new), host, "%s/%s" % (tool, old)))
-            return True
 
     def set_group(self, tool: str, host: str, group: str, keys, whole: bool) -> None:
         """`keys` are the group's members, in one transaction. A whole run also says who no longer is: a `seen` member

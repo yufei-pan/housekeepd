@@ -30,7 +30,7 @@ The core needs Python 3.13 and only the standard library. Everything that runs o
 parses TOML with tomli, shipped in `tools/_lib/tomli`, since Python's own `tomllib` starts at 3.11 (docs/deps.md).
 
 The daemon runs these threads: the tick (every second), the cases (5 s), the notifier's pump (every second: `PUMP_S`), the daily
-look and the digest checks (60 s), store thinning and output cleaning (hourly), one triage worker, the web servers
+look and the digest checks (60 s), store thinning (daily: `THIN_S`), output cleaning (hourly), one triage worker, the web servers
 and a pool for tool runs. The agent's tick runs every second too, and each live Claude Code process has a reader
 thread and a stderr thread.
 
@@ -140,8 +140,9 @@ a host share one connection per user, whose socket is housekeepd's own, `ssh-<us
 the folder of its API socket (ssh's `%C` is the same for two entries that reach one address in different ways): a
 connection some other program opened checked the key by that program's options, and one housekeepd opened for others
 ended when it stopped. The key is checked when a connection opens. A dead one ends after three unanswered questions 10 s
-apart (`ALIVE_S`), so a host that went away reads as unreachable within the host card's own run; a run that merely timed
-out counts as an answer from the host. A path over 90 characters (ssh first makes it 17 longer, and a socket's path ends
+apart (`ALIVE_S`), so a host that went away reads as unreachable within the host card's own run, before the core would
+have to kill it (which says nothing of the host: "Unreachable hosts", under The engine).
+A path over 90 characters (ssh first makes it 17 longer, and a socket's path ends
 at 107), or a folder, user or name with a character a `ControlPath` can't hold, shares none (`ControlPath=none`): ssh
 refuses to start with a path that doesn't fit. What ssh says on stderr about a shared connection it could not use, or a key
 it has just kept, is taken out of a run's stderr (`runner.SSH_REMARKS`), so it is never the reason a run gives.
@@ -709,8 +710,9 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   `Running kernel 7.2.14: none of the 12 known-exploited kernel CVEs with version data is open; 25 more have none and
   are not judged`; `--detail`'s section `The running kernel, by the
   known-exploited list` gives the version, the open entries with their fixes, the others, and the not judged by reason.
-  A record read that fails is `OSV did not answer`: the reading stops (`Run.ask`), what it judged before stands, and the
-  card prints no count of the kernel's. KEV not answering reads no record. Only the list's own CVE IDs leave the host
+  A record read that fails is `the kernel's known-exploited records did not answer`: the reading stops (`Run.ask`), what it
+  judged before stands, and the card prints no count of the kernel's. It is the kernel's alone: OSV is still asked about
+  the host's programs and tools and the containers. KEV not answering reads no record. Only the list's own CVE IDs leave the host
   for it. This replaced the earlier translation (`hkinv.replaced_kernel`, 2026-11-17), which turned the running release
   back into a package version where kernel-modules-hook kept its folder (lesson 2026-11-28).
 - **On a RHEL-family host the running kernel is also judged by Red Hat's record of each of the list's kernel entries**
@@ -917,8 +919,8 @@ the update script through `/run/housekeepd-update-only`, which it writes just be
 after it in any case. The script deletes it on reading and trusts it only for its own unit within 120 s, so no
 state outlives the one run. The steps come from the failed run's own journal (its processes' lines, and systemd's own
 lines about the run: `journalctl _SYSTEMD_INVOCATION_ID=<id> + INVOCATION_ID=<id> _PID=1`), or from the unit's last 400
-lines only when systemd gave no run id; an id whose journal answered with no lines names no step (the run failed before it
-logged, and the last 400 lines would be an older run's). When journalctl gives no answer,
+lines only when systemd gave no run id; an id whose journal holds systemd's own lines alone, or no line at all, names no
+step (the run failed before it logged, and the last 400 lines would be an older run's). When journalctl gives no answer,
 `hktool.read_journal` raises `hktool.NoAnswer`: the card's `main` catches it once, prints one line naming the read and
 exits 3, with no finding and no button, so the open finding, a case on it and the case's Retry code stay as they were
 ("Closing" below: a case's buttons follow what a run printed, so a finding printed without its button would void the
@@ -952,8 +954,9 @@ baseline-ruled security line: "Dismiss on a tool's note", under Cases.) Every no
 so a note is read only if it is among them: a script that prints its notes in a summary at the end of its run is always
 read, one that prints a note among its items is read while fewer than 2000 of its run's lines come after the note. With
 no run id the read is the unit's last 400 lines instead, which can hold an earlier run's summary too, and its notes then
-show until its lines leave the 400. A read made only for the notes that gives no answer makes the card print what it has
-read as usual, say so on stderr and exit 3, so no note closes for being missing; a read that a failed run's steps (and
+show until its lines leave the 400. A read made only for the notes that gives no answer, or not one line for the run's id
+(systemd logs some about every run, so the journal lost them or wasn't found, and journalctl exits 0 all the same),
+makes the card print what it has read as usual, say so on stderr and exit 3, so no note closes for being missing; a read that a failed run's steps (and
 so its Retry) or a stale run's `--detail` log needs still makes the card one line, as above. `--detail` logs a failed or
 stale run's journal (its last 40 lines) only, as before.
 
@@ -1284,7 +1287,9 @@ called directly from it exits 126 after the approval, and each top-level file th
 folder first on its path.
 
 **The review** is `CaseBook.detail`'s `proposal` (a poll leaves it out), read from the frozen copy each time: plain
-words at the top, the facts from the parsed tool (`facts`, and `facts_words`, the same as sentences, built once for the
+words at the top (first `It doesn't load any more: <why>` when it did as it was proposed and no longer does, a host its
+`tool.toml` names gone from the fleet, say; the facts are then left out, as what is unread would stand as its default), the
+facts from the parsed tool (`facts`, and `facts_words`, the same as sentences, built once for the
 page and `hk`, with `warn` on what acts on the hosts: `changes = false` is the tool's own word and nothing checks it,
 so the sentence is `Says it only reads; housekeepd can't check that`, followed by `Claude can run it with no tap
 through `hk read``, which any turn can; a tool that is scheduled gets `Runs by itself every <every> as <user> on
@@ -1311,8 +1316,9 @@ staying open under Needs you; a tool on triage's belt leaves it, and the new one
 `changes = false`; a safe-list entry for the old tool's card pauses at the swap, and one that names it as its fix hits
 "can't run", which pushes and pauses. `hk case <case>` prints it.
 
-**Approve** holds the engine lock throughout. The state must be `open` (410 otherwise) and the frozen digest must
-match (409). A temp folder `.new-<name>` under `paths.agent_tools` is copied and chmodded and its digest checked
+**Approve** holds the engine lock throughout. The state must be `open` (410 otherwise), the frozen digest must
+match and the copy must still load (409; the proposal stays open).
+A temp folder `.new-<name>` under `paths.agent_tools` is copied and chmodded and its digest checked
 again; the old folder is renamed to `.old-<name>`, the new one renamed in, and the old removed. The row, one
 `set_tool_off(x, "replaced by <name>")` per replaced tool, the case's close and `reload_tools()` follow, and the tool
 is due at once. A failed reload says so in the answer, and the tool is live from the next start. A repo tool that took
@@ -1410,7 +1416,13 @@ together pass 1 GiB, never one a card's latest output names. A run's folder is n
 
 ## The engine
 
-`Engine.tick()` starts every due (tool, host) instance that is not already running, on a thread pool. A tool an hour
+`Engine.tick()` starts every due (tool, host) instance that is not already running, on a thread pool. An instance is due
+its `every` after its last run ended, with three exceptions (`next_due`). A run that never reached its host is due again
+in a minute (`RETRY_S`): a reboot cuts the daily and six-hourly runs that start beside it, and those cards would show what
+they read before it for a whole pace more. Not while the host has its unreachable finding, since its cards are all due
+once it answers. A run of a `changes` tool makes every card of its host due. And an Expected tap or its Undo makes the
+item's card due `EXPECT_SETTLE_S` (10 s) later, counted from the last of several, so many taps in a row are one run; the
+card's text leaves an expected line out at the tap itself. A tool an hour
 apart or slower goes on a pool of its own (`slow_pool_size`, the core count by default: its runs wait on ssh), since its run may take minutes on every host at
 once and every 60 s card would wait behind it. `close()` tells both pools first, then waits for both, then for the
 workers: every thread that runs a tool outside the pools (a fix, an auto-fix a run's `apply` starts, an `/api/run`
@@ -1424,9 +1436,11 @@ markdown goes through `blocks.parse()`, and its findings are matched against the
 
 **Is it doing its work?** `Engine.health(now)` is the one answer, "" while it is: no check started for `HEALTH_STALE_S`
 (120 s; then it says only that), no scheduled run reached any host for `GREY_WARN_S` (10 minutes: a run that ended
-"cannot start", or on an unreachable host, reached none; judged only while some tool asks a host that is not
+"cannot start", or on an unreachable host, or that the core had to kill, reached none; judged only while some tool
+asks a host that is not
 `may_be_off` at least twice in that time, and either way round, so a clock set back is said too), or pushes have failed
-for `GREY_WARN_S` (`notify.failing`, under Pushes: a shorter outage is over at a retry). Each reads
+for `GREY_WARN_S` (`notify.failing`, under Pushes: a shorter outage is over at a retry), which it then says until one goes
+out. Each reads
 `<what> since <day> <time>` and names no host and no error, since anyone who reaches `/api/health` may read it. The
 housekeepd card, in `/api/self`'s `pushes.failing`, says that pushes fail from the first failed try, with the last
 error.
@@ -1476,7 +1490,9 @@ error.
   closing `fail` gets "Resolved" only if its push reached the phone; a push still waiting is withdrawn instead.
 - **Unreachable hosts.** A host that has not answered for 3 minutes gets one host finding (a `fail`, or a `warn`
   when `may_be_off`), and its cards' grey warnings go. A tool that fails while its host answers greys its card and
-  keeps the last good output; after 10 minutes it warns.
+  keeps the last good output; after 10 minutes it warns. Any exit is an answer of the host's, the wrapper's own timeout
+  (124) too; a run that the core had to kill, since nothing came back in the tool's time and 25 s more, is none: it neither
+  closes the host finding nor puts it off.
 - **Status.** `Engine.status()` builds the JSON that the page, `hk` and the digest share: the verdict, what needs
   you, every card with its sections, findings and buttons. Display text is built here once (the "kept quiet by
   <name>" suffix, for example), so the page and the CLI never disagree.
@@ -1515,7 +1531,9 @@ the server's: a case's page and `hk` don't carry it.
 
 **Expected.** A tap on a security case stores its item as expected in the `items` table. The engine passes the
 host's expected keys to the tool in its `expected` param on every run, and the tool counts them like a line of its
-list. Undo removes the item. On a group it marks every current member and closes the row and case quietly. A later new
+list. Undo removes the item. The case's alerts that still wait to go out (ntfy away, the window full) are cancelled
+(`CaseBook.expected`); what else the case pushed (Claude's question, a fix's result) still goes. On a group it marks every
+current member and closes the row and case quietly. A later new
 member is a new item: a new case and a push. Undo by the group's key forgets all its expected members. `hk expected`
 takes either key. On a closed group case the tap marks only what that case listed, and it isn't offered while another case
 owns the group's open row. A member undone on its open case rejoins with no second push: that case told it.
@@ -2006,7 +2024,8 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   caution (`_unproved`). A turn a typed word starts begins at once and takes no
   slot (`no_words`). A turn a person typed into (`typed_at`: set when it is claimed for a typed word, or when one is
   written to it) pushes its result when it ends if it ran TYPED_PUSH_S from then, and its failure doesn't count as a note
-  outage (`_note_failure`). A look carried on by a restart or a limit's retry starts as the look's own, untyped, so it
+  outage (`_note_failure`); nor does that of a turn a person's tap started or reached.
+  A look carried on by a restart or a limit's retry starts as the look's own, untyped, so it
   takes a slot and its failure counts; a session gone at a `--resume` is the exception: the look it starts over keeps a
   person's `typed_at`.
 - *Slots.* `max_running` is not set by default, and then nothing waits for a slot (2026-11-07, the user: "No cap").
@@ -2177,9 +2196,11 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   11 with the end between turns (p08 39 of the task-end probe and 10 of the event-order probe's); in the other 8
   of the task-end probe, p05 and p07's termd_0 and termd_1, a SIGTERM ended Claude Code first), but the fold was
   logged only at a Bash call's result, and a wrong guess there loses a turn, where the rule as written repeats
-  one, so the reader doesn't try. A good `result` the reader handles (not one read during a daemon's stop) resets
-  `agent_continued`, and so do typed words; an error `result` doesn't, so a failed `--resume` that starts a new
-  session keeps its count. A `result` that ran no model turn (`num_turns` 0) does neither: every good one in the probes'
+  one, so the reader doesn't try. `agent_continued` counts for the turn under way alone. A good `result` the
+  reader handles (not one read during a daemon's stop) resets it, and so do typed words and every other end of the turn outside a daemon's stop (a failure, a Stop, the limit, a second
+  restart's own stop), so a later turn that a restart cuts, a tap's or the limit's retry, is never called cut twice. An
+  error `result` doesn't reset it, so a failed `--resume` that starts a new session keeps its count: that is still the turn
+  the restart cut. A `result` that ran no model turn (`num_turns` 0) does neither: every good one in the probes'
   logs (27: the stop-and-resume probe's 25 and two of the task-end probe's) was the empty turn Claude Code runs
   for the `stopped` notice below, which answers no word of ours, so the reader sets no `over` and resets no
   `agent_continued` at it, and until the process has said `started` for a line of ours takes no word at it (after
@@ -2492,7 +2513,9 @@ sections point to it.
   or has run since boot (`InactiveEnterTimestamp`: a unit that a timer, a socket or another unit starts). Any other only
   for a person's own run (`hktool.by_hand()`): exit 2, saying the state it is in. So `HOST_STOPPING_UNITS` names only
   services that can have failed or run since boot, such as a suspend: any other unit that stops the host has not run
-  since boot, and the tool refuses it by that.
+  since boot, and the tool refuses it by that. It waits 90 s for `systemctl restart` (`RESTART_S`: one start that waits for a
+  part of its own to fail took 62 s, and at 40 s the answer was "still restarting"), and says what it does before it waits,
+  so the page and `hk run` show a line meanwhile.
 - **The list** is `unit-restart/no-fix.txt`, the winning copy across the tool's layers (`site_no_fix`, read as
   utf-8-sig); no file lists nothing, and the core ships none. Every word on a line that is not a comment names a unit,
   in any case and with `.service` or not, and a template (`backup@.service`) names its instances. A word that can't be
@@ -2705,9 +2728,16 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   never waits for triage. Its tool's result (`engine.fix_result`) decides the first step: `failed` pushes "auto-fix
   failed: <label> (<reason>)" at once and pauses; `worked` or `not confirmed` becomes `checking` until the check
   deadline, the tool's end plus three card runs, clamped to 5–30 minutes. The finding closing by then makes it
-  `worked` (no push); still open then, it is `failed` ("… reported ok, but … is still there" when the tool said
-  `worked`, "… could not confirm it worked, and … is still there" when it said `not confirmed`), pushed and
-  paused. An unreachable host is `host down`: no run, no pause, and the next sighting tries again; a second
+  `worked` (no push); seen by a run of its card since and still open then, it is `failed` ("… reported ok, but … is still
+  there" when the tool said `worked`, "… could not confirm it worked, and … is still there" when it said `not confirmed`),
+  pushed and paused. Still open only because no run has seen it since (its host away, the tool could not look there, or one
+  run without it and the second yet to come), nobody knows yet: the run stays `checking` past its deadline, holding
+  nothing, so a `fail` finding's case pushes the finding itself at its time as any does. The first run of the card that
+  sees the finding again makes it `failed` ("… still there", pushed and paused); its closing makes it `worked`. After a
+  restart that cut the run, only a run of the card from that restart on counts. A finding that closes with no run
+  seeing it clear (marked Expected, closed on a person's word, or its host no longer on the card) says nothing about the
+  fix: the run ends `unchecked`, as when its card is turned off: no push, no pause, a line on the case.
+  An unreachable host is `host down`: no run, no pause, and the next sighting tries again; a second
   `host down` for the same entry in the same episode (the same finding) counts as a run that `failed` ("the host
   stopped answering during the fix, twice"), pushed and paused, so a fix that cuts its own ssh session is not
   retried all night. A restart turns a `running` run into `checking` with a fresh 30-minute deadline (`judged by
@@ -2720,7 +2750,7 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   for them, on any card, waits: `CaseBook.tick` skips it, and a triage verdict is stored but decides nothing.
   `CaseBook.tick` and `CaseBook.verdict` run `SafeList.tick` first, inside their own locked block, so a verdict always
   comes before a held case is decided (the 5 s, 1 s and triage threads can't push twice at the check deadline). While
-  a run is `running` or `checking`, `consider` starts nothing for the host and key. During a worked grace it still
+  a run is `running` or `checking` and before its deadline, `consider` starts nothing for the host and key. During a worked grace it still
   checks every matching entry's own **came back** rule first (a problem back inside the grace pushes once, with that
   text: the alert ends the grace, so the marked case pushes at once), and only then starts nothing when any entry's
   run that started its tool began within `AGAIN_S`: that problem had its fix for the day, and its case takes the
@@ -2733,9 +2763,9 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   kind `autofix` (source `safe`, ident `safe:<entry>:<finding>`, pushed as `fail` after the wait). It pushes even
   when its finding closes first (the auto-fix failed whatever became of the finding), and closes with the finding
   once pushed. Its fix button earns the same "Resume auto-fix" offer when it works. A tap on the problem's fix button
-  while a run is `running` or `checking` (`Store.safe_busy`; a worked run's grace does not count) is 409 `an auto-fix
-  is running for this problem`, and the code stays unused; the case page reads `autofix_running` the same way. A run
-  the tool never reported on (found past its deadline after a restart) is worded "… ran, but … is still there", not
+  while a run is `running` or `checking` and before its deadline (`Store.safe_busy`; a worked run's grace does not count)
+  is 409 `an auto-fix is running for this problem`, and the code stays unused; the case page reads `autofix_running` the
+  same way. A run the tool never reported on (cut by a restart) is worded "… ran, but … is still there", not
   "reported ok".
 - **Status.** Each finding in `/api/status` has `autofix`: `on` (an active entry covers it: its host, card, key and
   one of its current buttons), `paused`, or `""`, and its text ends in " (auto-fix on)" or " (auto-fix paused)", built
@@ -2775,12 +2805,15 @@ verdict landing after that adds its line and leaves the answer.
 itself, urgent and security notes first and then oldest first. There is no daily cap, and with no `max_running` (the default) every
 such note starts at once; with one set, each free slot takes one note. The rest wait unmarked, so the queue never fills with notes, and whatever is queued
 goes first. None starts while the agent is off, `limit_reached`, or failing (below). The empty `agent_state` means one
-try: a spawn that fails clears a session that never began, but leaves `idle`, so nothing retries, and a Stop likewise.
+try: a spawn that fails, or a new session's process that ends before its first `init`, clears a session that never began, but
+leaves `idle`, so nothing retries, and a Stop likewise.
 A failed note stays under Needs you, and a tap or typed words can start it again. It changes nothing without a tap. It
 ends one of three ways: `hk settle`, one Inbox line and no push; a prompt, which pushes as any prompt does; or open,
 under Needs you, labelled `Claude looked` (`claude_label`: a session, and a last turn that didn't fail or hit the
 limit; a failed one reads `for Claude Code`, and the digest's "Needs Claude Code" counts the notes that label says, a
-failed pick-up's included). A failed turn nobody typed (`_note_failure`, in `_finish` and `_abandon`) stores its time
+failed pick-up's included). A failed turn nobody asked for (`_Process.nobodys`: a start of housekeepd's own that no typed
+word and no tap reached, the rule that also sends its prompt to the digest at night; `_note_failure`, in
+`_finish` and `_abandon`) stores its time
 in the `agent_failing` meta row, and no note is picked up for `LIMIT_RETRY_S` from it (checked again before each note,
 since a spawn that can't start fails at once), so one outage can't spend every waiting note's only try; then they go
 one at a time, none while one runs, so a long outage spends a note an hour. The row stays until a turn ends well: the
@@ -2947,14 +2980,22 @@ it; the scout reviews it, through `listeners:<host>`.
 - A failed send is tried again after 1, 2, 4, 8 and 16 minutes, then every 16 minutes until it goes out or is withdrawn
   (its finding cleared, its prompt answered): an outage of three hours makes a push late, never lost. A waiting push that
   would no longer be true is cancelled instead (`Notifier._stale`): a "Resolved" whose thing failed again and whose new
-  fail's push got out first (each push retries on a clock of its own, so it would read as that one's end), and the day's
-  "alerts now wait" line once its midnight has passed. Only
+  alert got out first (each push retries on a clock of its own, so it would read as that one's end), and the day's
+  "alerts now wait" line once its midnight has passed. Which thing a push is about is its case (`pushes.case_id`; a
+  "Resolved" has the case whose alert it ends): two cases of one finding have the same host and ident, whatever their
+  words (`Store.overtaken`), as a title can hold a number that moves. Only
   ntfy's own word ends one: a 401 or 403 at once (`refused`), another 4xx but a 429 when the delays have run out
   (`failed`), and the digest's `failed` counts those. A redirect is no sent push (`llm._NoRedirect`: it isn't followed),
   and a URL that no request can go to is a failed try whose words don't quote it, since its path is the topic.
 - **Pushes fail** (`notify.failing`) while some push's last try failed and none has gone out since: read from the rows,
   so it holds across a restart, and a withdrawn push says nothing. With no `ntfy_url` nothing fails. Once it has lasted
-  `GREY_WARN_S` it is part of `Engine.health`, and so of what the watchdog on another host tells the phone.
+  `GREY_WARN_S` it is part of `Engine.health`, and so of what the watchdog on another host tells the phone. From then on
+  only a push that goes out ends it (`tell_failing` keeps what health said, in meta `pushes_failing_told`): the last failing push
+  withdrawn proves nothing of ntfy, and the watchdog would say "works again". So when it was told and no push waits any
+  more, one is queued to be that push (kind `back`, priority 2, "pushes go out again"): else it would last up to the next
+  digest, and the watchdog, which pushes one kind of trouble once, would say nothing of a second one meanwhile. One an
+  outage: a refused one (401, 403) is not queued again, so then it lasts until some other push goes out. A shorter outage
+  leaves no mark, so it is over as soon as nothing waits. A start with no `ntfy_url` takes the mark away.
 - A title, a why, a description or a body that is cut ends at a word with `…` (`cut_words`, `cut_marked`). A header value
   that holds `=?` is encoded like one that isn't ASCII, so ntfy decodes no word a text brought.
 - Every title and body goes through `scrub.redact()`, with the config's own secrets as known values, and is cut
@@ -4046,11 +4087,14 @@ housekeepd wrote; `exit` is the exit of the run that printed it, which outlives 
 waits on; an answered one is kept 30 days, an open one until it is answered), `agent_tools` (the approved digests),
 `tool_states` (the tools turned off), `proposals` (every tool proposed and what became of it; the rows stay),
 `inventory` and `meta`. A database from an older version gains its new columns in place when opened. Lock order is the engine, then the CaseBook, then the
-store; the AgentRunner sits between the CaseBook and the store. The CaseBook never calls the engine. A closed finding goes at
-30 days, unless an open case still reads it: then it goes with that case. A timeline line's output (`timeline.detail`) goes
-at 30 days and the line stays; for a tool's line (`cases.OUTPUT_KINDS`, which always has one, `""` for nothing) the case's
-detail then says so in the line's `gone` (`output no longer kept (30 days)`), which the page's fold, `hk case` and `hk ask`
-show as sent, so a dropped output never reads as a tool that printed nothing.
+store; the AgentRunner sits between the CaseBook and the store. The CaseBook never calls the engine. `Store.thin` drops what
+has outlived its keep time, at the start and then once a day, as every such time is in days and a pass reads both metric
+tables under the store's lock. Runs go at 7 days, events and pushes at 30, a timeline line's output (`timeline.detail`) at
+30 while the line stays, a closed case at a year. For a tool's line (`cases.OUTPUT_KINDS`, which always has an output, `""`
+for nothing) the case's detail then says so in the line's `gone` (`output no longer kept (30 days)`), which the page's fold,
+`hk case` and `hk ask` show as sent, so a dropped output never reads as a tool that printed nothing. A closed finding goes at
+30 days, unless an open case still reads it: then it goes with that case. The alert an open finding pushed stays as long as
+the finding, since "Resolved" follows only one that reached the phone and asks its row.
 
 `inventory` is its own history: one open row per (host, kind, source, name), and each gone row beside it for a year.
 Only a scheduled run writes it, in one transaction per run (`Store.inventory_apply`), and a tool that printed no block

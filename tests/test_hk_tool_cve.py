@@ -1456,10 +1456,27 @@ def test_a_kernel_record_read_that_fails_stops_the_reading_and_keeps_the_hits_ju
     kernel_list(fake)
     fake.replies["/v1/vulns"] = [("pass",)] + [("status", 500)] * 3    # the canary, then the next read's three tries
     r = go(tool, host, fake, ["--detail"])
-    assert r.rc == 3 and r.findings["cve:not-asked"].text == "OSV did not answer (HTTP 500)"
+    assert r.rc == 3 and r.findings["cve:not-asked"].text == KERNEL_NOT_READ
     assert r.findings["cve:not-asked"].level == "note" and not r.metrics
     assert CANARY_KEY in r.findings and "So far: " in r and "Running kernel" not in r
     assert len(kernel_reads(fake)) == 4 and len(set(kernel_reads(fake))) == 2
+
+
+KERNEL_NOT_READ = "the kernel's known-exploited records did not answer (HTTP 500)"
+
+
+def test_a_kernel_record_that_does_not_read_costs_the_kernel_alone(tool, host, fake):
+    """OSV answers for the kernel's records and for everything else. One record that keeps failing must not keep a flaw known
+    to be exploited in a container, or in a program of the host's, off the card."""
+    pacman_host(host, release="6.19.10-arch1-1")
+    kernel_list(fake)
+    docker(host, [ctr("svc", pid=70)])
+    kept(host, "c", 70)
+    libc_on_kev(fake)
+    fake.replies["/v1/vulns"] = [("pass",)] + [("status", 500)] * 3    # the canary, then the next read's three tries
+    r = go(tool, host, fake)
+    assert r.rc == 3 and set(r.findings) == {"cve:not-asked", CANARY_KEY, kev_key("container/svc")}
+    assert r.findings["cve:not-asked"].text == KERNEL_NOT_READ
 
 
 @pytest.mark.parametrize("change", ["off the list", "renamed", "no ranges", "no open range", "no record"])

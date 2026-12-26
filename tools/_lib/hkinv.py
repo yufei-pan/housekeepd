@@ -56,8 +56,7 @@ TAILNET_NETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7
 USER = re.compile(r'\("(.*?)",pid=([0-9]+)')    # [0-9]: \d takes other scripts' digits, which int reads as a pid
 PID = re.compile(r'",pid=([0-9]+),fd=[0-9]+\)(?=,\(|\))')    # a process's entry ends so; its name is anyone's text
 WILDCARDS = {"*", "0.0.0.0", "[::]", "::"}
-# Interpreters, whose name alone says little: the key takes their script or module too (script_of). The engine's
-# carry-over (hkcore/engine.py, _listen_who) reads old texts with the same rules.
+# Interpreters, whose name alone says little: the key takes their script or module too (script_of)
 INTERPRETER = re.compile(r"(python[\d.]*|node|nodejs|perl[\d.]*|ruby[\d.]*|php[\d.]*|bash|sh|dash|zsh|java)$")
 SHELLS = {"bash", "sh", "dash", "zsh"}
 VALUE_FLAGS = {"-W", "-X", "-cp", "-classpath", "--class-path", "-r", "--require"}    # their value is no script

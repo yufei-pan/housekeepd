@@ -4,7 +4,8 @@ import re
 
 import pytest
 
-from hk_testlib import load_run
+from hk_testlib import HK, load_run
+from hkcore.toolspec import load_tools
 
 mod = load_run("unit-restart")
 
@@ -51,6 +52,23 @@ def test_unit_restart_rejects_option_like_names(arg):
 def test_bare_option_is_rejected_too():
     fake = Fake()
     assert go(["--now"], fake)[0] == 2 and go([], fake)[0] == 2 and fake.calls == []
+
+
+def test_a_restart_says_at_once_that_it_runs_and_waits_out_a_slow_start():
+    """A start took 62 s. Its run says what it does before it waits (the page and `hk run` draw each line as it comes), and
+    the tool's own limit in tool.toml covers its four systemctl calls."""
+    out, waited, seen = io.StringIO(), [], []
+    fake = Fake({"ActiveState": "failed", "Result": "exit-code"}, restart_rc=1)
+
+    def run(argv, timeout=10):
+        waited.append(timeout)
+        if argv[1] == "restart":
+            seen.append(out.getvalue())
+        return fake(argv, timeout)
+    assert mod.main(["unit=keep"], run=run, out=out) == 0
+    assert seen == ["Restarting `keep.service`, for 90 s at most.\n"] and out.getvalue().startswith(seen[0])
+    assert re.search(r"^fail \[restart\] keep\.service is failed", out.getvalue(), re.M)
+    assert max(waited) > 62 and load_tools(HK / "tools", ["hub"])["unit-restart"].timeout >= sum(waited)
 
 
 def test_unit_restart_adds_service_suffix_and_uses_double_dash():

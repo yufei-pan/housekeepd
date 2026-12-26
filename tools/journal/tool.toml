@@ -6,6 +6,6 @@ timeout = "60s"    # some measured runs ran to the old inner 25 s; the run's own
 
 [params]
 unit = { type = "text", default = "all", description = "systemd unit, e.g. smbd or smbd.service; kernel for the kernel's own lines; or all" }
-since = { type = "text", default = "1h", description = "how far back: 30m, 2h, 3d (at most 7 days), today or yesterday" }
+since = { type = "text", default = "1h", description = "how far back: 30m, 2h, 3d, 60d, today, yesterday or a date (2026-11-24)" }
 grep = { type = "text", default = "", description = "keep only lines containing this plain text, in any case; not a pattern, but a | between texts keeps lines containing any of them (error|fail)" }
 lines = { type = "int", default = "400", description = "the last this many lines (at most 400)" }

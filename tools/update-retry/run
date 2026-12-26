@@ -206,7 +206,9 @@ def after_start(run, report, out, unit, steps, handoff, before, rc, err):
     result = st.get("Result", "") or "unknown"
     journal = read_journal(run, unit, st.get("InvocationID", ""))
     lines = hktool.ANSI.sub("", journal).replace("\r", "").rstrip("\n").split("\n")[-40:]
-    took = taken(run, st.get("InvocationID", ""), steps) if handoff and rc != 124 else True
+    took = True
+    if handoff and rc != 124:    # a journal without one line of the run cannot say the hand-off was not taken
+        took = taken(run, st.get("InvocationID", ""), steps) if journal.strip() else None
     if journal.strip():
         report.log(lines, "%s, last 40 journal lines" % unit)
     if rc == 124:

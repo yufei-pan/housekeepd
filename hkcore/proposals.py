@@ -23,6 +23,7 @@ REPO_NAME = "that's a repo tool: propose a new name with --replaces"
 REPO_REMOVE = "that's a repo tool: hk tool disable turns it off"
 PROPOSAL_GONE = "this proposal was already decided or replaced"
 EDITED = "the frozen copy changed after it was proposed, so it isn't what you'd be approving: propose it again"
+NO_LOAD = "It doesn't load any more: %s"    # it did when it was proposed: a host its tool.toml names has left, say
 KEEP_S = CASES_KEEP_S    # a decided proposal's frozen copy stays as long as its case: the case page reads it
 #   (Proposals.review), and the 2 stored proposals are 263 and 382 bytes (the user's pick, 2026-11-14)
 REASON_MAX = 1000
@@ -466,13 +467,15 @@ class Proposals:
                   if s["replaced_by"] == name and s["name"] not in replaces]
         words.append("A new tool" if new else "A new version of this tool")
         here = _texts(folder)
+        tool = self._load(name, folder) if here else None
         if not here:
             words.append("Its frozen copy is gone: the files can't be shown")
+        elif tool.error:    # its tool.toml read when it was proposed (a host it names has left since, say)
+            words.insert(0, NO_LOAD % one_line(tool.error)[:200])
         texts = {path: text for path, (_, text) in here.items()}
         old = {} if base is None else {p: t for p, (_, t) in _texts(self._frozen(base["id"])).items()}
         diff, undiffed = ("", []) if new else _diff(old, texts)
-        tool = self._load(name, folder) if here else None
-        facts = self._facts(tool) if here else {}
+        facts = self._facts(tool) if here and not tool.error else {}    # what is unread would stand as its default
         against = {x: self._replaced_diff(x, texts) for x in replaces}
         undiffed += [p for _, whole in against.values() for p in whole if p not in undiffed]
         return {"id": row["id"], "name": name, "state": row["state"], "new": new, "words": words,
@@ -571,7 +574,8 @@ class Proposals:
     def approve(self, proposal_id, who, now) -> dict:
         """Installs exactly the frozen copy, turns off what it replaces, and reloads: {tool, loaded, note, off}.
         LookupError for no such proposal, PermissionError(PROPOSAL_GONE) for one already decided, ProposalRefused when
-        its copy changed, a repo tool took the name or the folder can't be written; those three leave it open."""
+        its copy changed or no longer loads, a repo tool took the name or the folder can't be written; those four leave it
+        open."""
         engine = self.engine
         with engine._lock:
             row = self._open(proposal_id)
@@ -627,6 +631,9 @@ class Proposals:
         fresh, old, live = root / (".new-" + name), root / (".old-" + name), root / name
         if not toolspec.digest_matches(self._frozen(row["id"]), row["digest"]):
             raise ProposalRefused(EDITED)
+        error = self._load(name, self._frozen(row["id"])).error
+        if error:
+            raise ProposalRefused(NO_LOAD % one_line(error)[:200])
         try:
             root.mkdir(mode=0o700, parents=True, exist_ok=True)
             _remove(fresh)

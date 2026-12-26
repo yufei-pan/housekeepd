@@ -35,7 +35,8 @@ BODY_MAX = 4000    # bytes: ntfy's message limit is 4096 bytes (its server's "me
 TITLE_MAX = 250    # characters: display only; the longest real title is 186
 # ntfy priority per push kind. Every kind the CaseBook pushes is here: a case pushes with its own kind.
 PRIORITY = {"fail": 4, "resolved": 3, "digest": 3, "security": 4, "capture": 4, "note": 4, "hog": 4, "fixresult": 3,
-            "proposal": 4, "prompt": 4, "agent": 3, "held": 4}
+            "proposal": 4, "prompt": 4, "agent": 3, "held": 4,
+            "back": 2}    # low: nothing to do on it, it only ends an outage that was told (tell_failing)
 LINE_MAX = 160     # characters per title line in a summary push
 LABEL_MAX = 40     # characters per action button label
 ACTIONS_MAX = 3    # ntfy refuses a push with more than three actions
@@ -45,6 +46,7 @@ RATE_LIMITED = "rate limited"    # a waiting push's `error` while it is held bac
 LOOK_WAIT_S = 900    # the digest waits at most this long past digest_at for the daily look (here, not in cases.py):
 # the look starts 30 min before the digest; every measured look closed within 5 min and review within 16
 LOOK_LINES_MAX = 8    # Daily look lines in the digest, then "… N more on the page"
+TOLD_FAILING = "pushes_failing_told"    # meta key: the [since, reason] that health last gave for pushes that fail
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -326,11 +328,29 @@ def failing(store):
     that went out in the same pump pass is not after it).
     `since` is when the oldest such push was made, or the last push that went out if that is later; `reason` is the
     newest one's error, which holds no secret. Read from the rows, so it outlives a restart; a push withdrawn since, or
-    one that only waits for its turn in the window, says nothing."""
+    one that only waits for its turn in the window, says nothing. But once it was told (`tell_failing`) only a push that
+    goes out ends it: a withdrawal is no proof that ntfy is back."""
     sent = store.last_sent() or 0
     stuck = [p for p in store.unsent_pushes() if p["error"] != RATE_LIMITED
              and p["next_try"] - (_retry_delay(p["attempts"]) if p["status"] == "queued" else 0) >= sent]
+    told = json.loads(store.meta_get(TOLD_FAILING) or "null")
+    if told and told[0] >= sent:
+        return told[0], stuck[-1]["error"] if stuck else told[1]
+    if told:    # one has gone out since: over for good, also once that push's row is thinned
+        store.meta_set(TOLD_FAILING, "")
     return (max(sent, min(p["created"] for p in stuck)), stuck[-1]["error"]) if stuck else None
+
+
+def tell_failing(store, stuck, now):
+    """Someone is told what `failing` gave (Engine.health, which the watchdog reads): kept in the store, so a restart
+    doesn't take it back either. Only a push that goes out ends it, so when none waits any more (their findings cleared,
+    or ntfy refused them) a quiet one is queued to be that one. Once an outage: a refused one is not queued again."""
+    words = json.dumps(stuck)
+    if store.meta_get(TOLD_FAILING) != words:
+        store.meta_set(TOLD_FAILING, words)
+    store.queue_push_once("back", "housekeepd: pushes go out again",
+                          "What was over before it could go out was not sent. The page shows what is open.",
+                          PRIORITY["back"], now, stuck[0])
 
 
 class Notifier:
@@ -338,6 +358,8 @@ class Notifier:
         self.store, self.config, self.clock, self.send = store, config, clock, send
         self.zone = config.zone
         self._lock = threading.Lock()    # one sender at a time (pump and maybe_digest); not the engine's
+        if not config.ntfy_url:    # nothing is pushed now, so an outage that was told is over with it, also once a URL is back
+            store.meta_set(TOLD_FAILING, "")
 
     def queue(self, kind, title, body, priority, *, click=None, actions=None, security=False, case_id=None):
         """Queues a push; returns its id. `click` is the link it opens (`page_url` when None); `actions` a list
@@ -409,7 +431,7 @@ class Notifier:
             # The same thing failed again and that push got out first (each push retries on a clock of its own): this
             # one would read as that fail's end. Judged here, not when the fail is queued: a fail that clears before it
             # gets out is cancelled itself, and then this is still the phone's news
-            return self.store.overtaken(p["id"], p["title"])
+            return self.store.overtaken(p["id"], p["case_id"])
         return p["kind"] == "held" and p["created"] < self._midnight(now)    # its "until midnight" is over
 
     def pump(self, now):

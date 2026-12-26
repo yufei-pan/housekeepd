@@ -83,14 +83,6 @@ def test_a_reader_goes_through_a_text_once(name):
     assert slow == []
 
 
-def test_a_listener_items_words_are_read_once():
-    said = "cron listens on 0.0.0.0 port 25, not on the expected list (cron -f) "
-    assert engine_module._listen_who(said.strip()) == "cron"
-    assert one_pass(engine_module._listen_who, said * 8)
-    opened = "cron listens on x, " + "not on the expected list (" * 8192 + "x"    # 200 KB, and no list that closes
-    assert _cpu(engine_module._listen_who, opened) < 0.5    # one pass takes under 0.001 s
-
-
 def test_runs_of_backticks_that_all_differ_in_length_are_read_in_one_pass():
     """No run closes another, which a repeated piece can't build (the sweep above)."""
     text, k = "{{", 1

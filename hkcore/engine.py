@@ -33,7 +33,7 @@ from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, F
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.inventory import InventoryFilter
-from hkcore.notify import DAILY_CAP, PRIORITY, clean_text, failing
+from hkcore.notify import DAILY_CAP, PRIORITY, clean_text, failing, tell_failing
 from hkcore.proposals import Proposals
 from hkcore.runner import OUTPUT_CAP, RunResult, run_tool
 from hkcore.safelist import SafeList
@@ -61,67 +61,17 @@ STOPPED = "stopped by housekeepd shutdown"
 STOPPING = "housekeepd is stopping"
 NO_DEBOUNCE_EVERY_S = 3600    # a security finding from a tool this slow opens its case at the first sighting
 #   a tool slower than hourly would take hours to confirm a security finding by two runs
+RETRY_S = toolspec.DEFAULT_EVERY    # a run that never reached its host starts again after this: a card's own pace
 EXPECTED_PARAM = "expected"    # a tool with this param gets the host's Expected item keys on every run
-# An old security listener item's text: `<who>[, <who>...] listens on ..., not on the expected list[ (<command line>)]`.
-_LISTEN_WHO = re.compile(r"(.+?)(?:, | listens on )")
-_LISTEN_CMD = "not on the expected list ("    # what stands before the command line, which ends the text with its ")"
-WHO_ODD = re.compile(r"[^\w.@+-]")    # as the security tool cleans a key's program part (KEY_ODD)
-# The same rules as script_of in tools/_lib/hkinv.py (a tool library, not importable from here).
-_INTERPRETER = re.compile(r"(python[\d.]*|node|nodejs|perl[\d.]*|ruby[\d.]*|php[\d.]*|bash|sh|dash|zsh|java)$")
-_SHELLS = {"bash", "sh", "dash", "zsh"}
-_VALUE_FLAGS = {"-W", "-X", "-cp", "-classpath", "--class-path", "-r", "--require"}
-
-
-def _script_of(comm, args):
-    """An interpreter's script or module from the words after it (the security tool's script_of), or ""."""
-    if not _INTERPRETER.match(comm):
-        return ""
-    shell = comm in _SHELLS
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == "-m":
-            return args[i + 1] if i + 1 < len(args) else ""
-        if a.startswith("-m") and not shell and not a.startswith("--"):
-            return a[2:]
-        if a == "-c" or (shell and a.startswith("-") and not a.startswith("--") and "c" in a[1:]) or \
-                (not shell and a in ("-e", "--eval")):
-            return "inline"
-        if a == "--":
-            return os.path.basename(args[i + 1]) if i + 1 < len(args) else ""
-        if a.startswith("-"):
-            i += 2 if a in _VALUE_FLAGS else 1
-            continue
-        return os.path.basename(a.rstrip("/")) or a
-    return ""
-
-
-def _key_part(text):
-    """As the security tool's clean_name then KEY_ODD: at most 40 characters, odd ones as _."""
-    text = " ".join(text.split())
-    return WHO_ODD.sub("_", text if len(text) <= 40 else text[:39] + "…")
-
-
-def _listen_who(text):
-    """The program part an old listener item's text names (python3+http.server, cockpit.socket), or None."""
-    m = _LISTEN_WHO.match(text or "")
-    if m is None:
-        return None
-    who, cmd = m.group(1), text.partition(_LISTEN_CMD)[2]
-    words = cmd[:-1].split() if cmd.endswith(")") else []
-    script = _script_of(who, words[1:]) if words else ""
-    return _key_part(who) + ("+" + _key_part(script) if script else "")
-
-
-# Item key prefixes whose keys gained a `:<who>` tail, each with the reader of the who in an old item's text:
-# security's `listen:tcp/9090` became `listen:tcp/9090:cockpit.socket` (2026-11-03), with an interpreter's script
-# (`listen:tcp/47123:python3+http.server`). An old item carries over only to the same who (carry_who).
-REKEYED = {"listen:": _listen_who}
+EXPECT_SETTLE_S = 10    # its card runs this long after the last Expected tap (or Undo) of a row, once: of 152 gaps of under
+#   a minute between two taps 150 were shorter (to 2026-12-25), and 138 taps in five minutes had run one scan 138 times
+OLD_KEYS = ("listen:",)    # item key prefixes whose keys gained a `:<who>` tail: `listen:tcp/9090` became
+#   `listen:tcp/9090:cockpit.socket` on 2026-11-03, and a person may still type the old form (_item_keys)
 
 
 def old_key(key):
-    """The key `key` had before its prefix in REKEYED gained a `:<who>` tail, or None."""
-    for prefix in REKEYED:
+    """The key `key` had before its prefix in OLD_KEYS gained a `:<who>` tail, or None."""
+    for prefix in OLD_KEYS:
         head, sep, _ = key[len(prefix):].partition(":") if key.startswith(prefix) else ("", "", "")
         if sep and head:
             return prefix + head
@@ -136,15 +86,6 @@ def every_carrier(key):
     (tools/cve/run), else None. The carrier holds no `:`, so the first one ends it, whatever the ID holds."""
     head, sep, ident = key.partition(":")[2].partition(":")
     return "cve:kev:" + ident if key.startswith("cve:kev/") and head != "kev/" and ident else None
-
-
-def carry_who(new_key, old_text):
-    """The old item, whose text is `old_text`, names the same who as `new_key`'s tail: only then it carries over."""
-    for prefix, who_of in REKEYED.items():
-        if new_key.startswith(prefix):
-            who = who_of(old_text)
-            return who is not None and who == new_key[len(prefix):].partition(":")[2]
-    return False
 
 
 def _core_ident(ident):
@@ -683,7 +624,7 @@ class Engine:
         return futures
 
     def _scheduled_run(self, tool, host):
-        key = (tool.name, host.name)
+        key, r = (tool.name, host.name), None
         try:
             try:
                 args = toolspec.resolve_args(tool, {}, self._today())
@@ -693,16 +634,21 @@ class Engine:
                 return
             self.apply(tool, host, run_id, r, self.clock())
         finally:
-            self._slot_free(tool, key)
+            self._slot_free(tool, key, r)
 
-    def _slot_free(self, tool, key):
-        """The instance's scheduled run (or its twin) has ended: the next is a whole `every` away, or due at once when
-        it was marked due while this one ran (`_rerun`)."""
+    def _slot_free(self, tool, key, r):
+        """The instance's scheduled run (or its twin) has ended, with the result `r` (None: it raised). The next is a
+        whole `every` away; a time it was marked due for while this one ran stands (`_rerun`). A run that never reached its
+        host read nothing, so it is due again in RETRY_S: a reboot cut the daily and six-hourly cards' runs, and they
+        stayed grey for a day (four times in a week, 2026-12). Not while the host has its unreachable finding: its cards
+        are all due as soon as it answers (`_reached`)."""
         with self._lock:
             self._running.discard(key)
-            rerun = key in self._rerun
-            self._rerun.discard(key)
-            self.next_due[key] = 0 if rerun else self.clock() + tool.every
+            if key in self._rerun:
+                self._rerun.discard(key)
+                return
+            cut = r is not None and r.unreachable and self._find(HOSTS_TOOL, key[1], UNREACHABLE) is None
+            self.next_due[key] = self.clock() + (min(tool.every, RETRY_S) if cut else tool.every)
 
     def _tool_env(self, host):
         """The environment for a run: the engine's own `env`, which the daemon builds with the configured paths of its
@@ -921,7 +867,7 @@ class Engine:
                     "%s: only the scout's turn holds a container, with `hk hold`, which gives the weigh's start itself "
                     "[%s]" % (tool.name, HOLD_NO_TURN)))
             self._hold_door(tool, host, args[tool.holds_container])
-        key = (tool.name, host.name)
+        key, r = (tool.name, host.name), None
         twin = False
         if tool.keep_detail and detail and not raw_args:
             with self._lock:
@@ -933,7 +879,7 @@ class Engine:
             self.apply(tool, host, run_id, r, self.clock(), scheduled=twin)
         finally:
             if twin:
-                self._slot_free(tool, key)
+                self._slot_free(tool, key, r)
         if tool.changes:
             self._mark_due(host.name)
         return r
@@ -1043,7 +989,7 @@ class Engine:
                 if r.unreachable and not here:
                     self._apply_unreachable(tool, host, r, now)
                     return
-                if (r.exit is not None or r.timed_out) and not here:    # the host answered (not "cannot start")
+                if r.exit is not None and not here:    # the host answered: not "cannot start", nor a run the core killed
                     self._reached(tool, host, now)
                 if r.ok or r.incomplete:
                     self._apply_ok(tool, host, run_id, r, now)
@@ -1167,8 +1113,7 @@ class Engine:
         - an expected item is no finding (its idents are returned: an open row of one closes quietly);
         - anything else is new: it stays a security finding, and its case marks the item seen (_observe).
         A group's member is ruled as any line, by its group's open row; _fold makes one finding of what is left.
-        Until the baseline is taken (only incomplete runs so far) every one is treated as known. An item stored under
-        a key's old form (REKEYED) that names the same who is moved to the new key first, so it keeps its state."""
+        Until the baseline is taken (only incomplete runs so far) every one is treated as known."""
         sec = {i: f for i, f in current.items() if f.kind == "security"}
         mark = "baseline:%s:%s" % (tool.name, host.name)
         taken = self.store.meta_get(mark) is not None
@@ -1181,8 +1126,6 @@ class Engine:
         expected = set()
         for ident, f in sec.items():
             item = self.store.item(tool.name, host.name, ident) if taken else None
-            if taken and item is None:
-                item = self._carry_over(tool.name, host.name, ident, rows)
             state = item["state"] if item else ("known" if not taken else None)
             row = rows.get(f.group or ident)
             ruling = _ruling(state, f, row)
@@ -1195,19 +1138,9 @@ class Engine:
                 current[ident] = dataclasses.replace(f, level=ruling, kind="")
         return expected
 
-    def _carry_over(self, tool, host, ident, rows):
-        """The item under ident's old key (REKEYED), moved to ident when its text names the same who, or None (a
-        different program on the port is new). `rows` (the open findings by ident) follows the move."""
-        old = old_key(ident)
-        item = self.store.item(tool, host, old) if old else None
-        if item is None or not carry_who(ident, item["text"]) or not self.store.rekey_item(tool, host, old, ident):
-            return None
-        if old in rows:
-            rows[ident] = {**rows.pop(old), "ident": ident, "key": ident}
-        return self.store.item(tool, host, ident)
-
     def _reached(self, tool, host, now):
-        """A run the host answered (any exit, or a timeout) proves it is up, whatever the tool did."""
+        """A run the host answered (any exit; the wrapper's timeout is 124) proves it is up, whatever the tool did. A run
+        that never came back, so that the core killed it, proves nothing."""
         self._last_ok[host.name] = now
         down = self._find(HOSTS_TOOL, host.name, UNREACHABLE)
         if down and self._close(down, now):
@@ -1393,7 +1326,7 @@ class Engine:
 
     def _item_keys(self, tool, host, key, state=None):
         """The keys of the items `key` names (in `state`, when given): the item of that key; for `cve:kev:<ID>`, that
-        CVE's member on every carrier (`every_carrier`); for a listener's in its old form (REKEYED: `listen:tcp/9090`), the
+        CVE's member on every carrier (`every_carrier`); for a listener's in its old form (OLD_KEYS: `listen:tcp/9090`), the
         one item that has it as its old key, when exactly one does. [] when none."""
         key = str(key).strip()
         mine = [i["key"] for i in self.store.items(host=host, state=state) if i["tool"] == tool]
@@ -1402,7 +1335,7 @@ class Engine:
             return named
         if tool == CVE_TOOL and key.startswith("cve:kev:"):
             return [k for k in mine if every_carrier(k) == key]
-        if any(key.startswith(p) and ":" not in key[len(p):] for p in REKEYED):
+        if any(key.startswith(p) and ":" not in key[len(p):] for p in OLD_KEYS):
             hits = [k for k in mine if old_key(k) == key]
             if len(hits) == 1:
                 return hits
@@ -1410,7 +1343,7 @@ class Engine:
 
     def _expect_item(self, item, now):
         self.store.set_item(item["tool"], item["host"], item["key"], "expected", item["text"], now)
-        self._run_soon(item["tool"], item["host"])    # its card counts the item expected at once
+        self._run_soon(item["tool"], item["host"], EXPECT_SETTLE_S)    # its card counts the item expected
 
     def _item_names(self, tool, host):
         t = self._tool_named(tool)
@@ -1427,7 +1360,7 @@ class Engine:
             keys = [i["key"] for i in members] or self._item_keys(tool_name, host_name, key, "expected")
             gone = any([self.store.delete_item(tool_name, host_name, k, state="expected") for k in keys])
             if gone:
-                self._run_soon(tool_name, host_name)
+                self._run_soon(tool_name, host_name, EXPECT_SETTLE_S)
             return gone
 
     @staticmethod
@@ -1663,11 +1596,12 @@ class Engine:
                         "case_id": row["case_id"]}
         return None
 
-    def _run_soon(self, tool_name, host_name):
-        """The (tool, host) instance is due now; a running one starts again once it ends (as _mark_due)."""
+    def _run_soon(self, tool_name, host_name, wait=0):
+        """The (tool, host) instance is due now, or `wait` s from now, each call from its own time, so many in a row are one
+        run; a running one starts again once it ends (as _mark_due)."""
         with self._lock:
             key = (tool_name, host_name)
-            self.next_due[key] = 0
+            self.next_due[key] = self.clock() + wait if wait else 0
             if key in self._running:
                 self._rerun.add(key)
 
@@ -1682,8 +1616,8 @@ class Engine:
             return False
         self.store.close_finding(row["id"], now, off=off)
         try:
-            # an auto-fix being checked for it worked (or, `off`, was not checked): before its case closes
-            self.safe.finding_closed(row, now, off=bool(off))
+            # an auto-fix being checked for it worked (or, `off` or quietly, was not checked): before its case closes
+            self.safe.finding_closed(row, now, off=bool(off), unseen=not resolve)
         except Exception as e:
             self._log("the safe list on closing finding %d" % row["id"], e)
         try:
@@ -1699,18 +1633,20 @@ class Engine:
         if self.notifier is not None and row["push_id"] is not None:
             if self.notifier.withdraw(row["push_id"]) not in ("sent", "merged"):
                 return True
-        return bool(self._push("resolved", tool, host, text, since))
+        return bool(self._push("resolved", tool, host, text, since, row["case_id"]))
 
-    def _push(self, kind, tool, host, text, since):
+    def _push(self, kind, tool, host, text, since, case_id):
         """Queues a push: its id (True when there is no notifier), or None (logged) when the notifier fails. A
-        failed push never greys a card."""
+        failed push never greys a card. `case_id`, the case whose alert this ends, says what it is about
+        (Notifier._stale)."""
         if self.notifier is None:
             return True
         title = "%s%s: %s" % ("Resolved: " if kind == "resolved" else "", host, text)
         at = datetime.datetime.fromtimestamp(since, self.zone).strftime("%H:%M")
         lines = ["%s · since %s" % (self._card_title(tool, host), at), self.config.page_url]
         try:
-            return self.notifier.queue(kind, title, "\n".join(x for x in lines if x), PRIORITY[kind]) or True
+            return self.notifier.queue(kind, title, "\n".join(x for x in lines if x), PRIORITY[kind],
+                                       case_id=case_id) or True
         except Exception as e:
             self._log("queueing a %s push" % kind, e)
             return None
@@ -2255,6 +2191,7 @@ class Engine:
         # watches this route speaks after a few checks
         if stuck and now - stuck[0] >= GREY_WARN_S:
             out.append("pushes failing since %s" % self._at(stuck[0]))
+            tell_failing(self.store, stuck, now)    # from here on only a push that goes out ends it
         return "; ".join(out)
 
     def _at(self, ts):

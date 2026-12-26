@@ -1889,12 +1889,13 @@ class CaseBook:
 
     def expected(self, case_id, now):
         """The user marked the case's item expected: an `expected` line, and the case closes (no push, when it
-        had not pushed yet)."""
+        had not pushed yet, or its alerts still wait to go out)."""
         with self._locked():
             case = self.store.case(case_id)
             if case is None:
                 return
             self.store.add_line(case_id, now, "expected", "marked expected")
+            self.store.cancel_case_pushes(case_id, PUSH_KIND.get(case["kind"], case["kind"]))
             if case["closed"] is None:
                 if case["decided"] is None:
                     self.store.update_case(case_id, decided="none", decided_at=now)

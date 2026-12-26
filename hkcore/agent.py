@@ -40,10 +40,10 @@ from hkcore.notify import PRIORITY, clean_text, cut_words, shown_body
 # conversation, since Claude's prompt cache keeps a turn for an hour: that is a cost, never a reason to deny. No
 # process ends by its age either: the longest real turn was 1.75 h and none hung, Claude Code bounds its own tool
 # calls, a person can Stop any turn, and the one turn nobody watches, the scout's, ends when the next day's starts.
-CLOSE_GRACE_S = 1.0    # after a result: a message crossing it, or the CLI's next turn, keeps the process. 1 s: after a
-# result the CLI's own next turn began within 0.05 s in all 5 cases seen (73 transcripts, 2026-11-05 to 11-14), the
-# next nearest 4.2 s later; thin (2 of the 5 are not task ends), and a miss costs one --resume. Not measured closer:
-# look again about 2026-12-14
+CLOSE_GRACE_S = 1.0    # after a result: a message crossing it, or the CLI's next turn, keeps the process. 1 s: where a
+# task's end was waiting at the end of a turn, the CLI's own next turn began within 0.13 s, all 18 times (238
+# conversations, 2026-11-05 to 12-25); the next nearest came 1.2 s later, from a task still running, which keeps stdin
+# open by itself. A miss costs one --resume
 STOP_WAIT_S = 1.0    # a process that didn't end by itself: the unit's SIGTERM can reach it before the daemon's stop event
 # (systemd signals the whole cgroup at once, so the race is milliseconds; the measured stops took 0 to 3 s in all)
 NIGHT_FROM = datetime.time(1, 0)    # from here to `digest_at` a prompt of a turn nobody asked for goes into the digest,
@@ -53,9 +53,9 @@ PROMPT_PUSH_S = 20    # a prompt still open after this long pushes, so someone a
 # measured prompts were answered within 9.2 s and 36% were still open at 20 s (2026-11-07)
 TYPED_PUSH_S = 120    # a typed turn this long pushes its result when it ends: 79% of measured turns ended inside it,
 # so a person still at the page sees the result there (2026-11-07)
-STOP_TERM_S = 10    # a stopped process with no exit after this long gets SIGTERM. Not measured: 0 of 184 process starts
-# (2026-11-05 to 11-14) needed it after a good turn, the exit time is not logged, and a user Stop that needed it leaves
-# no line; 10 s is far past an interrupt's answer, so one still there ignored it. Look again about 2026-12-14
+STOP_TERM_S = 10    # a stopped process with no exit after this long gets SIGTERM. 0 of 343 process starts (2026-11-05 to
+# 12-25) needed it after a good turn, which would have left a line on the case (`tick`); a user Stop that needs it leaves
+# none. 10 s is far past an interrupt's answer, so one still there ignored it
 STOP_KILL_S = 5    # and SIGKILL this long after that: the measured service stops each took 0 to 3 s after SIGTERM
 CANCEL_WAIT_S = 1.0    # for a cancelling interrupt's answer, which lists the words the Stop's line names: Claude Code
 # 2.1.325 answered every interrupt after its init within 9 ms (6 probes, 2026-11-14: five during a running Bash tool,
@@ -64,7 +64,7 @@ CANCEL_WAIT_S = 1.0    # for a cancelling interrupt's answer, which lists the wo
 CANCELS = "interrupt_cancel_queued_v1"    # in `system/init`'s capabilities: an interrupt can cancel the messages that
 # wait, and its answer lists the uuids of those it cancelled (probed on 2.1.325, 2026-11-14; not in the public docs)
 LIMIT_RETRY_S = 3600    # a `limited` case tries again this often when its reset is unknown or further off, or at its
-# reset if that comes first; also how long pick-ups wait after a failed turn nobody typed. One failed try an hour costs
+# reset if that comes first; also how long pick-ups wait after a failed turn nobody asked for. One failed try an hour costs
 # a spawn, and with the maintainer's plan a limit is rare (the maintainer's pick, 2026-11-07). Not measured: one limit
 # event from 2026-11-02 to 11-14; look again at the next out-of-limit episode
 STDERR_KEEP = 4096    # bytes of a process's stderr kept for its failure line: the line is display, its last few lines
@@ -91,7 +91,7 @@ KEYS_MAX = 40    # key names in one journal line: about 25 request names are kno
 STDERR_WAIT_S = 1.0    # for the last of stderr once the process is gone
 KILL_WAIT_S = 1.0
 LIMIT_KEY = "agent_limit"    # meta: the last rate_limit_event, as JSON, so the hold survives a restart
-FAILING_KEY = "agent_failing"    # meta: when a turn nobody typed last failed, until one ends well: pick-ups wait
+FAILING_KEY = "agent_failing"    # meta: when a turn nobody asked for last failed, until one ends well: pick-ups wait
 # LIMIT_RETRY_S from then, and then go one at a time
 LIMIT_PUSHED_KEY = "agent_limit_pushed"    # meta: {case id: the reset value its turn's push named}
 EPOCH_MAX = 1e11    # seconds; a `resetsAt` past this isn't a time we can read
@@ -603,10 +603,14 @@ class _Process:
         self.cancelled = None    # the uuids the answer listed as cancelled; None when it listed none
         self.kept = False    # its row holds its copy of what it was told (`_hold_words`), to change as the CLI takes it
         self.typed_at = None    # when the first typed word reached it (None: nobody typed any): `_claim` and `_flush`
-        # A person's tap reached it (an Approve or a Reject it was told of, an answer to its prompt): someone is there.
-        # Read by `_for_the_digest` alone
+        # A person's tap reached it (an Approve or a Reject it was told of, an answer to its prompt): someone is there
         self.tapped = False
         self.long_typed = False    # a typed turn passed TYPED_PUSH_S, and its row says to push the result
+
+    def nobodys(self):
+        """Nobody asked for this turn or is at it: housekeepd started it (`no_words`), and no typed word or tap reached it.
+        Such a turn's prompt waits for the digest at night, and its failure is one nobody sees (`_note_failure`)."""
+        return self.no_words and self.typed_at is None and not self.tapped
 
 
 class AgentRunner:
@@ -716,7 +720,7 @@ class AgentRunner:
     def _gone_idle(self, case_id):
         with self._lock:
             self.store.update_case(case_id, agent_state="idle", agent_last="failed", agent_resume_at=None,
-                                   agent_push_result=0)
+                                   agent_push_result=0, agent_continued=0)
             self._forget_push(case_id)
 
     def _void_old_prompts(self, now):
@@ -738,7 +742,7 @@ class AgentRunner:
             # the turn was over, by a Stop (`stop_turn` wrote its word when it was called) or by a good result (the
             # process's end wrote its word at the daemon's stop, `_finish`), and the exit never got to go idle: nothing
             # to continue. Words after it start by themselves.
-            fields = {"agent_state": "queued" if held else "idle"}
+            fields = {"agent_state": "queued" if held else "idle", "agent_continued": 0}
             over = case["agent_last"] == "ok" and not held    # as `_finish` ends a good turn
             if over:
                 fields["agent_push_result"] = 0
@@ -1022,28 +1026,29 @@ class AgentRunner:
             return not self._stopping() and self._free_slots() > 0 and not self.store.agent_cases(("queued",))
 
     def _failing(self, now):
-        """A turn nobody typed failed within LIMIT_RETRY_S: the next pick-ups wait, so one outage (the login gone, the
+        """A turn nobody asked for failed within LIMIT_RETRY_S: the next pick-ups wait, so one outage (the login gone, the
         network) doesn't spend every waiting note's only try."""
         stored = self.store.meta_get(FAILING_KEY)
         return bool(stored) and now < float(stored) + self.LIMIT_RETRY_S
 
     def _note_failure(self, proc, now):
-        """Under the lock: a turn nobody typed failed. True the first time in an outage (the row stays until a turn ends
-        well), which is when the push goes."""
-        if proc.typed_at is not None:
+        """Under the lock: a turn failed. One nobody asked for (`nobodys`) may be an outage: the pick-ups wait. True the first
+        time in an outage (the row stays until a turn ends well), which is when the push goes. A person's turn, a tap's
+        too, says nothing here: they see its failure where they asked."""
+        if not proc.nobodys():
             return False
         first = not self.store.meta_get(FAILING_KEY)
         self.store.meta_set(FAILING_KEY, repr(now))
         return first
 
     def _push_failing(self, case_id):
-        self._push(case_id, "Claude Code is failing", "A turn nobody typed failed. New notes wait an hour before Claude "
+        self._push(case_id, "Claude Code is failing", "A turn nobody asked for failed. New notes wait an hour before Claude "
                    "Code tries one; a note's own Ask Claude still starts at once. Open the case for why.")
 
     def _pick_up(self, now):
         """Each free slot takes the oldest note triage couldn't settle, unless the agent is off or the limit is reached;
         what is left waits for the next tick, in no queue. Only a note nothing has happened to: `agent_state` is empty.
-        A pick-up that couldn't start has no session either, and isn't tried again. After a failed turn nobody typed,
+        A pick-up that couldn't start has no session either, and isn't tried again. After a failed turn nobody asked for,
         none starts for LIMIT_RETRY_S, and then one at a time (never a second while that one runs) until a turn ends
         well: a long outage spends a note an hour."""
         notes = self.store.pickup_notes()    # first: an idle daemon has nothing else to read
@@ -1175,7 +1180,7 @@ class AgentRunner:
             drops = proc is not None and not proc.dropped    # a second Stop's are only what was held since the first
             fields = {"agent_held": None, "agent_resume_at": None, "agent_push_result": 0}
             if proc is None:
-                fields.update(agent_state="idle", agent_last="stopped")
+                fields.update(agent_state="idle", agent_last="stopped", agent_continued=0)
             else:    # `stopped` now as well as at the exit: a daemon stopping first writes no Stop's word at the exit
                 fields.update(agent_state="closing", agent_last="stopped")
             self.store.update_case(cid, **fields)
@@ -1273,13 +1278,13 @@ class AgentRunner:
 
     def _for_the_digest(self, asked):
         """Under the lock: the prompt goes into the digest and is never pushed: asked between NIGHT_FROM and `digest_at`,
-        by a turn that nobody typed or tapped (`no_words`, `typed_at`, `tapped`), and whose result nobody waits for either (`_wants_result`: an urgent or a
-        security note's question pushes at any hour, as its result does). It is the hour it was asked at that counts, so
-        it isn't pushed as well once the digest has gone."""
+        by a turn that nobody typed or tapped (`_Process.nobodys`), and whose result nobody waits for either
+        (`_wants_result`: an urgent or a security note's question pushes at any hour, as its result does). It is the hour it
+        was asked at that counts, so it isn't pushed as well once the digest has gone."""
         proc = asked["proc"]
         at = datetime.datetime.fromtimestamp(asked["opened"], self.config.zone).time()
-        return (NIGHT_FROM <= at < self.config.digest_at.replace(tzinfo=None) and proc.no_words
-                and proc.typed_at is None and not proc.tapped and not _wants_result(self._case(proc.case_id)))
+        return (NIGHT_FROM <= at < self.config.digest_at.replace(tzinfo=None) and proc.nobodys()
+                and not _wants_result(self._case(proc.case_id)))
 
     def digest_parts(self):
         """What the digest adds (Notifier.maybe_digest's `extras`): `prompt_lines`, `<host>: <what its push would say>`
@@ -1960,7 +1965,7 @@ class AgentRunner:
             else:
                 given = _no_carry_on(proc.unseen if ran else [(w, proc.typed_at is not None) for w in proc.sent])
             told = _left(proc, given, held)
-            fields = {"agent_state": "idle", "agent_last": "failed", "agent_push_result": 0,
+            fields = {"agent_state": "idle", "agent_last": "failed", "agent_push_result": 0, "agent_continued": 0,
                       "agent_held": _held_text(told, held["at"] if held else self.clock()) if told else None}
             if not (ran or proc.resumed):
                 fields["agent_session"] = ""
@@ -2424,6 +2429,11 @@ class AgentRunner:
             del self._procs[proc.case_id]
             if proc.stop_at is not None:    # a Stop that came while the lines above were written still beats both
                 missing = limited = False
+            if not missing:    # this turn is over, so a restart counts from the next one; a session started over is
+                fields = {"agent_continued": 0}    # still the turn that the restart cut
+                if not (proc.resumed or proc.saw_init or proc.result):    # as `_abandon`: a session that never began is none
+                    fields["agent_session"] = ""
+                self.store.update_case(proc.case_id, **fields)
             case = _own_row(self._case(proc.case_id))
             held = _held_of(case)
             told = _left(proc, () if missing else unseen, held, goes_on=missing)    # the new session carries on this one
