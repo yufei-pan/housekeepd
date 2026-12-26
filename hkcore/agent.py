@@ -1417,7 +1417,13 @@ class AgentRunner:
         if limit is None:
             return ""
         if limit["status"] != "rejected":
-            return "near the limit"
+            reset, kind = limit["resets_at"], limit["kind"]
+            if reset is None or reset <= self.clock():
+                return "near the limit"
+            # the window in a clause of its own: on bought credits it is the one used up, and the credits run low
+            window = ("the 5-hour window" if kind == "five_hour" else
+                      "the weekly window" if kind.startswith("seven_day") else "it")    # seven_day_opus and its like too
+            return "near the limit; %s resets at %s" % (window, self._time_words(reset))
         return "out of limit, " + self._when(limit["resets_at"], resume_at)
 
     def _limit_part(self, case=None):

@@ -2205,7 +2205,9 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   `limit_words` builds the sentence for `view` and `status_part`: `carries on at T` when the reset is the next try,
   `tries again at T, carries on by R` when a retry comes first, `tries again at T` when there is no reset to name. A
   limit whose time has passed shows as none, and a `limited` case always says so, whatever a later event said, naming
-  its try and never calling it a reset. The status names the earliest next try of the `limited` cases, so it reads as
+  its try and never calling it a reset. Any other status but `allowed` reads `near the limit; the 5-hour window resets at
+  T` (`the weekly window` for a `seven_day` kind, `it` for a kind we don't know), or `near the limit` alone with no reset
+  ahead: on bought credits the window named is the one used up, so the words don't say which of the two runs low. The status names the earliest next try of the `limited` cases, so it reads as
   theirs do. A time is `HH:MM`, with the weekday from a day ahead.
 - *Restart.* `start(stop)` runs after the sockets listen and before anything is served, so it runs alone, and a
   continued turn's `hk` waits in the backlog for a moment. While the stop event is set, or after `close()`, the runner
