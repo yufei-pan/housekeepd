@@ -3333,3 +3333,17 @@ entries go last, in the same commit as the change:
   the request.
 - Lesson: an action that more than one kind of actor can take carries who took it as a field of the request from its first
   version, and every text about it (a log line, a reason, a message to someone else) is filled from that field.
+
+## 2026-12-25 A line a person teaches names the thing they meant, not one sighting of it
+- Changed: a Noise or Should-have-pushed tap on a hog writes the job into the host's notes, `<name> busy on the CPU:
+  <command>` or `<name> using much memory: <command>`, where it wrote the first 80 characters of the title: the share, the
+  pid and the start of the command. The host tool's hog notes (`note [cpu:<name>] ...`, `note [mem:<name>] ...`) hold 160
+  characters of the command, where they held 80.
+- Why we had to change: a job the user had called noise was pushed again at its next run, in 3 of 3 replays: the line named
+  the last run's pid, and the model answered that it covers another one. Of 199 stored hog commands 180 were cut at 80
+  characters, one inside its program's path, so with the pid gone two jobs of one program could read alike.
+- Original design was wrong because: the title was at hand, and it was written to describe one sighting. What makes two
+  sightings the same thing was a part of it, and the cut fell there.
+- Lesson: when a person's word on one case is kept for later ones, keep what names the thing across its sightings (a name,
+  a command) and leave out what is one sighting's (a pid, a share, an age, a time). Then check that what is kept still
+  tells two things apart, back to the place that first cut it.

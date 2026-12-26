@@ -463,8 +463,10 @@ clears its case quietly. A tap on the problem's fix button while a fix runs or i
 auto-fix is running for this problem"). The home page marks a covered finding "(auto-fix on)" or "(auto-fix paused)".
 
 **Teaching the model.** Cases where the model decides get **Noise** and **Should have pushed** taps. A tap adds one
-line to that host's notes, which the model reads in every triage. You can also edit the notes on the page or with
-`hk notes`.
+line to that host's notes, which the model reads in every triage. On a process that kept the CPU or the memory busy the
+line names the job, its name and its command (`noise: "python3 busy on the CPU: python3 /srv/backup/verify.py --all"`), so
+it stands for the job's later runs too, and not for another command of the same program. You can also edit the notes on
+the page or with `hk notes`.
 
 **Dismissing a note.** An event (a firewatcher capture) shows as a note for a day, beside its capture case, which closes
 by itself once the model has judged it. **Dismiss** on the note (or `hk case <id> dismiss`, with the case `hk status`

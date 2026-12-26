@@ -65,6 +65,8 @@ SENT_HOST_MAX = 253    # characters of the host name an event's sender gave: the
 HOST_NOTES_MAX = 8192    # bytes (UTF-8) of one host's notes for the triage model
 #   over 4 times the longest of three hosts' notes, 1,694 bytes (2026-12-25)
 TITLE_IN_NOTE = 80    # characters of a case title quoted in a Noise or Should-have-pushed line
+JOB_IN_NOTE = 210    # and of a hog's job there, which is so never cut again: the command as the host tool gives it (160), the
+#   process's name (30 at most) and our words between the two (20 at most)
 FIX_GONE = "this fix was already used or has expired"
 FIX_CHANGED = "this fix has changed: open the case for the current one"
 TEACH = {"noise": "noise", "quiet": "noise", "should-push": "should-push", "missed": "should-push",
@@ -213,16 +215,34 @@ def resolve_verb(verb):
     return "resolve" if re.sub(r"[\s_-]+", "-", str(verb).strip().lower()) in RESOLVE_WORDS else None
 
 
-def quoted_title(title, known=()):
+def quoted_title(title, known=(), most=TITLE_IN_NOTE):
     """A case title as it goes into the user's trusted notes: plain one-line text (no spans, no control characters, and
     each character of blocks.BIDI a space, as `one_line` makes a control character one: the notes are edited in a box,
     where a reversing mark or a separator would be drawn as it is), no double quotes (so it cannot close its quotes), at
-    most TITLE_IN_NOTE characters, a longer one cut as the door shows it with the `known` values (a title is outside
+    most `most` characters, a longer one cut as the door shows it with the `known` values (a title is outside
     text). It is not escaped here, so nothing stored holds an escape that could join a token."""
     text = strip_spans(one_line(_BIDI_CHARS.sub(" ", str(title)))).replace('"', "'")
-    if len(text) <= TITLE_IN_NOTE:
+    if len(text) <= most:
         return text
-    return scrub.head(text, TITLE_IN_NOTE - 1, known).rstrip() + "…"
+    return scrub.head(text, most - 1, known).rstrip() + "…"
+
+
+# A hog's line, its finding's text and its case's title (tools/host/run, judge_hogs): the process's name, which of the two it
+# is, and its command, after the pid and up to the paren that closes it. The process's ages stand after that paren; lines of
+# an earlier form, and the stored cases of them, have them before the pid or nowhere
+_HOG_LINE = re.compile(r"(?P<name>.+?) (?P<what>at|uses) \d+% of (?:a core|memory)\b.*?\bpid \d+: (?P<command>.*)\)"
+                       r"(?:, started .*)?", re.S)
+HOG_JOB = {"at": "%s busy on the CPU: %s", "uses": "%s using much memory: %s"}
+
+
+def taught_words(case, known=()):
+    """What a Noise or Should-have-pushed line quotes of its case: the title (quoted_title), or for a hog the job, its name
+    and its command. The share, the pid and the ages in a hog's title are one run's, and the user's word is about the job:
+    with the pid in the line, the model read the job's next run as another process (2026-12-25)."""
+    hog = _HOG_LINE.fullmatch(case["title"] or "") if case["kind"] == "hog" else None
+    if hog is None:
+        return quoted_title(case["title"] or "", known)
+    return quoted_title(HOG_JOB[hog["what"]] % (hog["name"], hog["command"]), known, JOB_IN_NOTE)
 
 
 def _note_title(text, known):
@@ -320,12 +340,6 @@ def captures_of(payload):
 def _case_hosts(case):
     """The hosts a case is about: a scout's filing may name several (`card` holds them all), any other case has one."""
     return case["card"].split(", ") if case["source"] == "scout" and case.get("card") else [case["host"]]
-
-
-# A hog's command in its finding's text (tools/host/run, judge_hogs): after the pid, up to the paren that closes it.
-# The process's ages stand after that paren; lines of an earlier form, and the stored cases of them, have them before the
-# pid or nowhere
-_HOG_COMMAND = re.compile(r"\bpid \d+: (.*)\)(?:, started .*)?$")
 
 
 def _attention(case):
@@ -2137,7 +2151,7 @@ class CaseBook:
                 raise ValueError("noise and should-push are only for cases triage decides (captures, hogs and "
                                  "urgent notes), not this %s case" % case["kind"])
             day = datetime.datetime.fromtimestamp(now, self.zone).date().isoformat()
-            line = '%s: "%s" (%s)' % (TEACH_LINE[which], quoted_title(case["title"] or "", self.config.secrets()), day)
+            line = '%s: "%s" (%s)' % (TEACH_LINE[which], taught_words(case, self.config.secrets()), day)
             text = scrub.redact(_add_line(self.store.host_note(case["host"]), line), self.config.secrets())
             if len(text.encode()) > HOST_NOTES_MAX:
                 raise ValueError("the notes for %s are at their limit of %d bytes: shorten them on the page first"
@@ -2381,8 +2395,8 @@ class CaseBook:
             self.store.last_closed_case(f["host"], "hog", "%s/%s" % (f["tool"], f["ident"]))
         if not (case and case["closed"] is not None and case["decided"] == "quiet"):
             return False
-        judged, seen = (_HOG_COMMAND.search(text or "") for text in (case["title"], f["text"]))
-        return bool(judged and seen and judged[1] == seen[1])
+        judged, seen = (_HOG_LINE.fullmatch(text or "") for text in (case["title"], f["text"]))
+        return bool(judged and seen and judged["command"] == seen["command"])
 
     def dismisses_note(self, case):
         """The note's own Dismiss (the status's `dismiss`): the case is a capture whose note is open, or a finding's case

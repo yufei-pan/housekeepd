@@ -90,6 +90,11 @@ DISK_READ_S = 20
 # 40 to 50% would have dropped the same 8 quiet ones.
 HOG_CPU_PCT, HOG_CPU_HOLD = 90, "30m"
 HOG_MEM_PCT, HOG_MEM_HOLD = 30, "10m"
+# Characters of a hog's command in its note. A Noise line holds the command as the note has it, so what the cut leaves out
+# can't tell one job from another: at 80, 180 of 199 stored hog commands were cut, one of them inside its program's path.
+# Of the 457 commands running on one host (2026-12-25), 45% were whole at 80, 67% at 160, and 72% at 240. After a path of
+# 120 it leaves 40 for the arguments, and a push's title (250) still holds the whole note where the process's name is short.
+HOG_COMMAND_MAX = 160
 # A virtual machine's QEMU process is no memory hog: it holds the guest's RAM, which the VM's config sizes. On a
 # big host one VM at its configured 20 GiB opened a memory hog case on most days from 2026-11-06 to 11-10,
 # each judged "by design". A VM is told by its binary (/proc/<pid>/exe), never by its name, which any process can set:
@@ -288,9 +293,9 @@ def judge_hogs(by_cpu, by_mem, mem_total, cmdline, vm, times):
     cmdline(pid) gives argv or None; times(pid) gives run_times' pair.
     A CPU hog's note says how long ago its process started and how much CPU it has used since: the sample alone gives
     only this second's share, so a process spinning for days read like a short build (on a real fleet a test stuck at
-    one core for 13 days opened 13 daily cases, and the model kept every one quiet). They stand after the command: a
-    Noise or Should-have-pushed tap writes the title, cut short, into the notes the model trusts, and it must still name
-    the command. Its text, not its key, changes each run."""
+    one core for 13 days opened 13 daily cases, and the model kept every one quiet). Its text, not its key, changes each
+    run; what a Noise or Should-have-pushed tap keeps of it, the name and the command (hkcore/cases.py, _HOG_LINE reads this
+    form), does not."""
     out, busy = [], {}    # name -> (CPU seconds since its start, seconds since it, share, pid, comm)
     for pct, pid, comm in by_cpu:
         if pct < HOG_CPU_PCT:
@@ -301,7 +306,7 @@ def judge_hogs(by_cpu, by_mem, mem_total, cmdline, vm, times):
             busy[name] = (used, age, pct, pid, comm)
     for name, (used, age, pct, pid, comm) in busy.items():
         out.append(("note", "cpu:" + name, "%s at %d%% of a core (pid %d: %s), started %s ago, %s of CPU since"
-                    % (name, round(pct), pid, command(cmdline(pid), comm, 80), fmt_age(age), fmt_age(used)),
+                    % (name, round(pct), pid, command(cmdline(pid), comm, HOG_COMMAND_MAX), fmt_age(age), fmt_age(used)),
                     HOG_CPU_HOLD))
     seen = set()
     for rss, pid, comm in by_mem if mem_total else ():
@@ -314,7 +319,7 @@ def judge_hogs(by_cpu, by_mem, mem_total, cmdline, vm, times):
         if name not in seen:
             seen.add(name)
             out.append(("note", "mem:" + name, "%s uses %d%% of memory (%s, pid %d: %s)"
-                        % (name, round(pct), fmt_bytes(rss), pid, command(cmdline(pid), comm, 80)), HOG_MEM_HOLD))
+                        % (name, round(pct), fmt_bytes(rss), pid, command(cmdline(pid), comm, HOG_COMMAND_MAX)), HOG_MEM_HOLD))
     return out
 
 

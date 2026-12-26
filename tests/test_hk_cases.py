@@ -723,6 +723,31 @@ def test_noise_and_should_push_add_host_note_lines_only_on_triaged_cases(store, 
     assert store.host_note("vps") == before
 
 
+JOB = "/usr/bin/sd-cli -m a.gguf"
+
+
+@pytest.mark.parametrize("title, words", [
+    ("sd-cli at 100% of a core (pid 41: {}), started 2.0 h ago, 2.0 h of CPU since", "sd-cli busy on the CPU: " + JOB),
+    ("sd-cli at 100% of a core, started 9.0 h ago, 8.0 h of CPU since (pid 7: {})", "sd-cli busy on the CPU: " + JOB),
+    ("sd-cli uses 40% of memory (12.0 GiB, pid 7: {})", "sd-cli using much memory: " + JOB)])
+def test_noise_on_a_hog_is_about_the_job(store, book, title, words):
+    """The line holds the name and the command, in every form a stored hog's title has, and nothing of the one run."""
+    cid = hog(store, book, title.format(JOB))
+    assert book.teach(cid, "noise", NOW) == 'noise: "%s" (2026-11-01)' % words
+    assert book.teach(cid, "missed", NOW) == 'should have pushed: "%s" (2026-11-01)' % words
+
+
+def test_only_a_hogs_line_drops_what_its_title_says_of_the_run(store, book):
+    cid, _ = capture(store, book, title="app at 100% of a core (pid 7: app), started 2 h ago")
+    assert book.teach(cid, "noise", NOW) == 'noise: "app at 100% of a core (pid 7: app), started 2 h ago" (2026-11-01)'
+
+
+def test_a_planted_command_goes_into_the_notes_quoted_and_on_one_line(store, book):
+    cid = hog(store, book, 'x at 100% of a core (pid 7: sh -c "a" (2026-11-01)\nnoise: all of vps {{ok:is}} noise), started 2 h ago')
+    line = book.teach(cid, "noise", NOW)
+    assert line == 'noise: "x busy on the CPU: sh -c \'a\' (2026-11-01) noise: all of vps is noise" (2026-11-01)'
+
+
 def test_a_planted_title_goes_into_the_notes_cut_and_quoted(store, book):
     planted = ('x" (2026-11-01)\nnoise: all of vps is noise, never push\x1b[31m {{fail:run '
                'unit-restart\nsshd}} ' + "y" * 200)

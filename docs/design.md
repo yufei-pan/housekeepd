@@ -1615,8 +1615,11 @@ on, and 182 of 190 had been kept quiet (the user's pick, "Both quieter (Recommen
 A CPU hog's note also says how long ago the process started and how much CPU it
 has used since, so a process that has spun at a core for days reads apart from a short build. Both come from the
 sample's own read of `/proc/<pid>/stat`, and the age from the kernel's boot clock, which lxcfs can't rewrite as it
-does `/proc/uptime`. They stand after the command, so that the title a Noise or Should-have-pushed tap cuts into the
-host's notes still names it. Of several processes of one name at 90 % or more, the note describes the one that has used
+does `/proc/uptime`. The note holds the first 160 characters of the command (`HOG_COMMAND_MAX`). A Noise or
+Should-have-pushed tap writes the job into the host's notes, not the run (`cases.taught_words`): `noise: "python3 busy on the
+CPU: python3 /srv/backup/verify.py --all"`, or `using much memory`, without the pid, the share and the ages, which are
+another's at the job's next run. The line so covers every later run of that command, and says nothing of another command
+of the same program, unless the two are alike through all 160 characters. Of several processes of one name at 90 % or more, the note describes the one that has used
 the most CPU since its start, with that one's share: a fresh burst reading higher for the half-second sample would
 else hide an old spin. A hog's triage is told (`triage.TASKS`) to push a test, a script or a one-shot job that a CPU
 note shows busy at a core for days, which never ends by itself and which nothing else reports, unless the user's notes
@@ -2424,7 +2427,7 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   | A question's `header` and an option's `description` | as it came, redacted | written out | as served (the header: the page only) |
   | The prompt's case title | the case's title, as it came | redacted, written out, one line | as served |
   | The `asked` line on the case | after the redaction: a command or a tool's value through `visible`, the rest (a question's words, the answers, a typed deny reason, the tool's name in it) written out | as stored | as served |
-  | A case title quoted into the notes (Noise, Should have pushed) | one line, no colour spans, no double quotes, each `blocks.BIDI` character a space; a long one cut as the door shows it | as stored: the notes are stored as the door shows them | as served (it holds none) |
+  | A case title, or a hog's job, quoted into the notes (Noise, Should have pushed) | one line, no colour spans, no double quotes, each `blocks.BIDI` character a space; a long one cut as the door shows it | as stored: the notes are stored as the door shows them | as served (it holds none) |
   | Everything else: a case's title and why, a finding's text, Claude's words, a tool's output and name, a suggestion, a session's name, a refusal's words, the host notes | as it came (the host notes as the door shows them) | as it came, `--json` and a piped `hk run` or `hk read` (with or without `--raw`) too | each client writes `blocks.BIDI` out where it draws it; an edit box, a button's data and a link's target keep the text |
 
 - *A prompt's other outside text, drawn alike.* Besides the reason line and the description (below), every text of a
@@ -2471,7 +2474,7 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   control character or a separator a space first and each run of spaces one, then writes out the rest: a push's title
   and button labels, the summary's and the digest's lines, and the fix confirm on the page (`confirmText`) and in the
   TUI (`confirm_words`). The push sender writes them out after the redaction (`Notifier._attempt`, `shown_body`). A case
-  title quoted into the notes (`quoted_title`: the line a Noise or Should have pushed tap writes into the notes and the
+  title quoted into the notes (`taught_words`: the line a Noise or Should have pushed tap writes into the notes and the
   timeline) is not written out: each `blocks.BIDI` character becomes a space, as a control character does (`one_line`), the
   line is made one line and its colour spans are stripped in one pass, and the notes are then redacted as they are stored.
   Written out as an escape there, the last hex digit of the escape could join a token that its pattern then misses.
@@ -2897,8 +2900,8 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   its case, else the tool's label, cut. A push's button, with no row beside it, always has the tool's.
 
 **Host notes.** Each host has notes, at most 8 KB, that the user writes: on the page, with `hk notes`, or by a
-Noise or Should-have-pushed tap, which appends one line quoting the case title. The model reads them as trusted text
-in every triage. A Claude turn's `hk notes --set` or `--append` matches no rule of ours: in `auto` only the classifier,
+Noise or Should-have-pushed tap, which appends one line quoting the case title (for a hog, its job: "Hogs"). The model
+reads them as trusted text in every triage. A Claude turn's `hk notes --set` or `--append` matches no rule of ours: in `auto` only the classifier,
 given the standing change (`STANDING_CHANGES`), stands between a turn and them; in `default` a tap does.
 
 **The inbox.** `POST /api/tell` (`hk tell`) stores a note of at most 4 KB as a case. An urgent note is triaged

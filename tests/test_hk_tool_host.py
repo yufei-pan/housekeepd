@@ -16,7 +16,7 @@ import pytest
 
 from hk_testlib import HK, HOSTS_TOML, load_run, py39
 from hkcore.blocks import parse, strip_spans
-from hkcore.cases import quoted_title
+from hkcore.cases import taught_words
 from test_hk_engine import feed, kinds, make_engine, open_idents, wait
 
 host = load_run("host")
@@ -3300,12 +3300,13 @@ def test_cpu_and_memory_hogs_grouped_by_command(tmp_path, monkeypatch):
     assert "stress" not in plain and "java" not in plain    # hogs only in their own blocks
 
 
-def test_hog_command_line_is_cut_at_80():
-    by_cpu = [(95.0, 7, "py")]
-    (_, _, text, hold), = host.judge_hogs(by_cpu, [], 0, lambda pid: ["python3", "-c", "y" * 200], lambda pid: False,
-                                          lambda pid: (60.0, 57.0))
+def test_hog_command_line_is_cut_at_160():
+    args = (0, lambda pid: ["python3", "-c", "y" * 200], lambda pid: False, lambda pid: (60.0, 57.0))
+    (_, _, text, hold), = host.judge_hogs([(95.0, 7, "py")], [], *args)
     command_line = text.split("pid 7: ", 1)[1].split("), started ", 1)[0]
-    assert hold == "30m" and len(command_line) == 80 and command_line.endswith("\u2026")
+    assert hold == "30m" and len(command_line) == 160 and command_line.endswith("\u2026")
+    (_, _, text, _), = host.judge_hogs([], [(50, 7, "py")], 100, *args[1:])
+    assert len(text.split("pid 7: ", 1)[1][:-1]) == 160    # a memory hog's too
 
 
 def test_run_times_from_the_snapshot_and_the_boot_clock(tmp_path, monkeypatch):
@@ -3348,13 +3349,30 @@ def test_cpu_hog_says_how_long_ago_it_started_and_its_cpu_since():
         "cc1 at 93% of a core (pid 9: x), started 4 s ago, 3 s of CPU since"]              # a build's compiler
 
 
-def test_a_hog_title_quoted_in_the_host_notes_still_names_its_command():
-    """A Noise or Should-have-pushed tap writes the title, cut, into the notes the model trusts: with the times before
-    the command, "python3 ... is noise" would read as any python3."""
-    (_, _, text, _), = host.judge_hogs([(103.0, 1512570, "python3")], [], 0,
-                                       lambda pid: ["python3", "/srv/backup/verify.py", "--all"], lambda pid: False,
-                                       lambda pid: (184000.0, 172800.0))
-    assert "(pid 1512570: python3 /srv/backup/verify.py --all)" in quoted_title(text)
+def noted(argv, comm="python3", pct=103.0, pid=1512570, times=(184000.0, 172800.0)):
+    """What a Noise tap writes of a CPU hog's note, as the host tool makes it: the words in the quotes."""
+    (_, _, text, _), = host.judge_hogs([(pct, pid, comm)], [], 0, lambda pid: argv, lambda pid: False, lambda pid: times)
+    return taught_words({"kind": "hog", "title": text})
+
+
+def test_a_noise_line_on_a_cpu_hog_names_the_job_and_not_the_run():
+    """A later run of the job has another pid, share and age, and its line reads the same; another command of the program
+    reads apart, by its arguments, though its program stands under a path of 120 characters."""
+    verify = ["python3", "/srv/backup/verify.py", "--all"]
+    assert noted(verify) == "python3 busy on the CPU: python3 /srv/backup/verify.py --all"
+    assert noted(verify, pct=91.0, pid=7, times=(90000.0, 88000.0)) == noted(verify)
+    deep = "/srv/" + "work/" * 21 + "bin/python"
+    assert len(deep) == 120
+    one, two = (noted([deep, "-m", "pytest", name], comm="python") for name in ("tests/test_io.py", "tests/test_net.py"))
+    assert one == "python busy on the CPU: %s -m pytest tests/test_io.py" % deep and two != one
+    longest = noted(["x" * 300], comm="n" * 40)    # what the tool leaves of it is never cut a second time
+    assert longest == "%s busy on the CPU: %s" % ("n" * 29 + "\u2026", "x" * 159 + "\u2026")
+
+
+def test_a_noise_line_on_a_memory_hog_names_the_job_too():
+    (_, _, text, _), = host.judge_hogs([], [(50 << 20, 5000, "java")], 100 << 20, lambda pid: ["java", "-jar", "big.jar"],
+                                       lambda pid: False, None)
+    assert taught_words({"kind": "hog", "title": text}) == "java using much memory: java -jar big.jar"
 
 
 def test_of_one_names_hogs_the_one_with_the_most_cpu_since_its_start_is_described():
