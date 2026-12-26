@@ -528,10 +528,10 @@ def test_approve_tells_the_parent_in_turn_mode(engine, fake):
     assert text == tool_verdict_message("mine", True, "") and mode == "auto"
 
 
-@pytest.mark.parametrize("how", ["approve", "reject", "dismiss", "recovered"])
+@pytest.mark.parametrize("how", ["approve", "reject", "dismiss", "recovered", "withdrawn"])
 def test_a_night_question_of_the_turn_a_tap_on_a_tool_starts_pushes(engine, fake, how):
     """At 01:30 someone who taps on a tool's case is there for what Claude asks next. An Approve that a restart finishes
-    is nobody's tap: that turn's question waits for the digest."""
+    is nobody's tap, and a tool a turn takes back is no person's: that turn's question waits for the digest."""
     ask = {"ask": {"tool": "Bash", "input": {"command": "touch /srv/data/x", "description": "make it"}}}
     play(fake, GOOD, [ask] + GOOD)
     cid = engine.agent.ask(None, "write me a tool", NOW)
@@ -549,6 +549,8 @@ def test_a_night_question_of_the_turn_a_tap_on_a_tool_starts_pushes(engine, fake
         engine.proposals.reject(made["proposal"], "no", "page", engine.clock.t)
     elif how == "dismiss":
         engine.dismiss_case(made["case"], engine.clock.t)
+    elif how == "withdrawn":
+        engine.dismiss_case(made["case"], engine.clock.t, "", turn_name(999))    # another case's turn
     else:
         _crashed_approve(engine, made, 1)
         engine.proposals.tell_approved(engine.proposals.recover(), engine.clock.t)
@@ -556,7 +558,27 @@ def test_a_night_question_of_the_turn_a_tap_on_a_tool_starts_pushes(engine, fake
     engine.clock.t += engine.agent.PROMPT_PUSH_S
     engine.agent.tick(engine.clock.t)
     pushed = [c for c in engine.notifier.calls if c[0] == "prompt"]
-    assert (len(pushed), len(engine.agent.digest_parts()["prompt_lines"])) == ((0, 1) if how == "recovered" else (1, 0))
+    quiet = how in ("recovered", "withdrawn")
+    assert (len(pushed), len(engine.agent.digest_parts()["prompt_lines"])) == ((0, 1) if quiet else (1, 0))
+
+
+def test_a_night_question_of_the_turn_a_turns_accept_starts_waits_for_the_digest(engine, fake):
+    play(fake, [{"ask": {"tool": "Bash", "input": {"command": "touch /srv/data/x", "description": "make it"}}}] + GOOD)
+    scout = engine.cases.open_scout(NOW)
+    engine.store.update_case(scout, agent_state="running")
+    cid = engine.cases.suggest(scout, key="idea-a", title="A title", body="A body", now=NOW)
+    engine.clock.t = NOW + 17.5 * 3600    # 01:30 the next day
+    assert engine.accept_case(cid, engine.clock.t, turn_name(999)) is True
+
+    def waiting():
+        engine.clock.t += 2.0
+        engine.agent.tick(engine.clock.t)
+        return engine.store.case(cid)["agent_state"] == "waiting"
+    wait_until(waiting)
+    engine.clock.t += engine.agent.PROMPT_PUSH_S
+    engine.agent.tick(engine.clock.t)
+    pushed = [c for c in engine.notifier.calls if c[0] == "prompt"]
+    assert (len(pushed), len(engine.agent.digest_parts()["prompt_lines"])) == (0, 1)
 
 
 def test_no_parent_starts_no_turn(engine, fake):

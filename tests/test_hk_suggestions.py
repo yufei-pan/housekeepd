@@ -840,6 +840,32 @@ def test_accept_takes_no_slot(live, tmp_path):
     turn_ended(live, cid)
 
 
+def test_a_turns_accept_waits_for_a_slot(live, tmp_path):
+    """Nobody is at it: it is a start like any other nobody asked for."""
+    gate = tmp_path / "gate"
+    live.play([{"wait_file": str(gate)}] + GOOD, GOOD)
+    busy = live.cases.open_note("a note", now=time.time(), host="hub")
+    live.agent.tell(busy, "go on", time.time())    # it holds the one slot
+    wait_until(lambda: len(live.fake.spawns()) == 1)
+    cid = idea_in(live)
+    assert live.accept_case(cid, time.time(), turn_name(7)) is True
+    assert live.store.case(cid)["agent_state"] == "queued" and len(live.fake.spawns()) == 1
+    gate.write_text("")
+    turn_ended(live, busy)
+    turn_ended(live, cid)
+    assert len(live.fake.spawns()) == 2 and said(live, 1)[0].endswith(TURN_ACCEPTS)
+
+
+def test_an_accept_again_after_a_failed_turn_says_whose_it_is(store, book, scout):
+    cid = filed(book, scout)
+    book.accept(cid, NOW, turn_name(7))
+    store.update_case(cid, agent_state="idle", agent_last="failed")
+    assert book.accept(cid, NOW, turn_name(7)) is True
+    assert [ln["text"] for ln in store.lines(cid) if ln["kind"] == "accepted"] == [
+        "accepted by Claude Code, working on case 7",
+        "accepted by Claude Code, working on case 7 again: the last turn failed"]
+
+
 def test_a_second_accept_starts_no_second_turn(live):
     live.play(GOOD, GOOD)
     cid = idea_in(live)
