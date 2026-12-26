@@ -396,7 +396,7 @@ def history_answer(values, metric="m", host="hub", step=60, end=None):
     end = int(time.time()) if end is None else end
     start = end - step * (len(values) - 1)
     rows = [(start + i * step, v, v, v, 1) for i, v in enumerate(values) if v is not None]
-    said = charts.answer(rows, start, end, term.BARS)
+    said = charts.answer(rows, start, end, term.BARS, every=step, now=end)
     unit = charts.unit_of(metric)
     return {"metric": metric, "host": host, "unit": unit, "first": None,
             "scale": charts.scale(said["low"][1], said["high"][1], unit) if rows else None, **said}

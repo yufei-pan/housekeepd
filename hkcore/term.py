@@ -432,28 +432,42 @@ def _code(out, body, wrap_to):
 BARS = 40    # columns of a chart's bars where there is room: a day in steps of about half an hour
 BARS_WITH_WORDS = 24    # the least beside the words that follow them, one an hour of a day: narrower, the words go
 BARS_MIN = 8    # and the least of all, a day in steps of three hours
+SPANS = {"24h": "24 h", "7d": "7 days", "30d": "30 days", "365d": "1 year"}    # as the page's row of ranges says them
 
 
 def _chart_line(label, room, data=None, numbers=None):
     """`Battery 72 %  ▆▆▅▄▂▁▂▃▅▆▆  31 to 80 %, lowest 05:10`: the last value, the bars, and what they range over. `data` is an
     answer of GET /api/history, `numbers` a tool's own, which have no unit and no times. In a narrow place first the words
-    after the bars go, then bars, down to BARS_MIN."""
+    after the bars go (the lowest, then the range, then since when), then bars, down to BARS_MIN."""
     nothing = safe(label) + ": (no data)"
     try:
+        then = since = ""
         if data and data["points"]:
-            last, low, high, unit = data["last"][1], data["low"][1], data["high"][1], data["unit"]
+            last, low, high, unit, count = data["last"][1], data["low"][1], data["high"][1], data["unit"], data["count"]
             lowest, most = ", lowest " + charts.when(data["low"][0], time.time()), BARS
+            if data["old"]:    # the last value is from before the window's end, and says so
+                then = " (%s)" % charts.when(data["last"][0], time.time())
+            if data["first"]:    # the history begins inside the window: the bars are not all of it
+                since = "since " + charts.when(data["first"], time.time())
         else:
             numbers = [float(x) for x in numbers if isinstance(x, (int, float)) and not isinstance(x, bool)
                        and math.isfinite(x)] if isinstance(numbers, list) else []
             if not numbers:
                 return nothing
-            last, low, high, unit = numbers[-1], min(numbers), max(numbers), ""
+            last, low, high, unit, count = numbers[-1], min(numbers), max(numbers), "", len(numbers)
             lowest, most = "", min(BARS, len(numbers))    # a few are not stretched across the line
-        head = "%s %s" % (safe(label), charts.amount(last, unit))
-        words = "  no change" if low == high else "  " + charts.spread(low, high, unit) + lowest
+        head = "%s %s%s" % (safe(label), charts.amount(last, unit), then)
+        # one sample: no change could be seen, and its lowest is its highest
+        over = "" if count < 2 else "no change" if low == high else charts.spread(low, high, unit)
+        if count < 2 or low == high:
+            lowest = ""
         spare = room - vwidth(head) - 2
-        if spare - vwidth(words) < min(most, BARS_WITH_WORDS):
+        for said, tail in (((since, over), lowest), ((since, over), ""), ((since,), "")):
+            words = ", ".join(w for w in said if w) + tail
+            words = "  " + words if words else ""
+            if spare - vwidth(words) >= min(most, BARS_WITH_WORDS):
+                break
+        else:
             words = ""
         wide = max(BARS_MIN, min(most, spare - vwidth(words)))
         bars = sparkline(numbers, min(wide, len(numbers))) if numbers else over_time(data, wide)
@@ -488,6 +502,10 @@ def _chart(out, spec, width, history, wrap_to):
             series.append((name or metric, {"data": data}))
     if title and (len(series) > 1 or own):
         _emit(out, title, "bold", wrap_to, "clip")
+    # several charts that count back: their window, which the page's row of ranges or its time axes say
+    if len(series) > 1 and not isinstance(spec.get("series"), dict) and not spec.get("from") and not spec.get("to"):
+        since = spec.get("since") if isinstance(spec.get("since"), str) and spec.get("since") else "24h"
+        _emit(out, "last " + SPANS.get(since, since), "dim", wrap_to, "clip")
     for name, values in series:
         label = title if title and len(series) == 1 and not own else name
         _emit(out, _chart_line(label, wrap_to or width, **values), None, wrap_to, "clip", ready=True)

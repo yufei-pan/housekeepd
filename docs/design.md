@@ -3263,12 +3263,14 @@ holds its problem or another tapped fix runs for it, and the code is kept), and 
 **A metric's history.** `GET /api/history?metric=&host=&since=<duration>` (24 h when nothing is said; it counts back from
 `to`, which is now without one) or `from=&to=` answers what a chart of it says (`hkcore/charts.py`), worked out here once for
 the page and the terminal: `metric`, `host`, `unit`; `from` and `to`, the window; `last`, `low` and `high`, each `[time, value]`
-over every sample in it (of equal extremes the latest; a rolled-up row counts with its own min and max); `scale`, the round
-values a chart's lines stand at, whose first and last are the ends of its axis; and `points`, `[time, min, average, max]`
+over every sample in it (of equal extremes the latest; a rolled-up row counts with its own min and max); `avg` and `count`,
+the average and the number of every sample; `old`, true where the window ends (now, where it isn't over) in a hole after the
+last value; `scale`, the round values a chart's lines stand at, whose first and last are the ends of its axis; and `points`, `[time, min, average, max]`
 each: every row, or with `points=N` at most N of them, each an equal slice of the window. In a silence that is a hole stands
-one `[time, null, null, null]`: a silence longer than five times how often the metric comes (the `every` of the tool its name
-begins with; where that tool is gone or has no schedule, the median time between its samples), than two of the 5-minute
-buckets old samples are kept as, and than a slice and a half. Only the source knows how often a metric comes, so no client
+one `[time, null, null, null]`: a silence longer than five times how often the metric comes, than two of the 5-minute buckets
+old samples are kept as, and than a slice and a half. How often it comes is the `every` of the tool its name begins with, or
+the median time between its samples where that is longer (a tool may store a metric less often than it runs) or where that
+tool is gone or has no schedule. Only the source knows how often a metric comes, so no client
 guesses at a hole; a metric that comes every six hours has none, and a VM that was off reads as off however often it was.
 In 180 slices a day, a month and a year are about 6 KB each (all rows of a year are 4.4 MB) and take 3, 30 and
 150 ms (measured 2026-12-26). When a window that counts back begins before the metric's first sample, it begins there
@@ -3456,8 +3458,9 @@ posts the case route when the row has `cases`, else the finding route, and `hk s
 naming `hk dismiss --finding N` for a note with no case. A dismissed note can't be shown again before it changes or goes:
 Dismiss has no Undo, here as for a capture's note.
 
-**Charts on the page** (`web/chart.js`; `app.js` `fillCharts`). Over each drawing stand its name and last value, and
-under those the lowest and the highest with their times, as the page's own text; the drawing is made for the width of its
+**Charts on the page** (`web/chart.js`; `app.js` `fillCharts`). Over each drawing stand its name and last value (with its
+time where it is `old`), and under those the lowest and the highest with their times (of one sample neither, nor "no
+change"), as the page's own text; the drawing is made for the width of its
 place and again when that changes, so no text is scaled with it. Its axis is the asked window (a day is midnight to midnight
 before it is over), its line breaks at a hole, and around it stands what each slice ranges over, where that shows. The mouse,
 or a finger that taps or goes sideways, reads the nearest moment; a finger that goes up or down scrolls, and on a card a tap
@@ -3817,8 +3820,11 @@ status` and a run's output. A wrapped finding, case or fold continues four space
 so words from outside never read as one. A chart whose numbers can't be scaled says `(no data)`. A card that can't be
 drawn says so in one line (`term.section_lines`, for the dashboard and `hk tui`), as on the page, and the others are
 drawn. A chart is a line: `Battery 72 %  ▆▆▅▄▂▁▂▃▅▆▆  31 to 80 %, lowest 05:10`, its bars on the scale the server gives, the window
-from edge to edge, a hole blank. They are 40 columns where there is room; in a narrow place they give way down to 24 (one an
-hour of a day), then the words behind them go, then the bars again, down to 8. A history chart asks for at most 8 metrics, in
+from edge to edge, a hole blank. It says what the page says: a last value that is `old` carries its time, a history that
+begins inside the window says `since <when>`, and one sample has no words of a change or a range. The bars are 40 columns where
+there is room; in a narrow place they give way down to 24 (one an hour of a day), then the words behind them go (the lowest
+first, then the range, then since when), then the bars again, down to 8. A block of several charts that counts back has
+`last 24 h` (or its `since`) over it. A history chart asks for at most 8 metrics, in
 the terminal as on the page, and says how many it left out: each is a request to the daemon (`term.MAX_METRICS`,
 `web/chart.js`).
 

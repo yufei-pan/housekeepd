@@ -16,8 +16,7 @@ UNITS = {"_pct": "%", "_pressure": "%", "_v": "V", "_a": "A", "_w": "W", "_c": "
 AROUND = ("V", "°C")    # units whose zero says nothing: the scale stands around the values, and not from 0
 FLAT = 0.05    # and is at least this part of the value high, so that a line that hardly moves looks as it is: a battery's volts
 #   move about 13 % on an ordinary day, and under 1 % on one it stands still
-HOLE = 5    # times how often the metric comes (its tool's `every`): a longer silence is a hole, and a slow or a failed run or
-#   two is none
+HOLE = 5    # times how often the metric comes (_due): a longer silence is a hole, and a slow or a failed run or two is none
 SIZES = {"B": (1024, ("B", "KiB", "MiB", "GiB", "TiB", "PiB")), "B/s": (1024, ("B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s", "PiB/s"))}
 TIMES = ((86400, "d"), (3600, "h"), (60, "min"), (1, "s"))
 
@@ -28,29 +27,35 @@ def unit_of(metric):
     return next((unit for ending, unit in UNITS.items() if name.endswith(ending)), "")
 
 
-def answer(rows, since, until, points=None, every=None):
+def answer(rows, since, until, points=None, every=None, now=None):
     """What `rows` ([(time, min, average, max, samples), ...] in time order) say of the window from `since` to `until`:
     `last` ([time, value]), `low` and `high` over every sample (of equal ones the latest; a rolled-up row counts with its
-    own min and max), and `points`: every row as [time, min, average, max], or with `points` at most that many, each an
+    own min and max), `avg` and `count`, the average and the number of every sample, `old`, whether the window ends (now,
+    where it isn't over) in a hole after the last value, and `points`: every row as [time, min, average, max], or with `points` at most that many, each an
     equal slice of the window. A slice nothing was measured in has no row; where samples were due and none came stands one
     [time, null, null, null], since only here is it known how often the metric comes: `every` seconds, its tool's, or None
     where no tool says."""
     low = high = None
-    for t, lo, _, hi, _ in rows:
+    count, total = 0, 0.0
+    for t, lo, avg, hi, n in rows:
         if low is None or lo <= low[1]:
             low = [t, lo]
         if high is None or hi >= high[1]:
             high = [t, hi]
+        count += n
+        total += avg * n
+    due = _due(rows, every)
+    old = bool(rows) and (until if now is None else min(until, now)) - rows[-1][0] > due
     return {"from": round(since), "to": round(until), "last": [rows[-1][0], rows[-1][2]] if rows else None, "low": low,
-            "high": high,
-            "points": [list(r[:4]) for r in rows] if points is None else _slices(rows, since, until, points, _due(rows, every))}
+            "high": high, "avg": total / count if count else None, "count": count, "old": old,
+            "points": [list(r[:4]) for r in rows] if points is None else _slices(rows, since, until, points, due)}
 
 
 def _due(rows, every):
-    """The longest silence that is no hole. With no `every` of a tool's, the median time between the samples stands for it:
-    a long silence does not move that."""
-    if not every:
-        every = statistics.median([b[0] - a[0] for a, b in zip(rows, rows[1:])] or [0])
+    """The longest silence that is no hole. How often the metric comes is its tool's `every`, or the median time between
+    the samples where that is longer or no tool says: a tool may store a metric less often than it runs, and a long silence
+    now and then does not move a median."""
+    every = max(every or 0, statistics.median([b[0] - a[0] for a, b in zip(rows, rows[1:])] or [0]))
     # and two of the buckets that old samples are kept as: the last of those is stamped at its start, more than a bucket
     # before the first sample kept as it was taken
     return max(HOLE * every, 2 * BUCKET_S)

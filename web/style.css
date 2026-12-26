@@ -350,6 +350,7 @@ figure.chart { margin: 8px 0; }
 .ch-h { display: flex; align-items: baseline; gap: 8px; color: var(--text); font-weight: 600; font-size: 14px; }
 .ch-n { flex: 1; min-width: 0; }
 .ch-v { font-size: 15px; white-space: nowrap; }
+.ch-at { color: var(--muted); font-weight: 400; font-size: 13px; white-space: nowrap; }
 .md .ch-s, .md .ch-src { margin: 0 0 2px; }
 .md .ch-src { font-family: var(--mono); }
 /* The drawing: its text is the page's, at its own size, since the drawing is made for the width it has. A finger that goes up

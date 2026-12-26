@@ -549,6 +549,7 @@ def test_history_query(srv):
     _, metric, host, since, until = e.calls[-1]
     assert code == 200 and got == {"metric": "power.batt_v", "host": "hub", "unit": "V", "first": None, "from": round(since),
                                    "to": round(until), "last": [100, 2.0], "low": [100, 1.0], "high": [100, 3.0],
+                                   "avg": 2.0, "count": 1, "old": True,
                                    "scale": [1.0, 2.0, 3.0], "points": [[100, 1.0, 2.0, 3.0]]}
     assert abs(until - time.time()) < 5 and abs(until - since - 86400) < 1e-6
     get("metric=power.batt_v")    # since defaults to 24 h

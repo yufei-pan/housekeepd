@@ -1310,7 +1310,8 @@ class _Handler(BaseHTTPRequestHandler):
         points = arg("points")
         if points and not re.fullmatch(r"0*[1-9][0-9]{0,8}", points):
             raise _Reply(400, "points: expected a whole number above 0")
-        until = self._when(arg("to"), "to") if arg("to") else self.server.clock()
+        now = self.server.clock()
+        until = self._when(arg("to"), "to") if arg("to") else now
         since = self._when(arg("from"), "from") if arg("from") else self._ago(arg("since") or "24h", until)
         first = None if arg("from") else self.server.engine.first_sample(metric, host)
         if first is not None and not since + (until - since) / 100 < first <= until:
@@ -1318,7 +1319,7 @@ class _Handler(BaseHTTPRequestHandler):
         unit = charts.unit_of(metric)
         tool = self.server.engine.tools.get(metric.partition(".")[0])    # a metric's name starts with its tool's
         said = charts.answer(self.server.engine.history(metric, host, since, until), since if first is None else first, until,
-                             int(points) if points else None, tool.every if tool else None)
+                             int(points) if points else None, tool.every if tool else None, now)
         return {"metric": metric, "host": host, "unit": unit, "first": first,
                 "scale": charts.scale(said["low"][1], said["high"][1], unit) if said["low"] else None, **said}
 

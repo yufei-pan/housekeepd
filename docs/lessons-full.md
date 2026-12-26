@@ -3570,7 +3570,8 @@ entries go last, in the same commit as the change:
 - Lesson: what a series of numbers says (its unit, its extremes, where it has a hole, the scale it is read on) is worked out
   once, where every sample is and where it is known how often one comes, and is sent beside a thinned copy. A client left
   with rows alone guesses, and two clients guess differently. And what the source knows is used, not worked out again from
-  the data: how often a metric comes is its tool's schedule, where a statistic of the silences between its samples read a
+  the data: how often a metric comes is its tool's schedule (or the median time between its samples where that is longer,
+  as a tool may store a metric less often than it runs), where the time that nine of ten samples come within read a
   machine that was off often as one that is slow.
 
 ## 2026-12-26 Words written about "now" keep the time they were written

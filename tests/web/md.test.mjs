@@ -218,7 +218,7 @@ function answer(points, more = {}) {
   const by = (i, better) => there.reduce((a, b) => (better(b[i], a[i]) ? b : a), there[0] || []);
   const last = there[there.length - 1];
   return { metric: "power.soc_pct", host: "hub", unit: "%", first: null, from: points.length ? points[0][0] : 0,
-    to: last ? last[0] : 0, last: last ? [last[0], last[2]] : null, low: last ? [by(1, (x, y) => x <= y)[0], by(1, (x, y) => x <= y)[1]] : null,
+    to: last ? last[0] : 0, count: there.length, old: false, last: last ? [last[0], last[2]] : null, low: last ? [by(1, (x, y) => x <= y)[0], by(1, (x, y) => x <= y)[1]] : null,
     high: last ? [by(3, (x, y) => x >= y)[0], by(3, (x, y) => x >= y)[3]] : null, scale: last ? [0, 50, 100] : null, points, ...more };
 }
 const every = (n, f, step = 600) => Array.from({ length: n }, (_, i) => [NOON - (n - 1 - i) * step, f(i), f(i), f(i)]);
@@ -241,6 +241,16 @@ test("a chart says what it shows, now, and the lowest and the highest with their
   // nothing measured moves: no two equal extremes with two times
   const flat = renderChart({ metric: "m" }, [answer(every(20, () => 0), { unit: "W", scale: [0, 0.5, 1] })], { now: NOON });
   assert.equal(texts(flat), "m 0 W no change");
+  // one sample: there is nothing to say of a change or of extremes
+  const one = renderChart({ metric: "m" }, [answer(every(1, () => 5))], { now: NOON });
+  assert.equal(texts(one), "m 5 %");
+  assert.ok(!one.includes("ch-s") && one.includes('aria-label="m: 5 %"'));
+  assert.equal(texts(renderChart({ metric: "m" }, [answer(every(1, () => 5), { first: NOON - 600 })], { now: NOON })), "m 5 % since 11:50");
+  assert.equal(texts(renderChart({ series: { a: [3] } }, null, {})), "a 3");
+  // a window that ends in a hole: the value at the head is from then, and says so
+  const stale = renderChart({ metric: "m" }, [answer(every(3, () => 5), { old: true })], { now: NOON + DAY });
+  assert.equal(texts(stale), "m 5 % (yesterday 12:00) no change");
+  assert.ok(stale.includes('aria-label="m: 5 % (yesterday 12:00), no change"'));
   // a metric younger than the window says since when
   const young = renderChart({ metric: "m" }, [answer(points, { first: NOON - 5 * DAY })], { now: NOON });
   assert.match(texts(young), /^m 50 % since Tue, Oct 27, \d\d:00 · lowest /);

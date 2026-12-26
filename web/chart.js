@@ -212,7 +212,7 @@ function chartItems(spec, data) {
         if (v < low) low = v;
         if (v > high) high = v;
       }
-      return { name, unit: "", rows: downsample(nums), from: 0, to: Math.max(1, nums.length - 1), low: [0, low],
+      return { name, unit: "", rows: downsample(nums), count: nums.length, from: 0, to: Math.max(1, nums.length - 1), low: [0, low],
         high: [0, high], last: [nums.length - 1, nums[nums.length - 1]],
         scale: high > low ? [low, high] : [low - 1, high + 1] };
     });
@@ -289,14 +289,17 @@ function itemHtml(item, i, width, now, said) {
   const source = said ? `<p class="ch-src">${esc(item.source)}</p>` : "";    // the name is Claude's: what was measured is ours
   if (!item.rows) return noData(item.name, item.error) + source;
   const at = (what) => (item.timed ? ` (${when(what[0], now)})` : "");
-  const words = item.low[1] === item.high[1] ? ["no change"]
+  // one sample: no change could be seen, and its lowest is its highest
+  const words = item.count < 2 ? [] : item.low[1] === item.high[1] ? ["no change"]
     : [`lowest ${amount(item.low[1], item.unit)}${at(item.low)}`, `highest ${amount(item.high[1], item.unit)}${at(item.high)}`];
   if (item.first) words.unshift(`since ${when(item.first, now)}`);
   const last = amount(item.last[1], item.unit);
+  const then = item.old ? `(${when(item.last[0], now)})` : "";    // from before the window's end, as the server says
   return `<div class="ch" data-i="${i}">` +
-    `<div class="ch-h"><span class="ch-n">${esc(item.name)}</span> <span class="ch-v">${esc(last)}</span></div>` +
-    `<p class="ch-s">${words.map((w) => `<span class="nowrap">${esc(w)}</span>`).join("&nbsp;· ")}</p>` +
-    `<div class="ch-p">${plot(item, width, `${item.name}: ${last}, ${words.join(", ")}`)}</div>${source}</div>`;
+    `<div class="ch-h"><span class="ch-n">${esc(item.name)}</span> <span class="ch-v">${esc(last)}</span>` +
+    `${then ? ` <span class="ch-at">${esc(then)}</span>` : ""}</div>` +
+    (words.length ? `<p class="ch-s">${words.map((w) => `<span class="nowrap">${esc(w)}</span>`).join("&nbsp;· ")}</p>` : "") +
+    `<div class="ch-p">${plot(item, width, `${item.name}: ${[then ? `${last} ${then}` : last, ...words].join(", ")}`)}</div>${source}</div>`;
 }
 
 // A block's charts as markup. `width`: of their place, in px; `now`: the hub's time; `range`: the window the detail's row

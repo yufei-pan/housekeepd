@@ -10,7 +10,7 @@ import time
 import pytest
 
 from hk_testlib import HK
-from hkcore import charts
+from hkcore import charts, term
 
 DAY = 86400
 T0 = 1793520000
@@ -32,11 +32,29 @@ def pacific(monkeypatch):
 def test_without_points_every_row_is_there_and_an_empty_window_has_none():
     r = [(T0, 1, 2, 3, 5), (T0 + 300, 2, 2.5, 4, 5)]
     a = charts.answer(r, T0, T0 + 600)
-    assert a == {"from": T0, "to": T0 + 600, "last": [T0 + 300, 2.5], "low": [T0, 1], "high": [T0 + 300, 4],
-                 "points": [[T0, 1, 2, 3], [T0 + 300, 2, 2.5, 4]]}
+    assert a == {"from": T0, "to": T0 + 600, "last": [T0 + 300, 2.5], "low": [T0, 1], "high": [T0 + 300, 4], "avg": 2.25,
+                 "count": 10, "old": False, "points": [[T0, 1, 2, 3], [T0 + 300, 2, 2.5, 4]]}
     for points in (None, 10):
         assert charts.answer([], T0, T0 + DAY, points) == {"from": T0, "to": T0 + DAY, "last": None, "low": None, "high": None,
-                                                           "points": []}
+                                                           "avg": None, "count": 0, "old": False, "points": []}
+
+
+def test_the_average_is_of_every_sample_and_their_count_is_said():
+    """A rolled-up row weighs as its samples do, however many slices the answer is cut into."""
+    r = [(T0, 8, 10.0, 12, 5), (T0 + 300, 40, 40, 40, 1)]
+    for points in (None, 1, 2, 60):
+        a = charts.answer(r, T0, T0 + 600, points)
+        assert (a["avg"], a["count"]) == (15, 6), points
+
+
+def test_the_last_value_is_old_when_the_window_ends_in_a_hole():
+    r = rows([1, 2, 3])
+    old = lambda until, now=None, every=60: charts.answer(r, T0, until, every=every, now=now)["old"]
+    last = T0 + 120
+    assert not old(last + 600) and old(last + 601)    # as a hole between two samples: two buckets for a metric a minute
+    assert not old(last + 3000, every=600) and old(last + 3001, every=600)
+    assert not old(T0 + DAY, now=last + 60)    # a day that isn't over ends now
+    assert old(T0 + DAY, now=last + 601)
 
 
 def test_a_slice_is_an_equal_part_of_the_window_with_its_lowest_average_and_highest():
@@ -105,6 +123,13 @@ def test_a_metric_that_comes_every_few_hours_has_no_false_hole():
     at = [round(h * 3600) for h in (0, 6, 7, 7.15, 7.23, 7.5, 12, 22.4, 24)]
     assert holes(at, every=6 * 3600) == 0
     assert holes([h * 3600 for h in (0, 6, 12, 18, 24)], every=None) == 0    # its tool is gone: the usual time is its own
+
+
+def test_a_metric_that_its_tool_stores_less_often_than_it_runs_has_no_false_hole():
+    """A tool that runs every minute and stores one of its metrics once a night."""
+    nightly = [d * DAY + 4 * 3600 for d in range(30)]
+    assert holes(nightly, every=60, span=30 * DAY) == 0
+    assert holes(nightly[:10] + nightly[20:], every=60, span=30 * DAY) == 1    # ten nights without one
 
 
 def test_a_hole_is_longer_than_five_times_how_often_it_comes_two_buckets_and_a_slice_and_a_half():
@@ -212,19 +237,22 @@ def test_the_page_writes_the_same_words(pacific):
     now = datetime.datetime(2026, 12, 26, 14, 40).timestamp()
     times = [now - rnd.random() * rnd.choice((1, 2, 30, 365)) * DAY for _ in range(1000)]
     script = """
-import { amount, setZone, spread, when } from "%s";
+import { amount, RANGES, setZone, spread, when } from "%s";
 let input = "";
 process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) input += chunk;
 const { values, pairs, times, now } = JSON.parse(input);
 setZone("America/Los_Angeles");
-process.stdout.write(JSON.stringify([values.map((v) => amount(...v)), pairs.map((p) => spread(...p)), times.map((t) => when(t, now))]));
+process.stdout.write(JSON.stringify([values.map((v) => amount(...v)), pairs.map((p) => spread(...p)), times.map((t) => when(t, now)),
+  RANGES]));
 """ % (HK / "web" / "chart.js").as_uri()
     r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60,
                        input=json.dumps({"values": values, "pairs": pairs, "times": times, "now": now}))
     assert r.returncode == 0, r.stderr
-    for theirs, ours, asked in zip(json.loads(r.stdout), ([charts.amount(*v) for v in values], [charts.spread(*p) for p in pairs],
-                                                          [charts.when(t, now) for t in times]), (values, pairs, times)):
+    *both, ranges = json.loads(r.stdout)
+    assert dict(ranges) == term.SPANS    # a block's window, as the page's row says it
+    for theirs, ours, asked in zip(both, ([charts.amount(*v) for v in values], [charts.spread(*p) for p in pairs],
+                                          [charts.when(t, now) for t in times]), (values, pairs, times)):
         assert len(theirs) == len(ours)
         for a, b, what in zip(theirs, ours, asked):
             assert a == b, what
