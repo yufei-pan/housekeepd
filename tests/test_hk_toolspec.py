@@ -33,9 +33,12 @@ def test_duration_synonyms():
     assert [parse_duration(x) for x in ("5min", "2 sec", "1 hour", "3 hrs", "10 mins", "30 seconds", "1 day", "2d",
                                          "1 hour 30 minutes", "1.5h", "2 Days")] == \
         [300, 2, 3600, 10800, 600, 30, 86400, 172800, 5400, 5400, 172800]
+    for secs, words in ((1, "s sec secs second seconds"), (60, "m min mins minute minutes"), (3600, "h hr hrs hour hours"),
+                        (86400, "d day days")):
+        assert {parse_duration("2 " + word) for word in words.split()} == {2 * secs}
 
 
-@pytest.mark.parametrize("bad", ["", "abc", "5x", "-5s", "1h 5", True, None, "9" * 309, "9" * 400 + "d", "1e999", "nan", "inf"])
+@pytest.mark.parametrize("bad", ["", "abc", "5x", "-5s", "1h 5", "90 5m", True, None, "9" * 309, "9" * 400 + "d", "1e999", "nan", "inf"])
 def test_bad_durations(bad):
     with pytest.raises(ValueError):
         parse_duration(bad)
@@ -46,6 +49,14 @@ def test_tool_loads_with_defaults(tmp_path):
     t = load_tools(tmp_path, HOSTS)["power"]
     assert (t.card, t.every, t.timeout, t.changes, t.hosts, t.user, t.error) == ("one", 60, 30, False, ["hub"], "root", None)
     assert t.order == 1000 and t.title == "Power" and t.path == tmp_path / "power"
+
+
+def test_a_tools_user_and_description_are_read(tmp_path):
+    """With its user unread, a tool runs as root."""
+    make_tool(tmp_path, "gpus", 'title = "G"\nuser = "alice"\ndescription = "What it does"\n', RUN)
+    t = load_tools(tmp_path, HOSTS)["gpus"]
+    listed = inventory({"gpus": t})[0]
+    assert (t.user, listed["user"], listed["description"], t.error) == ("alice", "alice", "What it does", None)
 
 
 def test_non_card_tool_is_not_scheduled_and_changes_ignores_every(tmp_path):
@@ -77,7 +88,8 @@ def test_unknown_host_is_an_error(tmp_path):
 
 
 @pytest.mark.parametrize("value,expected", [('"per_host"', "per-host"), ('"Per-Host"', "per-host"), ("true", "one"),
-                                            ("false", ""), ('"one"', "one"), ('"PER HOST"', "per-host")])
+                                            ("false", ""), ('"one"', "one"), ('"PER HOST"', "per-host"), ('"perhost"', "per-host"),
+                                            ('""', "")])
 def test_card_accepts_variants(tmp_path, value, expected):
     make_tool(tmp_path, "t", 'title = "T"\ncard = %s\n' % value, RUN)
     t = load_tools(tmp_path, HOSTS)["t"]
@@ -87,13 +99,14 @@ def test_card_accepts_variants(tmp_path, value, expected):
 def test_broken_tool_is_listed_not_raised(tmp_path):
     make_tool(tmp_path, "bad", "this is [not toml", RUN)
     make_tool(tmp_path, "renamed", 'name = "other"\ntitle = "X"\n', RUN)
+    make_tool(tmp_path, "named", 'name = "named"\ntitle = "X"\n', RUN)
     noexec = make_tool(tmp_path, "noexec", 'title = "X"\n', RUN)
     (noexec / "run").chmod(0o644)
     (tmp_path / "norun").mkdir()
     (tmp_path / "norun" / "tool.toml").write_text('title = "X"\n')
     (tmp_path / "notoml").mkdir()
     tools = load_tools(tmp_path, HOSTS)
-    assert all(tools[n].error for n in ("bad", "renamed", "noexec", "norun", "notoml"))
+    assert all(tools[n].error for n in ("bad", "renamed", "noexec", "norun", "notoml")) and tools["named"].error is None
     assert tools["bad"].name == "bad" and tools["bad"].title == "bad"
 
 
@@ -101,6 +114,21 @@ def test_good_tool_next_to_broken_one_still_loads(tmp_path):
     make_tool(tmp_path, "bad", "[[[", RUN)
     make_tool(tmp_path, "good", 'title = "G"\n', RUN)
     assert load_tools(tmp_path, HOSTS)["good"].error is None
+
+
+@pytest.mark.parametrize("toml, words", [
+    ("card = 5", "card must be"), ('card = "both"', "card must be"),
+    ("host = []", "host must be"), ("host = 5", "host must be"), ('host = ["hub", 5]', "host must be"),
+    ('[params]\np = "int"', "param p must be a table"), ("[params]\np = { choices = 5 }", "param p: choices must be a list"),
+    ("timeout = -1", "not a duration"), ("every = inf", "not a duration"), ("every = nan", "not a duration"),
+    ('label = "Do {p:>9}"\n[params]\np = {}', "label names {p:>9}"), ('label = "Do {a-b}"\n[params]\na-b = {}', "label names {a-b}")])
+def test_one_wrong_key_breaks_its_tool_and_no_other(tmp_path, toml, words):
+    """A mistake in one tool.toml neither ends the load of every tool, so that the daemon does not start, nor loads as a
+    tool that runs nowhere or without end."""
+    make_tool(tmp_path, "t", toml + "\n", RUN)
+    make_tool(tmp_path, "good", 'title = "G"\n', RUN)
+    tools = load_tools(tmp_path, HOSTS)
+    assert words in (tools["t"].error or "no error") and tools["good"].error is None
 
 
 def test_underscore_and_dot_folders_are_not_tools(tmp_path):
@@ -321,8 +349,9 @@ def test_resolve_args_date_defaults_and_errors(power_day):
     assert resolve_args(power_day, dict(base, DAY="yesterday"), d)["day"] == "2026-10-31"
     assert resolve_args(power_day, dict(base, day=" 2026-10-02 "), d)["day"] == "2026-10-02"
     assert resolve_args(power_day, dict(base, Day="TODAY"), d)["day"] == "2026-11-01"
-    with pytest.raises(ArgError, match="day"):
-        resolve_args(power_day, dict(base, day="11/01"), d)
+    for bad in ("11/01", "2026-02-30"):    # a day that does not exist never reaches a tool
+        with pytest.raises(ArgError, match="day: expected date"):
+            resolve_args(power_day, dict(base, day=bad), d)
     with pytest.raises(ArgError, match="color"):
         resolve_args(power_day, dict(base, color="x"), d)
 
@@ -331,6 +360,8 @@ def test_resolve_args_types(power_day):
     d = date(2026, 11, 1)
     r = resolve_args(power_day, {"who": "hub", "n": "7", "mode": "SLOW", "flag": "Yes", "x": "2"}, d)
     assert (r["n"], r["mode"], r["flag"], r["x"]) == ("7", "slow", "true", "2")
+    # one number has one text: an approved fix is known by its arguments' text
+    assert [resolve_args(power_day, {"who": "hub", "n": n}, d)["n"] for n in ("+5", "005", "-5", "5")] == ["5", "5", "-5", "5"]
     for key, bad in (("n", "7.5"), ("mode", "medium"), ("flag", "maybe"), ("x", "abc"), ("x", "nan")):
         with pytest.raises(ArgError, match=key):
             resolve_args(power_day, {"who": "hub", key: bad}, d)
@@ -686,6 +717,18 @@ def test_digest_covers_tool_toml_modes_dot_names_and_symlinks(tmp_path):
     assert folder_digest(folder) != start
     pipe.unlink()
     assert folder_digest(folder) == start
+
+
+def test_a_link_to_a_folder_is_a_link_in_the_digest_and_in_what_a_run_ships(tmp_path):
+    """What it points to is no part of the tool, wherever it leads (back up the tree too)."""
+    folder, other = make_tool(tmp_path / "tools", "mine", CARD, RUN), tmp_path / "other"
+    other.mkdir()
+    (folder / "data").symlink_to(other)
+    (folder / "up").symlink_to(".")
+    before = folder_digest(folder)
+    (other / "later").write_text("x")
+    assert folder_digest(folder) == before
+    assert sorted(overlay_files([folder])) == ["data", "run", "tool.toml", "up"]
 
 
 def test_digest_tells_a_file_from_its_name_and_bytes_shifted(tmp_path):
