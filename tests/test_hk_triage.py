@@ -1279,7 +1279,10 @@ WHOLE = ("dump_stack", "fs_wait_checkpoint", "writeback_inodes", "worker_thread"
     (captured_trace().replace("writeback_inodes", "x\n[... 12345 bytes skipped ...]\n writeback_inodes"), ()),
     (captured_trace().replace("-> ", ""), ()),    # nothing says which line matched
     (captured_trace() + "\n-> 2026-11-01T08:00:01+00:00 vps kernel: I/O error, dev sdb, sector 8", ()),
-    ("-> 2026-11-01T08:00:01+00:00 vps kernel: I/O error, dev sdb, sector 8", ()), ("", ()), (None, ())])
+    ("-> 2026-11-01T08:00:01+00:00 vps kernel: I/O error, dev sdb, sector 8", ()), ("", ()), (None, ()),
+    (captured_trace(("dump_stack", "submit_bio_wait.isra.0")), (("dump_stack", "submit_bio_wait.isra.0"),)),    # a dot
+    (captured_trace(("? asm_fault",)), ()),    # an end, and no frame the kernel is sure of
+    ("-> " + captured_trace().split("\n-> ", 1)[1], (WHOLE,))])    # the marked line is the excerpt's first
 def test_a_captures_kernel_trace_is_whole_or_nothing(excerpt, trace):
     assert triage.kernel_trace(excerpt) == trace
 
@@ -1336,6 +1339,23 @@ def test_the_reports_that_joined_a_capture_are_one_question(world):
         "2026-11-01 08:01 UTC:", "2026-11-01T08:01:20+00:00 vps kernel: Workqueue: writeback wb_workfn (flush-8:32)",
         "2026-11-01T08:01:20+00:00 vps kernel: sdc: rejecting I/O to offline device"]
     assert [c[0] for c in notifier.calls] == ["capture"] and store.case(cid)["decided"] == "push"
+
+
+def test_a_line_is_said_once_over_all_the_joined_reports(world):
+    store, book, *_ = world
+    cid = report(store, book, captured_trace())
+    for n in (1, 2):
+        report(store, book, captured_trace(at="08:00:%d0" % n, pid=n, extra=["kernel: sdc: rejecting I/O"]), NOW + n)
+    assert triage.full_evidence(book, store.case(cid), NOW + 10).count("rejecting I/O") == 1
+
+
+def test_a_groups_joined_lines_are_no_reports(world):
+    """A group's case has `joined` lines too, one for what joined it: not a capture's excerpts."""
+    store, book, *_ = world
+    cid = rule_case(store, book)
+    store.add_line(cid, NOW, "joined", "2 more", detail="one\ntwo")
+    assert "Another report" not in triage.full_evidence(book, store.case(cid), NOW + 10)
+    assert book.reports_joined(store.case(cid)) == 0
 
 
 def test_a_capture_alone_is_asked_about_as_ever(world):

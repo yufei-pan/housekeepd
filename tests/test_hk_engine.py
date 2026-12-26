@@ -16,6 +16,7 @@ from hk_testlib import HOSTS_TOML, STALLED, FakeNtfy, captured_trace, make_tool,
 from hkcore.blocks import segments, strip_spans
 from hkcore.cases import HOG_AGAIN_S, WAIT_S
 from hkcore.config import AgentConfig, Config, find_host, load_hosts
+from hkcore.notify import LINE_MAX
 from hkcore.engine import (CUT_NOTE, DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, HEALTH_STALE_S, METRICS_MAX, UNREACHABLE,
                            UNREACHABLE_AFTER_S, Engine, fold_notes)
 from hkcore.notify import digest_text
@@ -1103,6 +1104,27 @@ def test_a_report_of_anything_else_is_a_case_of_its_own(judged, second):
     assert len(judged.store.cases()) == 2 and len(open_rows(judged)) == 2    # a note each too
 
 
+ONE, OOM = captured_trace(), captured_trace(("dump_stack", "oom_kill"))
+
+
+@pytest.mark.parametrize("first, second, cases", [
+    (ONE + "\n" + OOM, ONE + "\n" + OOM, 1), (ONE + "\n" + OOM, ONE, 2), (ONE, ONE + "\n" + OOM, 2),
+    (ONE + "\n" + OOM, ONE + "\n" + captured_trace(("dump_stack", "do_exit")), 2)])
+def test_every_marked_trace_has_to_match_and_as_many(judged, first, second, cases):
+    send(judged, NOW, excerpt=first)
+    send(judged, NOW + 1, excerpt=second)
+    assert len(judged.store.cases()) == cases
+
+
+def test_a_joined_line_quotes_the_host_its_sender_named_and_cuts_a_long_body(judged):
+    send(judged, NOW)
+    send(judged, NOW + 1, host="elsewhere", body="x" * 1000)
+    [case] = judged.store.cases()
+    [line] = lines_of(judged, case, "joined")
+    assert line["text"] == ('capture from vps-firewatcher (host as sent: "elsewhere") with the same kernel trace: '
+                            + "x" * LINE_MAX)
+
+
 def test_a_report_the_user_always_wants_is_joined_by_none_and_joins_none(judged):
     for n in range(3):
         send(judged, NOW + n, always_notify=True)
@@ -1118,7 +1140,7 @@ def test_two_reports_with_no_trace_never_join(judged):
     assert len(judged.store.cases()) == 2
 
 
-@pytest.mark.parametrize("over", ["asked", "decided", "closed", "triage off"])
+@pytest.mark.parametrize("over", ["asked", "waits for a retry", "gave up", "decided", "closed", "triage off"])
 def test_a_report_joins_only_a_case_that_still_waits(judged, over):
     e = judged
     if over == "triage off":
@@ -1127,6 +1149,12 @@ def test_a_report_joins_only_a_case_that_still_waits(judged, over):
     [first] = e.store.cases()
     if over == "asked":
         e.cases.triage_started(first["id"], NOW + 1)
+    elif over == "waits for a retry":    # nothing answered: its one more try is its own
+        e.cases.triage_failed(first["id"], "unreachable", NOW + 1)
+    elif over == "gave up":    # two bad answers, within seconds: a report that joined now would have no triage and no note
+        for _ in range(2):
+            e.cases.triage_failed(first["id"], "bad answer", NOW + 1, answered=True)
+        assert (e.store.case(first["id"])["triage"], e.store.case(first["id"])["decided"]) == ("gave-up", None)
     elif over == "decided":    # to the digest, its triage still queued: a verdict may come too late for what joins now
         e.cases.tick(NOW + WAIT_S)
         assert e.store.case(first["id"])["triage"] == "queued"
