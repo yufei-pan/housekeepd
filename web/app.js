@@ -36,8 +36,9 @@ const toolsStale = new Set();    // of those, the ones whose inventory changed m
 const historyLimit = makeLimiter(4);    // history fetches in flight, page-wide
 let polling = false;
 let pollAgain = false;    // a poll asked for while one was in flight (a tap's): it runs as soon as that one ends
+let drawn = false;    // the home page's first draw is done: it holds nothing, as no thumb was aimed at what it replaced
 const cardCache = new Map();    // card id -> {sig, el}
-const findingCache = new Map();    // tool|host|key -> {sig, el, at}: an unchanged finding keeps its DOM (focus, a tap)
+const findingCache = new Map();    // tool|host|key -> {sig, el}: an unchanged finding keeps its DOM (focus, a tap)
 const chartCache = new Map();    // data-spec -> {at, data}
 let panelAbort = null;
 let detailShown = false;    // the panel shows a card's detail: a button in it runs in place (runAction)
@@ -132,6 +133,30 @@ function syncChildren(parent, els) {
     } catch {
       // as above
     }
+  }
+}
+
+// -- what a draw brings under a thumb --------------------------------------------------------------------------
+
+// The one rule for every redraw: a tap (a button, a link, a card) that is new, or has moved on the screen, takes no tap
+// for INERT_MS, since the thumb was aimed at what stood there (a note's Dismiss can't be taken back, an offer's button
+// approves a standing auto-fix). A tap is told by its place, its words and those of the row or prompt it stands in, so
+// one that a draw builds anew where it stood stays a tap. Places are read just before the draw and just after it: a
+// reader's scroll is no move. The tap is held, not its row: a field in the row keeps the focus, and a phone its
+// keyboard. `opened`: the draw of a panel just opened holds all it brings, as none of it stood there before (the second
+// half of the double tap that opened it lands nowhere).
+const INERT_MS = 600;    // a double tap's second half comes well inside it, and a look and a tap take longer
+const tappable = () => [...document.querySelectorAll("button, a, article")];
+const standing = (e) => JSON.stringify([e.getBoundingClientRect().top, e.textContent,
+  (e.closest("li, .prompt") || e).textContent]);
+
+function drawHeld(draw, opened = false) {
+  const stood = new Set(opened ? [] : tappable().filter((e) => !e.inert).map(standing));    // one still held is held again
+  draw();
+  for (const e of tappable().filter((t) => !stood.has(standing(t)))) {    // all read, then all written: one layout
+    clearTimeout(e.holding);    // two moves within the time: the last one counts
+    e.inert = true;
+    e.holding = setTimeout(() => { e.inert = false; }, INERT_MS);
   }
 }
 
@@ -332,19 +357,15 @@ function findingEl(f, now) {
 }
 
 // The findings as elements: one whose JSON is unchanged since the last poll is the same element, so a button the
-// user is pressing or has focused stays put; its "since" age is kept fresh by updateAges. `above`: how many rows stand
-// over the first. A row that is new, or that moved (the one above it went and it slid up under the thumb that dismissed
-// it), takes no tap for a moment, as a prompt does: a note's Dismiss can't be taken back. Not on a `first` draw, where no
-// thumb was on another row.
-function findingEls(list, now, seen, first, above = 0) {
-  return list.map((f, i) => {
+// user is pressing or has focused stays put; its "since" age is kept fresh by updateAges.
+function findingEls(list, now, seen) {
+  return list.map((f) => {
     const id = `${f.tool}|${f.host}|${f.key}`;
     seen.add(id);
     const sig = JSON.stringify(f);
     const hit = findingCache.get(id);
     const e = hit && hit.sig === sig ? hit.el : findingEl(f, now);
-    if (!first && (!hit || hit.at !== above + i)) inert([...e.querySelectorAll("button")]);
-    findingCache.set(id, { sig, el: e, at: above + i });
+    findingCache.set(id, { sig, el: e });
     return e;
   });
 }
@@ -393,13 +414,11 @@ function renderSummary(s, now) {
   setText($("tools-off"), String(s.tools_off_line ?? ""));    // the server's line: tools that are off are never quiet
   $("tools-off").hidden = !s.tools_off_line;
   const seen = new Set();
-  const first = !findingCache.size;
   const caseSeen = new Set();
   const asking = new Set(prompts.map((p) => p.case));    // its prompt row names the case and links to it: one row, not two
-  const asked = promptRows(prompts);
-  syncChildren($("need"), [...asked, ...findingEls(withWhy(need), now, seen, first, asked.length),
+  syncChildren($("need"), [...promptRows(prompts), ...findingEls(withWhy(need), now, seen),
     ...own.filter((c) => !asking.has(c.id)).map((c) => cachedCase("need", c, now, caseSeen))]);
-  syncChildren($("notes"), findingEls(withWhy(notes), now, seen, first));
+  syncChildren($("notes"), findingEls(withWhy(notes), now, seen));
   for (const id of [...findingCache.keys()]) if (!seen.has(id)) findingCache.delete(id);
   const ofIdea = (idea) => open.filter((c) => c.kind === "suggestion" && c.idea === idea);    // an accepted one is a case
   const ideas = ofIdea("new");
@@ -1210,7 +1229,7 @@ async function drawSafe(signal, message = "", fromPoll = false) {
     if (safeShown && $("panel").open && panelAbort) drawSafe(panelAbort.signal, text);
     poll();    // the findings' "(auto-fix on)" changes with it
   };
-  $("panel-body").replaceChildren(
+  drawHeld(() => $("panel-body").replaceChildren(
     el("p", { class: "dim hint" }, "Fixes housekeepd runs by itself, at most once a day, when the problem they fixed " +
       "comes back. A failure pushes and pauses the fix."),
     entries.length ? el("ul", { class: "safe-list" }, entries.map((e) => safeEntryEl(e, now, say, redraw)))
@@ -1219,7 +1238,7 @@ async function drawSafe(signal, message = "", fromPoll = false) {
     offers.length ? el("ul", { class: "safe-list" }, offers.map((o) => el("li", { class: "safe-offer-row" },
       o.host ? el("span", { class: "fhost" }, o.host) : null,
       offerEl({ ...o, button: "Approve" }, "list", redraw)))) : el("p", { class: "dim" }, "None."),
-    say);
+    say));
 }
 
 // -- the case view --------------------------------------------------------------------------------------------
@@ -1456,28 +1475,31 @@ async function drawCase(cid, signal, message = "") {
   }
   if ((signal && signal.aborted) || caseShown !== cid || seq !== drawSeq) return false;
   const now = serverNow();
-  $("panel-title").replaceChildren(
-    dotEl(caseLevel(c), c.quiet),
-    el("span", { class: "case-title" }, `${hostsText(c) || "?"} · ${c.title || "case " + cid}`));
   const view = viewOf(cid);
   const body = $("panel-body");
   const top = body.scrollTop;
   if (caseView !== view) view.fixing = false;    // opened again: a fix tapped back then has long told how it went
   const follow = caseView === view && atBottom(body);
   const open = caseView === view ? foldsOpen() : new Set();
-  syncChildren(body, caseEls(c, now, message, view));
-  for (const d of body.querySelectorAll(".tl-fold[data-fold]")) if (open.has(d.dataset.fold)) d.open = true;
   const busy = turnOn(c.agent.state) || c.agent.prompts.length > 0;
-  const toBottom = follow || (caseView !== view && busy);
-  caseView = view;
-  view.after = highestLine(c.lines, 0);
-  view.key = pollKey(c);
-  drawLive(view, c.agent, now);
-  takePrompts(view, c.agent);
-  // A case opened with a turn going or a prompt waiting starts at the bottom, where the reply and the answer are, so
-  // that following new text works; any other case opens at the top. Set once all is drawn: on a first open the prompt
-  // and the live line fill in only now, and set before them the panel landed a prompt's height short of its end.
-  body.scrollTop = toBottom ? body.scrollHeight : top;
+  const opened = caseView !== view;
+  drawHeld(() => {
+    $("panel-title").replaceChildren(
+      dotEl(caseLevel(c), c.quiet),
+      el("span", { class: "case-title" }, `${hostsText(c) || "?"} · ${c.title || "case " + cid}`));
+    syncChildren(body, caseEls(c, now, message, view));
+    for (const d of body.querySelectorAll(".tl-fold[data-fold]")) if (open.has(d.dataset.fold)) d.open = true;
+    const toBottom = follow || (caseView !== view && busy);
+    caseView = view;
+    view.after = highestLine(c.lines, 0);
+    view.key = pollKey(c);
+    drawLive(view, c.agent, now);
+    takePrompts(view, c.agent);
+    // A case opened with a turn going or a prompt waiting starts at the bottom, where the reply and the answer are, so
+    // that following new text works; any other case opens at the top. Set once all is drawn: on a first open the prompt
+    // and the live line fill in only now, and set before them the panel landed a prompt's height short of its end.
+    body.scrollTop = toBottom ? body.scrollHeight : top;
+  }, opened);
   pollCase(cid, signal);
   return true;
 }
@@ -1624,9 +1646,6 @@ function questionsForm(p, send, changed, warn) {
   return { els, ready, submit, buttons: rows.flatMap((row) => row.buttons.map(([, b]) => b)) };
 }
 
-// a prompt or a finding's row that is new, or has moved, takes no tap for this long: a double tap can't reach the next one
-const INERT_MS = 600;
-
 // One open prompt. `where` is "case", where `p` is the whole one, or "need", where `p` is the status's cut copy: there
 // what the eye reads is what runs only when it is not cut, so only then does it get Allow; otherwise, and for a
 // question or a plan, it is a link to the case page. A prompt that `differs` (the server's door changed what would run)
@@ -1634,7 +1653,7 @@ const INERT_MS = 600;
 // `mark`, as sent: a character the eye can't read as it runs is already an escape in it. Under Claude's description
 // is the server's line on why Claude Code asked (`why`), on the case page and in Needs you alike.
 // The tap on Allow is the approval, so it has no confirm. Everything here is text; only a plan goes through the
-// text-only renderer. `box.arm()` makes its taps inert for INERT_MS.
+// text-only renderer.
 function promptEl(p, where) {
   const onCase = where === "case";
   const toCase = !onCase && (p.kind !== "tool" || p.cut || p.differs);
@@ -1667,29 +1686,16 @@ function promptEl(p, where) {
       : p.allow_why ? "Deny it on the case page" : toCase ? "Read the whole command on the case page" : "Open the case";
     box.append(el("p", {}, el("a", { href: `#case/${p.case}`, class: "caselink" }, words)));
   }
-  box.arm = () => {};
   if (toCase) return box;
   const say = el("p", { class: "tap-say", role: "status" });
   const taps = [];
   let busy = false;
-  let inert = false;
-  let calm = null;
   let form = null;
   let sendTap = null;
   const draw = () => {
-    const locked = busy || inert;
-    for (const b of taps) b.disabled = locked;
-    if (form) for (const b of form.buttons) b.disabled = locked;
-    if (sendTap) sendTap.disabled = locked;
-  };
-  box.arm = () => {
-    inert = true;
-    draw();
-    clearTimeout(calm);
-    calm = setTimeout(() => {
-      inert = false;
-      draw();
-    }, INERT_MS);
+    for (const b of taps) b.disabled = busy;
+    if (form) for (const b of form.buttons) b.disabled = busy;
+    if (sendTap) sendTap.disabled = busy;
   };
   const parts = el("div", { class: "prompt-taps" });
   const answer = async (body, done) => {
@@ -1707,8 +1713,10 @@ function promptEl(p, where) {
       return;
     }
     const text = r.ok ? done : "already answered";
-    setText(say, text);
-    parts.remove();    // nothing is left to tap; on Needs you the row stays for one poll, so this can be read
+    drawHeld(() => {    // what stood under this row slides up
+      setText(say, text);
+      parts.remove();    // nothing is left to tap; on Needs you the row stays for one poll, so this can be read
+    });
     const row = onCase ? null : promptCache.get(p.id);
     if (row) row.linger = 1;
     refreshCase(p.case, text);
@@ -1753,7 +1761,7 @@ function promptRows(list) {
     let hit = promptCache.get(p.id);
     if (!hit) {
       const box = promptEl(p, "need");
-      hit = { el: el("li", { class: "prompt-row" }, box), box, linger: 0, at: -1 };
+      hit = { el: el("li", { class: "prompt-row" }, box), linger: 0 };
       promptCache.set(p.id, hit);
     }
     return hit;
@@ -1763,20 +1771,12 @@ function promptRows(list) {
     if (hit.linger-- > 0) out.push(hit);
     else promptCache.delete(id);
   }
-  out.forEach((hit, i) => {    // new, or moved up under the thumb by the row above it going: inert for a moment
-    if (hit.at !== i) hit.box.arm();
-    hit.at = i;
-  });
   return out.map((hit) => hit.el);
 }
 
 function drawPrompts(view) {
   const els = [...view.whole.values()].map((w) => (w.el ||= promptEl(w.p, "case")));
   syncChildren(view.prompts, els);
-  els.forEach((e, i) => {    // as on Needs you: a prompt that is new or has moved takes no tap for a moment
-    if (e.at !== i) e.arm();
-    e.at = i;
-  });
 }
 
 // A whole detail's prompts are what the page shows: new ones are kept by id, and an element that stays stays.
@@ -1790,18 +1790,15 @@ function takePrompts(view, agent, wanted = null) {
 
 // A poll's prompts are cut and never what the page draws as a command. Each new id, cut or not, is shown from one
 // fetch of the whole case; one that fails is asked for again at the next poll, and nothing is drawn for it till then.
-async function pollPrompts(view, listed, signal) {
-  const ids = new Set(listed.map((p) => p.id));
-  let agent = null;
-  if (listed.some((p) => !view.whole.has(p.id))) {
-    try {
-      const res = await fetch(`/api/cases/${view.cid}`, { credentials: "same-origin", cache: "no-store", signal });
-      if (res.ok) agent = (await res.json()).agent;
-    } catch {
-      // the next poll asks again
-    }
+// Resolves to that fetch's `agent`, or null when nothing was new or it didn't answer.
+async function wholePrompts(view, listed, signal) {
+  if (!listed.some((p) => !view.whole.has(p.id))) return null;
+  try {
+    const res = await fetch(`/api/cases/${view.cid}`, { credentials: "same-origin", cache: "no-store", signal });
+    return res.ok ? (await res.json()).agent : null;
+  } catch {
+    return null;    // the next poll asks again
   }
-  takePrompts(view, agent, ids);
 }
 
 // While the case is on the page: asks for what is new after the highest line seen, appends the lines and replaces the live
@@ -1826,27 +1823,30 @@ function pollCase(cid, signal) {
     }
     if (!alive()) return;
     if (c) {
-      const now = serverNow();
-      const panel = $("panel-body");
-      const follow = atBottom(panel);
-      appendLines(view.timeline, c.lines, now, modelName(c));
-      view.after = highestLine(c.lines, view.after);
-      drawLive(view, c.agent, now);
-      const known = new Set(view.whole.keys());
-      await pollPrompts(view, c.agent.prompts, signal);
+      const whole = await wholePrompts(view, c.agent.prompts, signal);    // before the draw: what it moves moves at once
       if (!alive()) return;
-      if (follow) {
-        panel.scrollTop = panel.scrollHeight;
-        // a new prompt whose head is then above the panel's top is read from its head, not from Allow; measured,
-        // since a command's length in characters says nothing of its height (blank lines, a heredoc)
-        const top = panel.getBoundingClientRect().top;
-        const cut = [...view.whole].find(([id, w]) => !known.has(id) && w.el.getBoundingClientRect().top < top);
-        if (cut) cut[1].el.scrollIntoView?.({ block: "start" });
-      }
+      const panel = $("panel-body");
+      drawHeld(() => {
+        const now = serverNow();
+        const follow = atBottom(panel);
+        appendLines(view.timeline, c.lines, now, modelName(c));
+        view.after = highestLine(c.lines, view.after);
+        drawLive(view, c.agent, now);
+        const known = new Set(view.whole.keys());
+        takePrompts(view, whole, new Set(c.agent.prompts.map((p) => p.id)));
+        if (follow) {
+          panel.scrollTop = panel.scrollHeight;
+          // a new prompt whose head is then above the panel's top is read from its head, not from Allow; measured,
+          // since a command's length in characters says nothing of its height (blank lines, a heredoc)
+          const top = panel.getBoundingClientRect().top;
+          const cut = [...view.whole].find(([id, w]) => !known.has(id) && w.el.getBoundingClientRect().top < top);
+          if (cut) cut[1].el.scrollIntoView?.({ block: "start" });
+        }
+      });
       if (c.lines.some((ln) => ln.kind === "fix")) view.fixing = false;    // "fix started" came with the tap's own draw
       if (pollKey(c) !== view.key && await drawCase(cid, signal)) return;
     } else {
-      drawLive(view, view.agent, serverNow(), lost);
+      drawHeld(() => drawLive(view, view.agent, serverNow(), lost));
     }
     if (alive()) setTimeout(tick, every);
   };
@@ -1979,13 +1979,6 @@ function agentEls(c, now, say, view) {
     }));
   }
   if (taps.length) out.push(el("div", { class: "actions agent-taps" }, taps));
-  // Send and these taps are inert as the case's taps are, on a page's first draw and when new to a draw: they are full
-  // width on a phone, where the second half of the double tap that opened the panel lands on them.
-  const here = [...(view.reply && a.enabled ? [["Send", view.reply.send]] : []), ...taps.map((b) => [b.textContent, b])];
-  const seen = caseView === view ? view.agentTaps || [] : [];
-  const fresh = here.filter(([label]) => !seen.includes(label)).map(([, b]) => b);
-  if (fresh.length) inert(fresh);
-  view.agentTaps = here.map(([label]) => label);
   if (idea) out.push(agentSay);
   if (a.limit_text) out.push(el("p", { class: "agent-limit" }, String(a.limit_text)));
   if (a.resume_cmd) out.push(el("p", { class: "agent-resume dim" }, "In a terminal: ", el("code", {}, String(a.resume_cmd))));
@@ -2089,7 +2082,6 @@ function caseEls(c, now, message, view) {
   const verbs = Array.isArray(c.taps) ? c.taps : [];    // the server says which taps this case takes
   // A reason is how the scout learns: it reads what it filed (a suggestion, a security case), not its own look's case.
   const reasoned = c.source === "scout" && c.kind !== "scout" && verbs.includes("dismiss");
-  const verbOf = new Map();    // each tap to its verb
   // Each tap has a role, and its group says it: feedback about the push (closes nothing), what closes the case without a
   // fix, and the main action (Resolve, or a suggestion's Accept), drawn filled and last.
   const feedback = [];
@@ -2105,19 +2097,10 @@ function caseEls(c, now, message, view) {
     else if (verb === "task") b = tap("Make it a task", verb);
     else if (verb === "dismiss") b = reasoned ? dismissOpener(c, view) : tap("Dismiss", verb);
     else if (verb === "resolve") [b, group] = [resolveTap(c, say, view), main];
-    if (!b) continue;
-    group.push(b);
-    verbOf.set(b, verb);
+    if (b) group.push(b);
   }
   for (const b of feedback) b.className += " tap-feedback";
   taps.push(...feedback, ...closing, ...main);
-  // A page's first draw, and a tap that wasn't in the last draw (Accept, back where Done stood): a poll's redraw must
-  // not dim a tap that stays, and one that appears under the thumb takes nothing for a moment. Every case's taps, not
-  // only a suggestion's: Dismiss and Resolve are full-width rows that can sit mid-screen, where the second half of the
-  // double tap that opened the panel lands.
-  const fresh = taps.filter((b) => caseView !== view || !(view.verbs || []).includes(verbOf.get(b)));
-  if (fresh.length) inert(fresh);
-  view.verbs = taps.map((b) => verbOf.get(b));
   // Resolve (a case's main action; a suggestion's Accept stays with its taps under its body) is in a bar of its own
   // after the other taps, with the line the taps' words go to (a reply's go under its own box): on a phone the bar
   // sticks to the panel's bottom edge, so Resolve and what a tap said are on screen at every scroll position
@@ -2196,16 +2179,6 @@ function resolveTap(c, say, view) {
 function tapWords(answer, done) {
   if (!answer || !answer.already) return done;
   return answer.closed ? `Closed already: ${answer.closed}` : "Accepted already.";
-}
-
-// A tap just drawn takes nothing for a moment, as a new prompt does: the second half of the double tap that opened the
-// page can't land on it. While it is disabled no work can start, so the end of this never frees a tap at work.
-function inert(buttons) {
-  buttons = buttons.filter((b) => !b.disabled);    // one at work (a Resolve check running) stays disabled, and is not freed
-  for (const b of buttons) b.disabled = true;
-  setTimeout(() => {
-    for (const b of buttons) b.disabled = false;
-  }, INERT_MS);
 }
 
 // Dismiss on what the scout filed: the tap opens a box for the reason, which is optional, and Dismiss it sends. The box
@@ -2651,26 +2624,33 @@ async function poll() {
     const ids = new Set((s.open_cases || []).map((c) => c && c.id));
     await loadClosed([...openIds].some((id) => !ids.has(id)));    // a case closed since: list it at once
     openIds = ids;
-    banner("");
-    const now = serverNow();
-    renderClaude(s);
-    renderAsk(s);
-    renderSummary(s, now);
-    renderCards(s);
+    const draw = () => {
+      banner("");
+      const now = serverNow();
+      renderClaude(s);
+      renderAsk(s);
+      renderSummary(s, now);
+      renderCards(s);
+      const shell = $("shell");
+      const href = s.links && safeHref(s.links.zellij);
+      if (href && /^https?:/i.test(href)) {
+        shell.href = href;
+        shell.hidden = false;
+      } else {
+        shell.hidden = true;
+      }
+    };
+    if (drawn) drawHeld(draw);
+    else draw();
+    drawn = true;
     if (routeWaits) route();
     if (safeShown && $("panel").open && panelAbort) drawSafe(panelAbort.signal, safeSay ? safeSay.textContent : "", true);
-    const shell = $("shell");
-    const href = s.links && safeHref(s.links.zellij);
-    if (href && /^https?:/i.test(href)) {
-      shell.href = href;
-      shell.hidden = false;
-    } else {
-      shell.hidden = true;
-    }
   } catch (e) {
     const age = lastStatus ? ` Showing what it said ${ago((Date.now() - lastAt) / 1000)}.` : "";
-    banner(`Status unavailable (${e.message}).${age}`);
-    noStatus();
+    drawHeld(() => {    // the banner pushes the page down
+      banner(`Status unavailable (${e.message}).${age}`);
+      noStatus();
+    });
   } finally {
     polling = false;
     updateAges();

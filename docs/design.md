@@ -3448,8 +3448,8 @@ differing prompt (`Deny it on the case page`), a question and a plan are a link 
 leads with the case's host and title (`title`, the server's), so the reader knows which conversation Allow is for, and a
 waiting case with prompts has no case row of its own beside them. Its
 rows are kept by prompt id, so a reason being typed survives the poll, and one just answered stays for one more poll to
-say what became of it. A prompt that is new, or has moved (the one above it went and it slid up under the thumb that
-answered it), takes no tap for 600 ms, on both pages: a double tap can't answer the next prompt unread. The answer is
+say what became of it. A prompt's taps are held like any other's (A tap lands only where it was meant), on both pages,
+so a double tap can't answer the next prompt unread. The answer is
 `POST /api/prompts/<id>` with `allow` a JSON bool and `message` when a reason was typed; a 410 says `already answered` and
 redraws. A question sends `answers` of `{question: label | [labels] | {"text": text}}`, one per question: a typed text and
 a chosen option are exclusive. A question and an option are drawn in the server's `shown` and sent in their `question`
@@ -3491,10 +3491,21 @@ underlined, so a mouse can still select the row. A card keeps its element while 
 run said it (`cardSig`: only its age moves), so a selection, the focus or a table scrolled sideways outlives the tool's
 next run. In a card a finding is one line, cut with an ellipsis, as in the terminal's box
 (`.card ul.findings li`): the same text stands whole in the list above, or in the card's detail. The cases closed in the last 24 h are one folded line with their count (`#closed`; 37 of them took 6.6 phone screens
-between the cards and the Tools); `#cases`, the digest's link for what was kept quiet, opens it. A finding's row that is
-new to a list already drawn, or has moved (the one above it was dismissed and it slid up under the
-thumb), takes no tap for `INERT_MS`, as a prompt does (`findingEls`): a note's Dismiss can't be taken back. A drag that
+between the cards and the Tools); `#cases`, the digest's link for what was kept quiet, opens it. A drag that
 selects text in a card ends in a click as well, which opens nothing and closes no panel (`selecting`).
+
+**A tap lands only where it was meant.** One rule for every draw the page makes by itself or after an answer (`drawHeld`):
+a tap (a button, a link, a card) that is new, or has moved on the screen, takes no tap for 600 ms (`INERT_MS`: the second
+half of a double tap comes well inside it, a look and a tap take longer), since the thumb was aimed at what stood there
+before. A note's Dismiss can't be taken back, and an offer's button approves a standing auto-fix. It is judged on the
+screen, not by a row's number: each tap's place, its words and those of the row or prompt it stands in are read just before
+the draw and just after it, so whatever slides it counts (a row above its list, a session chip, the banner, a row that
+grew by its why, an answered prompt's taps going), one that a draw builds anew where it stood stays a tap, and a scroll of
+the reader's own is no move. Two moves within the time count from the last. The tap is made `inert`, not its row or block,
+so a field beside it keeps the focus and a phone its keyboard: the reply box's words stay, only Send waits. It covers the
+home page's draws but the page's own first, a case page's and the safe list's (the first draw of one just opened holds all
+it brings, for the double tap that opened it), and an answered prompt's. What a tap of the reader's own opens in place (the
+reason box, a fold, a run's box) is no such draw and is a tap at once.
 
 **The page** (`web/`) is static files under a strict CSP: no inline script or style. It polls `/api/status`, draws
 cards from the markdown with `md.js` and charts with `chart.js`, and streams a tool run's output from `/api/run`.
@@ -3654,8 +3665,7 @@ which is the only place a broken `[scout] notes` shows on the page; and the last
 
 A suggestion's page draws its evidence once, at the top, by `renderMarkdown(body, {textOnly: true})`: every fence plain code,
 no images, spans as written, links through `safeHref`. The title is the panel's, as text. Its taps stand right under the
-body, from `c.taps`, and take nothing for `INERT_MS` after a page's first draw, as a new prompt does (a poll's redraw never
-dims them). Accept's turn is further down, so the panel goes there. Stop's words on a suggestion's page have their own line
+body, from `c.taps`, held as every tap is. Accept's turn is further down, so the panel goes there. Stop's words on a suggestion's page have their own line
 under Stop. On a case of source `scout` that the scout reads back (a suggestion or its `--security` case, not its own look)
 Dismiss opens a reason box on one row with its send button, kept in the case's view through a redraw, and
 the send sends `{reason}` when there is one; on an accepted idea, which closes `done`, both read `Done`. A scout's
@@ -3726,7 +3736,7 @@ page has none: a panel taller than the visible part (an older iOS) is harmless o
 scrolls a focused field inside the panel's own scroll box. A desktop is unchanged: the page stays, dimmed, around the
 panel. On a desktop the bar is in the flow: Resolve on its own row at the right, under the other taps, the words above it.
 A suggestion's Accept stays with its taps under its body. The bar is part of the draw like the rest: a redraw builds it
-again, its Resolve is inert when new to a draw and drawn at work while `view.checking` is set, as before. The page doesn't
+again, and Resolve is drawn at work while `view.checking` is set, as before. The page doesn't
 ask to draw under a phone's home indicator (no `viewport-fit=cover`), so the safe-area insets are 0 and the bar has no
 safe-area padding. **What was checked where:** the home page's absence, the box and Send on one row with the keyboard up, and
 the hidden bar were seen on a real iPhone on 2026-11-12 (a fixture page with made-up cases; the user's screenshots). Not
@@ -3739,10 +3749,7 @@ action; Send sits under its box at the right edge on a desktop, and on a phone i
 wide at the right of the box: a browser scrolls the focused box above the keyboard and takes what is on its row along,
 and under the box Send was cut at the panel's edge (a real iPhone, 2026-11-12). The case's reply box and the home page's
 ask box are the one `.words` box, so both do it (`.words` in the phone block of style.css; a reason's send button was
-already on its field's row). A case's taps are inert for 600 ms when new to a draw (not only a suggestion's: Dismiss
-and Resolve can sit mid-screen under the second half of the double tap that opened the panel), and so are Send and Look
-into it or Stop (`agentEls`; Look into it and Stop are full width on a phone). `inert` leaves a button that is disabled alone: a Resolve check
-at work stays disabled when the case is opened again. A case with no Resolve
+already on its field's row). A Resolve check at work stays disabled when the case is opened again. A case with no Resolve
 says why in a dim line where it would be (`resolve_why`: a login case; it names Expected only when the case has
 that tap, `expectable_items`). Resolve reads `Resolve: check now` when `resolve_check` names a check, says `Checking…` and `Running
 <tool> on <host>…` while the request runs, then the server's `words` (amber when the check found it still there or could

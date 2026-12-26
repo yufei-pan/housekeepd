@@ -102,7 +102,10 @@ class FakeEl extends FakeNode {
   descendants() { return this.children.flatMap((c) => [c, ...c.descendants()]); }
 
   querySelectorAll(sel) {
-    if (/^[a-z]+$/.test(sel)) return this.descendants().filter((e) => e.tagName === sel.toUpperCase());
+    if (/^[a-z]+(, [a-z]+)*$/.test(sel)) {
+      const tags = sel.toUpperCase().split(", ");
+      return this.descendants().filter((e) => tags.includes(e.tagName));
+    }
     const m = /^\.([\w-]+)\[data-([\w-]+)\]$/.exec(sel);
     if (!m) return [];
     return this.descendants().filter((e) => e.className.split(" ").includes(m[1]) && `data-${m[2]}` in e.attrs);
@@ -112,12 +115,23 @@ class FakeEl extends FakeNode {
 
   addEventListener(type, fn) { (this.on ||= {})[type] = fn; }
 
+  get held() {    // `inert`, its own or an ancestor's: a browser takes no tap there
+    for (let n = this; n; n = n.parent) if (n.inert) return true;
+    return false;
+  }
+
   click() {
-    if (this.disabled) return undefined;    // a disabled button fires nothing, as in a browser
+    if (this.disabled || this.held) return undefined;    // a disabled or an inert button fires nothing, as in a browser
     return this.on && this.on.click && this.on.click({ target: this, preventDefault() {} });
   }
 
-  closest() { return null; }
+  closest(sel) {    // tags and .classes, by comma
+    const any = sel.split(", ");
+    for (let n = this; n; n = n.parent) {
+      if (any.some((x) => (x.startsWith(".") ? n.className.split(" ").includes(x.slice(1)) : n.tagName === x.toUpperCase()))) return n;
+    }
+    return null;
+  }
 
   showModal() { this.open = true; }
 
@@ -165,7 +179,7 @@ globalThis.document = {
 };
 globalThis.setInterval = (fn, ms) => intervals.push({ fn, ms });
 const pollTimers = [];    // the case poll's timers, fired by hand; any other timer is a real one
-const inertTimers = [];    // a prompt's 600 ms of taking no tap, ended by hand (`calm`)
+const inertTimers = [];    // the 600 ms in which what a draw moved takes no tap, ended by hand (`calm`)
 const realSetTimeout = globalThis.setTimeout;
 globalThis.setTimeout = (fn, ms, ...rest) => {
   if (ms === 1500 || ms === 15000) return pollTimers.push({ fn, ms });
@@ -179,6 +193,13 @@ globalThis.setTimeout = (fn, ms, ...rest) => {
 const realClearTimeout = globalThis.clearTimeout;
 globalThis.clearTimeout = (id) => (id && id.fn ? (id.cancelled = true) : realClearTimeout(id));
 const calm = () => { for (const t of inertTimers.splice(0)) if (!t.cancelled) t.fn(); };    // the moment of no taps is over
+// A stand-in layout for a test that asks for one: what is drawn stands under all that was drawn before it, list after
+// list, as on the page; `more` moves every element (a scroll). Without it every element is at 0.
+const LISTS = ["claude", "ask", "need", "notes", "suggestion-list", "task-list", "scout-look", "cards", "cases-open",
+  "cases-closed", "panel-body"];
+const laidOut = (more = () => 0) => {
+  globalThis.topOf = (e) => LISTS.flatMap((id) => document.getElementById(id).descendants()).indexOf(e) + more();
+};
 const confirms = [];    // what each window.confirm asked
 const winListeners = {};
 globalThis.window = {
@@ -262,6 +283,7 @@ test("a poll with the same findings keeps their elements and the focus on a fix 
   const li = need.children[0];
   const fix = button(li);
   assert.ok(fix && fix.textContent === "Restart smbd");
+  assert.ok(!fix.held);    // the page's own first draw: no thumb was aimed at anything it replaced
   assert.match(li.querySelector(".since[data-since]").textContent, /· 5 min/);
   fix.focus();
 
@@ -543,6 +565,7 @@ test("the lines of a counted repeat and of a withdrawal name their kind", async 
 
 test("fix button confirms once and posts the code", async () => {
   await showCase({ ...CASE, id: 40 });
+  calm();
   confirms.length = 0;
   sent.length = 0;
   answers.push({ status: 202, body: { case: 40 } });
@@ -782,6 +805,7 @@ async function showSafe(data) {
   window.location.hash = "#safe";
   winListeners.hashchange();
   await settle();
+  calm();    // the moment after the panel's first draw
 }
 
 test("safe view lists entries and offers and remove confirms once", async () => {
@@ -894,6 +918,7 @@ test("case page shows the offer and approves with via case", async () => {
     { ts: T - 80, kind: "closed", text: "the problem cleared", detail: null, run_id: null }];
   await showCase({ ...CASE, id: 80, closed: T - 80, fix: null, lines, offer: { ...OFFER, host: "hub", case: 80 },
     safe: null, autofix_running: false });
+    calm();
   const tl = byClass(panelBody(), "timeline")[0].children;
   const at = tl.findIndex((li) => li.className.includes("tl-offer"));
   assert.ok(at > 0, "the offer is in the timeline");
@@ -911,6 +936,7 @@ test("case page shows the offer and approves with via case", async () => {
 
   await showCase({ ...CASE, id: 81, offer: { ...OFFER, button: "Resume auto-fix", resume: true, entry: 4 },
     lines: CASE.lines });
+    calm();
   const last = byClass(panelBody(), "timeline")[0].children.at(-1);    // no fix line: at the end
   assert.ok(named(last, "Resume auto-fix"));
 });
@@ -919,6 +945,7 @@ test("case page resumes and removes a paused auto-fix", async () => {
   const safe = { entry: 4, state: "paused", pause_reason: "auto-fix failed: Restart app.service (exit 1)",
     words: PAUSED.words };
   await showCase({ ...CASE, id: 82, kind: "autofix", safe, offer: null });
+  calm();
   const box = byClass(panelBody(), "safe-paused")[0];
   assert.match(box.textContent, /Auto-fix paused: auto-fix failed: Restart app.service \(exit 1\)/);
   assert.deepEqual(buttons(box).map((b) => b.textContent), ["Resume", "Remove"]);
@@ -929,6 +956,7 @@ test("case page resumes and removes a paused auto-fix", async () => {
   assert.deepEqual(sent[0], ["/api/safe/entry/4/resume", { via: "case", code: "code-5" }]);
   assert.equal(confirms.length, 0);
   await showCase({ ...CASE, id: 82, kind: "autofix", safe, offer: null });
+  calm();
   sent.length = 0;
   named(byClass(panelBody(), "safe-paused")[0], "Remove").click();
   await settle();
@@ -937,11 +965,14 @@ test("case page resumes and removes a paused auto-fix", async () => {
   assert.deepEqual(sent[0], ["/api/safe/entry/4/remove", { via: "case", code: "code-5" }]);
   const offered = { ...OFFER, button: "Resume auto-fix", resume: true, entry: 4, host: "hub", case: 82 };
   await showCase({ ...CASE, id: 82, kind: "autofix", safe, offer: offered });    // the timeline has the Resume
+  calm();
   assert.deepEqual(buttons(byClass(panelBody(), "safe-paused")[0]).map((b) => b.textContent), ["Remove"]);
   assert.equal(buttons(panelBody()).filter((b) => b.textContent === "Resume auto-fix").length, 1);
   await showCase({ ...CASE, id: 82, kind: "autofix", safe, offer: { ...offered, entry: 5 } });    // another entry's
+  calm();
   assert.deepEqual(buttons(byClass(panelBody(), "safe-paused")[0]).map((b) => b.textContent), ["Resume", "Remove"]);
   await showCase({ ...CASE, id: 83, safe: { ...safe, state: "active" } });
+  calm();
   assert.equal(byClass(panelBody(), "safe-paused").length, 0);    // an active entry needs no tap here
 });
 
@@ -1021,6 +1052,7 @@ test("confirm text uses the tool label and description", async () => {
   assert.equal(posts.at(-2).fix_label, undefined);    // the words are for the confirm only, never sent
 
   await showCase({ ...CASE, id: 86, fix: { ...CASE.fix, label: "Restart the unit" } });    // the server's own label
+  calm();
   confirms.length = 0;
   answers.push({ status: 202, body: { case: 86 } });
   named(panelBody(), "Restart the unit").click();
@@ -1030,6 +1062,7 @@ test("confirm text uses the tool label and description", async () => {
   const tree = "/srv/" + "d".repeat(150);    // the server's uncut words reach the confirm whole
   const cut = "Restart /srv/ddd\u2026";
   await showCase({ ...CASE, id: 87, fix: { ...CASE.fix, label: cut, confirm_label: `Restart ${tree}` } });
+  calm();
   confirms.length = 0;
   answers.push({ status: 202, body: { case: 87 } });
   named(panelBody(), cut).click();
@@ -1090,6 +1123,7 @@ test("send posts the words with the run code and opens the case", async () => {
   assert.equal(document.activeElement, box);
   assert.equal(box.value, "why is the disk full?");
   assert.ok(!ask.textContent.includes("out of limit"));
+  calm();    // the box came with that poll, after a test with the agent off
 
   sent.length = 0;    // refused: the words stay, and it says why
   box.value = "x".repeat(20);
@@ -1121,6 +1155,7 @@ test("send posts the words with the run code and opens the case", async () => {
 test("a case page has a reply box from the start, and look into it beside it only before there is a session", async () => {
   const c = talk(202, {}, { kind: "rule", source: "finding" });
   await showCase(c);
+  calm();
   assert.deepEqual(buttons(panelBody()).map((b) => b.textContent), ["Send", "Look into it"]);
   calm();    // the moment a drawn tap takes nothing is over
   const box = area(panelBody());
@@ -1143,9 +1178,11 @@ test("a case page has a reply box from the start, and look into it beside it onl
   assert.ok(named(panelBody(), "Stop"));
 
   await showCase(talk(203, { state: "queued" }));    // queued, no session yet: a look would do nothing
+  calm();
   assert.equal(named(panelBody(), "Look into it"), undefined);
   assert.ok(named(panelBody(), "Stop") && area(panelBody()));
   await showCase(talk(204, { state: "idle", session: SID, resume_cmd: RESUME }));    // a session, no turn: a reply starts one
+  calm();
   calm();
   assert.equal(named(panelBody(), "Look into it"), undefined);
   assert.equal(named(panelBody(), "Stop"), undefined);
@@ -2450,6 +2487,7 @@ test("a long unbroken line in a review file or diff wraps inside 390 px", async 
 test("approve confirms once; reject sends its reason", async () => {
   await pollWith({});
   await showCase(toolCase(354));
+  calm();
   sent.length = 0;
   confirms.length = 0;
   nextStatus();
@@ -2467,6 +2505,7 @@ test("approve confirms once; reject sends its reason", async () => {
   leave();
 
   await showCase(toolCase(355));
+  calm();
   sent.length = 0;
   confirms.length = 0;
   nextStatus();
@@ -2482,6 +2521,7 @@ test("approve confirms once; reject sends its reason", async () => {
   leave();
 
   await showCase(toolCase(356));    // no reason: none sent. A refusal stays on screen, next to the buttons
+  calm();
   sent.length = 0;
   answers.push({ status: 409, body: { error: "the frozen copy changed since the review" } });
   named(panelBody(), "Reject").click();
@@ -2711,6 +2751,7 @@ test("a plain Needs you row links to its case", async () => {
 });
 
 test("a new Allow takes no tap for a moment, and a double tap can't answer the next prompt unread", async () => {
+  laidOut();
   const second = { ...BASH, id: 611, shown: "rm -rf /srv/data", raw: "rm -rf /srv/data" };
   const { box } = await showPrompts(384, { ...BASH, id: 610 }, second);
   const [a, b] = box.children;
@@ -2721,13 +2762,13 @@ test("a new Allow takes no tap for a moment, and a double tap can't answer the n
   await settle();
   assert.deepEqual(sent.map(([url]) => url), ["/api/prompts/610"]);
   assert.equal(box.children[0], b);    // it slid up to where the first one's Allow was
-  assert.equal(named(b, "Allow").disabled, true);    // moved: inert
-  assert.equal(named(b, "Deny").disabled, true);
+  assert.ok(named(b, "Allow").held);    // moved: inert
+  assert.ok(named(b, "Deny").held);
   named(b, "Allow").click();    // the second tap of a double tap
   named(b, "Deny").click();
   assert.deepEqual(sent.map(([url]) => url), ["/api/prompts/610"]);
   calm();    // 600 ms on
-  assert.equal(named(b, "Allow").disabled, false);
+  assert.ok(!named(b, "Allow").held);
   nextStatus();
   gets["/api/cases/384"] = talk(384, { state: "running", session: SID });
   named(b, "Allow").click();
@@ -2745,16 +2786,18 @@ test("a new Allow takes no tap for a moment, and a double tap can't answer the n
   pollAnswers.push(answer(c, { prompts: [{ ...BASH, id: 612, case: 385, raw: undefined }, { ...fresh, raw: undefined }] }));
   await fire();
   const [old, added] = byClass(panelBody(), "agent-prompts")[0].children;
-  assert.equal(named(old, "Allow").disabled, false);    // it didn't move
-  assert.equal(named(added, "Allow").disabled, true);    // a prompt that arrives is inert at first
+  assert.ok(!named(old, "Allow").held);    // it didn't move
+  assert.ok(named(added, "Allow").held);    // a prompt that arrives is inert at first
   calm();
-  assert.equal(named(added, "Allow").disabled, false);
+  assert.ok(!named(added, "Allow").held);
+  globalThis.topOf = undefined;
   leave();
 });
 
 test("on Needs you a prompt that moves up under the thumb takes no tap for a moment", async () => {
   const first = { ...BASH, id: 620, case: 386 };
   const second = { ...BASH, id: 621, case: 387, shown: "rm -rf /srv/data", raw: undefined };
+  laidOut();
   statuses.length = 0;
   nextStatus({ prompts: [first, second] });
   poll();
@@ -2762,21 +2805,22 @@ test("on Needs you a prompt that moves up under the thumb takes no tap for a mom
   calm();
   const [a, b] = promptRows();
   sent.length = 0;
-  assert.equal(named(b, "Allow").disabled, false);
-  nextStatus({ prompts: [second] });
+  assert.ok(!named(b, "Allow").held);
+  // the poll after the answer brings the same prompts: what moves b is the answered one's taps going, under it at once
+  nextStatus({ prompts: [first, second] });
   named(a, "Allow").click();
   await settle();
   await settle();
   assert.deepEqual(sent.map(([url]) => url), ["/api/prompts/620"]);
-  assert.equal(promptRows()[0], b);
+  assert.ok(named(b, "Allow").held);
   named(b, "Allow").click();    // the double tap's second
   assert.deepEqual(sent.map(([url]) => url), ["/api/prompts/620"]);
-  assert.equal(named(b, "Allow").disabled, true);
   calm();
-  assert.equal(named(b, "Allow").disabled, false);
+  assert.ok(!named(b, "Allow").held);
   nextStatus({ prompts: [] });
   poll();
   await settle();
+  globalThis.topOf = undefined;
 });
 
 test("a prompt with its head above the panel is read from its head, one that fits follows to the bottom", async () => {
@@ -2816,6 +2860,7 @@ test("a prompt with its head above the panel is read from its head, one that fit
 test("approve and remove say the server's note when the tools did not load", async () => {
   await pollWith({});
   await showCase(toolCase(390));
+  calm();
   sent.length = 0;
   const note = "the tools did not load, the old ones stay: x.toml: bad; disk-report is live from the next start";
   answers.push({ status: 200, body: { tool: "disk-report", loaded: false, note, off: [] } });
@@ -2829,6 +2874,7 @@ test("approve and remove say the server's note when the tools did not load", asy
   leave();
 
   await showCase(toolCase(391));    // a good load still says Approved.
+  calm();
   answers.push({ status: 200, body: { tool: "disk-report", loaded: true, note: "loaded 12 tools", off: [] } });
   nextStatus();
   gets["/api/cases/391"] = toolCase(391, { ...REVIEW, state: "approved" });
@@ -2941,6 +2987,7 @@ test("the sheet: a tool fold's grid can't widen the panel, Allow and Approve are
 
 test("an empty reply says what is missing instead of doing nothing", async () => {
   await pollWith({});
+  calm();
   const box = document.getElementById("ask").children[0];
   const send = named(box, "Send");
   send.click();
@@ -3390,12 +3437,12 @@ test("a new tap is inert for 600 ms", async () => {
   await showCase(ideaPage(62));
   sent.length = 0;
   const accept = named(panelBody(), "Accept");
-  assert.equal(accept.disabled, true);
+  assert.ok(accept.held);
   accept.click();    // the second half of the double tap that opened the page
   await settle();
   assert.deepEqual(sent, []);
   calm();
-  assert.equal(accept.disabled, false);
+  assert.ok(!accept.held);
   accept.click();
   await settle();
   assert.deepEqual(sent.map(([url]) => url), ["/api/cases/62/accept"]);
@@ -3631,9 +3678,9 @@ test("a redraw does not make the taps inert again, only a page's first draw", as
   await settle();
   await settle();
   assert.ok(named(panelBody(), "Accept"));
-  assert.ok(!named(panelBody(), "Accept").disabled);
+  assert.ok(!named(panelBody(), "Accept").held);
   await showCase(ideaPage(89, { idea: "task", taps: ["accept", "dismiss"] }));    // a page opened again is inert
-  assert.equal(named(panelBody(), "Accept").disabled, true);
+  assert.ok(named(panelBody(), "Accept").held);
   calm();
 });
 
@@ -3669,10 +3716,10 @@ test("a tap that is new on a redraw is inert for a moment, one that stays is not
   named(panelBody(), "Stop").click();
   await settle();
   await settle();
-  assert.equal(named(panelBody(), "Accept").disabled, true);
-  assert.ok(!named(panelBody(), "Done").disabled);
+  assert.ok(named(panelBody(), "Accept").held);
+  assert.ok(!named(panelBody(), "Done").held);
   calm();
-  assert.ok(!named(panelBody(), "Accept").disabled);
+  assert.ok(!named(panelBody(), "Accept").held);
   closePage();
 });
 
@@ -4058,30 +4105,30 @@ test("a check that finds it still there says how its case closed, as hk does", a
 
 test("Look into it and Send are inert when a case is first drawn, and a redraw leaves them alone", async () => {
   await showCase(talk(430, {}, {}));
-  assert.equal(named(panelBody(), "Look into it").disabled, true);    // the double tap that opened the panel lands nowhere
-  assert.equal(named(panelBody(), "Send").disabled, true);
+  assert.ok(named(panelBody(), "Look into it").held);    // the double tap that opened the panel lands nowhere
+  assert.ok(named(panelBody(), "Send").held);
   calm();
-  assert.ok(!named(panelBody(), "Look into it").disabled && !named(panelBody(), "Send").disabled);
+  assert.ok(!named(panelBody(), "Look into it").held && !named(panelBody(), "Send").held);
   listeners.visibilitychange();
   await settle();
-  assert.ok(!named(panelBody(), "Look into it").disabled && !named(panelBody(), "Send").disabled);
+  assert.ok(!named(panelBody(), "Look into it").held && !named(panelBody(), "Send").held);
   window.location.hash = "";
   winListeners.hashchange();
   await showCase(talk(430, {}, {}));    // opened again: inert again
-  assert.equal(named(panelBody(), "Look into it").disabled, true);
+  assert.ok(named(panelBody(), "Look into it").held);
   calm();
 });
 
 test("any case's new taps are inert for a moment, and a redraw does not dim ones that stay", async () => {
   await showCase({ ...CASE, id: 423, kind: "capture", source: "event", fix: null, taps: ["resolve", "dismiss"], resolve_check: null });
-  assert.equal(named(panelBody(), "Dismiss").disabled, true);    // the double tap that opened the panel lands nowhere
-  assert.equal(named(panelBody(), "Resolve").disabled, true);
+  assert.ok(named(panelBody(), "Dismiss").held);    // the double tap that opened the panel lands nowhere
+  assert.ok(named(panelBody(), "Resolve").held);
   calm();
-  assert.ok(!named(panelBody(), "Dismiss").disabled);
+  assert.ok(!named(panelBody(), "Dismiss").held);
   listeners.visibilitychange();
   await settle();
-  assert.ok(!named(panelBody(), "Dismiss").disabled);
-  assert.ok(!named(panelBody(), "Resolve").disabled);
+  assert.ok(!named(panelBody(), "Dismiss").held);
+  assert.ok(!named(panelBody(), "Resolve").held);
 });
 
 test("a case with no Resolve says why in a dim line, and Resolve's absence is not a gap otherwise", async () => {
@@ -4661,7 +4708,7 @@ function actionRows(md) {
   return rows;
 }
 
-const tapAction = (b) => (b.disabled ? null : listeners.click({ target: { closest: (sel) => (sel === "button.action" ? b : null) }, preventDefault() {} }));    // a disabled button fires nothing
+const tapAction = (b) => (b.disabled || b.held ? null : listeners.click({ target: { closest: (sel) => (sel === "button.action" ? b : null) }, preventDefault() {} }));    // a disabled or inert button fires nothing
 const kidClasses = (root) => root.children.map((e) => e.className);
 
 async function openWaiting() {
@@ -4853,32 +4900,135 @@ test("any other button opens the panel for its run, as before: a finding's, and 
 
 // -- the page read at a glance: rows, selections, addresses -------------------------------------------------------------
 
+const note = (n, more = {}) => ({ ...NOTE, id: 500 + n, key: `slide-${n}`, case: 500 + n, cases: [500 + n],
+  dismiss: true, text: `note ${n}`, ...more });
+async function shows(list, more = {}) {
+  statuses.length = 0;
+  statuses.push({ ...status(T, list), run_code: "code-9", ...more });
+  await poll();
+  await settle();
+}
+const noteRows = () => document.getElementById("notes").children;
+// a row's taps are its link and its Dismiss: which are held, by note
+const heldNotes = () => noteRows().map((li) => [li.textContent.match(/note \d/)[0], named(li, "Dismiss").held, linksIn(li)[0].held]);
+const free = (...n) => n.map((i) => [`note ${i}`, false, false]);
+const still = (...n) => n.map((i) => [`note ${i}`, true, true]);
+
 test("a note that slides up after a Dismiss takes no tap for a moment, and one that stays keeps its taps", () => withQueues(async () => {
-  const note = (n) => ({ ...NOTE, id: 500 + n, key: `slide-${n}`, case: 500 + n, cases: [500 + n], dismiss: true, text: `note ${n}` });
-  const notes = document.getElementById("notes");
-  const taps = () => notes.children.map((li) => [li.textContent.match(/note \d/)[0], named(li, "Dismiss").disabled || false]);
-  const shows = async (list) => {
-    statuses.push({ ...status(T, list), run_code: "code-9" });
-    await poll();
-    await settle();
-  };
+  laidOut();
   await shows([]);
+  calm();
   await shows([note(1), note(2), note(3)]);
-  assert.deepEqual(taps(), [["note 1", false], ["note 2", false], ["note 3", false]]);    // the first rows drawn: nothing to slip from
+  assert.deepEqual(heldNotes(), still(1, 2, 3));    // new on a page already drawn, its first notes too
+  calm();
   statuses.push({ ...status(T, [note(2), note(3)]), run_code: "code-9" });    // the poll after the tap
   sent.length = 0;
-  named(notes.children[0], "Dismiss").click();
+  named(noteRows()[0], "Dismiss").click();
   await settle();
-  assert.deepEqual(taps(), [["note 2", true], ["note 3", true]]);    // where the thumb is, another note's Dismiss
-  named(notes.children[0], "Dismiss").click();    // the second half of a double tap
+  assert.deepEqual(heldNotes(), still(2, 3));    // where the thumb is, another note's Dismiss, and its row's link
+  named(noteRows()[0], "Dismiss").click();    // the second half of a double tap
   assert.deepEqual(sent.map(([url]) => url), ["/api/cases/501/dismiss"]);
   calm();
   await shows([note(2), note(3)]);
-  assert.deepEqual(taps(), [["note 2", false], ["note 3", false]]);    // nothing moved: a poll dims nothing
+  assert.deepEqual(heldNotes(), free(2, 3));    // nothing moved: a poll holds nothing
   await shows([note(2), note(4), note(3)]);    // a new row, and the one it pushed down
-  assert.deepEqual(taps(), [["note 2", false], ["note 4", true], ["note 3", true]]);
+  assert.deepEqual(heldNotes(), [...free(2), ...still(4, 3)]);
+  calm();
+  globalThis.topOf = undefined;
+}));
+
+test("whatever slides a row takes its taps for a moment: a row above its list, a session chip, a row that grew", () => withQueues(async () => {
+  laidOut();
+  const warn = { ...SMBD, key: "unit:grows", case: 560, cases: [560] };
+  const open = [{ id: 560, kind: "rule", why: "", level: "fail", needs_you: false, title: "t", host: "hub", opened: T - 9 }];
+  await shows([note(1)]);
+  calm();
+  await shows([warn, note(1)], { open_cases: open });    // a warn arrives in Needs you, above the notes
+  assert.deepEqual(heldNotes(), still(1));
+  calm();
+  await shows([warn, note(1)], { open_cases: [{ ...open[0], why: "the disk is full" }] });    // its why lands: it grows
+  assert.deepEqual(heldNotes(), still(1));
+  calm();
+  const claude = { sessions: [{ name: "api", words: "working", state: "working", folder: "/srv/api", link: "", shell: "" }],
+    turns: [], error: "", label: "" };
+  await shows([warn, note(1)], { open_cases: [{ ...open[0], why: "the disk is full" }], claude });    // a chip, above both
+  assert.deepEqual(heldNotes(), still(1));
+  calm();
+  await shows([warn, note(1)], { open_cases: [{ ...open[0], why: "the disk is full" }], claude });
+  assert.deepEqual(heldNotes(), free(1));    // the same page again
+  let scrolled = 0;
+  laidOut(() => scrolled);
+  await shows([warn, note(1)], { open_cases: [{ ...open[0], why: "the disk is full" }], claude });
+  calm();
+  scrolled = -400;    // the reader scrolled between two polls
+  await shows([warn, note(1)], { open_cases: [{ ...open[0], why: "the disk is full" }], claude });
+  assert.deepEqual(heldNotes(), free(1));    // a scroll is no move
+  globalThis.topOf = undefined;
+  await shows([]);
   calm();
 }));
+
+test("a row that moves twice within the moment is held until the moment after the second move", () => withQueues(async () => {
+  laidOut();
+  await shows([note(2), note(3)]);
+  calm();
+  await shows([note(3)]);
+  const first = inertTimers.splice(0);
+  await shows([note(1), note(3)]);    // back down, within the moment
+  for (const t of first) if (!t.cancelled) t.fn();    // the first move's time runs out
+  assert.deepEqual(heldNotes(), still(1, 3));
+  calm();
+  assert.deepEqual(heldNotes(), free(1, 3));
+  globalThis.topOf = undefined;
+  await shows([]);
+  calm();
+}));
+
+test("on an open case an offer that lands is held, and so are the taps it pushes down", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  laidOut();
+  const c = { ...CASE, id: 561, fix: null, offer: null, taps: ["noise", "dismiss", "resolve"], resolve_check: null,
+    lines: [ln(1, "opened", "fail smbd"), ln(2, "fix", "fix started: Restart smbd")] };
+  await showCase(c);
+  calm();
+  const tap = (name) => named(panelBody(), name);
+  assert.ok(!tap("Noise").held && !tap("Dismiss").held && !tap("Resolve").held);
+  const result = ln(3, "fix", "Restart smbd worked");
+  const offered = { ...c, lines: [...c.lines, result], offer: { ...OFFER, case: 561, words: "restart smbd by itself" } };
+  gets["/api/cases/561"] = offered;
+  pollAnswers.push(polledOf(offered, [result]));
+  await fire();
+  await settle();
+  const offer = tap("Do this automatically next time");    // one tap would approve a standing auto-fix
+  assert.deepEqual([offer.held, tap("Noise").held, tap("Dismiss").held, tap("Resolve").held, tap("Send").held],
+    [true, true, true, true, true]);
+  sent.length = 0;
+  offer.click();
+  await settle();
+  assert.deepEqual(sent, []);
+  assert.ok(!area(panelBody()).held);    // the reply box keeps its focus and keyboard: only its Send waits
+  calm();
+  assert.ok(!offer.held);
+  globalThis.topOf = undefined;
+  leave();
+});
+
+test("the safe list's Approve that a poll's redraw slid takes no tap for a moment", async () => {
+  await pollWith({});
+  laidOut();
+  await showSafe({ entries: [ENTRY], offers: [OFFER] });
+  calm();
+  const approve = () => named(panelBody(), "Approve");
+  assert.ok(!approve().held);
+  gets["/api/safe"] = { entries: [ENTRY, PAUSED], offers: [OFFER] };    // an entry more, above the offers
+  await pollWith({});
+  await settle();
+  assert.ok(approve().held);
+  calm();
+  globalThis.topOf = undefined;
+  leave();
+});
 
 test("a drag that selects text is no tap: a card stays closed, and so does an open panel's backdrop", async () => {
   gets.keptAnswer = KEPT;
