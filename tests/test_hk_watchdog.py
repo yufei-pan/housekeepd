@@ -1,8 +1,11 @@
 import configparser
+import email.header
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
 import shutil
 import socket
+import stat
 import subprocess
 import threading
 import time
@@ -236,11 +239,15 @@ def test_housekeepds_words_are_one_printable_line(env, why, shown):
     assert env.titles() == ["hub: housekeepd can't do its work: " + shown.strip()]
 
 
-def test_an_encoded_word_in_housekeepds_words_is_sent_as_text(env):
-    env.health.mode, env.health.why = "stuck", "=?utf-8?B?ZXZpbA==?="
+@pytest.mark.parametrize("why", ["=?utf-8?B?ZXZpbA==?=", "Platte \u201edaten\u201c ist voll \u2013 97 %"],
+                         ids=["an encoded word", "beyond ASCII"])
+def test_words_a_header_cant_hold_as_they_are_reach_the_phone_as_text(env, why):
+    """ntfy would decode the first; with the second as it is, the push would fail at every try."""
+    env.health.mode, env.health.why = "stuck", why
     env.run_n(3)
     [title] = env.titles()
-    assert title.startswith("=?UTF-8?B?") and "=?" not in title[2:-2]    # one word, the whole text
+    [(raw, charset)] = email.header.decode_header(title)    # one word, the whole text
+    assert raw.decode(charset) == "hub: housekeepd can't do its work: " + why
 
 
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
@@ -264,6 +271,24 @@ def test_a_state_that_cannot_be_saved_fails_the_unit(env):
     env.state.parent.unlink()
     env.run()
     assert env.saved()["fails"] == 1
+
+
+def test_the_state_is_written_whole_before_its_sync_and_a_failed_save_leaves_nothing(tmp_path, monkeypatch):
+    """A sync of a file whose text is still in the program saves an empty one; a temp file left at every failed save is one
+    a minute."""
+    module, sizes, real = load_module(), [], os.fsync
+
+    def fsync(fd):
+        st = os.fstat(fd)
+        if stat.S_ISREG(st.st_mode):
+            sizes.append(st.st_size)
+        return real(fd)
+    monkeypatch.setattr(os, "fsync", fsync)
+    path = tmp_path / "state.json"
+    assert module.save_state(str(path), dict(FRESH)) is True and sizes == [path.stat().st_size] != [0]
+    (tmp_path / "folder").mkdir()
+    assert not module.save_state(str(tmp_path / "folder"), dict(FRESH))
+    assert sorted(os.listdir(tmp_path)) == ["folder", "state.json"]
 
 
 def test_failed_push_is_retried_next_run(env):
@@ -413,12 +438,12 @@ def test_no_back_push_when_never_pushed(env):
 
 def test_down_push_that_never_got_out_is_dropped_on_recovery(env):
     env.health.mode = "broken"
-    env.ntfy.statuses = [500, 500]
+    env.ntfy.statuses = [500]
     env.run_n(3)
     env.health.mode = "ok"
     env.ntfy.statuses = [500]
     env.run()    # retry of the down push fails again, then it is back: nobody heard of the outage
-    assert env.saved() == FRESH
+    assert env.titles() == [HK_DOWN, HK_DOWN] and env.saved() == FRESH    # so "works again" would say nothing
 
 
 @pytest.mark.parametrize("topic", ["", None, "mistyped"])
@@ -463,6 +488,14 @@ def test_config_tolerance(tmp_path, capsys):
     assert cfg["ntfy_url"] == "https://ntfy.example/topic" and cfg["host"] == "192.0.2.4:22"
     assert cfg["fail_after"] == 3 and cfg["timeout"] == 10
     assert capsys.readouterr().err.count("is not a number") == 2
+
+
+def test_an_ntfy_address_with_no_port_has_its_schemes():
+    """Every real one is so. With a wrong port the hub's network going down reads as this host being offline, and nothing is
+    ever pushed."""
+    ntfy = load_module().ntfy_address
+    assert ntfy("https://ntfy.example/topic") == "ntfy.example:443" and ntfy("http://ntfy.example/topic") == "ntfy.example:80"
+    assert ntfy("https://ntfy.example:8443/topic") == "ntfy.example:8443"
 
 
 def test_this_host_offline_is_not_counted_and_never_pushes(env):
@@ -527,19 +560,24 @@ def test_flap_during_ntfy_failure_does_not_queue_a_second_down(env):
 
 
 def test_state_shape_is_checked_whole(env):
+    """An error over a state of another shape would come back every minute, in a unit that ends well all the same."""
     env.state.parent.mkdir(parents=True)
-    for bad in ({"fails": 1, "down_since": time.time(), "pushed": True, "pending": {"body": "b", "priority": 5}},
-                {"fails": 4, "down_since": "x", "pushed": True, "pending": None},
-                {"fails": -1, "down_since": None, "pushed": False, "pending": None},
-                {"fails": 0, "down_since": None, "pushed": "no", "pending": None},
-                {"fails": 0, "pushed": False, "pending": None},
-                {"fails": 0, "down_since": None, "pushed": False, "pending": None, "heard": "up"},
-                {"fails": 0, "down_since": None, "pushed": False, "pending": None, "other": -1}):
+    push = {"title": "t", "body": "b", "priority": 5, "tries": 1, "kind": "down"}
+    good = {"fails": 4, "down_since": 1700000000, "pushed": True, "pending": push, "heard": None, "other": 0}
+    changes = [{"down_since": "x"}, {"fails": -1}, {"fails": "4"}, {"fails": True}, {"pushed": "no"}, {"heard": "up"}, {"other": -1},
+               {"other": "1"}, {"pending": []}, {"pending": ["title", "body"]}, {"pending": {"body": "b", "priority": 5}},
+               *({"pending": {**push, **part}} for part in ({"body": None}, {"priority": "5"}, {"priority": None}, {"tries": "1"},
+                                                            {"tries": -1}))]
+    no_key = {k: v for k, v in good.items() if k != "down_since"}
+    for bad in (*({**good, **change} for change in changes), no_key, 7):
         env.state.write_text(json.dumps(bad))
         before = env.stderr
         env.run()
         assert env.stderr[len(before):].count("starting fresh") == 1, bad
         assert env.saved() == FRESH
+    for state in (good, {**good, "down_since": 1700000000.5, "pending": {"title": "t", "body": "b", "priority": 3}}):
+        env.state.write_text(json.dumps(state))
+        assert load_module().load_state(str(env.state)) == state
 
 
 def test_push_failure_logging_and_tries(env):
@@ -584,6 +622,19 @@ def test_units_parse(tmp_path):
                     if l.strip() and "hk-watchdog" in l and "/usr/local/sbin/hk-watchdog" not in l
                     or l.strip() and "hk-watchdog" not in l]
         assert not problems, problems
+
+
+def test_the_unit_names_no_conf_file(env, monkeypatch):
+    """hk-watchdog.service starts it with no argument at all; every other test here gives --config."""
+    module = load_module()
+    monkeypatch.setattr(module, "CONFIGS", (str(env.site), str(env.conf)))
+    assert module.main([]) == 0 and env.saved() == FRESH
+
+
+def test_an_unexpected_error_is_logged_and_the_next_check_goes_on(env, monkeypatch, capsys):
+    module = load_module()
+    monkeypatch.setattr(module, "check", lambda *a: 1 / 0)
+    assert module.main(env.argv()) == 0 and "run failed: ZeroDivisionError" in capsys.readouterr().err
 
 
 def test_example_config_has_every_key():
@@ -776,13 +827,15 @@ def test_unreadable_or_bad_conf_is_a_start_error_naming_the_file(env, capsys):
         err = capsys.readouterr().err
         assert str(env.conf) in err and where in err, err
         assert "t0p" not in err and "secret" not in err, err    # the file's content never reaches the log
+    env.conf.write_bytes(b"ntfy_url = http://x/\xff\n")
+    assert module.main(env.argv()) == 2 and "cannot use %s: not UTF-8 text" % env.conf in capsys.readouterr().err
     assert not env.state.exists() and env.ntfy.posts == []
     with pytest.raises(module.ConfigError):
         module.load_config([str(env.site), str(env.conf)])
 
 
 def test_topic_only_file_needs_no_section_header(env):
-    env.conf.write_text("# the topic\nntfy_url = %s\nstate = %s\ntimeout = 2\n" % (env.ntfy.url, env.state))
+    env.conf.write_text("\n# the topic\n\n; mine\nntfy_url = %s\nstate = %s\ntimeout = 2\n" % (env.ntfy.url, env.state))
     cfg = load_module().load_config([str(env.site), str(env.conf)])
     assert cfg["ntfy_url"] == env.ntfy.url and cfg["timeout"] == 2
     env.health.mode = "broken"
