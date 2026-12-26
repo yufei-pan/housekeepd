@@ -510,6 +510,16 @@ def test_setuid_file_counts_as_running(tool, host, fake):
     assert tool.runs({"/usr/bin/x"}, {}, {"/usr/bin/x"}) and not tool.runs({"/usr/bin/x"}, {}, set())
 
 
+def test_a_program_seen_running_is_named_before_a_setuid_file(tool, host, fake):
+    """openssl beside a service that maps it: the push names the program, not a helper anyone may start."""
+    openssl_on_kev(host, fake)
+    helper = host.put("usr/lib/ssl-helper", "elf")
+    helper.chmod(0o4755)
+    host.files["libssl3"].append("/usr/lib/ssl-helper")
+    host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
+    assert go(tool, host, fake).findings[kev_key("openssl")].text.endswith("openssl 3.0-1 (seen in webd)")
+
+
 def test_a_usr_merged_file_matches_what_runs(tool):
     assert tool.runs({"/lib/x/libz.so"}, {"/usr/lib/x/libz.so": {"webd"}}, set()) == (tool.SEEN, {"webd"})
 
@@ -585,10 +595,12 @@ def test_a_container_with_no_hit_on_the_list_has_its_loads_left_unread(tool, hos
 
 
 def test_a_container_on_the_hosts_root_counts_as_running_what_it_holds(tool, host, fake):
-    """Its processes can't be told from the host's."""
+    """Its processes can't be told from the host's, though the package's list and its main process's maps both read."""
     docker(host, [ctr("db", pid=70)])
     host.put("var/lib/dpkg/status", "Package: libc6\nStatus: install ok installed\nVersion: 2.36-9\n\n")
+    host.put("var/lib/dpkg/info/libc6.list", "/.\n/lib/x86_64-linux-gnu/libc.so.6\n")
     host.proc(70, "/usr/bin/server")
+    write_maps(host, 70, [LOCALE])
     hit(fake, record("DEBIAN-" + A, name="libc6"), name="libc6", version="2.36-9")
     fake.add_kev(A, "GNU", "glibc")
     assert go(tool, host, fake).findings[kev_key("container/db")].text.endswith(" in container db" + UNREAD)
@@ -962,6 +974,13 @@ def test_kev_words_by_package_place_and_fix(tool):
         ("cve:kev/container/mail", "CVEs known exploited: container mail (seen in postfix)"),
         ("cve:kev/container/queue", "CVEs known exploited: container queue (seen in java)"),
         ("cve:kev/container/web", "CVEs known exploited: container web (seen in java)")}
+
+
+def test_two_packages_seen_in_different_programs_name_them_all(tool):
+    found = kev_findings(tool, subject(tool, "libfoo", "1.0-r0", seen="nginx", containers={"db"}),
+                         subject(tool, "libbar", "2.0-r0", seen="java", containers={"db"}))
+    [f] = found.values()
+    assert f.group[1] == "CVEs known exploited: container db (seen in java, nginx)"
 
 
 def test_a_kev_line_names_eight_packages_and_counts_the_rest(tool):
@@ -3008,6 +3027,17 @@ def test_a_feed_that_failed_is_not_asked_again_that_run(tool, host, fake):
     assert r.rc == 3 and sum(q[1].startswith("/v1/vulns/") for q in fake.requests) == 3    # one question's tries
 
 
+def test_a_source_that_failed_is_not_asked_again(tool):
+    r = tool.Run(tool.Facts(), None, None, None, "/")
+    asked_times = []
+
+    def silent():
+        asked_times.append(1)
+        raise tool.NotAnswered("HTTP 500")
+    assert r.ask("OSV", silent) is None and r.ask("OSV", silent) is None
+    assert len(asked_times) == 1 and r.facts.not_answered == {"OSV": "HTTP 500"}
+
+
 def test_a_record_the_batch_named_and_osv_lacks_is_not_answered(tool, host, fake):
     openssl_on_kev(host, fake)
     fake.vulns.clear()
@@ -3150,6 +3180,7 @@ def test_detail_is_findings_then_fortnight_then_counts_never_every_id(tool, host
     order = [text.index(w) for w in ("Known exploited, live", "Known exploited, no service runs it", "Added to the list in the last 14 days",
                                      "By package")]
     assert order == sorted(order)
+    assert "2 known exploited, 1 of them live" in r.card[0]    # webd's runs, nothing runs openssl's
     assert "VendorZ Gadget CVE-2026-2222" in text
     assert "webd 1.0-1 (Debian:13): 2" in text and "openssl 3.0-1 (Debian:13): 1" in text
     by_package = text.split("By package")[1].split("```")[0]
