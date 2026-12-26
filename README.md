@@ -270,8 +270,8 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   baseline and never pushes. A listener that only the host itself and its containers reach (bound to a private address of a
   bridge with nothing but containers on it, as Docker's networks are) never does either: the Security card names it when it
   is not on the list. That holds for a real container opened there too.
-- A **watch that goes silent** pushes once: `security`, `logins`, `setuid` or `cve` with nothing but failed runs for an hour,
-  while its host answers. The daily and six-hourly ones run again an hour after a failed run. "Resolved" comes with the next
+- A **watch that goes silent** pushes once: `security`, `logins` or `setuid` with nothing but failed runs for an hour,
+  while its host answers. `setuid`, a daily one, runs again an hour after a failed run. "Resolved" comes with the next
   good one. Any other card with no fresh data only warns, after 10 minutes.
 - An **event** and a **hog** push when the model says so. A hog it calls harmless goes from the page and its card, while the same
   command runs under its name, until it is judged afresh a day later. An event sent with `always_notify` always pushes. With no

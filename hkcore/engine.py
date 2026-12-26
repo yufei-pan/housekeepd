@@ -42,11 +42,11 @@ from hkcore.triage import button_note, refused_restart
 
 GREY_WARN_S = 600
 #   ten 60 s runs: nothing stayed grey that long in the measured week, so it never misfired
-WATCHES = ("security", "logins", "setuid", "cve")    # the tools whose silence could hide what they watch for (the user's pick,
+WATCHES = ("security", "logins", "setuid")    # the tools whose silence could hide what they watch for (the user's pick,
 #   2026-12-24): one with no fresh data for SILENT_S, while its host answers, is a fail, which pushes once
-SILENT_S = 3600    # twelve failed runs in a row of a 5-minute watch, or a failed run of a slower one and its repeat this long after
-#   it. In the week to 2026-12-25 no 5-minute watch was silent for more than 11 minutes. A daily or six-hourly one was nine
-#   times, each for one run that a reboot had cut: so a failed run says it, never the clock, and it is run again in an hour
+SILENT_S = 3600    # twelve failed runs in a row of a 5-minute watch, or a failed run of the daily one and its repeat this long
+#   after it. In the week to 2026-12-25 no 5-minute watch was silent for more than 11 minutes. The daily one was four times,
+#   each for one run that a reboot had cut: so a failed run says it, never the clock, and it is run again in an hour
 HEALTH_STALE_S = 120    # the tick is "stale" past this: its longest ordinary gap in a week was 70.4 s
 DEBOUNCE_RUNS = 2
 #   one missed run of a 60 s tool is a blip: unreachable streaks of one run were seen in the week
@@ -576,6 +576,7 @@ class Engine:
                 self._apply_tool_states()
                 return True
             self.store.set_tool_off(tool.name, reason or OFF_NO_WHY, replaced_by, who, now)
+            self.store.clear_grey(tool.name)    # nothing runs while it is off: a silence's hour starts when it is on again
             self._apply_tool_states()
             self._close_departed()
             if replaced_by:    # the new tool's findings are its own, so the rule would sit dead as active
@@ -1224,7 +1225,7 @@ class Engine:
             self._mark_due(host.name, skip=(tool.name, host.name))    # its other cards refresh at once
 
     def _apply_unreachable(self, tool, host, r, now):
-        self._set_grey(tool, host, r.reason or "unreachable", now)
+        self._set_grey(tool, host, r.reason or "unreachable", now, answered=False)
         row = self._find(HOSTS_TOOL, host.name, UNREACHABLE)
         if row is None and now - self._last_ok.get(host.name, self.started) < UNREACHABLE_AFTER_S:
             return
@@ -1237,7 +1238,7 @@ class Engine:
                 if other["host"] == host.name and other["ident"] == GREY and not other["pushed"]:
                     self._close(other, now, resolve=False)
 
-    def _set_grey(self, tool, host, reason, now):
+    def _set_grey(self, tool, host, reason, now, *, answered=True):
         """Keeps the last good output, marks the card grey and, after GREY_WARN_S, opens the grey warning
         (not while the host is unreachable: its one host finding says it all). A tool that cannot reach a host
         other tools still reach (its login's key refused) warns this way too. For one of WATCHES that is silent (_silent) it
@@ -1249,15 +1250,19 @@ class Engine:
         if now - since > GREY_WARN_S and self._find(HOSTS_TOOL, host.name, UNREACHABLE) is None:
             text = "%s: no fresh data for %d min (%s)" % (self._label(tool), (now - since) // 60, reason)
             prev = self._find(tool.name, host.name, GREY)
-            silent = tool.name in WATCHES and self._silent(host, since, prev, now)
+            silent = tool.name in WATCHES and self._silent(host, since, prev, now, answered)
             self._observe(tool.name, host.name, GREY, prev, key=GREY, level="fail" if silent else "warn", text=text, now=now,
                           debounce=not silent)    # an hour of failed runs is no blip
 
-    def _silent(self, host, since, prev, now):
+    def _silent(self, host, since, prev, now, answered):
         """True when a watch's runs have failed for SILENT_S on a host that answers: `since` its first failed run, or the end
-        of the host's last outage when that is later. `prev`, its open warning: a fail already said stays one."""
+        of the host's last outage when that is later. A run that did not reach the host (`answered` false) makes no fail, as
+        the host may just have gone, before its own finding says so. `prev`, its open warning: a fail already said stays
+        one."""
         if prev is not None and prev["level"] == "fail":
             return True
+        if not answered:
+            return False
         back = [f["closed"] for f in self.store.closed_findings(since) if f["host"] == host.name and f["ident"] == UNREACHABLE]
         return now - max([since, *back]) >= SILENT_S
 
@@ -1979,6 +1984,8 @@ class Engine:
         with self._lock:
             now = self.clock()
             self.apply(tool, host, run_id, r, now)    # as a scheduled run: the card and the findings follow
+            if tool.name in WATCHES and not (r.ok or r.incomplete):    # it frees no run slot: the repeat _slot_free gives
+                self.next_due[tool.name, host.name] = min(self.next_due.get((tool.name, host.name), 0), now + SILENT_S)
             last = self.store.latest(tool.name, host.name)    # a scheduled run applied while the check ran is newer: it
             superseded = bool(last and last["run_id"] is not None and last["run_id"] > run_id)    # read the host later
             read = parse(last["output"] if superseded else r.output)

@@ -348,6 +348,10 @@ class Store:
                     "exit) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (tool, host, run_id, output, updated, grey_since, grey_reason, int(bool(detail)), exit))
 
+    def clear_grey(self, tool: str) -> None:
+        """No instance of `tool` counts as stale any more: its next failed run is its first."""
+        self._write("UPDATE latest SET grey_since=NULL, grey_reason=NULL WHERE tool=?", (tool,))
+
     def latest(self, tool: str, host: str):
         rows = self._dicts("SELECT * FROM latest WHERE tool=? AND host=?", (tool, host))
         return rows[0] if rows else None

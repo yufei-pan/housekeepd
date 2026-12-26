@@ -754,15 +754,58 @@ def test_a_watch_with_no_fresh_data_for_an_hour_pushes_once_and_its_resolved(wat
     assert [c["kind"] for c in watches.store.cases(limit=10)] == ["rule"] and SILENT_S == 3600
 
 
-def test_a_card_that_is_no_watch_only_warns_however_long_it_is_silent(watches):
+@pytest.mark.parametrize("tool", ["updates", "cve"])
+def test_a_card_that_is_no_watch_only_warns_however_long_it_is_silent(watches, tool):
     for _ in range(40):
-        watch_run(watches, "updates", **BOOM)
+        watch_run(watches, tool, **BOOM)
     wait(watches)
     assert level_of(watches, "router", "hk:grey") == "warn" and calls(watches) == []
-    assert WATCHES == ("security", "logins", "setuid", "cve")
+    assert WATCHES == ("security", "logins", "setuid")    # the three the user was asked about
 
 
-@pytest.mark.parametrize("tool, every", [("setuid", 86400), ("cve", 21600)])
+BLIP = {"exit": 255, "unreachable": True, "reason": "unreachable: ssh exit 255"}
+
+
+def test_a_run_that_never_reached_its_host_turns_no_watch_red(watches):
+    watch_run(watches, "setuid", exit=1, reason="exit 1: find failed")
+    watch_run(watches, "setuid", step=3600, **BLIP)    # its repeat, on a host silent for under 3 minutes: maybe just gone
+    assert level_of(watches, "router", "hk:unreachable") is None and level_of(watches, "router", "hk:grey") == "warn"
+    wait(watches)
+    assert calls(watches) == []
+    watch_run(watches, "setuid", exit=1, reason="exit 1: find failed")    # the host answers, the watch still fails
+    assert level_of(watches, "router", "hk:grey") == "fail"
+    watch_run(watches, "setuid", **BLIP)    # a fail already said stays one
+    assert level_of(watches, "router", "hk:grey") == "fail"
+    wait(watches)
+    assert kinds(watches) == ["fail"]
+
+
+def test_a_watch_turned_off_starts_its_hour_afresh_when_it_is_on_again(watches):
+    watch_run(watches, "security")
+    watch_run(watches, "security", **BOOM)
+    watches.set_tool_off("security", "for a while", "page", watches.clock.t)
+    watches.clock.t += 3 * 86400
+    watches.set_tool_on("security", watches.clock.t)
+    watch_run(watches, "security", **BOOM)    # its first failed run since
+    wait(watches)
+    assert level_of(watches, "router", "hk:grey") is None and calls(watches) == []
+
+
+def test_a_resolve_check_that_fails_on_a_slow_watch_is_repeated_in_an_hour_too(watches):
+    """A check holds no run slot, so the schedule a healthy daily watch had would have stood for a day."""
+    new = "warn [setuid:/usr/bin/odd] new setuid file /usr/bin/odd"
+    feed_kind(watches, "setuid", "router", SEC, [])    # the baseline
+    feed_kind(watches, "setuid", "router", SEC, [new])
+    feed_kind(watches, "setuid", "router", SEC, [new])
+    wait(watches)
+    [case] = sec_cases(watches)
+    watches.next_due[("setuid", "router")] = watches.clock.t + 86400    # its last scheduled run went well
+    watches.runner.script[("setuid", "router")] = result("setuid", "router", 0, exit=1, reason="exit 1: find failed")
+    assert watches.resolve_case(case["id"], watches.clock.t)["check"] == "unknown"
+    assert watches.next_due[("setuid", "router")] - watches.clock.t == SILENT_S
+
+
+@pytest.mark.parametrize("tool, every", [("setuid", 86400)])
 def test_a_slow_watchs_failed_run_is_repeated_in_an_hour_and_its_second_failure_pushes(watches, tool, every):
     def ran(output=None):
         """What the engine's own schedule does at this moment: the instance's run, once it is due."""
