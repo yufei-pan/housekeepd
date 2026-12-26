@@ -3977,9 +3977,10 @@ they run something on a host.
 
 A log line that names another case in our own code's words links to it, so a case that counts a problem leads to each
 repeat, and one a daily look raised or closed to that look. In the kinds `again`, `repeats`, `withdrew` and `opened case`
-that is the first number (`NAMES_CASE`); in the others (`opened: from case 12`, `resolved: by the daily look, case 12`,
-`attention: still open as case 12`, `resolved case 12` and `not resolved: case 12`, and a tap `by Claude Code, working on
-case 12`) only where the line starts with those very words (`OUR_WORDS`). A number in anyone else's words is text.
+that is the first number (`NAMES_CASE`); in the others (`opened: from case 12`, `opened: from the scout, case 12`,
+`resolved: by the daily look, case 12`, `attention: still open as case 12`, `resolved case 12` and `not resolved: case 12`,
+a tap `by Claude Code, working on case 12`, and `closed: withdrawn by Claude Code, working on case 12`) only where the line
+starts with those very words (`OUR_WORDS`). A number in anyone else's words is text.
 
 `lineEl` keeps a conversation's lines away from the data blocks: `you`, `asked` and `agent` are text, `claude` is
 `{textOnly: true}`, and a `claude-tool` (and a capture's excerpt) is a fold with a `<pre>` set as text, never

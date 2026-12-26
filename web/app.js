@@ -1293,11 +1293,11 @@ function lineText(ln, name) {
 
 // Lines our own code writes about another case (cases.py). In these kinds its number is the first in the line: a repeat
 // counted here or there, a suggestion withdrawn, a case opened from this one. The other kinds hold anyone's words too, so
-// there the line must start with our own up to the number: the look that raised or resolved this case, what a look says of
-// another, and whose tap it was when a Claude turn's. That number is a link to it.
+// there the line must start with our own up to the number: the look or scout that raised this case or the look that resolved
+// it, what a look says of another, and whose tap it was when a Claude turn's. That number is a link to it.
 const NAMES_CASE = new Set(["again", "repeats", "withdrew", "opened case"]);
-const OUR_WORDS = new RegExp("^(?:opened: from |resolved: by the daily look, |attention: (?:still open as |resolved |not resolved: )|"
-  + "(?:resolved: |accepted |(?:its note )?dismissed |kept as a task )by Claude Code, working on )(?=case \\d)");
+const OUR_WORDS = new RegExp("^(?:opened: from (?:the scout, )?|resolved: by the daily look, |attention: (?:still open as |resolved |not resolved: )|"
+  + "(?:resolved: |accepted |(?:its note )?dismissed |kept as a task |closed: withdrawn )by Claude Code, working on )(?=case \\d)");
 function lineWords(ln, text) {
   const ours = NAMES_CASE.has(ln.kind) ? "" : OUR_WORDS.exec(text)?.[0];
   const m = ours === undefined ? null : /\bcase (\d{1,12})/.exec(text.slice(ours.length));

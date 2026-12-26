@@ -5374,8 +5374,9 @@ test("a line that names another case links to it by its number, in words our cod
   leave();
 });
 
-test("a line that says which look, or whose turn, in our own words links to that case, and never by a number in anyone else's", async () => {
+test("a line that says which look, scout or turn, in our own words, links to that case, and never by a number in anyone else's", async () => {
   const ours = [["opened", "from case 12: Daily look: hub", "12"], ["resolved", "by the daily look, case 12: rebooted, as case 7 said", "12"],
+    ["opened", "from the scout, case 12", "12"], ["closed", "withdrawn by Claude Code, working on case 12: the same as case 7", "12"],
     ["attention", "still open as case 31 (Disk 9 is old): case 7 again", "31"], ["attention", "resolved case 32: Reboot pending", "32"],
     ["attention", "not resolved: case 33: a turn is at work on it", "33"],
     ["accepted", "accepted by Claude Code, working on case 12", "12"], ["task", "kept as a task by Claude Code, working on case 12", "12"],
@@ -5383,13 +5384,14 @@ test("a line that says which look, or whose turn, in our own words links to that
     ["dismissed", "its note dismissed by Claude Code, working on case 12", "12"],
     ["resolved", "by Claude Code, working on case 12: done", "12"]];
   const theirs = [["opened", "warn the job from case 9 failed"], ["resolved", "by the user: by the daily look, case 9"],
+    ["closed", "withdrawn: replaced, see case 9"], ["closed", "rejected: not as case 9 does"],
     ["dismissed", "dismissed by the user: see case 9"], ["attention", "still open: Reboot, as case 9 says"],
     ["attention", "still shown as finding 9 (a reboot)"], ["accepted", "accepted by the user"]];
   await showCase({ ...CASE, id: 541, fix: null, lines: [...ours, ...theirs].map(([kind, text], i) => ln(i + 1, kind, text)) });
   const tl = [...byClass(panelBody(), "timeline")[0].children];
   assert.deepEqual(tl.map((li) => linksIn(li).map((a) => [a.textContent, a.attrs.href])),
     [...ours.map(([, , n]) => [[`case ${n}`, `#case/${n}`]]), ...theirs.map(() => [])]);
-  assert.match(tl[2].textContent, /attention: still open as case 31 \(Disk 9 is old\): case 7 again/);    // every word as sent
+  assert.match(tl[4].textContent, /attention: still open as case 31 \(Disk 9 is old\): case 7 again/);    // every word as sent
   leave();
 });
 
