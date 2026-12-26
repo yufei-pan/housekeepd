@@ -3689,68 +3689,31 @@ be a second way to start Claude that doesn't accept the idea; the reply box cove
 no session, and while a turn's process has it, `running`, `waiting` or `closing`: a second Claude Code beside it would write
 the same transcript).
 
-**The Claude Code sessions.** `Engine.status` adds `claude` from `sessions.status_part`, read on every call: one source
-for the page's strip (`renderClaude`, which keeps each unchanged chip's element through `syncChildren`, so a tap that
-spans a poll lands) and `hk`'s line (`term.claude_line`), as fresh as the poll, so there is no interval and no memo
-(measured in `hkcore/sessions.py`: 0.4 ms for 6 real sessions, 8 ms for 100). The folder is the daemon's user's,
-`$CLAUDE_CONFIG_DIR` or `~/.claude`, fixed when the engine is made. A record is `<pid>.json`, and nothing else in that
-folder is opened (the `.key` files beside them hold peer tokens). A record whose pid is gone, or exited and not yet
-reaped (state Z or X), is skipped unread. One whose `procStart` isn't the process's start time (field 22 of
-`/proc/<pid>/stat`) belongs to an earlier process and is skipped. One that doesn't parse counts in `unreadable` when it
-was last written after the live process started (btime from `/proc/stat` plus the start time in clock ticks; btime is
-rounded down, so a process's own record never reads as older); an older one is a dead session's whose pid was reused,
-and is skipped. Only `kind: interactive` is listed, and not `entrypoint: sdk-cli`, which Claude Code sets for a
-non-interactive run (`claude -p`, the SDK's CLI) unless an entrypoint is inherited: an interactive claude started under
-a print run inherits `sdk-cli` and is left out, and a print run started with another preset entrypoint (`sdk-ts`,
-`sdk-py`) shows. The `shell` status (Claude idle, a shell command running) reads as working, as Claude Code's own list
-words it. housekeepd's own turns are told apart by Claude session id first: `AgentRunner.turn_sessions` is read after
-the `agent` part, so a turn that starts in between is still left out of the user's list (`--resume` keeps the id: only
-`--fork-session` makes a new one). The agent's item is built from its turns, not from records: `turns` has one entry per
-running turn in the order the runner claimed them, oldest first like the user's sessions, so a new turn is added at the
-end and no chip moves down under a finger (the page reaches them nowhere else, so each is a chip of its own, keyed by
-case id in `claudeItem`), each with its case's title (`open_cases`'s, or the store's for a turn whose case closed under
-it), its state (`waiting` with a prompt open on its case) and its `words`; `parts` is `hk`'s one line, the count then
-the waiting cases named, that part marked `waiting` for amber. `hk` shows it after the folder's error too, as the page
-does. A client from before `turns` joins `parts` into one item, amber by the item's `state`, and so shows this line. A
-Remote Control link is made only from an id of the shape `session_` and letters and digits. `shell` walks the parents up
-to a `zellij --server <socket dir>/<name>` and joins `<name>`, URL-encoded, onto `zellij_url` relatively, so a prefix
-before zellij's last path part stays; zellij's docs describe opening a session, not a tab, so it opens the session
-(docs/limitations.md). The words a client shows (`words`, a turn's `words`, `parts`, `error`) are built by the server;
-the page and `hk` show names, folders and words as text.
+**The Claude Code sessions.** `Engine.status` adds `claude` from `sessions.status_part`, read on every call, with no
+interval and no memo (what it costs is in the module's docstring), for the page's strip (`renderClaude`) and `hk`'s line
+(`term.claude_line`). `hkcore/sessions.py` says how a record is read; its rules:
+- A session is open while its record's pid runs with the record's start time. Only `<pid>.json` is opened: the `.key`
+  files beside it hold peer tokens. A record of a live process that doesn't parse counts in `unreadable`, and a folder
+  that can't be read is `error`, never "no session".
+- The user's list is the `interactive` sessions less every `claude -p` (`entrypoint` `sdk-cli`; it is inherited, so an
+  interactive claude started under a print run is left out, and a print run with another one preset shows). housekeepd's
+  own turns are told apart by their Claude session ids first, asked of the runner after the `agent` part was built, so a
+  turn that starts in between is still left out. A terminal's `claude --resume` of a turn is the user's.
+- Its own turns are built from the runner (`agent_item`), one entry each in `turns`, in the order they were claimed: a
+  new one comes last, so no chip moves under a finger. `parts` is `hk`'s one line for them.
+- Every word a client shows is built by the server. A Remote Control link is made only from an id in the shape Claude
+  Code gives it, and `shell` opens the zellij session, not the tab (docs/limitations.md).
 
-**A session's subagents.** Claude Code's session record doesn't name them, and a transcript can't tell a finished agent
-from a running one, so a hook keeps them: `bin/hk-subagents` (hkcore/subagents.py) keeps an empty file
-`<pid>.<start time>.<agent id>` per agent running a turn, and `<pid>.<start time>.<agent id>.<task id>` per background
-task an agent started (`.<deadline>` after it for a Monitor that isn't persistent), in `/run/housekeepd-subagents`
-(root's: the daemon runs as root and lists root's sessions). An agent counts while it has either. `SubagentStart`
-creates the agent's; an agent's Bash or Monitor PostToolUse that names a background task (`backgroundTaskId`, `taskId`)
-creates the task's, which is how a task is known to be that agent's (the session's list says only that it runs), and a
-Monitor's also says when Claude Code ends it at the latest (`timeoutMs`, unless `persistent`): one that ends with no
-output wakes no one and fires nothing, so `counts` stops counting its task then. TaskStop's PostToolUse and an
-agent's `StopFailure` (an API error) remove what they name. Every `Stop` and `SubagentStop` carries `background_tasks`:
-the session's background work, running or pending, and never a foreground agent (in `claude -p` the agents the main
-agent waits on are in no list). So the main agent's `Stop`, which can't come while it waits on one, settles the
-process's records: an agent's stays while the list names it, a task's while the list names its task, each it keeps is
-marked as named (its time set to 0), and the rest go, all but those no list has named that were written in the last
-10 s (the list may predate them). A `SubagentStop` with a usable agent id settles only that agent's records: its own
-goes, its turn having ended, and its tasks' stay while the list names them, so it counts while it waits on its test
-run; one with no usable id decides nothing. One that ended unseen goes at the main agent's next Stop (a task-list kill
-brings one at once), and one a list once named goes at the first list that misses it, while a resume's touch makes it
-new again. The hook finds the session's process as the nearest of its parents with a session record of its own (its
-`procStart` that process's start time, as the status checks: a dead session's record on a pid a shell has now is passed
-over), so a record names the process, not the session id: `/clear` changes the id and keeps the process and its
-agents. A file per record needs no lock, and tmpfs empties at a reboot, when every session ends. The hook makes the
-folder at the first event it records, under a session it has found above it (an event it has no use for, or a test
-run as root outside a session, makes none), so no folder means it has recorded nothing since the boot, not that no
-hook has run: `subagents.counts` is then None, each count null and `claude.agents_note` the server's words for
-it, never a count of 0. `Engine.status` reads the folder once and `status_part` gives each live session the count of
-its own pid and start time, and each of housekeepd's turns the count of the process whose `claude -p` record
-(`entrypoint` `sdk-cli`) has its session id (`-p` writes one, and `--resume` keeps the id; with none found, null, and
-the words `agents not tracked`; a terminal's `claude --resume` of it, `cli`, is the user's session), with
-`agents_words`, the sessions' total (`claude.agents`, `claude.agents_words`) and the turns' in `parts` built by the
-server; a count of a process no longer running is never read. hk shows the server's total; the page shows each chip's
-words, dim, which stay whole on one line in a turn's chip (its title gives way). What Claude Code does at each event
-was measured on 2.1.322 and is in the module's docstring.
+**A session's subagents.** Neither a session's record nor a transcript says which agents are at work, so a Claude Code
+hook keeps them: `bin/hk-subagents`. `hkcore/subagents.py` has the rules, and in its docstring what Claude Code sends at
+each event.
+- One empty file in `/run/housekeepd-subagents` for each agent that runs a turn, and one for each background task an
+  agent started; an agent counts while it has either. So it needs no lock, and a reboot empties it.
+- A record names the process, not the session's id: `/clear` changes the id and keeps the process and its agents.
+- The main agent's `Stop` settles the process's records against its list of what still runs. A `SubagentStop` settles
+  its own agent's alone, as its list names no foreground agent.
+- With no folder nothing was recorded since the boot: each count is null and `agents_note` says so, never 0. A turn
+  whose process isn't found says `agents not tracked`.
 
 **Suggestions on the page.** `renderSummary` picks them from `open_cases`, and `hk` does the same: `idea` `new` goes in
 `#suggestion-list` under the notes, `task` in the folded `#tasks`, and neither reaches `renderCases`; an `accepted` one is a
