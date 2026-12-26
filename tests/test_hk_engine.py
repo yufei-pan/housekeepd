@@ -906,6 +906,45 @@ def test_a_slow_watchs_failed_run_is_repeated_in_an_hour_and_its_second_failure_
     assert ran() == every and kinds(watches) == ["fail", "resolved"]
 
 
+@pytest.mark.parametrize("tool, runs", [("setuid", 7), ("security", 51)])
+def test_a_watch_whose_own_runs_miss_a_host_that_answers_waits_its_turn_and_is_told(watches, tool, runs):
+    """Its runs miss the host while the host's other cards answer every minute: not a cut run, to be asked again in a minute
+    for as long as it lasts. It comes back at its own pace, a slow one in an hour, and after an hour it pushes once."""
+    watches.runner.script[(tool, "router")] = result(tool, "router", 0, exit=255, unreachable=True,
+                                                     reason="unreachable: ssh exit 255")
+    warned = None    # the minute it turned red
+    for minute in range(4 * 60):
+        for f in watches.tick(watches.clock.t):
+            f.result(10)
+        watches.cases.tick(watches.clock.t)
+        if warned is None and level_of(watches, "router", "hk:grey") == "fail":
+            warned = minute
+        watches.clock.t += 60
+    assert len([c for c in watches.runner.calls if c[:2] == (tool, "router")]) == runs
+    assert warned == 63 and level_of(watches, "router", "hk:unreachable") is None
+    assert kinds(watches) == ["fail"]    # once, in four hours
+
+
+def test_a_run_that_reaches_its_host_starts_the_count_of_misses_again(watches):
+    """A cut run after a good one is a cut run: due again in a minute, however long ago the runs before it missed."""
+    def ran(**run):
+        watches.runner.script[("setuid", "router")] = result("setuid", "router", 0, **run) if run else "all quiet\n"
+        watches.next_due[("setuid", "router")] = 0
+        feed(watches, "host", "router", [], step=0)    # the host answers its other card
+        for f in watches.tick(watches.clock.t):
+            f.result(10)
+        return watches.next_due[("setuid", "router")] - watches.clock.t
+
+    cut = {"exit": 255, "unreachable": True, "reason": "unreachable: ssh exit 255"}
+    assert ran(**cut) == RETRY_S
+    watches.clock.t += UNREACHABLE_AFTER_S
+    assert ran(**cut) == SILENT_S    # its runs have missed for 3 minutes: no cut
+    watches.clock.t += 60
+    assert ran() == 86400
+    watches.clock.t += 60
+    assert ran(**cut) == RETRY_S
+
+
 def test_the_hour_starts_when_the_host_answers_again(watches):
     watch_run(watches, "security")
     unreachable_minutes(watches, "router", 180)    # three hours off

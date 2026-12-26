@@ -46,7 +46,8 @@ WATCHES = ("security", "logins", "setuid")    # the tools whose silence could hi
 #   2026-12-24): one with no fresh data for SILENT_S, while its host answers, is a fail, which pushes once
 SILENT_S = 3600    # twelve failed runs in a row of a 5-minute watch, or a failed run of the daily one and its repeat this long
 #   after it. In the week to 2026-12-25 no 5-minute watch was silent for more than 11 minutes. The daily one was four times,
-#   each for one run that a reboot had cut: so a failed run says it, never the clock, and it is run again in an hour
+#   each for one run that a reboot had cut: so a failed run says it, never the clock. Such a cut run is run again in a
+#   minute (RETRY_S), any other failed run of a watch in an hour
 HEALTH_STALE_S = 120    # the tick is "stale" past this: its longest ordinary gap in a week was 70.4 s
 DEBOUNCE_RUNS = 2
 #   one missed run of a 60 s tool is a blip: unreachable streaks of one run were seen in the week
@@ -362,6 +363,7 @@ class Engine:
         self._running = set()
         self._rerun = set()    # running instances to start again as soon as they finish
         self._last_ok = {}    # host -> time of its latest run that reached it; startup counts
+        self._missed = {}    # (tool, host) -> when its runs in a row first missed the host (_alone)
         self._lock = threading.RLock()
         # (tool, host) -> _could_not_tell's answer for the run latest.run_id names, kept by _apply_ok: a Resolve check
         # that a newer run overtook reads it (resolve_case). Process state: the check and that run live in one process
@@ -647,14 +649,16 @@ class Engine:
         whole `every` away; a time it was marked due for while this one ran stands (`_rerun`). A run that never reached its
         host read nothing, so it is due again in RETRY_S: a reboot cut the daily and six-hourly cards' runs, and they
         stayed grey for a day (four times in a week, 2026-12). Not while the host has its unreachable finding: its cards
-        are all due as soon as it answers (`_reached`). One of WATCHES whose run failed runs again in SILENT_S, a daily one
-        too: what fails twice an hour apart is told (`_set_grey`)."""
+        are all due as soon as it answers (`_reached`). Nor when only this instance's runs miss a host that answers
+        (`_alone`): that is no cut, and it keeps its pace. One of WATCHES whose run failed runs again in SILENT_S, a daily
+        one too: what fails twice an hour apart is told (`_set_grey`)."""
         with self._lock:
             self._running.discard(key)
             if key in self._rerun:
                 self._rerun.discard(key)
                 return
-            cut = r is not None and r.unreachable and self._find(HOSTS_TOOL, key[1], UNREACHABLE) is None
+            cut = (r is not None and r.unreachable and self._find(HOSTS_TOOL, key[1], UNREACHABLE) is None
+                   and not self._alone(key, self.clock()))
             wait = RETRY_S if cut else tool.every
             if tool.name in WATCHES and (self.store.latest(*key) or {}).get("grey_since"):
                 wait = min(wait, SILENT_S)
@@ -1152,12 +1156,21 @@ class Engine:
         """A run the host answered (any exit; the wrapper's timeout is 124) proves it is up, whatever the tool did. A run
         that never came back, so that the core killed it, proves nothing."""
         self._last_ok[host.name] = now
+        self._missed.pop((tool.name, host.name), None)
         down = self._find(HOSTS_TOOL, host.name, UNREACHABLE)
         if down and self._close(down, now):
             self._mark_due(host.name, skip=(tool.name, host.name))    # its other cards refresh at once
 
+    def _alone(self, key, now):
+        """True when the instance `key`'s runs have missed its host for UNREACHABLE_AFTER_S while the host answered other
+        runs within that time: the host is there, and these runs are its own trouble, not a host that may just have gone."""
+        return (now - self._missed.get(key, now) >= UNREACHABLE_AFTER_S
+                and now - self._last_ok.get(key[1], self.started) < UNREACHABLE_AFTER_S)
+
     def _apply_unreachable(self, tool, host, r, now):
-        self._set_grey(tool, host, r.reason or "unreachable", now, answered=False)
+        key = (tool.name, host.name)
+        self._missed.setdefault(key, now)
+        self._set_grey(tool, host, r.reason or "unreachable", now, answered=self._alone(key, now))
         row = self._find(HOSTS_TOOL, host.name, UNREACHABLE)
         if row is None and now - self._last_ok.get(host.name, self.started) < UNREACHABLE_AFTER_S:
             return
@@ -1189,8 +1202,8 @@ class Engine:
     def _silent(self, host, since, prev, now, answered):
         """True when a watch's runs have failed for SILENT_S on a host that answers: `since` its first failed run, or the end
         of the host's last outage when that is later. A run that did not reach the host (`answered` false) makes no fail, as
-        the host may just have gone, before its own finding says so. `prev`, its open warning: a fail already said stays
-        one."""
+        the host may just have gone, before its own finding says so; one that alone misses a host that answers is
+        `answered` (_alone). `prev`, its open warning: a fail already said stays one."""
         if prev is not None and prev["level"] == "fail":
             return True
         if not answered:

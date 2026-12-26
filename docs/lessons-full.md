@@ -3195,6 +3195,9 @@ entries go last, in the same commit as the change:
 - Lesson: before a silence becomes an alert, count from the store how often it would have fired and why. Let the read that
   fails say it, not the time since the last good one, and ask a slow source again soon after a failure: the second answer
   tells a cut run from a source that is gone.
+- After its review: a run that never reached its host was asked again in a minute for as long as that lasted, and never
+  counted toward the push. A read that keeps missing a host which answers everything else is a failed read, not a cut one:
+  after 3 minutes it waits its turn and counts. A fast retry needs its own end.
 
 ## 2026-12-25 What had no push goes where no size cut reaches
 - Changed: the digest's first lines are what the daily looks raised that still needs the user and the one line for what they
