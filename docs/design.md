@@ -883,7 +883,9 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
 - **The finding says how the watch knows** (`Subject.why`, one per place; the words are `how`'s). In brackets after the
   package and its place, and after the group's words, so the push of one CVE and that of several both say it:
   - `(seen in rsync, sshd and 2 more)`: the programs that run, map or hold open a file of it, a script by its own name;
-    three of them (`SEEN_MAX`), so that the fix after them still shows in a push's title;
+    three of them (`SEEN_MAX`), so that the fix after them still shows in a push's title. A name is outside text, so
+    anything past the tool's own set is `_` and it is cut at 20 characters (`PROG_MAX`). The watch's own process and its
+    wrapper's, which map libraries as any program does, are `the CVE watch itself`, named last;
   - `(setuid or setgid: <files>)`;
   - `(scripts: their use can't be seen)`: an architecture-independent package or script code, which counts installed;
   - `(what runs it couldn't be read)`: what counts for want of an answer (a kept container's processes or file lists, a

@@ -88,7 +88,13 @@ SETUID = "setuid or setgid:"    # files of it anyone may start
 SCRIPTS = "scripts: their use can't be seen"    # interpreters read such code and never map it, so installed counts
 UNREAD = "what runs it couldn't be read"    # so it counts
 SEEN_MAX = 3    # programs named there. A lone finding's words are the push's title, which is cut at 250 characters (the
-#   notifier's TITLE_MAX): one with a container, a fix and three names of 15 characters is some 210, so the fix still shows
+#   notifier's TITLE_MAX): one with a container, a fix and three names of PROG_MAX characters is some 255, so the cut takes
+#   the end of `needs a rebuilt image` and never the fix
+PROG_MAX = 20    # characters of a program's name there: the kernel keeps 15 of a process's, ITSELF is 20, and a script's
+#   file may be named in 60 and more, three of which push the fix off the title
+ITSELF = "the CVE watch itself"    # what a finding calls the watch's own process and its wrapper's (the runner's
+#   `python3 -I -c`, which starts it): they map libraries as any program does, and `run` or `python3` names nothing a
+#   person could look for. Named last, so that it pushes no other name out
 ORIGINS_NOT_READ = "package origins not read"    # the split of packages by repository failed: every package went to the question
 UNHELD_IN_CONTAINERS = "what no package holds inside containers (an image's own programs), and language packages"
 #   a kind of thing never asked: no feed answers for it, and no row names it
@@ -857,9 +863,11 @@ def in_use(procs, maps, proc, listed):
 
 
 def program_of(p):
-    """What a finding calls a process: an interpreter by the script it was started with, where that is a path (`serve.mjs`,
-    not `node`; `php -S 127.0.0.1:80` names none), any other by the name `ps` shows, or by its file where that is the one
-    Node gives its main thread."""
+    """What a finding calls a process: the watch's own two by ITSELF, an interpreter by the script it was started with,
+    where that is a path (`serve.mjs`, not `node`; `php -S 127.0.0.1:80` names none), any other by the name `ps` shows, or
+    by its file where that is the one Node gives its main thread."""
+    if p.pid in (os.getpid(), os.getppid()):
+        return ITSELF
     script = os.path.basename(hkinv.script_path(p.exe, p.argv))
     return script or (p.comm if p.comm and "MainThread" not in p.comm else os.path.basename(p.exe))
 
@@ -1076,7 +1084,7 @@ def gather(os_info, feeds, run, root="/"):
 # -- judge -----------------------------------------------------------------------------------------------------------
 
 def names_of(names, most=LINE_MAX):
-    names = sorted(names)
+    names = sorted(names, key=lambda n: (n == ITSELF, n))
     text = ", ".join(cell(n, NAME_MAX) for n in names[:most])
     return text + (" and %d more" % len(names[most:]) if names[most:] else "")
 
@@ -1087,10 +1095,11 @@ def containers_of(names):
 
 def how(whys):
     """` (seen in rsync)`: how the watch knows that something is live, after its name; "" with nothing to say. Of several
-    `whys` (Subject.why's) those alike are one, with all their names."""
+    `whys` (Subject.why's) those alike are one, with all their names. A program's or a file's name is outside text:
+    anything past our set is `_`, so that it writes no words of the finding's own, and it is cut at PROG_MAX."""
     said = {}
     for words, names in whys:
-        said.setdefault(words, set()).update(names)
+        said.setdefault(words, set()).update(n if n == ITSELF else _GROUP_NAME.sub("_", n)[:PROG_MAX] for n in names)
     text = "; ".join(words + (" " + names_of(names, SEEN_MAX) if names else "") for words, names in sorted(said.items()))
     return " (%s)" % text if text else ""
 

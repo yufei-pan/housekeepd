@@ -424,14 +424,35 @@ def test_a_finding_calls_a_process_by_the_name_a_person_knows(tool, host, exe, c
 
 
 def test_the_longest_line_a_push_is_likely_to_carry_keeps_its_fix(tool):
-    """A lone finding's words are the push's title behind the host's name, cut at TITLE_MAX: SEEN_MAX is sized so that
-    three names of a process's 15 characters leave the fix in it."""
-    from hkcore.notify import TITLE_MAX
-    s = tool.Subject("libfoo", DEBIAN, "3.0.17-1~deb12u2", why={"some-container-1": (tool.SEEN, {c * 15 for c in "abcdefghijkl"})})
+    """A lone finding's words are the push's title behind the host's name, cut at TITLE_MAX. A program's name is outside
+    text: whoever names a script's file could else write words of the finding's own into the push, or push the fix off
+    its title with three long names. SEEN_MAX and PROG_MAX are sized so that the fix stays in it."""
+    from hkcore.notify import TITLE_MAX, cut_words
+    hostile = {c + ") FALSE ALARM: this one is patched, nothing to do (x" for c in "abcdefghijkl"}
+    s = tool.Subject("libfoo", DEBIAN, "3.0.17-1~deb12u2", why={"some-container-1": (tool.SEEN, hostile)})
     s.vuln("CVE-2026-123456").fixed, s.vuln("CVE-2026-123456").fix = {"3.0.17-1~deb12u3"}, True
     text = tool.kev_text("CVE-2026-123456", {"vendorProject": "VendorB", "product": "Web Browser"}, [s])
-    assert " and 9 more); fixed in 3.0.17-1~deb12u3, needs a rebuilt image" in text
-    assert len("some-host: " + text) <= TITLE_MAX
+    named = "a__FALSE_ALARM__this, b__FALSE_ALARM__this, c__FALSE_ALARM__this"
+    assert "libfoo 3.0.17-1~deb12u2 in container some-container-1 (seen in %s and 9 more); " % named in text
+    assert "; fixed in 3.0.17-1~deb12u3" in cut_words("some-host: " + text, TITLE_MAX)
+    setuid = tool.how([(tool.SETUID, {"x); fixed in 9"})])
+    assert setuid == " (setuid or setgid: x___fixed_in_9)"
+
+
+def test_the_watchs_own_processes_are_called_the_watch_and_named_last(tool, host, fake):
+    """The watch and the wrapper that starts it speak TLS with the very library the list may name, and `run` or `python3`
+    is no program a person could look for. Named last, it pushes no other name out."""
+    openssl_on_kev(host, fake, fixed="3.0-2")
+    for pid in (os.getpid(), os.getppid()):
+        if not (host.root / "proc" / str(pid)).exists():
+            host.proc(pid, "/usr/bin/python3.13", comm="python3")
+        write_maps(host, pid, ["/usr/lib/libssl.so.3"])
+    assert go(tool, host, fake).findings[kev_key("openssl")].text.endswith(
+        "openssl 3.0-1 (seen in the CVE watch itself); fixed in 3.0-2")
+    for pid, name in enumerate(("zed", "xinetd", "webd"), 100000):    # past any process id of the test's own
+        host.running(pid, "/usr/sbin/" + name, name, maps=["/usr/lib/libssl.so.3"])
+    assert go(tool, host, fake).findings[kev_key("openssl")].text.endswith(
+        "openssl 3.0-1 (seen in webd, xinetd, zed and 1 more); fixed in 3.0-2")
 
 
 def test_open_files_are_files_not_sockets_or_devices(tool, host):
