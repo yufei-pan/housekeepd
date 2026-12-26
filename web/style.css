@@ -720,6 +720,9 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   .prompt-title a.caselink, .tl-x a.caselink { position: relative; }
   .prompt-title a.caselink::after, .tl-x a.caselink::after { content: ""; position: absolute;
     inset: -15px 0; }    /* 15 px of text, 45 px of tap */
+  /* A timeline's lines stand close: 15 px would reach into the line under the number, and a tap there would open it. 3 px
+     stays within its own line. */
+  .tl-x a.caselink::after { inset: -3px 0; }
   input, select { min-height: 44px; font-size: 16px; }    /* iOS zooms into a field under 16 px */
   .field.check label { flex: 1; display: flex; align-items: center; min-height: 44px; }
   /* The top-level toggles (a timeline line's fold, Evidence) are full taps; a tool's header inside the open

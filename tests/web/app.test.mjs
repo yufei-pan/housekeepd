@@ -5291,6 +5291,7 @@ test("on a phone every control is a 44 px tap: a row's link is its whole row, an
   assert.match(phone, /\.field\.check label \{[^}]*min-height: 44px;/);
   assert.match(phone, /\.sess-turn \{[^}]*min-height: 44px;/);
   assert.match(phone, /\.prompt p:not\(\.prompt-title\) > a\.caselink \{[^}]*min-height: 44px;/);
+  assert.match(phone, /\n  \.tl-x a\.caselink::after \{ inset: -3px 0; \}/);    // no link reaches into the line under or over it
   assert.doesNotMatch(CSS.slice(0, at), /caselink::after/);    // a desktop's row keeps its text for the mouse to select
 });
 
