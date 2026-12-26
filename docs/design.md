@@ -1143,7 +1143,7 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
 - `chart`: JSON, either a history chart (metrics from the store) or data the tool computed.
 - `log`: lines shown as they are, in a box.
 - `action`: a button, `{"label", "tool", "args", "for"}`. `for` ties it to a finding's key, which makes it that
-  finding's fix. It runs on the host whose run printed it: it has no host of its own, and a `host` among its arguments is
+  finding's fix (of a tool that only reads, a look on it: `only_reads`). It runs on the host whose run printed it: it has no host of its own, and a `host` among its arguments is
   dropped, in every spelling `hk run` reads as the host (`blocks._make_action`, `md.js` `makeAction`), so a finding's words
   and its button are always about one host. Each client is told that host and names it (the page's confirm, the terminal's
   `hk run ... --host` line; `--host '<host>'` for a run typed with none, whose stream names no host). A `unit-restart` button for a unit whose restart is no fix never leaves the run's text: `buttons.py`
@@ -3537,6 +3537,9 @@ On a phone the panel's title, which stays while a case scrolls, takes four lines
 `-webkit-line-clamp`): 28% of one fleet's cases have titles over 150 characters, and one of 270 left 531 of 844 px to read
 in. The whole text is the timeline's first line (`opened: warn <text>`); a suggestion's has none, and its 120 characters
 fit.
+
+On a phone a two-column table's names wrap (elsewhere they keep their line: a 55-character answer to a question pushed the
+question off the screen), and so do a log's lines.
 
 The panel's body is its scroll box (`flex: 1 1 auto; min-height: 0`), and a scroll past its end stops there
 (`overscroll-behavior: contain`, Safari 16 on), so a drag inside a body with something to scroll stays in it. While

@@ -765,6 +765,11 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
      scrolls a focused field into view but ignores a sticky bar, and a script that moved the field above the bar ran before
      the iPhone's keyboard opened, so Safari scrolled it under the bar again. A checkbox or a button is no keyboard. */
   .panel-body:has(textarea:focus, input:not([type="checkbox"]):focus) .taps-bar { display: none; }
+  /* A table of two columns is names and what they say: a long name wraps too, or it leaves the words no room (a label of
+     55 characters pushed a question off the screen). */
+  .table td:first-child:nth-last-child(2) { white-space: normal; }
+  /* A log's lines wrap: with a time and a name in front, what a line says stood off the screen's edge. */
+  .log pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   /* A case's title stays while the case scrolls: at most four lines of it, at the text's size. A finding's whole text is
      the timeline's first line, and a suggestion's title (120 characters at most) fits: about 32 a line at 390 px. */
   .panel-head h2 { font-size: 1em; line-height: 1.3; }

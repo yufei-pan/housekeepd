@@ -5062,6 +5062,13 @@ test("a button that only reads runs at one tap: no confirm, and no fix of the fi
   leave();
 });
 
+test("on a phone a table's long names wrap, and so do a log's lines", () => {
+  const at = CSS.indexOf("@media (max-width: 600px)");
+  assert.match(CSS.slice(at), /\.table td:first-child:nth-last-child\(2\) \{ white-space: normal; \}/);
+  assert.match(CSS.slice(at), /\.log pre \{ white-space: pre-wrap; overflow-wrap: anywhere; \}/);
+  assert.match(CSS.slice(0, at), /\.table th, \.table td \{[^}]*white-space: nowrap; \}/);    // elsewhere short cells keep their line
+});
+
 // The last test of the file: the module it loads takes over the page's listeners from the first.
 test("a page opened at a card's address opens it once its first status is in", async () => {
   statuses.length = 0;
