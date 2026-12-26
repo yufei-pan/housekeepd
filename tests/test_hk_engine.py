@@ -7023,6 +7023,19 @@ def test_resolve_after_a_newer_clean_run_whose_answer_was_not_kept_could_not_tel
     assert [r["ident"] for r in open_rows(engine)] == ["unit:frps.service"] and kinds(engine) == ["fail"]
 
 
+@pytest.mark.parametrize("checked", [False, True], ids=["by word", "after a check"])
+def test_a_turns_own_resolve_leaves_it_at_work_to_say_how_it_ended(engine, checked):
+    """As its own Dismiss: only somebody else's word stops the turn on the case it closes."""
+    stops = []
+    engine.agent.stop_turn = lambda case_id, why, now: stops.append((case_id, why))
+    for by in (lambda cid: turn_name(cid), lambda cid: turn_name(cid + 100)):
+        cid = _finding_case(engine)
+        engine.runner.script[("host", "vps")] = status_block([WARN_UNIT])    # the check still shows it: the word closes it
+        engine.tools["host"].off = "" if checked else "testing"
+        assert engine.resolve_case(cid, engine.clock.t, "seen it", by(cid)).get("check") == ("still" if checked else None)
+    assert stops == [(cid, "resolved")]
+
+
 @pytest.mark.parametrize("how", [dict(exit=None, timed_out=True), dict(exit=255, unreachable=True),
                                  dict(exit=1, reason="exit 1")], ids=["timed out", "unreachable", "failed"])
 def test_resolve_on_a_check_that_failed_but_printed_it_could_not_tell(engine, how):

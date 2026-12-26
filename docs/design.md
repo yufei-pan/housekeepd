@@ -1733,7 +1733,7 @@ By word (`CaseBook.resolve`): a `resolved` line `by the user[: <reason>]`, the c
 close reason `resolved by the user` or `resolved by the user: <reason>`, never `dismissed` (`RESOLVED_BY` and whose word it
 was: a Claude turn's names the turn, "A turn's own tap", under "hk and hwstat"). The
 reason is redacted and cut as Dismiss's (`_reason`, 500 characters, a cut ending in `…`). `Engine.resolve_case` then stops the case's turn,
-as `dismiss_case` does, so a closed case can't spawn later.
+as `dismiss_case` does and by its rule (`_stop_turn`: never the turn that gave the word), so a closed case can't spawn later.
 
 **A person's own look closes on their word** (the user, 2026-12-06, on a look they had opened by Look into it at a warn
 that stays up for a day after its last flag: "cannot resolve.."; their pick "Ask housekeepd to fix it (Recommended)").
@@ -2423,8 +2423,8 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   - Claude Code's flag for a call that auto mode's check did not run on (`auto_mode_unchecked`) goes only to a host that
     declares it; housekeepd doesn't, as that would turn those calls into prompts.
 - *How a prompt ends.* An answer; a `control_cancel_request`, which voids it with no answer sent; the process's end or a
-  Stop, which void it (a Dismiss stops the turn too, unless that turn gave it, and a Resolve that closes the case by the
-  person's word; one whose check settles it, or leaves the case open, lets the turn go on); a restart, which voids it,
+  Stop, which void it (a Dismiss stops the turn too, and a Resolve that closes the case by the word that gave it, but
+  neither when the turn itself gave it; a Resolve whose check settles it, or leaves the case open, lets the turn go on); a restart, which voids it,
   and the turn it carries on asks again (*Restart*, above); or, on a scout, the next day's look, which denies it with
   `TAKEN_OVER`. Nothing denies a prompt by time: on a note, a Look into it or a typed ask it waits for the user, a day or a week. An answer after an hour costs a
   cold re-read of the conversation, since Claude's prompt cache keeps it an hour: a cost, never a reason to deny. Each

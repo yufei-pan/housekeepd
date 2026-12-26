@@ -1860,9 +1860,8 @@ class Engine:
         several, one that is not a note of the first one's fold, by _fold_of), so a list
         that holds one it refuses changes nothing. The checks and the closes are under the
         engine's lock, so two taps close each case and note once. A turn stops only on a case this tap closed: one that
-        had closed already keeps its turn (a look on a settled capture is what its Ask Claude is for). Nor is a turn stopped
-        by its own Dismiss: it ends by itself, and tells how, as an Accept promised. The stop and the telling are out of
-        the case's locks: they write to a process."""
+        had closed already keeps its turn (a look on a settled capture is what its Ask Claude is for). The stop and the
+        telling are out of the case's locks: they write to a process."""
         ids = list(dict.fromkeys(case_ids))
         with self._lock:
             fold = None
@@ -1895,9 +1894,14 @@ class Engine:
                     if was_open:
                         stop.append(cid)
         for cid in stop:
-            if by != turn_name(cid):
-                self.agent.stop_turn(cid, "dismissed", now)
+            self._stop_turn(cid, "dismissed", now, by)
         return done
+
+    def _stop_turn(self, case_id, word, now, by):
+        """Stops the turn of a case that `by`'s word closed. Not when that turn gave it: it ends by itself, and tells how it
+        ended, as it would have. Called out of the locks: it writes to a process."""
+        if by != turn_name(case_id):
+            self.agent.stop_turn(case_id, word, now)
 
     def _fold_of(self, case):
         """What a fold of notes shares, (source, host, title), for a capture case; None for any other case. The title is
@@ -1958,7 +1962,7 @@ class Engine:
                 self.cases.resolve(case_id, now, reason, by)
                 self._close_note(case_id, now)
         if check is None:
-            self.agent.stop_turn(case_id, "resolved", now)    # out of the locks: it writes to a process
+            self._stop_turn(case_id, "resolved", now, by)
             return {"closed": self.cases.shown(self.store.case(case_id)["close_reason"])}
         tool, f = check
         host = find_host(self.hosts, f["host"])
@@ -2024,7 +2028,7 @@ class Engine:
                 case = self.store.case(case_id)
             closed = self.cases.shown(case["close_reason"]) if case["closed"] is not None else None
         if word:
-            self.agent.stop_turn(case_id, "resolved", now)    # out of the locks, as with no check: it writes to it
+            self._stop_turn(case_id, "resolved", now, by)
         return {"check": state, "words": words, "closed": closed, "run": run_id}
 
     def accept_case(self, case_id, now, by=USER):
