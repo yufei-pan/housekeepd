@@ -450,14 +450,14 @@ change takes it. Reviewers read this first and don't raise these again.
     detail under "Known exploited, no service runs it", with no push (unless that package counts as live another way: a
     setuid or setgid file, scripts or architecture-independent files, or a file list not read whole), a package database
     in its root is never read, and an exposed listener of it in the host's network namespace is named on the inventory
-    under "Exposure not known"; one in a network namespace of its own (an LXC or nspawn container with its own address) is not seen at
-    all. (A throwaway container is left out by design.)
+    under "Exposed, by no program listed here"; one in a network namespace of its own (an LXC or nspawn container with
+    its own address) is not seen at all. (A throwaway container is left out by design.)
   - A program a kept container runs in a sandbox of its own under that container (off the container's root) is not
     one of the container's processes: a known-exploited CVE in a package of the container's own that only it loads
     stays in the card's detail under "Known exploited, no service runs it" (naming the container's package), with no
     push, as "A known-exploited CVE in a container's library pushes only while it is live" says. On a container's host network
-    an exposed listener of the child reads "Exposure not known" on the inventory; on a bridge the child's listener isn't
-    read at all.
+    an exposed listener of the child reads "Exposed, by no program listed here" on the inventory; on a bridge the child's
+    listener isn't read at all.
   - A program chrooted into a folder of the host's tree that holds a system of its own (a debootstrap-style tree)
     counts as the host's: its programs are named under "Not asked" by path (a Go binary is asked by its build
     info), but the tree's own package database and libraries are never judged.

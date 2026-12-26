@@ -461,13 +461,13 @@ it doesn't know:
   reads neither way (both a known limitation, `docs/limitations.md`). A list that can't be read (the process gone) is no
   VPN: every other read of the container fails
   then too. The tailnet's interface is left out by its name, `tailscale0`: it leads from the tailnet alone. A running VPN container is therefore never held (`hold_exposed`, below). On the host's
-  network the host's rule decides, as before. When a container's processes can't be matched the card says `Exposure not
-  known: <names>`. So it does for an exposed listener no row took the flag of (a process in a root and a mount namespace
-  of its
-  own that is neither a folder of the host's tree nor a kept container's, such as a bwrap sandbox's, or one whose root
-  can't be read: `name:port`; or a socket the kernel holds: `kernel:<port>`), and for a tunnel program whose targets aren't known, whatever the reason (by program
-  name): it names no config or more than the one config flag, it runs off the host's root, root doesn't run it, or a
-  config the reader doesn't fully read (a store, YAML, JSON or INI, a template, a key from a newer frp, a plugin with no
+  network the host's rule decides, as before. A socket the kernel holds (an NFS server's, a WireGuard tunnel's: `ss`
+  names no process) is on the kernel's own row, so whoever reads the rows for what is exposed finds it. An exposed listener of a process that has no row (one in a root and a mount namespace of its own
+  that is neither a folder of the host's tree nor a kept container's, such as a bwrap sandbox's, or one whose root can't
+  be read) is a card line, `Exposed, by no program listed here: <name>:<port>` (`hkinv.unclaimed`). The card says
+  `Exposure not known: <names>` only for what is not known: a container on the host's network whose processes can't be
+  matched, and a tunnel program whose targets aren't known, whatever the reason (by program name): it
+  names no config or more than the one config flag, it runs off the host's root, root doesn't run it, or a config the reader doesn't fully read (a store, YAML, JSON or INI, a template, a key from a newer frp, a plugin with no
   `localAddr`).
   While that lasts, every listener on the host is flagged `exposed:tunnel/<port>`
   (`hkinv.read_exposure` gives it `EVERY_LISTENER`; the user's pick of 2026-11-11, "Every listener exposed

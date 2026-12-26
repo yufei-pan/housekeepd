@@ -182,9 +182,11 @@ of strings, each a literal folder and a file pattern with only `*` and `?` in it
 it, so `conf.d/` is the file named `conf.d`; a pattern with `[` or `\` is an include the reader doesn't take, since Go
 and Python differ on what it picks; a relative one is against the program's working folder); those files are read by the
 same steps, one level deep, and an included file with only comments publishes nothing.
-`inventory` says `Exposure not known: <program>` for a tunnel program whose targets aren't known, flags every listener
-on that host as exposed through the tunnel meanwhile, and its run stays whole (the
-Security card says it on its card, below). With the file missing or unreadable,
+`inventory` puts `exposed:*` on the row of what listens, the kernel's own included (an NFS server's port); an exposed
+listener whose program has no row (one in a sandbox) is named on the card, `Exposed, by no program listed here:
+<program>:<port>`. It says `Exposure not known: <program>` for a tunnel program whose targets aren't known, flags every
+listener on that host as exposed through the tunnel meanwhile, and its run stays whole (the Security card says it on its
+card, below). With the file missing or unreadable,
 which tunnels run isn't known: both cards say "The tunnel-programs list
 (_lib/tunnel-programs.txt) is missing or unreadable, so no tunnel here is looked at and a tunnel may publish any listener
 (an empty list says none runs)", `security` raises one finding, `tunnel:no-list`, and `inventory` flags every listener as exposed through a tunnel, as for targets
@@ -1595,8 +1597,8 @@ Each is explained in `docs/limitations.md`.
   is judged by nothing for the CVE watch: a known-exploited CVE only it loads stays in the card's detail under "Known
   exploited, no service runs it", with no push (unless its package counts as live another way: a setuid or setgid file,
   scripts or architecture-independent files, or a file list not read whole). An exposed listener of one in the host's
-  network namespace reads "Exposure not known" on the inventory; one in a network namespace of its own (an LXC or nspawn
-  container with its own address) is not seen at all. A chroot into a folder of the host's own tree that holds a system of its own counts as the host's, but the tree's
+  network namespace reads "Exposed, by no program listed here" on the inventory; one in a network namespace of its own
+  (an LXC or nspawn container with its own address) is not seen at all. A chroot into a folder of the host's own tree that holds a system of its own counts as the host's, but the tree's
   own packages are never judged. A process in the host's mount namespace (a packaged browser's sandboxed children) is
   the host's whatever its root, and one that chroots itself into a folder of the host's own tree (avahi) is the host's
   in any mount namespace while that folder stands.

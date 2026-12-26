@@ -2150,12 +2150,13 @@ def tunneled(sock, targets, ips):
 
 
 def exposed_flags(socks, targets, own):
-    """{pid: [exposed:* words]}, each word once, for the listeners in `socks`."""
+    """{pid: [exposed:* words]}, each word once, for the listeners in `socks`; the kernel's own, which no process holds,
+    under None."""
     ips = {_ip(a) for a in own}
     found = {}
     for sock in socks:
         for flag in sock_flags(sock, targets, ips):
-            for pid in sock.pids:
+            for pid in sock.pids or [None]:
                 words = found.setdefault(pid, [])
                 if flag not in words:
                     words.append(flag)
@@ -2265,21 +2266,19 @@ def unknown_text(unknown):
 
 
 def unclaimed(socks, procs, taken, targets, ips):
-    """`name:port` of each exposed listener held by a pid not in `taken`, and `kernel:<port>` of one the kernel holds.
-    `taken` is what the caller has accounted for: the host's processes (the inventory leaves out an owned process whose
-    package has no row, when the package list was answered) and the members of a host-network container. What is left
-    is a process with a root and a mount namespace of its own that no container claims and that isn't chrooted into a
-    folder of the host's tree, and one whose root can't be read (`processes` and `chrooted` skip it). A card line says
-    so, since a row would be a false "not exposed". Only a listener in the host's network namespace is in `socks` at
-    all: one in a network namespace of its own (a container with an address of its own) is never seen."""
+    """`name:port` of each exposed listener held by a pid not in `taken`, which is what the caller has a row for: the
+    host's processes (the inventory leaves out an owned process whose package has no row, when the package list was
+    answered) and the members of a host-network container. What is left is a process with a root and a mount namespace of
+    its own that no container claims and that isn't chrooted into a folder of the host's tree, and one whose root can't be
+    read (`processes` and `chrooted` skip it). It has no row to flag, so a card line names it. A listener the kernel holds
+    has the kernel's row (`exposed_flags`). Only a listener in the host's network namespace is in `socks` at all: one in a
+    network namespace of its own (a container with an address of its own) is never seen."""
     comm = {p.pid: program_name(p.comm, p.exe, p.argv) for p in procs}
     found = set()
     for sock in socks:
         if not sock_flags(sock, targets, ips):
             continue
-        for pid in sock.pids or [None]:
-            if pid is None:
-                found.add("kernel:%d" % sock.port)
-            elif pid not in taken:
+        for pid in sock.pids:
+            if pid not in taken:
                 found.add("%s:%d" % (clean_name(comm.get(pid) or (sock.names or ["pid %d" % pid])[0], 20), sock.port))
     return found
