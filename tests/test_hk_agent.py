@@ -6790,21 +6790,25 @@ def test_a_verdict_makes_the_turn_a_persons_only_when_a_person_tapped_it(one_slo
 
 
 @pytest.mark.parametrize("ends", ["done", "stopped", "stopped while limited", "stopped, then a restart",
-                                  "stopped, tapped as it leaves, then a restart"])
+                                  "stopped, tapped as it leaves, then a restart", "given up at a second restart"])
 def test_whose_a_turn_was_goes_with_its_end_and_with_a_stop(tmp_path, fake, clock, daemon, gate, ends):
     """The next turn on the case, which nobody asked for, is nobody's: its end says nothing."""
-    first = {"done": GOOD, "stopped": WORKING, "stopped while limited": out_of_limit(clock.t + 600)}.get(ends, LEAVING)
-    play(fake, first, [{"text": "by itself"}, {"wait_file": str(gate)}] + GOOD)
+    first = {"done": [GOOD], "stopped": [WORKING], "stopped while limited": [out_of_limit(clock.t + 600)],
+             "given up at a second restart": [WORKING, WORKING]}.get(ends, [LEAVING])
+    play(fake, *first, [{"text": "by itself"}, {"wait_file": str(gate)}] + GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
     if ends == "stopped while limited":
         settle(runner, clock, cid, "limited")
     elif ends != "done":
         wait_until(lambda: "working" in texts(runner, cid, "claude"))
-    if ends != "done":
+    if "stopped" in ends:
         clock.t += runner.TYPED_PUSH_S
         runner.stop_turn(cid, "", clock.t)
         assert row(runner, cid)["agent_asked_at"] is None
+    elif ends != "done":    # a restart carries it on, and the next one gives it up
+        runner = daemon.boot()
+        wait_until(lambda: texts(runner, cid, "claude").count("working") == 2)
     if "tapped" in ends:
         runner.look(cid, clock.t)
     if "restart" in ends:
@@ -6817,7 +6821,7 @@ def test_whose_a_turn_was_goes_with_its_end_and_with_a_stop(tmp_path, fake, cloc
     clock.t += runner.TYPED_PUSH_S
     gate.write_text("")
     settle(runner, clock, cid)
-    assert [p for p in result_pushes(runner) if "out of limit" not in p[1]] == []
+    assert [p for p in result_pushes(runner) if "out of limit" not in p[1] and "cut off" not in p[1]] == []
 
 
 def test_typed_words_that_a_claude_turns_decision_takes_along_keep_the_turn_theirs(runner, fake, clock, monkeypatch):
