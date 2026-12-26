@@ -1001,7 +1001,8 @@ def test_an_accept_tells_how_it_ended_however_soon(phone, tmp_path, goes, by):
     failed = goes in ("fails at once", "cannot start")
     assert phone.until(cid, "idle")["agent_last"] == ("failed" if failed else "ok")
     said = "hub: Claude %s: Set up the mirror" % ("failed" if failed else "finished")
-    assert [end for end in phone.ends() if end != "hub: Claude Code is failing"] == [said] * (by == USER)
+    # a failed turn that nobody asked for says once that Claude Code is failing; the user's Accept says its own end, only
+    assert [end for end in phone.ends() if by == USER or end != "hub: Claude Code is failing"] == [said] * (by == USER)
     assert phone.engine.store.case(cid)["agent_push_result"] == 0    # a later turn of the case is a turn of its own
 
 
