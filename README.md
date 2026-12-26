@@ -754,8 +754,9 @@ line (after a backslash it changes what runs) is shown as an escape such as `\u2
 on the page and in `hk` alike. `/api/status`, which every client polls, shows each prompt's text cut to 400 characters
 (`cut`).
 A prompt on a closed case still counts under Needs you, once per case. A Dismiss that closes an open case
-also stops its turn, or cancels what it had queued or held for a limit; a Dismiss on a case that had closed already (a
-settled capture's note) leaves a turn there, or an Ask waiting there, alone. A turn on a finding's case runs on when its
+also stops its turn, or cancels what it had queued or held for a limit; only a turn that dismisses its own case runs on
+to its end, and pushes as it would have. A Dismiss on a case that had closed already (a settled capture's note) leaves a
+turn there, or an Ask waiting there, alone. A turn on a finding's case runs on when its
 finding clears, and the case stays closed. `GET /api/cases/<id>?after=<line id>` returns only the newer lines, with the open prompts cut as the
 status's are and no `evidence`.
 

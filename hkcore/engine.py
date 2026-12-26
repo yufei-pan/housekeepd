@@ -28,7 +28,7 @@ from hkcore.blocks import (LEVEL_ORDER, LINE_CUT, LINE_MAX, Walker, buttons_for,
                            group_face, one_line, parse, verdict_text)
 from hkcore.buttons import ButtonFilter
 from hkcore.cases import (EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S, UNREACHABLE, USER, CaseBook,
-                          _dismiss_refused, _reason, needs_you, note_refused, scout_turn_on, weigh_due)
+                          _dismiss_refused, _reason, needs_you, note_refused, scout_turn_on, turn_name, weigh_due)
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.inventory import InventoryFilter
@@ -1860,8 +1860,9 @@ class Engine:
         several, one that is not a note of the first one's fold, by _fold_of), so a list
         that holds one it refuses changes nothing. The checks and the closes are under the
         engine's lock, so two taps close each case and note once. A turn stops only on a case this tap closed: one that
-        had closed already keeps its turn (a look on a settled capture is what its Ask Claude is for). The stop and the
-        telling are out of the case's locks: they write to a process."""
+        had closed already keeps its turn (a look on a settled capture is what its Ask Claude is for). Nor is a turn stopped
+        by its own Dismiss: it ends by itself, and tells how, as an Accept promised. The stop and the telling are out of
+        the case's locks: they write to a process."""
         ids = list(dict.fromkeys(case_ids))
         with self._lock:
             fold = None
@@ -1894,7 +1895,8 @@ class Engine:
                     if was_open:
                         stop.append(cid)
         for cid in stop:
-            self.agent.stop_turn(cid, "dismissed", now)
+            if by != turn_name(cid):
+                self.agent.stop_turn(cid, "dismissed", now)
         return done
 
     def _fold_of(self, case):

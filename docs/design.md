@@ -2423,10 +2423,10 @@ as information, not orders), and never on `SCOUT_TOOLS`.
   - Claude Code's flag for a call that auto mode's check did not run on (`auto_mode_unchecked`) goes only to a host that
     declares it; housekeepd doesn't, as that would turn those calls into prompts.
 - *How a prompt ends.* An answer; a `control_cancel_request`, which voids it with no answer sent; the process's end or a
-  Stop, which void it (a Dismiss stops the turn too, and a Resolve that closes the case by the person's word; one whose
-  check settles it, or leaves the case open, lets the turn go on); a restart, which voids it, and the turn it carries on
-  asks again (*Restart*, above); or, on a scout, the next day's look, which denies it with `TAKEN_OVER`. Nothing denies a prompt by
-  time: on a note, a Look into it or a typed ask it waits for the user, a day or a week. An answer after an hour costs a
+  Stop, which void it (a Dismiss stops the turn too, unless that turn gave it, and a Resolve that closes the case by the
+  person's word; one whose check settles it, or leaves the case open, lets the turn go on); a restart, which voids it,
+  and the turn it carries on asks again (*Restart*, above); or, on a scout, the next day's look, which denies it with
+  `TAKEN_OVER`. Nothing denies a prompt by time: on a note, a Look into it or a typed ask it waits for the user, a day or a week. An answer after an hour costs a
   cold re-read of the conversation, since Claude's prompt cache keeps it an hour: a cost, never a reason to deny. Each
   writes one `asked` line. A `result` while one is open
   keeps stdin open, and the grace starts when it ends (a subagent's prompt is the case: the main turn's tools are
@@ -3367,11 +3367,13 @@ only for a cut one). A blank `after` means none, and anything but a line id is a
 logged, whatever its path or query.
 
 `Engine.dismiss_cases` is what the Dismiss tap calls (`dismiss_case` for one id): `cases.dismiss`, then `agent.stop_turn`
-out of the case's locks, for each case this tap closed while it was open. So a Dismiss that closes a case during a turn
-interrupts it and voids its prompts, and one that closes a `queued` or `limited` case cancels it, so a case a Dismiss
-closes can't spawn later. A Dismiss on a case that had closed already (the note of a settled capture) leaves its turn,
-or an Ask held or queued there, alone: an Ask on a closed capture is a look the user asked for, and dismissing the note
-says "I've seen it", not "cancel my question". A finding's case refuses Dismiss (but a tool's note's, below, and a
+out of the case's locks, for each case this tap closed while it was open, but for the case of the turn that gave the
+Dismiss (`by` is its `turn_name`): that turn ends by itself and pushes as it would have, so an accepted suggestion whose
+turn finds nothing left to do and dismisses it still tells how the Accept ended. So any other Dismiss that closes a case
+during a turn interrupts it and voids its prompts, and one that closes a `queued` or `limited` case cancels it, so a case
+a Dismiss closes can't spawn later. A Dismiss on a case that had closed already (the note of a settled capture) leaves
+its turn, or an Ask held or queued there, alone: an Ask on a closed capture is a look the user asked for, and dismissing
+the note says "I've seen it", not "cancel my question". A finding's case refuses Dismiss (but a tool's note's, below, and a
 person's own look, whose Dismiss closes it and stops its turn) and its turn goes on, and a finding that clears closes the
 case and leaves its turn running.
 
