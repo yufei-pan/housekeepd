@@ -2337,7 +2337,8 @@ function select(name, choices, value) {
   const s = el("select", { name, "data-param": name });
   if (!value) s.append(el("option", { value: "" }, "choose…"));
   for (const c of choices) {
-    s.append(el("option", { value: c, selected: value && c.toLowerCase() === String(value).toLowerCase() }, c));
+    // a Boolean: el() writes any other falsy value as an attribute, and `selected=""` on every option picks the last one
+    s.append(el("option", { value: c, selected: Boolean(value) && c.toLowerCase() === String(value).toLowerCase() }, c));
   }
   return s;
 }

@@ -2502,6 +2502,17 @@ test("a tool's Run form offers the hosts the server lists, whatever the status h
     ["choose…", "hub", "vps", "nas"]);
 });
 
+test("a form's list opens on choose… or on the default, never on the last choice", async () => {
+  // a browser shows the last option that has `selected`, whatever its value, so an attribute on every one shows the last
+  await pollWith({});
+  const params = { unit: { type: "choice", choices: ["a.service", "b.service"] },
+    level: { type: "choice", choices: ["low", "Mid", "high"], default: "mid" } };
+  await showTools({ ...TOOL, name: "restart", hosts: ["hub", "vps"], params });
+  const chosen = toolRow("restart").descendants().filter((e) => e.tagName === "SELECT")
+    .map((s) => s.children.filter((o) => "selected" in o.attrs).map((o) => o.textContent));
+  assert.deepEqual(chosen, [[], [], ["Mid"]]);    // the host, unit, level: with none selected the first shows, choose…
+});
+
 test("tool rows offer turn off, turn on and remove as they should", async () => {
   await pollWith({});
   await showTools(TOOL, { ...TOOL, name: "agent-tool", layer: "agent" },
