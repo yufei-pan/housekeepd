@@ -489,6 +489,19 @@ def test_a_charts_since_that_is_no_text_is_none_as_on_the_page():
     assert asked == ["/api/history?metric=m&points=40&host=hub"] * 3 + ["/api/history?metric=m&points=40&since=7d"]
 
 
+def test_a_charts_state_is_asked_for_with_its_history():
+    from hkcore import cli, term
+    asked = []
+
+    class Client:
+        def get_json(self, url):
+            asked.append(url)
+
+    term.render_stream('```chart\n{"metrics": ["a.x", "a.y"], "states": [{"metric": "a.pump & b"}], "since": "7d"}\n```\n', 80, False,
+                       cli.history_values(Client()))
+    assert asked == ["/api/history?metric=a.x&points=40&state=a.pump+%26+b&since=7d", "/api/history?metric=a.y&points=40&since=7d"]
+
+
 def test_a_chart_of_days_is_one_request_of_every_metric_and_its_name():
     from hkcore import cli
     asked = []

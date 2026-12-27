@@ -298,7 +298,7 @@ def over_time(data, width):
     often than the columns, and a blank in a hole and where nothing has been measured yet, or not any more."""
     start, span = data["from"], max(1, data["to"] - data["from"])
     cols, last, value = [None] * width, 0, None
-    for t, _, avg, _ in data["points"]:
+    for t, _, avg, *_ in data["points"]:
         if avg is None:
             value = None
             continue
@@ -476,13 +476,14 @@ BARS_MIN = 8    # and the least of all, a day in steps of three hours
 SPANS = {"24h": "24 h", "7d": "7 days", "30d": "30 days", "365d": "1 year"}    # as the page's row of ranges says them
 
 
-def _chart_line(label, room, data=None, numbers=None):
-    """`Battery 72 %  ▆▆▅▄▂▁▂▃▅▆▆  31 to 80 %, lowest 05:10`: the last value, the bars, and what they range over. `data` is an
-    answer of GET /api/history, `numbers` a tool's own, which have no unit and no times. In a narrow place first the words
-    after the bars go (the lowest, then the range, then since when), then bars, down to BARS_MIN."""
+def _chart_line(label, room, data=None, numbers=None, state=None):
+    """`Tank 72 % filling  ▆▆▅▄▂▁▂▃▅▆▆  31 to 80 %, lowest 05:10`: the last value, the word of its state where the chart
+    has one (`state`, chart_states), the bars, and what they range over. `data` is an answer of GET /api/history, `numbers` a
+    tool's own, which have no unit and no times. In a narrow place first the state's word goes, then the words after the bars
+    (the lowest, then the range, then since when), then bars, down to BARS_MIN."""
     nothing = safe(label) + ": (no data)"
     try:
-        then = since = ""
+        then = since = held = ""
         if data and data["points"]:
             last, low, high, unit, count = data["last"][1], data["low"][1], data["high"][1], data["unit"], data["count"]
             lowest, most = ", lowest " + charts.when(data["low"][0], time.time()), BARS
@@ -490,6 +491,8 @@ def _chart_line(label, room, data=None, numbers=None):
                 then = " (%s)" % charts.when(data["last"][0], time.time())
             if data["first"]:    # the history begins inside the window: the bars are not all of it
                 since = "since " + charts.when(data["first"], time.time())
+            if state and data.get("state") is not None:
+                held = " " + safe(state["words"][data["state"]])
         else:
             numbers = [float(x) for x in numbers if isinstance(x, (int, float)) and not isinstance(x, bool)
                        and math.isfinite(x)] if isinstance(numbers, list) else []
@@ -497,13 +500,13 @@ def _chart_line(label, room, data=None, numbers=None):
                 return nothing
             last, low, high, unit, count = numbers[-1], min(numbers), max(numbers), "", len(numbers)
             lowest, most = "", min(BARS, len(numbers))    # a few are not stretched across the line
-        head = "%s %s%s" % (safe(label), charts.amount(last, unit), then)
         # one sample: no change could be seen, and its lowest is its highest
         over = "" if count < 2 else "no change" if low == high else charts.spread(low, high, unit) + charts.beyond(low, high, unit)
         if count < 2 or low == high:
             lowest = ""
-        spare = room - vwidth(head) - 2
-        for said, tail in (((since, over), lowest), ((since, over), ""), ((since,), "")):
+        for word, said, tail in ((held, (since, over), lowest), ("", (since, over), lowest), ("", (since, over), ""), ("", (since,), "")):
+            head = "%s %s%s%s" % (safe(label), charts.amount(last, unit), word, then)
+            spare = room - vwidth(head) - 2
             words = ", ".join(w for w in said if w) + tail
             words = "  " + words if words else ""
             if spare - vwidth(words) >= min(most, BARS_WITH_WORDS):
@@ -524,6 +527,16 @@ def chart_metrics(spec):
     names = spec.get("names") if many else [spec.get("name")]
     names = [n if isinstance(n, str) else "" for n in names] if isinstance(names, list) else []
     return metrics, (names + [""] * len(metrics))[:len(metrics)]
+
+
+def chart_states(spec):
+    """The state a chart block gives each of the metrics that are drawn, as web/chart.js reads it: {"metric", "words": (for 0,
+    for 1)}, or None."""
+    states = spec.get("states") if isinstance(spec.get("metrics"), list) else [spec.get("state")]
+    text = lambda v: isinstance(v, str) and v.strip()
+    return [{"metric": s["metric"], "words": tuple(s[w] if text(s.get(w)) else w for w in ("off", "on"))}
+            if isinstance(s, dict) and text(s.get("metric")) else None
+            for s in (states if isinstance(states, list) else [])] + [None] * MAX_METRICS
 
 
 def of_days(spec):
@@ -569,7 +582,8 @@ def _chart(out, spec, width, history, wrap_to):
       {"title": T, "metric": M, "name": N | "metrics": [M, ...], "names": [N, ...], "host": H,
        "since": "24h", "to": T | "from": T, "to": T}
           the numbers come from the history store through the `history` callback; a name is what a person reads for its
-          metric, which is its own name without one;
+          metric, which is its own name without one. With "state": {"metric": M, "on": W, "off": W} ("states": [...] beside
+          "metrics") the last value has the word for what that second metric, stored as 1 or 0, was at it;
       {"title": T, "days": 14, "metrics": [M, ...], "names": [N, ...]}
           what each day says of results stored as 1 or 0, on every host that has them (_days);
       {"title": T, "series": {"name": [number, ...], ...}}
@@ -582,12 +596,12 @@ def _chart(out, spec, width, history, wrap_to):
     else:
         metrics, names = chart_metrics(spec)
         own, series, more = any(names), [], max(0, len(metrics) - MAX_METRICS)
-        for metric, name in zip(metrics[:MAX_METRICS], names):
+        for metric, name, state in zip(metrics[:MAX_METRICS], names, chart_states(spec)):
             try:
-                data = history(metric, spec) if history else None
+                data = history(metric, {**spec, "state": state}) if history else None
             except Exception:    # a chart that cannot be drawn is "(no data)", never a failed run
                 data = None
-            series.append((name or metric, {"data": data}))
+            series.append((name or metric, {"data": data, "state": state}))
     if title and (len(series) > 1 or own):
         _emit(out, title, "bold", wrap_to, "clip")
     # several charts that count back: their window, which the page's row of ranges or its time axes say

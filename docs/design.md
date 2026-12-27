@@ -3943,10 +3943,11 @@ drawn. Where the lowest and the highest print alike and are not, the difference 
 `hk history` (`7.5 to 7.5 TiB (+15.9 GiB)`: a counter that grew by a day's writes). A chart is a line:
 `Battery 72 %  ▆▆▅▄▂▁▂▃▅▆▆  31 to 80 %, lowest 05:10`, its bars on the scale the server gives, the window
 from edge to edge, a hole blank. It says what the page says: a last value that is `old` carries its time, a history that
-begins inside the window says `since <when>`, and one sample has no words of a change or a range. The bars are 40 columns where
-there is room; in a narrow place they give way down to 24 (one an hour of a day), then the words behind them go (the lowest
-first, then the range, then since when), then the bars again, down to 8. A block of several charts that counts back has
-`last 24 h` (or its `since`) over it. A chart of days is a sign a day, `-·····x····!·` (not measured, good, failed, mended),
+begins inside the window says `since <when>`, and one sample has no words of a change or a range. A chart with a `state` has its
+word behind the value (`Tank 72 % filling`); the bars have no colours. The bars are 40 columns where
+there is room; in a narrow place they give way down to 24 (one an hour of a day), then the state's word goes, then the words
+behind the bars (the lowest first, then the range, then since when), then the bars again, down to 8. A block of several
+charts that counts back has `last 24 h` (or its `since`) over it. A chart of days is a sign a day, `-·····x····!·` (not measured, good, failed, mended),
 as many rows side by side as fit, over a line that says what the signs mean (`term._days`). A history chart asks for at most 8 metrics, in
 the terminal as on the page, and says how many it left out: each is a request to the daemon (`term.MAX_METRICS`,
 `web/chart.js`).

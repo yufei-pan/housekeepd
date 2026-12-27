@@ -561,6 +561,8 @@ def history_values(client):
             q += [pair for named in zip(*term.chart_metrics(spec)) for pair in zip(("metric", "name"), named)]
         else:
             route, q, keys = "history", [("metric", metric), ("points", term.BARS)], ("host", "since", "from", "to")
+            if spec.get("state"):    # one of term.chart_states
+                q.append(("state", spec["state"]["metric"]))
         for key in keys:
             if spec.get(key) and (key != "since" or isinstance(spec[key], str)):    # as the page: one that is no text is none
                 q.append((key, str(spec[key])))

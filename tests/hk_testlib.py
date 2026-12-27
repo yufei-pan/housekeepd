@@ -389,14 +389,14 @@ def as_streamed(text, size):
     return out
 
 
-def history_answer(values, metric="m", host="hub", step=60, end=None):
+def history_answer(values, metric="m", host="hub", step=60, end=None, state=None):
     """What GET /api/history says of `values` (None: no sample), one every `step` seconds, the last at `end` (now): what a
-    `history` callback of term gives back."""
+    `history` callback of term gives back. `state`: the samples of a second metric, at the same times."""
     from hkcore import charts, term
     end = int(time.time()) if end is None else end
     start = end - step * (len(values) - 1)
-    rows = [(start + i * step, v, v, v, 1) for i, v in enumerate(values) if v is not None]
-    said = charts.answer(rows, start, end, term.BARS, every=step, now=end)
+    rows, states = ([(start + i * step, v, v, v, 1) for i, v in enumerate(of or ()) if v is not None] for of in (values, state))
+    said = charts.answer(rows, start, end, term.BARS, every=step, now=end, state=None if state is None else states, state_every=step)
     unit = charts.unit_of(metric)
     return {"metric": metric, "host": host, "unit": unit, "first": None,
             "scale": charts.scale(said["low"][1], said["high"][1], unit) if rows else None, **said}
