@@ -278,21 +278,37 @@ def said_of(samples, days=4):
 
 
 def test_a_day_says_how_its_result_ended():
-    nightly = [(h, 1) for h in range(-24, 96)]
+    """A result is stored for its own day alone (the tools' side), so a day's square is its own samples'."""
+    nightly = [(h, 1) for h in range(96) if h % 24 >= 4]    # from each night's run at 04:00 to midnight
     with_ = lambda zeros: said_of([(h, 0 if h in zeros else v) for h, v in nightly])
     assert said_of(nightly) == ["good"] * 4
-    # a night that failed at 03:00 reads 0 until the next night's run: the day it failed is the failed one, not the next
-    assert with_(range(27, 51)) == ["good", "failed", "good", "good"]
-    assert with_(range(27, 75)) == ["good", "failed", "failed", "good"]    # and the next night failed too
-    assert with_(range(27, 34)) == ["good", "mended", "good", "good"]    # tried again that morning, and it worked
-    assert with_({30, 40}) == ["good", "mended", "good", "good"] and with_({30, 47}) == ["good", "failed", "good", "good"]
-    assert with_(range(24, 30))[1] == "mended"    # it fell with the day's first sample, from the evening's 1
-    assert with_(range(80, 96)) == ["good", "good", "good", "failed"]    # today, not mended yet
+    assert with_(range(28, 48)) == ["good", "failed", "good", "good"]    # failed all day, and the next night's run is good
+    assert with_(range(28, 34)) == ["good", "mended", "good", "good"]    # tried again that morning, and it worked
+    assert with_(range(92, 96)) == ["good", "good", "good", "failed"]    # today, not mended yet
+    # an hourly backup failing from 22:00 on the first day to 10:00 on the second: every sample of both days counts
+    assert said_of([(h, 0 if 22 <= h < 34 else 1) for h in range(96)])[:3] == ["failed", "mended", "good"]
 
 
-def test_a_day_with_no_sample_says_so_and_what_came_before_the_first_one_is_no_fall():
+def test_a_day_with_no_sample_says_so_and_old_samples_count_as_their_bucket_does():
     assert said_of([]) == ["none"] * 4
     assert said_of([(30, 1), (80, 1)]) == ["none", "good", "none", "good"]
-    assert said_of([(30, 0), (31, 1)]) == ["none", "good", "none", "none"]    # nothing says that it fell that day
-    assert said_of([(-3, 1), (30, 0), (31, 1)])[1] == "mended"    # a host that was off fell when it was seen to
+    assert said_of([(30, 0), (31, 1)]) == ["none", "mended", "none", "none"]
+    # samples older than a while are kept as 5-minute buckets [time, lowest, average, highest, samples]: one that held a 0
+    # counts as one
+    bucket = lambda h, lo, hi: (T0 + h * 3600, lo, (lo + hi) / 2, hi, 5)
+    starts = [T0 + DAY * k for k in range(4)]
+    rows = [bucket(4, 1, 1), bucket(28, 0, 1), bucket(29, 1, 1), bucket(52, 0, 0), bucket(76, 1, 1), bucket(95, 0, 1)]
+    assert charts.days(rows, starts) == ["good", "mended", "failed", "failed"]
     assert set(charts.DAY_WORDS) == {"good", "failed", "mended", "none"}
+
+
+def test_a_night_with_no_value_is_a_hole_in_a_results_history():
+    """A result is stored only for its own day, so its history has a gap each night, from midnight to the run: no line is
+    drawn across it (`hk history updates.ok`, the card runs every 10 minutes)."""
+    rows = [(T0 + day * DAY + 600 * i, 1, 1, 1, 1) for day in (0, 1) for i in range(24, 144)]    # 04:00 to midnight
+    now = T0 + 2 * DAY
+    said = charts.answer(rows, T0 + 12 * 3600, now, 60, every=600, now=now)
+    [hole] = [p for p in said["points"] if p[1] is None]
+    assert T0 + DAY <= hole[0] <= T0 + DAY + 4 * 3600
+    bars = term.over_time({**said, "scale": charts.scale(1, 1, "")}, 36)    # a column an hour, from 12:00 on
+    assert bars[:12].strip() and bars[13:15] == "  " and bars[17:].strip()

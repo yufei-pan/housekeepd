@@ -1323,7 +1323,7 @@ class _Handler(BaseHTTPRequestHandler):
             hosts, one = self._metric_hosts(metric, host)
             hosts = [one] if one else [h for h in fleet if h in hosts]
             for h in hosts:
-                said = charts.days(self.server.engine.history(metric, h, starts[0] - 86400, until), starts)
+                said = charts.days(self.server.engine.history(metric, h, starts[0], until), starts)
                 rows.append({"name": " ".join(filter(None, (name, h if not name or len(hosts) > 1 else ""))), "metric": metric,
                              "host": h, "days": said})
         return {"days": starts, "rows": rows, "words": charts.DAY_WORDS}

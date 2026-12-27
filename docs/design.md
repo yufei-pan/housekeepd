@@ -3320,11 +3320,14 @@ In 180 slices a day, a month and a year are about 6 KB each (all rows of a year 
 instead, and `first` says when that is: a year of a metric two months old is not a line at the edge of an empty chart.
 
 **How the last days ended.** `GET /api/days?days=&metric=&name=&host=&to=` answers for results that a tool stores as 1 or 0
-(`updates.ok`: the last run went well) what each of the last `days` days of the hub's calendar says, today the last, or the
-day of `to` (`charts.days`): `failed` when the day's last value is 0, `mended` when it fell to 0 that day and ended at 1,
-`good`, or `none` with no sample. Not the day's lowest value: a night that failed at 03:00 reads 0 until the next night's run,
-so the next day's first hours hold it too, and one failed night would show as two. Today reads as it stands now: it is
-`failed` from midnight on while last night's failure lasts. `metric` and `name` may stand several times, in pairs. The answer
+for today alone what each of the last `days` days of the hub's calendar says, today the last, or the day of `to`
+(`charts.days`): `failed` when the day's last value is 0, `mended` when it ends at 1 after a 0, `good`, or `none` with no
+sample. A tool that stores such a result stores it for the day it is of: 0 when a run that ended today (the host's calendar
+day) failed, or one is overdue as it is judged now; 1 when nothing of that holds and a run ended today; nothing at all
+otherwise (`updates.ok`, `night_result`). A value that held the last run's result would stand in the next day's first hours
+too, and one failed night would be two red squares, or a failure across midnight a green one. So today is an outline until
+its run has come, a history of such a result has a gap each night, and a day whose run was missed is red once the job is
+overdue, the next one amber until its run has come. `metric` and `name` may stand several times, in pairs. The answer
 is `{days, rows, words}`: each day's start; a row `{name, metric, host, days}` for each metric and each host of the fleet
 that has it, in the fleet's order (with `host`, that one alone); and what a person reads for each of the four. A row goes by
 its metric's name, by its host where it has none, by both where a named metric has several hosts. `days` is at most 366, as

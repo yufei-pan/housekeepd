@@ -11,6 +11,7 @@ import time
 import pytest
 
 from hk_testlib import HK, load_run, modules_folder, py39
+from hkcore import charts
 from hkcore.blocks import parse, strip_spans
 from hkcore.notify import digest_text
 
@@ -1695,3 +1696,63 @@ def test_a_held_container_is_under_needs_you_pushes_nothing_and_closes_once_runs
     finally:
         engine.close()
         engine.store.close()
+
+
+# -- the result stored for a look back at the nights -----------------------------------------------------------------
+
+def nov(day, hour, minute=0):
+    """A time on the host's own clock in the first week of November 2026: the 5th is a Thursday."""
+    return time.mktime((2026, 11, day, hour, minute, 0, 0, 0, -1))
+
+
+def stored(tmp_path, now, result="success", ended=None, apps=None):
+    """What the card stores as `ok` at `now`: 1, 0 or None (nothing). The update unit's last run ended at `ended` (None:
+    it never ran) with `result`; `apps`, a (result, ended), is update.service's beside it on an apt host."""
+    unit = lambda result, ended: {"Result": result, "ExecMainExitTimestamp": mod.stamp_text(ended) if ended else "",
+                                  "InvocationID": NOTES_ID, "LoadState": "loaded"}
+    units = {"update.service": unit(result, ended)}
+    if apps:
+        units = {"apt-daily-upgrade.service": unit(result, ended), "update.service": unit(*apps)}
+    units["update.timer"] = {"LoadState": "loaded", "LastTriggerUSec": "n/a"}
+    has = has_only("apt-get", "unattended-upgrade") if apps else has_only("pacman")
+    _, text = go([], Systemd(units, {NOTES_ID: "== done\n"}), has=has, now=now, tmp=tmp_path)
+    said = blocks(text).get("metrics")
+    return None if said is None else int(said[0].split()[1])
+
+
+def test_the_stored_result_is_of_today_alone(monkeypatch, tmp_path):
+    """0 when a run that ended today failed or one is overdue now, 1 when nothing of that holds and a run ended today,
+    else nothing: a value read every few minutes would else hold the last night's result over the next day's first hours."""
+    monkeypatch.setenv("HK_HOST", "hub")
+    sat = lambda now=nov(7, 9), **kw: stored(tmp_path, now, **kw)
+    assert sat(ended=nov(7, 4)) == 1 and sat(ended=nov(7, 4), result="exit-code") == 0
+    assert sat(now=nov(7, 0, 30), ended=nov(6, 4)) is None    # today, before its run
+    assert sat(now=nov(7, 0, 30), ended=nov(6, 4), result="exit-code") is None    # that failure was yesterday's
+    assert sat(now=nov(7, 17), ended=nov(6, 4)) == 0 == sat(now=nov(7, 17), ended=nov(6, 4), result="exit-code")    # overdue
+    assert sat() is None    # never ran
+    # several units: any 0 wins, and one whose last run was yesterday and neither failed today nor is overdue says nothing
+    assert sat(ended=nov(7, 4), apps=("success", nov(6, 5))) == 1 == sat(ended=nov(7, 4), apps=("exit-code", nov(6, 5)))
+    assert sat(now=nov(7, 0, 30), ended=nov(6, 4), apps=("success", nov(6, 5))) is None
+    assert sat(ended=nov(7, 4), apps=("exit-code", nov(7, 5))) == 0 == sat(ended=nov(7, 4), apps=("success", nov(5, 5)))
+    assert sat(ended=nov(7, 4), apps=("success", None)) is None    # one never ran: the day isn't said to be good
+
+
+@pytest.mark.parametrize("runs, until, want", [
+    # fails on Friday and on Saturday at 03:00, mended on Saturday at 10:00
+    ([(nov(5, 3), "success"), (nov(6, 3), "exit-code"), (nov(7, 3), "exit-code"), (nov(7, 10), "success")], nov(7, 23),
+     ["failed", "mended"]),
+    # fails on Friday at 03:00, looked at on Saturday at 00:30: tonight's run hasn't come
+    ([(nov(5, 3), "success"), (nov(6, 3), "exit-code")], nov(7, 0, 30), ["failed", "none"]),
+    # a night missed: overdue from Friday 16:00, and Saturday, overdue until its run came, reads mended
+    ([(nov(5, 4), "success"), (nov(7, 4), "success")], nov(7, 23), ["failed", "mended"]),
+])
+def test_what_the_stored_results_make_of_friday_and_saturday(monkeypatch, tmp_path, runs, until, want):
+    monkeypatch.setenv("HK_HOST", "hub")
+    rows, now = [], nov(6, 0, 5)
+    while now <= until:    # the card every half hour
+        ended, result = [r for r in runs if r[0] <= now][-1]
+        value = stored(tmp_path, now, result=result, ended=ended)
+        if value is not None:
+            rows.append((int(now), value, value, value, 1))
+        now += 1800
+    assert charts.days(rows, [nov(6, 0), nov(7, 0)]) == want

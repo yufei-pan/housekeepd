@@ -631,11 +631,11 @@ def test_api_days_says_what_each_of_the_hubs_calendar_days_ended_with(srv):
     assert code == 200 and got == {
         "days": [at(24, 0), at(25, 0), at(26, 0)], "words": charts.DAY_WORDS, "rows": [
             # each host of the fleet that has it, in the fleet's order; one that left it has no row
-            {"name": "hub", "metric": "updates.ok", "host": "hub", "days": ["failed", "good", "good"]},
+            {"name": "hub", "metric": "updates.ok", "host": "hub", "days": ["failed", "mended", "good"]},
             {"name": "vps", "metric": "updates.ok", "host": "vps", "days": ["good", "failed", "none"]},
             {"name": "copy", "metric": "backups.ok", "host": "hub", "days": ["none", "none", "failed"]}]}
     assert got["days"][2] - got["days"][1] == 25 * 3600
-    assert e.calls[-1] == ("history", "backups.ok", "hub", at(24, 0) - 86400, to.timestamp())
+    assert e.calls[-1] == ("history", "backups.ok", "hub", at(24, 0), to.timestamp())    # from the first day's start
     names = lambda q: [r["name"] for r in get("days=1&" + q)[1]["rows"]]
     assert names("metric=updates.ok&name=Update") == ["Update hub", "Update vps"]
     assert names("metric=updates.ok&host=VPS") == ["vps"] and names("metric=updates.ok&name=Update&host=vps") == ["Update"]

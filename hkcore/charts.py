@@ -124,17 +124,15 @@ DAY_WORDS = {"good": "good", "failed": "failed", "mended": "mended the same day"
 
 def days(rows, starts):
     """One of DAY_WORDS for each of the calendar days that begin at `starts`: `failed` when its last value is 0, `mended` when
-    it fell to 0 that day and ended at 1, `good`, or `none` with no sample. A day that only began at 0 is good: a night that
-    failed at 03:00 reads 0 until the next night's run, some hours into the next day. `rows` are answer()'s, from well
-    before the first day: it can have fallen from the value it began with."""
-    last, fell, before = [None] * len(starts), [False] * len(starts), False
+    it ends at 1 after a 0, `good`, or `none` with no sample. A day is its own samples' alone: what stores such a result
+    stores it for today only. `rows` are answer()'s; a bucket of old samples counts as 0 when one of them was."""
+    last, zero = [None] * len(starts), [False] * len(starts)
     for t, lo, *_ in rows:
-        good, k = lo > 0, bisect.bisect_right(starts, t) - 1
+        k = bisect.bisect_right(starts, t) - 1
         if k >= 0:
-            last[k] = good
-            fell[k] = fell[k] or before and not good
-        before = good
-    return ["none" if end is None else "failed" if not end else "mended" if fallen else "good" for end, fallen in zip(last, fell)]
+            last[k] = lo > 0
+            zero[k] = zero[k] or lo <= 0
+    return ["none" if end is None else "failed" if not end else "mended" if failed else "good" for end, failed in zip(last, zero)]
 
 
 # -- the words ------------------------------------------------------------------------------------------------------------
