@@ -29,8 +29,8 @@ LOG_TAIL = 20    # a log block's lines in a dashboard's box: as many as the page
 MAX_METRICS = 8
 TWO_COLUMNS = 100    # columns from which the cards go side by side
 THREE_COLUMNS = 150    # and three across
-# and four only where a box (74, inner 70) holds every column of Power (36 + its Detail wrapped) and Backups (51 with
-# "vault not mounted", + its notes wrapped): at a 240 to 257 column terminal (a wide zellij pane) that is three wide boxes
+# and four only where a box (74, inner 70) holds every column of Power (36, its notes beside) and Backups (51 with
+# "vault not mounted", its notes beside or under): at a 240 to 257 column terminal (a wide zellij pane) that is three wide boxes
 FOUR_COLUMNS = 300
 MIN_WIDTH = 20
 _ERROR = re.compile(r"(?i)error|fail|fatal|panic")
@@ -414,7 +414,9 @@ def fit_columns(widths, room, gap=2):
 
 def _table(out, rows, width, wrap_to):
     """Markdown table rows as aligned columns (the header bold, the |---| row dropped). Wider than wrap_to, the last
-    column wraps onto more lines, then goes and the one before it wraps (fit_columns). Drawing costs what the rows hold:
+    column wraps onto more lines, then goes and the one before it wraps (fit_columns). A last column with no heading is a
+    column of notes, as on the page (web/md.js table), and is never dropped: each note stands beside its row where it fits
+    there whole, and else on lines of its own under it, dim. Drawing costs what the rows hold:
     a row's own cells are measured and drawn, no more of them than the terminal has columns, and a column that would
     start past the terminal's `width` isn't lined up (its cells follow after two spaces)."""
     room = wrap_to or width
@@ -425,6 +427,10 @@ def _table(out, rows, width, wrap_to):
     for row in sizes:
         for j, w in enumerate(row):
             widths[j] = max(widths[j], w)
+    last = len(grid[0]) - 1    # md.js `noted`: 3 to 9 columns under a head, and no heading over the last
+    noted = head and 2 <= last <= 8 and not grid[0][last] and widths[last] and any(widths[:last])
+    if noted:    # the columns before the notes are the table
+        del widths[last:]
     while widths and not widths[-1]:    # an empty last column takes no room
         widths.pop()
     if not widths:
@@ -439,10 +445,17 @@ def _table(out, rows, width, wrap_to):
         if head and i == 0 and not any(size):    # it has no heading, as on the page
             continue
         lead = "".join(c + " " * (w - n) + "  " for c, n, w in zip(row, size, pads))
-        last, n = (row[len(pads)], size[len(pads)]) if len(row) > len(pads) else ("", 0)
-        for k, piece in enumerate(wrap(last, most) if n > most else [last]):
+        end, n = (row[len(pads)], size[len(pads)]) if len(row) > len(pads) else ("", 0)
+        pieces = wrap(end, most) if n > most else [end]
+        note = row[last] if noted and len(row) > last else ""
+        if note and (wrap_to is None or at + most + 2 + size[last] <= wrap_to):    # it fits beside its row, whole
+            pieces[-1] += " " * (most - vwidth(pieces[-1])) + "  " + note
+            note = ""
+        for k, piece in enumerate(pieces):
             _emit(out, ((lead if k == 0 else " " * at) + piece).rstrip(), "bold" if head and i == 0 else None, wrap_to,
                   "clip", ready=True)
+        for line in wrap("  " + note, room, "  ") if note else ():
+            _emit(out, line, "dim", wrap_to, "clip", ready=True)
 
 
 def _dot(level, color):

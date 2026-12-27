@@ -3537,8 +3537,10 @@ word mean, when one is there. The mouse, or a finger in a card's detail, reads a
 
 A table whose last column has no heading (a column of notes) gives each of those cells a line of its own under its row,
 muted, where the place is narrow (`md.js` `table`, `style.css` `.noted`): three rows of a card of five columns took eight
-lines on a phone, and take six. A column with a name stays a column, however long: under its row its values would stand
-with no name.
+lines on a phone, and take six. The terminal does the same (`term._table`): a note stands beside its row where it fits there
+whole, and on lines of its own under it, dim, where it doesn't, so a narrow card drops none. A column with a name stays a
+column, however long: under its row its values would stand with no name, and in the terminal it wraps beside and then goes,
+as before (`term.fit_columns`).
 
 **One clock.** Every time the page draws is on the hub's clock, since the server's own words are ("since 14:05", a
 verdict's "the 03:00 run"), and the phone may be in another zone: a time in the timeline and a chart's axis are read by

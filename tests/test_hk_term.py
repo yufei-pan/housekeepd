@@ -451,6 +451,40 @@ def test_backups_keeps_its_state_before_its_notes():
     assert "input/output error" in "\n".join(rows) and rows[1].startswith("restic  backup")    # the note wraps
 
 
+NOTED = ("|  |  |  |  |\n|---|---|---|---|\n| Claude A | {{bar:93/50}} | 93% | $7967 · dec $15138 |\n"
+         "| ChatGPT | {{bar:65}} | 65% | 5h 29% 3h0m · month ends Jan 14 · {{warn:read 1h6m ago}} |\n| Cursor | {{bar:1}} | 1% |  |")
+
+
+def test_a_column_of_notes_goes_under_its_row_where_it_does_not_fit():
+    """A last column with no heading is notes, as on the page (web/md.js table): where bars had taken the room, the terminal
+    dropped it whole, and with it the cost, the login, "stale" and the age of a reading."""
+    draw = lambda width, md=NOTED: [unmark(t) for t, _ in stream_lines(md, width, wrap_to=width)]
+    top = "Claude A  █████┃████░  93%"
+    assert draw(80) == [top + "  $7967 · dec $15138",
+                        "ChatGPT   ███████░░░   65%  5h 29% 3h0m · month ends Jan 14 · read 1h6m ago",
+                        "Cursor    ░░░░░░░░░░   1%"]
+    # each note by itself: beside its row while it fits there whole, else on lines of its own under it
+    assert draw(50) == [top + "  $7967 · dec $15138", "ChatGPT   ███████░░░   65%",
+                        "  5h 29% 3h0m · month ends Jan 14 · read 1h6m ago", "Cursor    ░░░░░░░░░░   1%"]
+    assert draw(30) == [top, "  $7967 · dec $15138", "ChatGPT   ███████░░░   65%", "  5h 29% 3h0m · month ends Jan",
+                        "  14 · read 1h6m ago", "Cursor    ░░░░░░░░░░   1%"]
+    for width in range(20, 90):    # no width loses a word of a note, and no line is wider
+        rows = draw(width)
+        said = " ".join(" ".join(rows).split())
+        assert all(word in said.split() for word in "$7967 dec $15138 29% 3h0m month ends Jan 14 read 1h6m ago".split()), width
+        assert all(vwidth(row) <= width for row in rows), width
+    assert [s for _, s in stream_lines(NOTED, 50, wrap_to=50)] == [None, None, "dim", None]    # muted, as on the page
+    assert "\x1b[33mread 1h6m ago\x1b[0m" in "".join(paint(t, s, True) for t, s in stream_lines(NOTED, 80, wrap_to=80))
+    # `hk run` to a pipe wraps nothing: every note stands beside its row
+    assert [unmark(t) for t, _ in stream_lines(NOTED, 30)][1].endswith("read 1h6m ago")
+    # under a head with words, too; a column that has a name stays a column, and goes where there is no room for it
+    named = "| Backup | Job | State |  |\n|---|---|---|---|\n| restic | backup | ok | 196 snapshots, none of them late |"
+    assert draw(30, named) == ["Backup  Job     State", "restic  backup  ok", "  196 snapshots, none of them", "  late"]
+    assert draw(22, named.replace("State |  |", "State | Detail |")) == ["Backup  Job     State", "restic  backup  ok"]
+    two = "|  |  |\n|---|---|\n| a | one two three four five |"    # one column beside it is no table with notes
+    assert draw(16, two) == ["a  one two three", "   four five"]
+
+
 def test_a_span_wrapped_over_many_lines_keeps_its_colour_on_each():
     from hkcore.term import paint
     md = "| a | {{fail:repo could not read the snapshots folder at all today}} |"
@@ -764,14 +798,15 @@ def test_dashboard_draws_tables_as_columns_and_drops_strong_markers(width):    #
     assert body[0].startswith("Backups on hub:") and "**" not in "\n".join(body) and "__" not in "\n".join(body)
     table = body[body.index(next(l for l in body if l.startswith("Backup "))):body.index("after the table")]
     assert not any("|" in l and "a | b" not in l for l in table) and not any("---" in l for l in table)
+    under = [l for l in table if re.match(r"  \S", l)]    # the lines of a row's note, under it
+    rows = [l for l in table if l not in under]
     col = table[0].index("Job")
-    assert [l[col:col + 8].rstrip() for l in table if l[col:col + 8].strip()] == ["Job", "backup", "renderer", "work"]
-    rows = [l for l in table if l[:col + 8].strip()]
-    assert rows[0].index("State") == rows[1].index("ok") == rows[2].index("FAILED")
-    # the notes column wraps under itself (as on the page) instead of being clipped
-    note = table[0].index("State") + len("FAILED 2 h  ")
-    notes = " ".join(l[note:].strip() for l in table[table.index(rows[2]):table.index(rows[3])])
-    assert notes == "a | b, and a note long enough to be clipped" and not any(l.endswith("…") for l in table)
+    assert [l[col:col + 8].rstrip() for l in rows] == ["Job", "backup", "renderer", "work"]
+    assert rows[0].index("State") == rows[1].index("ok") == rows[2].index("FAILED") and rows[1].endswith("  12 snaps")
+    # the column with no heading is notes: one that doesn't fit beside its row stands under it (as on the page), whole
+    assert table[table.index(rows[2]) + 1:table.index(rows[3])] == under
+    assert " ".join(l.strip() for l in under) == "a | b, and a note long enough to be clipped"
+    assert not any(l.endswith("…") for l in table)
 
 
 def test_hk_run_draws_the_same_table():

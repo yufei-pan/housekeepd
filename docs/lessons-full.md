@@ -3627,3 +3627,15 @@ entries go last, in the same commit as the change:
 - Lesson: a value that says how the last event went, read by the clock, holds that event until the next one: across midnight,
   across a weekend. To say what a day brought, take where it ended and where it changed, never its lowest or its average,
   and test it with an event whose value outlives its day.
+
+## 2026-12-26 A column one client moves aside, no client drops
+- Changed: in the terminal a table's last column with no heading (a column of notes) is no longer wrapped down to 12
+  columns and then dropped: a note that doesn't fit beside its row stands on lines of its own under it, dim, as on the page
+  (`term._table`). `hk`, `hk tui` and `hwstat` draw it so; with no width to wrap to nothing changes.
+- Why we had to change: a card's rows became a table with a bar, which took 25 columns or so, and at ordinary widths the
+  terminal dropped the whole column: each account's cost, which one is logged in, "stale" and the age of a reading.
+- Original design was wrong because: a narrow table had two rules, the page's (notes go under their row) and the terminal's
+  (the last column wraps, then goes), and only the page's kept the words. Nobody saw it while the last column was a short
+  one that a wider card held.
+- Lesson: where one client moves a part aside for want of room, every client does, and none leaves it out without saying so.
+  When a change makes a row wider, look at every width each client draws it in, at what goes first.
