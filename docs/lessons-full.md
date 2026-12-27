@@ -3646,9 +3646,10 @@ entries go last, in the same commit as the change:
   When a change makes a row wider, look at every width each client draws it in, at what goes first.
 
 ## 2026-12-26 A caller that may do less is held at one door, by a list of what it may
-- Changed: a config key `page_viewers` (addresses, as `page_devices`): the user's login from such a device may GET `/wall/`,
-  `/static/`, `/api/status` and `/api/history`, and gets a 403 that says so for everything else. A config key `[paths] wall`:
-  a folder of the operator's own, served at `/wall/`. `/api/status` has `started`, when the daemon started.
+- Changed: a config key `page_viewers` (addresses, as `page_devices`): the user's login from such a device may GET
+  `/wall/`, `/static/`, `/api/status`, `/api/history` and `/api/days`, and gets a 403 that says so for everything else.
+  A config key `[paths] wall`: a folder of the operator's own, served at `/wall/`. `/api/status` has `started`, when the
+  daemon started.
 - Why we had to change: the user hung a screen on a wall to show how things are. In `page_devices` it could have answered
   prompts and run fixes, and so could every program on that machine.
 - Original design was wrong because: it knew two callers, the page and the CLI, and both may do everything. The routes below

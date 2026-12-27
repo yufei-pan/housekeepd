@@ -3299,17 +3299,17 @@ of them would carry the user's login. The device list is what keeps them out. A 
 names its address.
 
 **Who may only look.** That login from a device in `page_viewers` (read as `page_devices` is; a screen on a wall) is a
-`viewer`. `_route` asks once, right after `_user`: a viewer may GET `/wall/…`, `/static/…`, `/api/status` and
-`/api/history` (`_VIEWED`), and anything else, every POST among it, is a 403 that says so. No route below that line sees a
-viewer, so none has to know the word: several of them ask for more only of a `page`. The status it gets is whole but for
-the run code. A device in both lists is the user's.
+`viewer`. `_route` asks once, right after `_user`: a viewer may GET `/wall/…`, `/static/…`, `/api/status`,
+`/api/history` and `/api/days` (`_VIEWED`), and anything else, every POST among it, is a 403 that says so. No route
+below that line sees a viewer, so none has to know the word: several of them ask for more only of a `page`. The status
+it gets is whole but for the run code. A device in both lists is the user's.
 
-**The wall's folder.** `[paths] wall` names a folder of the operator's own, served at `/wall/` by the rule for `/static/` (the
-same names and types, the same CSP, never through a link); `/wall` and `/wall/` give its `wall.html`. Without the key they
-are 404. Such a page says what one place wants to see from across a room, in its own words for its own checks, so it
-is no part of this repo; what it may read is what the page reads, `/api/status` and `/api/history`. The status says
-`started`, when this daemon started: a page that stays open for weeks loads itself anew when that changes, so a new version
-reaches a screen that nobody reloads.
+**The wall's folder.** `[paths] wall` names a folder of the operator's own, served at `/wall/` by the rule for
+`/static/` (the same names and types, the same CSP, never through a link); `/wall` and `/wall/` give its `wall.html`.
+Without the key they are 404. Such a page says what one place wants to see from across a room, in its own words for its
+own checks, so it is no part of this repo; what it may read is what the page reads, `/api/status`, `/api/history` and
+`/api/days`. The status says `started`, when this daemon started: a page that stays open for weeks loads itself anew
+when that changes, so a new version reaches a screen that nobody reloads.
 
 **POSTs.** Every POST must be `application/json` and must not come from another web origin (`Origin`,
 `Sec-Fetch-Site`). That stops browsers. Other clients send no such headers, so a page run of a tool that takes a confirm

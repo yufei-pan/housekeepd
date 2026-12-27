@@ -11,7 +11,7 @@ identity header that is not let in gets a 403 naming its device, so adding a new
 can reach the socket at all (its folder is 0700, the socket 0600), so no other local user can forge the headers; a
 root process can (docs/limitations.md, "The agent runs as root, and its rules narrow it without walling it in").
 A device in `page_viewers` (a screen on a wall) with that login may only look: `_route` lets it GET the wall's folder, the
-page's files, the status and a metric's history (`_VIEWED`), and refuses everything else.
+page's files, the status, a metric's history and its days (`_VIEWED`), and refuses everything else.
 Event clients (firewatcher) send their own token from `[tokens]`; the client name is its key.
 
 Every POST must say `Content-Type: application/json` and must not come from another web origin (`Origin`
@@ -91,7 +91,7 @@ TYPES = {"html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf
          "svg": "image/svg+xml", "png": "image/png", "ico": "image/x-icon", "jpg": "image/jpeg"}
 _LAST_PIECE = re.compile(r"[^/?&= ]*\Z")    # what follows a request line's last separator
 _STATIC = re.compile(r"[A-Za-z0-9_.-]+\.(js|css|svg|png|ico)")
-_VIEWED = re.compile(r"/api/(status|history)|/wall|/(wall|static)/.*")    # all that a device in page_viewers may GET
+_VIEWED = re.compile(r"/api/(status|history|days)|/wall|/(wall|static)/.*")    # all that a device in page_viewers may GET
 VIEWER_REFUSED = "this device may only look: it is in page_viewers, not in page_devices"
 _OUT = re.compile(r"/out/(\d+)/([^/]+)")
 _OUT_NAME = re.compile(r"[A-Za-z0-9_.-]+\.(png|jpg)")    # what images.ImageFilter writes, by magic bytes: nothing else is served

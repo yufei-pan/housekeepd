@@ -1117,11 +1117,12 @@ def put_wall(srv):
 
 
 def test_a_viewing_device_may_only_look(srv):
-    """The wall's folder, the page's files, the status and a metric's history, by GET: nothing else, whatever it asks for."""
+    """The wall's folder, the page's files, the status, a metric's history and its days, by GET: nothing else, whatever it asks
+    for."""
     put_wall(srv)
     srv.engine.metric_hosts_result = {"power.soc_pct": ["hub"]}
     for path in ("/wall", "/wall/", "/wall/wall.html", "/wall/wall.js", "/wall/wall.css", "/static/app.js", "/api/status",
-                 "/api/history?metric=power.soc_pct"):
+                 "/api/history?metric=power.soc_pct", "/api/days?days=2&metric=power.soc_pct"):
         assert status_of(srv, "GET", path, SCREEN) == 200, path
     refused = (403, ANY, b'{"error": "this device may only look: it is in page_viewers, not in page_devices"}')
     srv.engine.calls.clear()
@@ -1135,7 +1136,7 @@ def test_a_viewing_device_may_only_look(srv):
                  "/api/suggest", "/api/suggest/withdraw", "/api/hold", "/api/safe/abc", "/api/safe/entry/1/remove",
                  "/api/safe/offer/1/approve", "/api/ask", "/api/ask/1/stop", "/api/ask/abc", "/api/scout", "/api/prompts/1",
                  "/api/prompt/abc/allow", "/api/tools/propose", "/api/tools/power/disable", "/api/proposals/1/approve",
-                 "/api/status", "/api/history", "/wall", "/wall/wall.js", "/static/app.js"):
+                 "/api/status", "/api/history", "/api/days", "/wall", "/wall/wall.js", "/static/app.js"):
         assert unix_request(srv.sock, "POST", path, headers={**SCREEN, **JSON}, body=code) == refused, path
     assert srv.engine.calls == []
 
