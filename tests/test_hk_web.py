@@ -669,6 +669,16 @@ def test_a_time_that_is_no_number_of_seconds_is_refused(srv):
         assert code == 400 and "expected an ISO time" in json.loads(body)["error"], (q, code, body)
 
 
+def test_a_time_that_no_calendar_has_is_refused(srv):
+    """A number of seconds past what a date can hold, or so near the calendar's start that no window of days can be counted back
+    from it: the sender's mistake, not the server's."""
+    srv.engine.metric_hosts_result = {"m": ["hub"]}
+    for path in ("/api/days?days=2&metric=m&to=1e18", "/api/days?days=2&metric=m&to=-1e18",
+                 "/api/days?days=2&metric=m&to=0001-01-01", "/api/history?metric=m&to=1e18", "/api/history?metric=m&from=1e12"):
+        code, _, body = unix_request(srv.sock, "GET", path, headers=user(srv))
+        assert code == 400 and "expected an ISO time" in json.loads(body)["error"], (path, code, body)
+
+
 def test_a_historys_holes_follow_how_often_the_metrics_tool_runs(srv):
     e, end = srv.engine, 1793523600
     e.metric_hosts_result = {"power.soc_pct": ["hub"]}

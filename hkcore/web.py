@@ -1483,20 +1483,21 @@ class _Handler(BaseHTTPRequestHandler):
                 "overview": overview, "left_out": left_out, "reads": reads}
 
     def _when(self, text, name):
-        """A timestamp, or an ISO date/time (local time unless it names a zone)."""
+        """A timestamp, or an ISO date/time (local time unless it names a zone), that the calendar has."""
+        zone = self.server.config.zone
         try:
-            t = float(text)
-        except ValueError:
-            t = None
-        if t is not None and math.isfinite(t):    # `nan` and `inf` are numbers to Python and no time: refused below
-            return t
-        try:
-            t = datetime.datetime.fromisoformat(text)
-        except ValueError:
+            try:
+                t = float(text)
+            except ValueError:
+                t = math.nan
+            if not math.isfinite(t):    # `nan` and `inf` are numbers to Python and no time: refused below
+                t = datetime.datetime.fromisoformat(text)
+                t = (t if t.tzinfo else t.replace(tzinfo=zone)).timestamp()
+            # a date can't hold every number, and /api/days counts back from the one asked: the longest it may
+            datetime.datetime.fromtimestamp(t, zone) - datetime.timedelta(days=DAYS_MAX)
+        except (ValueError, OverflowError, OSError):
             raise _Reply(400, "%s: expected an ISO time like 2026-11-01T08:00, got %r" % (name, text))
-        if t.tzinfo is None:
-            t = t.replace(tzinfo=self.server.config.zone)
-        return t.timestamp()
+        return t
 
     def _run(self, who):
         req = self._read_json()
