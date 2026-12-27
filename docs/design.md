@@ -3341,7 +3341,7 @@ day) failed, or one is overdue as it is judged now; 1 when nothing of that holds
 otherwise (`updates.ok`, `night_result`). A value that held the last run's result would stand in the next day's first hours
 too, and one failed night would be two red squares, or a failure across midnight a green one. So today is an outline until
 its run has come, a history of such a result has a gap each night, and a day whose run was missed is red once the job is
-overdue, the next one amber until its run has come. `metric` and `name` may stand several times, in pairs. The answer
+overdue, and the next one red until its run has come, then amber. `metric` and `name` may stand several times, in pairs. The answer
 is `{days, rows, words}`: each day's start; a row `{name, metric, host, days}` for each metric and each host of the fleet
 that has it, in the fleet's order (with `host`, that one alone); and what a person reads for each of the four. A row goes by
 its metric's name, by its host where it has none, by both where a named metric has several hosts. `days` is at most 366, as
@@ -3554,7 +3554,8 @@ word mean, when one is there. The mouse, or a finger in a card's detail, reads a
 
 A table whose last column has no heading (a column of notes) gives each of those cells a line of its own under its row,
 muted, where the place is narrow (`md.js` `table`, `style.css` `.noted`): three rows of a card of five columns took eight
-lines on a phone, and take six. The terminal does the same (`term._table`): a note stands beside its row where it fits there
+lines on a phone, and take six. The terminal does the same (`term._table`), for rows with no head at all too (the host card's
+disks): a note stands beside its row where it fits there
 whole, and on lines of its own under it, dim, where it doesn't, so a narrow card drops none. A column with a name stays a
 column, however long: under its row its values would stand with no name, and in the terminal it wraps beside and then goes,
 as before (`term.fit_columns`).

@@ -414,8 +414,8 @@ def fit_columns(widths, room, gap=2):
 
 def _table(out, rows, width, wrap_to):
     """Markdown table rows as aligned columns (the header bold, the |---| row dropped). Wider than wrap_to, the last
-    column wraps onto more lines, then goes and the one before it wraps (fit_columns). A last column with no heading is a
-    column of notes, as on the page (web/md.js table), and is never dropped: each note stands beside its row where it fits
+    column wraps onto more lines, then goes and the one before it wraps (fit_columns). A last column with no heading, or
+    in rows without a head, is a column of notes, as on the page (web/md.js table), and is never dropped: each note stands beside its row where it fits
     there whole, and else on lines of its own under it, dim. Drawing costs what the rows hold:
     a row's own cells are measured and drawn, no more of them than the terminal has columns, and a column that would
     start past the terminal's `width` isn't lined up (its cells follow after two spaces)."""
@@ -427,8 +427,10 @@ def _table(out, rows, width, wrap_to):
     for row in sizes:
         for j, w in enumerate(row):
             widths[j] = max(widths[j], w)
-    last = len(grid[0]) - 1    # md.js `noted`: 3 to 9 columns under a head, and no heading over the last
-    noted = head and 2 <= last <= 8 and not grid[0][last] and widths[last] and any(widths[:last])
+    # md.js `noted`: 3 to 9 columns, no heading over the last; rows with no head at all, too, which the page makes room for by
+    # narrowing. A row with more cells than that keeps them all: then the last column is no notes
+    last = len(grid[0]) - 1
+    noted = 2 <= last <= 8 and last == len(widths) - 1 and not (head and grid[0][last]) and widths[last] and any(widths[:last])
     if noted:    # the columns before the notes are the table
         del widths[last:]
     while widths and not widths[-1]:    # an empty last column takes no room
@@ -449,7 +451,7 @@ def _table(out, rows, width, wrap_to):
         pieces = wrap(end, most) if n > most else [end]
         note = row[last] if noted and len(row) > last else ""
         if note and (wrap_to is None or at + most + 2 + size[last] <= wrap_to):    # it fits beside its row, whole
-            pieces[-1] += " " * (most - vwidth(pieces[-1])) + "  " + note
+            pieces[-1] += " " * (most - vwidth(pieces[-1]) if at + most + 2 <= room else 0) + "  " + note
             note = ""
         for k, piece in enumerate(pieces):
             _emit(out, ((lead if k == 0 else " " * at) + piece).rstrip(), "bold" if head and i == 0 else None, wrap_to,

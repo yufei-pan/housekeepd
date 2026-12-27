@@ -483,6 +483,24 @@ def test_a_column_of_notes_goes_under_its_row_where_it_does_not_fit():
     assert draw(22, named.replace("State |  |", "State | Detail |")) == ["Backup  Job     State", "restic  backup  ok"]
     two = "|  |  |\n|---|---|\n| a | one two three four five |"    # one column beside it is no table with notes
     assert draw(16, two) == ["a  one two three", "   four five"]
+    # rows with no head at all, as the host card's disks are: "free" goes under its row, never away
+    disks = "| /var/lib/cache | {{bar:97}} | {{fail:97%}} | 16 GiB free |\n| / | {{bar:48}} | 48% | 416 GiB free |"
+    assert draw(60, disks) == ["/var/lib/cache  ██████████  97%  16 GiB free", "/               █████░░░░░  48%  416 GiB free"]
+    assert draw(40, disks) == ["/var/lib/cache  ██████████  97%", "  16 GiB free", "/               █████░░░░░  48%", "  416 GiB free"]
+
+
+def test_a_row_with_more_cells_than_its_head_keeps_them():
+    """A `|` in a command that Claude wrote into a table: the words after it are drawn, as on the page."""
+    for md in ("| a | b |  |\n|---|---|---|\n| x | `ps | grep foo` | why |", "| x | y | z |\n| x | `ps | grep foo` | why |"):
+        for width in (None, 80):
+            text = " ".join(unmark(t) for t, _ in stream_lines(md, 80, wrap_to=width))
+            assert all(word in text for word in ("ps", "grep foo", "why")), (md, width)
+
+
+def test_a_long_cell_before_the_notes_does_not_push_the_other_notes_out():
+    md = "| a | b |  |\n|---|---|---|\n| " + "w" * 90 + " | y | n |\n| x | y | n |"
+    rows = [unmark(t) for t, _ in stream_lines(md, 80)]
+    assert len(rows[-1]) < 80 and rows[-1].split() == ["x", "y", "n"]    # nothing wraps here (`hk run` in a terminal)
 
 
 def test_a_span_wrapped_over_many_lines_keeps_its_colour_on_each():
