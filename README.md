@@ -266,8 +266,10 @@ folders in `housekeepd.toml`:
 style). It reads what the page reads: `GET /api/status`, whose `started` changes when housekeepd starts anew (a page
 that nobody reloads can then load itself), `GET /api/history` and `GET /api/days`. List the screen's address in
 `page_viewers`, not in `page_devices`: it gets those, `/wall/` and `/static/` and nothing else, so nobody at it, and no
-program on it, can tap, run or answer anything. It does get the whole status, with the names of your open sessions and
-the first 400 characters of a command that waits for your Allow.
+program on it, can tap, run or answer anything. It does read the whole status, all but the run code: every card's
+text; each open case with its title (for a conversation you started, your own words) and its reason; the first 400
+characters of a command or a plan that waits for your Allow, and Claude's questions in full, with their options; and your
+open sessions, with their names and the links to them.
 
 **Off-limits paths.** Some paths must never be touched, such as a pooled mount whose `statvfs` would wake every
 sleeping disk behind it. List them per host in `hosts.toml`, as `off_limits = ["/srv/pool*", "/srv/parity"]`.
