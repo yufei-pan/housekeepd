@@ -15,7 +15,7 @@ import time
 import traceback
 
 from hkcore import scrub
-from hkcore.blocks import one_line as _line
+from hkcore.blocks import one_line as _line, strip_bars
 from hkcore.config import find_host
 from hkcore.llm import LLMError
 from hkcore.notify import clean_text
@@ -930,7 +930,7 @@ class Triage:
             return text, text, None
         output = r.output if r.ok else "%s\n(the run did not finish cleanly: %s)" % (r.output, r.reason or "failed")
         output = scrub.redact(output, self._known())    # before the cap and the timeline line, which store it cut
-        return output, output, getattr(r, "run_id", None)
+        return strip_bars(output), output, getattr(r, "run_id", None)    # a bar's number stands beside it
 
     def run_one(self, case):
         """One triage of `case`, to its verdict or its failure. Never raises."""

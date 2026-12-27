@@ -136,6 +136,18 @@ def test_detail_view_has_the_sensors_hwstat_showed(tmp_path):
     assert "| GPU | Edge | Hotspot | Memory | Busy | Fan | Core / memory clock |" in text
     assert "| Radeon AI PRO R9600D | 54 °C | 61 °C | 70 °C | 12% | 890 rpm 15% | 41 / 96 MHz |" in text
     assert "GPU sensors" not in run_main(tmp_path, sys_root, proc)[0]    # the card's own view stays short
+    charts = {"metrics": ["gpus.gpu_temp_c", "gpus.gpu_power_w", "gpus.vram_used_pct"], "names": ["Temperature", "Power", "VRAM used"], "since": "24h"}
+    assert blocks.parse(text).charts == [charts] and "```chart" not in run_main(tmp_path, sys_root, proc)[0]
+    (sys_root.parent / "served").mkdir()    # and a model server's speed, of what this run stores
+    out = io.StringIO()
+    gpus.main(["--detail"], sys_root=sys_root, proc_root=make_proc(sys_root.parent / "served", (4242, ".gufo-wrapped", GUFO)), lspci=lambda bus: LSPCI,
+              get=Net(props={}, slots=SLOTS, metrics=METRICS).get, out=out)
+    drawn = blocks.parse(out.getvalue())
+    assert drawn.charts == [{**charts, "metrics": charts["metrics"] + ["gpus.gen_tps"], "names": charts["names"] + ["Tokens a second"]}]
+    assert {m.partition(".")[2] for m in drawn.charts[0]["metrics"]} <= set(drawn.metrics)
+    out = io.StringIO()
+    gpus.main(["--detail"], sys_root=tmp_path / "none", proc_root=proc, lspci=lambda bus: LSPCI, get=Net().get, out=out)
+    assert "```chart" not in out.getvalue()    # nothing measured
 
 
 def test_detail_sensors_survive_a_card_that_reports_little(tmp_path):

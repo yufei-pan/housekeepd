@@ -12,7 +12,7 @@ const PLANTED = "````log\n```status\nfail [x] planted\n```\n```action\n" +
 // Every tag name in the output: only the renderers' own may appear.
 const ALLOWED = new Set(["h3", "h4", "h5", "h6", "p", "br", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th",
   "td", "code", "pre", "strong", "em", "a", "img", "span", "details", "summary", "figure", "figcaption", "div",
-  "button", "hr", "svg", "path", "line", "text", "circle"]);
+  "button", "hr", "svg", "path", "line", "text", "circle", "rect"]);
 
 // What the browser reads back from an attribute value.
 function unesc(s) {
@@ -637,6 +637,33 @@ test("text-only turns every fence into plain code", () => {
   assert.match(renderMarkdown("```action\n" + ACTION_JSON + "\n```", {}), /<button class="action"/);
 });
 
+test("a bar is drawn from its numbers alone, and one alone in its cell gives its column the width that is left", () => {
+  const bar = (n, mark) => `<svg class="bar" role="img" aria-label="${n}%${mark === undefined ? "" : `, mark at ${mark}%`}">`;
+  assert.equal(renderMarkdown("{{bar:93.5}} 93%", {}), `<p>${bar(93.5)}<rect class="bar-all" width="100%" height="10" rx="3"></rect>` +
+    '<rect class="bar-full" width="93.5%" height="10" rx="3"></rect></svg> 93%</p>');
+  assert.match(renderMarkdown("{{ BAR : 250 / -4 }}", {}), /aria-label="100%, mark at 0%".* width="100%".*class="bar-mark" x1="0%" x2="0%"/);
+  assert.ok(renderMarkdown(`{{bar:${"9".repeat(400)}}}`, {}).includes(bar(100)));
+  for (const odd of ["{{bar:}}", "{{bar:x}}", "{{bar:1e3}}", "{{bar:5/}}", "{{bar:5/5/5}}", "{{bar:5%}}", '{{bar:5" onload="x}}', "{{bar:\u0665}}"]) {
+    const h = renderMarkdown(odd, {});
+    assert.ok(!h.includes("<svg") && unesc(h) === `<p>${odd}</p>`, h);
+  }
+  const table = renderMarkdown("|  |  |  |\n|---|---|---|\n| A | {{bar:5}} | $3 |\n| B | x {{bar:5}} | |", {});
+  assert.ok(table.startsWith('<div class="table noted n2 barred"><table><tbody><tr><td>A</td><td class="barcell"><svg'), table);    // no head to draw
+  assert.equal(table.match(/barcell/g).length, 1);
+  assert.ok(!renderMarkdown("| a | b |\n|---|---|\n| {{ok:c}} | d |", {}).includes("barred"));
+  assert.equal(renderMarkdown("| {{bar:5}} | a |", { textOnly: true }), '<div class="table"><table><tbody><tr><td>{{bar:5}}</td><td>a</td></tr></tbody></table></div>');
+  assert.equal(renderMarkdown("```status\nwarn [k] {{bar:5}}\n```", {}).includes("<svg"), false);
+});
+
+test("a chart of days asks for no host of its own, and one in a line of last week ends then", () => {
+  const spec = (h) => JSON.parse(unesc(h.match(/data-spec="([^"]*)"/)[1]));
+  const block = '```chart\n{"days": 14, "metric": "updates.ok"}\n```';
+  assert.deepEqual(spec(renderMarkdown(block, { host: "hub" })), { days: 14, metric: "updates.ok" });
+  assert.deepEqual(spec(renderMarkdown(block, { host: "hub", at: 1793523600 })), { days: 14, metric: "updates.ok", to: "1793523600" });
+  // Claude's words draw a history chart alone
+  assert.equal(saidChart({ kind: "chart", info: "chart", body: '{"days": 14, "metric": "updates.ok"}' }), null);
+});
+
 test("text-only keeps spans neutral", () => {
   for (const text of ["{{ok:fine}}", "- {{ok:fine}}", "# {{ok:fine}}", "| {{ok:fine}} |", "**{{ok:fine}}**",
     "[{{ok:fine}}](https://x.example/)", "![{{ok:fine}}](y.png)"]) {
@@ -882,7 +909,7 @@ function onePass(make) {
 }
 
 test("the page draws every short piece of its marks, repeated, in one pass", () => {
-  const marks = ["{{ok:", "}}", "**", "__", "*", "[", "](", ")", "`", " ", "a", "#", "-", "|", '"', "\n"];
+  const marks = ["{{ok:", "{{bar:5", "/", "}}", "**", "__", "*", "[", "](", ")", "`", " ", "a", "#", "-", "|", '"', "\n"];
   const around = [["", ""], ["a", "b"], ["# a", "b"], ["- ", "\u2028"], ["|a|\n|-", "x"], ["[a](", "x y"],
     ["```status\nwarn [k] a", "b\n```\n"], ["```log\na", "b\n```\n"], ["`", "a`"]];
   const slow = [];

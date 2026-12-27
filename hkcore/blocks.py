@@ -23,6 +23,10 @@ KINDS = ("status", "metrics", "chart", "log", "action", "detail")
 # keep the text. A marker with any other level stays as written.
 SPAN_LEVELS = ("ok", "note", "warn", "fail", "dim")
 SPAN = re.compile(r"\{\{([ \tA-Za-z]+):((?:(?!\{\{)[^\n\r])+?)\}\}")
+# A bar in tool markdown: {{bar:93}}, how full something is from 0 to 100, or {{bar:93/50}} with a mark at 50 (hktool's
+# bar()). The page (web/md.js) and the terminal (term.py) draw it; the number it stands for is text beside it, so a
+# plain-text use leaves nothing in its place. What holds no plain number stays as written.
+BAR = re.compile(r"\{\{[ \t]*bar[ \t]*:[ \t]*(-?[0-9]+(?:\.[0-9]+)?)[ \t]*(?:/[ \t]*(-?[0-9]+(?:\.[0-9]+)?)[ \t]*)?\}\}", re.I)
 
 
 def parse_level(word):
@@ -38,9 +42,19 @@ def span_level(word):
     return "dim" if w == "dim" else parse_level(w)
 
 
+def bar_of(m):
+    """(value, mark or None) of a BAR match, a number outside 0 to 100 as the nearer end."""
+    return tuple(None if n is None else min(100.0, max(0.0, float(n))) for n in m.groups())
+
+
+def strip_bars(text):
+    """`text` without its bars, each with the blank after it."""
+    return re.sub(BAR.pattern + "[ \\t]?", "", str(text), flags=re.I)
+
+
 def strip_spans(text):
-    """`text` with every colour span replaced by its text: for anything that goes out as plain text."""
-    return SPAN.sub(lambda m: m.group(2) if span_level(m.group(1)) else m.group(0), str(text))
+    """`text` with every colour span replaced by its text and without its bars: for anything that goes out as plain text."""
+    return SPAN.sub(lambda m: m.group(2) if span_level(m.group(1)) else m.group(0), strip_bars(text))
 
 
 # Bidi marks and overrides, the line and paragraph separators (str.splitlines() breaks a line at them, a terminal doesn't),

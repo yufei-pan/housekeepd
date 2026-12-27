@@ -7,10 +7,10 @@ import unicodedata
 import pytest
 
 from hk_testlib import HK, as_streamed, history_answer
-from hkcore import sessions, term
+from hkcore import charts, sessions, term
 from hkcore.blocks import BIDI
 from hkcore.cases import needs_you
-from hkcore.term import (_fit, _packed_height, render_dashboard, render_status, render_stream, safe, sparkline,
+from hkcore.term import (_fit, _packed_height, paint, render_dashboard, render_status, render_stream, safe, sparkline,
                          stream_lines, unmark)
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -451,6 +451,40 @@ def test_backups_keeps_its_state_before_its_notes():
     assert "input/output error" in "\n".join(rows) and rows[1].startswith("restic  backup")    # the note wraps
 
 
+NOTED = ("|  |  |  |  |\n|---|---|---|---|\n| Claude A | {{bar:93/50}} | 93% | $7967 · dec $15138 |\n"
+         "| ChatGPT | {{bar:65}} | 65% | 5h 29% 3h0m · month ends Jan 14 · {{warn:read 1h6m ago}} |\n| Cursor | {{bar:1}} | 1% |  |")
+
+
+def test_a_column_of_notes_goes_under_its_row_where_it_does_not_fit():
+    """A last column with no heading is notes, as on the page (web/md.js table): where bars had taken the room, the terminal
+    dropped it whole, and with it the cost, the login, "stale" and the age of a reading."""
+    draw = lambda width, md=NOTED: [unmark(t) for t, _ in stream_lines(md, width, wrap_to=width)]
+    top = "Claude A  █████┃████░  93%"
+    assert draw(80) == [top + "  $7967 · dec $15138",
+                        "ChatGPT   ███████░░░   65%  5h 29% 3h0m · month ends Jan 14 · read 1h6m ago",
+                        "Cursor    ░░░░░░░░░░   1%"]
+    # each note by itself: beside its row while it fits there whole, else on lines of its own under it
+    assert draw(50) == [top + "  $7967 · dec $15138", "ChatGPT   ███████░░░   65%",
+                        "  5h 29% 3h0m · month ends Jan 14 · read 1h6m ago", "Cursor    ░░░░░░░░░░   1%"]
+    assert draw(30) == [top, "  $7967 · dec $15138", "ChatGPT   ███████░░░   65%", "  5h 29% 3h0m · month ends Jan",
+                        "  14 · read 1h6m ago", "Cursor    ░░░░░░░░░░   1%"]
+    for width in range(20, 90):    # no width loses a word of a note, and no line is wider
+        rows = draw(width)
+        said = " ".join(" ".join(rows).split())
+        assert all(word in said.split() for word in "$7967 dec $15138 29% 3h0m month ends Jan 14 read 1h6m ago".split()), width
+        assert all(vwidth(row) <= width for row in rows), width
+    assert [s for _, s in stream_lines(NOTED, 50, wrap_to=50)] == [None, None, "dim", None]    # muted, as on the page
+    assert "\x1b[33mread 1h6m ago\x1b[0m" in "".join(paint(t, s, True) for t, s in stream_lines(NOTED, 80, wrap_to=80))
+    # `hk run` to a pipe wraps nothing: every note stands beside its row
+    assert [unmark(t) for t, _ in stream_lines(NOTED, 30)][1].endswith("read 1h6m ago")
+    # under a head with words, too; a column that has a name stays a column, and goes where there is no room for it
+    named = "| Backup | Job | State |  |\n|---|---|---|---|\n| restic | backup | ok | 196 snapshots, none of them late |"
+    assert draw(30, named) == ["Backup  Job     State", "restic  backup  ok", "  196 snapshots, none of them", "  late"]
+    assert draw(22, named.replace("State |  |", "State | Detail |")) == ["Backup  Job     State", "restic  backup  ok"]
+    two = "|  |  |\n|---|---|\n| a | one two three four five |"    # one column beside it is no table with notes
+    assert draw(16, two) == ["a  one two three", "   four five"]
+
+
 def test_a_span_wrapped_over_many_lines_keeps_its_colour_on_each():
     from hkcore.term import paint
     md = "| a | {{fail:repo could not read the snapshots folder at all today}} |"
@@ -764,14 +798,15 @@ def test_dashboard_draws_tables_as_columns_and_drops_strong_markers(width):    #
     assert body[0].startswith("Backups on hub:") and "**" not in "\n".join(body) and "__" not in "\n".join(body)
     table = body[body.index(next(l for l in body if l.startswith("Backup "))):body.index("after the table")]
     assert not any("|" in l and "a | b" not in l for l in table) and not any("---" in l for l in table)
+    under = [l for l in table if re.match(r"  \S", l)]    # the lines of a row's note, under it
+    rows = [l for l in table if l not in under]
     col = table[0].index("Job")
-    assert [l[col:col + 8].rstrip() for l in table if l[col:col + 8].strip()] == ["Job", "backup", "renderer", "work"]
-    rows = [l for l in table if l[:col + 8].strip()]
-    assert rows[0].index("State") == rows[1].index("ok") == rows[2].index("FAILED")
-    # the notes column wraps under itself (as on the page) instead of being clipped
-    note = table[0].index("State") + len("FAILED 2 h  ")
-    notes = " ".join(l[note:].strip() for l in table[table.index(rows[2]):table.index(rows[3])])
-    assert notes == "a | b, and a note long enough to be clipped" and not any(l.endswith("…") for l in table)
+    assert [l[col:col + 8].rstrip() for l in rows] == ["Job", "backup", "renderer", "work"]
+    assert rows[0].index("State") == rows[1].index("ok") == rows[2].index("FAILED") and rows[1].endswith("  12 snaps")
+    # the column with no heading is notes: one that doesn't fit beside its row stands under it (as on the page), whole
+    assert table[table.index(rows[2]) + 1:table.index(rows[3])] == under
+    assert " ".join(l.strip() for l in under) == "a | b, and a note long enough to be clipped"
+    assert not any(l.endswith("…") for l in table)
 
 
 def test_hk_run_draws_the_same_table():
@@ -1899,3 +1934,59 @@ def test_session_names_are_drawn_safe():
     out = render_dashboard(st, 200, True)
     assert "\x1b]" not in out and "\x07" not in out and "\u202e" not in out
     assert "evil�]0;owned�\\u202e" in plain(out)    # ESC and BEL U+FFFD, the bidi mark written out
+
+
+def test_a_bar_is_ten_cells_with_its_mark_between_two_of_them():
+    drawn = {"93/50": "█████┃████░", "48/76": "█████░░░┃░░", "100/99.5": "██████████┃", "100/100": "██████████┃", "0/0": "┃░░░░░░░░░░",
+             "97": "██████████", "250": "██████████", "44.9": "████░░░░░░", "0": "░░░░░░░░░░", "-5/50": "░░░░░┃░░░░░"}
+    for text, bar in drawn.items():
+        assert render_stream("used {{bar:%s}} now" % text, 80, False) == "used %s now\n" % bar, text
+    assert render_stream("{{bar:48/76}} 48%", 80, True) == "\x1b[34m█████\x1b[0m\x1b[2m░░░\x1b[0m┃\x1b[2m░░\x1b[0m 48%\n"
+
+
+def test_a_bar_short_of_its_mark_shows_it_and_one_that_is_not_has_nothing_behind_it():
+    """The mark stands between two cells and is rounded as the fill is: cut down, and on top of a cell, it made a bar up to 14
+    points short of it look on pace."""
+    for mark in range(101):
+        for value in range(101):
+            line = render_stream("{{bar:%d/%d}}" % (value, mark), 80, False).rstrip("\n")
+            before, behind = line.split("┃")
+            assert len(before + behind) == 10
+            if mark - value >= 10:    # a whole cell short, or more: seen
+                assert "░" in before, (value, mark)
+            if value <= mark:
+                assert "█" not in behind, (value, mark)
+    for text in ("`{{bar:5}}`", "{{bar:x}}"):
+        assert render_stream(text, 80, False) == text + "\n"
+    rows = "|  |  |  |\n|---|---|---|\n| A | {{bar:93/50}} | 93% |\n| Long name | {{dim:no data}} | |"    # a head with no heading
+    assert render_stream(rows, 80, False).split("\n")[:2] == ["A          █████┃████░  93%", "Long name  no data"]
+    assert render_stream("```status\nwarn [k] {{bar:5}} 5%\n```", 80, False) == "● warn: {{bar:5}} 5%\n"    # a finding is no tool's markdown
+
+
+DAYS_SAID = {"days": [0] * 14, "words": charts.DAY_WORDS, "rows": [
+    {"name": n, "days": ["none"] * 2 + ["good"] * 10 + [last, "good"]} for n, last in
+    (("hub", "good"), ("router", "failed"), ("vm1", "good"), ("copy", "mended"))]}
+
+
+def test_a_chart_of_days_is_a_sign_a_day_as_many_rows_side_by_side_as_fit():
+    text = '```chart\n{"days": 14, "metrics": ["updates.ok", "backups.ok"], "names": ["", "copy"]}\n```'
+    asked = []
+
+    def draw(width, said=DAYS_SAID):
+        return [line for line, _ in stream_lines(text, width, lambda metric, spec: asked.append((metric, spec)) or said,
+                                                 wrap_to=width, host="hub", card=True)]
+    good = "--" + "·" * 12
+    lines = ["hub     " + good, "router  --" + "·" * 10 + "x·", "vm1     " + good, "copy    --" + "·" * 10 + "!·"]
+    words = "x failed\u00a0 ! mended the same day\u00a0 - not measured"
+    plain = lambda said: [unmark(line) for line in said]
+    assert plain(draw(46))[:4] == lines and " ".join(plain(draw(46))[4:]) == words
+    assert plain(draw(47)) == ["   ".join(lines[:2]), "   ".join(lines[2:]), words]
+    assert plain(draw(200)) == ["   ".join(lines), words]
+    assert plain(draw(20))[1] == "rou…  --··········x·"    # a narrow place: a name gives way, no day does
+    # one request for the block, of every host: not the one whose run printed it
+    assert {metric for metric, _ in asked} == {None} and "host" not in asked[0][1]
+    calm = {**DAYS_SAID, "rows": [{"name": "hub", "days": ["good"] * 14}]}
+    assert plain(draw(40, calm)) == ["hub  " + "·" * 14]    # nothing to explain
+    for nothing in (None, {**DAYS_SAID, "rows": []}):
+        assert plain(draw(40, nothing)) == ["(no data)"]
+    assert "\x1b[31mx\x1b[0m" in paint(draw(200)[0], None, True) and "\x1b[33m!\x1b[0m" in paint(draw(200)[0], None, True)

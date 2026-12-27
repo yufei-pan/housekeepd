@@ -58,7 +58,11 @@ and the terminal colour it (green, blue, amber, red, muted); pushes and the dige
 text and table cells: a value at its own finding's level, never above (no finding: amber at most); normal values plain. Put untrusted text
 through cell() first (cell() breaks up "{{" and "}}", so a process name can never open a span): color("warn",
 cell(name)). Status lines never carry spans: status() drops the markers and keeps the text. A tool that never calls
-color() prints exactly what it printed before."""
+color() prints exactly what it printed before.
+
+Bars: bar(93) shows how full something is, 0 to 100, and bar(93, 50) puts a line on it at 50 (what it should have come to by
+now), in md() text and table cells. Alone in a table's cell it takes the width the other columns leave. Write the number
+beside it: pushes, the digest, the model and a status line get no bar."""
 import base64
 from collections import namedtuple
 import contextlib
@@ -157,14 +161,24 @@ def color(level, text):
     return "{{%s:%s}}" % (lv, t) if t else ""
 
 
+_BAR = re.compile(r"\{\{[ \t]*bar[ \t]*:[ \t]*-?[0-9]+(?:\.[0-9]+)?[ \t]*(?:/[ \t]*-?[0-9]+(?:\.[0-9]+)?[ \t]*)?\}\}[ \t]?", re.I)
+#   a bar and the blank after it (hkcore/blocks.py strip_bars)
+
+
+def bar(value, mark=None):
+    """A bar that shows `value`, 0 to 100, with a line at `mark` when that is given: {{bar:93}}, {{bar:93/50}}."""
+    ends = ["%g" % round(min(100, max(0, n)), 1) for n in (value, mark) if n is not None]
+    return "{{bar:%s}}" % "/".join(ends)
+
+
 def _span_level(word):
     w = word.strip().lower()
     return "dim" if w == "dim" else _LEVELS.get(w)
 
 
 def _strip_spans(text):
-    """`text` with each colour span replaced by its text (a marker with an unknown level stays)."""
-    return _SPAN.sub(lambda m: m.group(2) if _span_level(m.group(1)) else m.group(0), str(text))
+    """`text` with each colour span replaced by its text (a marker with an unknown level stays) and without its bars."""
+    return _SPAN.sub(lambda m: m.group(2) if _span_level(m.group(1)) else m.group(0), _BAR.sub("", str(text)))
 
 
 def _unbrace(text):

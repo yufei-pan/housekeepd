@@ -553,3 +553,14 @@ def test_an_unknown_line_names_a_key_the_tool_could_not_look_at():
     assert [f.key for f in p.findings] == ["disk:/"]    # never a finding
     assert p.bad_lines == ["unknown", "unknown no key here", "unknown [ ] blank key"]    # no key: a bad line, as before
     assert parse("```status\nfail [x] y\n```").unknown == {}
+
+
+def test_a_bar_leaves_nothing_in_plain_text_and_what_is_no_number_stays():
+    from hkcore.blocks import BAR, bar_of, strip_bars, strip_spans
+    assert strip_spans("/srv {{bar:97}} {{fail:97%}} · 2 GiB") == "/srv 97% · 2 GiB"
+    assert strip_spans("{{ BAR : 93.5 / 50 }} 93%, {{bar:-3/1}}") == "93%, "
+    assert strip_spans("{{warn:a {{bar:5}} b}}") == "a b"    # as both clients read it: the bar first
+    odd = "{{bar:}} {{bar:x}} {{bar:1e3}} {{bar:5/}} {{bar:/5}} {{bar:5/5/5}} {{bar:nan}} {{bar:5%}} {bar:5} {{bar:\u0665}} {{bar 5}}"
+    assert strip_spans(odd) == strip_bars(odd) == odd
+    ends = {"{{bar:93.5/50}}": (93.5, 50), "{{bar:250/-4}}": (100, 0), "{{bar:0}}": (0, None), "{{bar:%s}}" % ("9" * 4000): (100, None)}
+    assert {text: bar_of(BAR.fullmatch(text)) for text in ends} == ends

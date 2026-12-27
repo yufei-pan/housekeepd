@@ -10,6 +10,7 @@ through cell(); command lines go through mask_cmdline()."""
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 import errno
+import fnmatch
 import glob
 import hashlib
 import json
@@ -22,7 +23,7 @@ import threading
 import time
 
 import hktool
-from hktool import Report, cell, color, fmt_age, fmt_bytes, mask_cmdline, run_cmd
+from hktool import Report, bar, cell, color, fmt_age, fmt_bytes, mask_cmdline, run_cmd
 
 NET_SKIP = re.compile(r"^(lo|veth|tap|fw|docker\d+$|br-[0-9a-f]{12}$)")
 # The filesystem types whose fill is never measured: the kernel's and memory's own (their fill is no disk's), network and
@@ -43,6 +44,9 @@ SKIP_FS = {"proc", "sysfs", "tmpfs", "devtmpfs", "overlay", "squashfs", "nfs", "
            "functionfs", "gadgetfs", "ocfs2_dlmfs", "apparmorfs", "fuse.vmware-vmblock"}
 UPDATE_UNITS = ("update.service", "apt-daily-upgrade.service", "dnf-automatic.service")
 WARN_PCT, FAIL_PCT = 90, 95    # a disk's fill: in the measured week no real filesystem reached 90%, so it never misfired
+FULLEST = 3    # the disks a card shows as bars: a person looks for the one that fills up
+SMALL_FS = 2 << 30    # bytes. A filesystem under it is no disk that anyone fills but the system's own: the boot partitions of a
+# real fleet have 447 to 1022 MiB, a FUSE mount of the hypervisor's settings 128, and the smallest disk 19 GiB (2026-12-26)
 WEAR_WARN = 90    # NVMe wear used: the drive's own figure, 100 being its rated life
 # The vitals have no finding, so they are amber at most (red means a fail finding exists). The disks follow their
 # findings' levels (WARN_PCT, FAIL_PCT, the NVMe and SMART judges). The lines came from the old hwstat script's yellow
@@ -954,6 +958,26 @@ def collect_disks(mounts, statvfs, globs, sizes=None, inodes=None, unread=None, 
     return usage
 
 
+def pool_members(pools, daemons, targets):
+    """Those of the mount points `targets` that are the disks of a mergerfs pool mounted at one of `pools`. `daemons` are the
+    command lines of its processes, `mergerfs <branches> <mount point> -o ...`: the branches are paths or globs with a `:`
+    between them, each perhaps with its mode behind it (`/srv/disks/*=RW,50G`). mergerfs expands a glob with glob(3), where a
+    `*` stops at a `/`: they are matched part by part, as off-limits paths are (`hktool._parts`)."""
+    branches = [hktool._parts(b.partition("=")[0]) for argv in daemons for spec, target in zip(argv, argv[1:]) if target in pools
+                for b in spec.split(":") if b]
+
+    def of_one(parts):
+        return any(len(b) == len(parts) and all(map(fnmatch.fnmatchcase, parts, b)) for b in branches)
+    return {t for t in targets if t not in pools and of_one(hktool._parts(t))}
+
+
+def fullest(usage, sizes, members):
+    """[(mount point, used, total)] of the FULLEST fullest disks, the fullest first: not the disks of a pool that is measured
+    itself, whose fill is theirs, nor a filesystem under SMALL_FS. A finding is judged of each of them all the same."""
+    disks = [(m, u, t) for m, (u, t) in usage.items() if m not in members and sizes.get(m, t) >= SMALL_FS]
+    return sorted(disks, key=lambda d: (-d[1] / d[2], d[0]))[:FULLEST]
+
+
 def under(root, target):
     """A mount point's path under `root` (a test's fixture root), or the mount point itself under /."""
     return str(root / target.lstrip("/")) if str(root) != "/" else target
@@ -1582,7 +1606,7 @@ def ssd_summary(health):
 def render(report, d, detail):
     """Add the card lines (and with detail the purpose and the tables) to the report. d is the dict main() collects.
     The card is three lines: CPU, memory, disks and network; vitals past their lines are amber, disks as their
-    findings."""
+    findings. Under them a row for each of the fullest disks (`fullest`)."""
     if detail and d["purpose"]:
         report.md(clean_purpose(d["purpose"]))
     cpu = ["CPU " + amber("%d%%" % round(d["cpu_pct"]), d["cpu_pct"], CPU_PCT)]
@@ -1617,6 +1641,10 @@ def render(report, d, detail):
         disks.append("net ↓%s ↑%s" % (rate(d["net_rx"]), rate(d["net_tx"])))
     lines.append(" · ".join(disks))
     report.md("\n".join(lines))
+    rows = [(cell(m, 30), bar(u / t * 100), graded("%d%%" % int(u / t * 100), u / t * 100, (WARN_PCT, FAIL_PCT)),
+             color("dim", size(t - u) + " free")) for m, u, t in fullest(d["usage"], d.get("sizes") or {}, d.get("pooled") or ())]
+    if rows:
+        report.md("\n".join("| %s |" % " | ".join(r) for r in rows))
     if detail:
         render_detail(report, d)
 
@@ -1655,6 +1683,8 @@ def cpu_memory_rows(d):
 
 
 def render_detail(report, d):
+    charts = [("cpu_pct", "CPU"), ("mem_used_pct", "Memory")] + [("cpu_temp_c", "CPU temperature")] * (d.get("cpu_temp") is not None)
+    report.chart({"metrics": ["host." + m for m, _ in charts], "names": [n for _, n in charts], "since": "24h"})
     rows = cpu_memory_rows(d)
     if rows:
         report.md("### CPU and memory\n\n" + table(["Item", "Value"], rows))
@@ -1785,6 +1815,8 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "usage": usage, "sizes": sizes, "inodes": inodes, "fstypes": {m.target: m.fstype for m in mounts},
         "stopped": stopped_filesystems(mounts, globs, root, stat, unread, unasked), "unread": unread,
         "fserrors": fserrors,
+        "pooled": pool_members({m.target for m in mounts if m.fstype == "fuse.mergerfs" and m.target in usage},
+                               [hktool.read_cmdline(pid, root) or [] for pid, p in p2.items() if p[1] == "mergerfs"], usage),
         "nvme": nvme_devs, "nvme_mounts": nvme_mounts(mounts, usage), "ssd": ssd, "hdds": hdds,
         "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
         "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,

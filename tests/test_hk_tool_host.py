@@ -183,6 +183,59 @@ def test_disk_levels():
     assert text["disk:/"] == "/ at 96% (4 B free)"
 
 
+GIB = 1 << 30
+
+
+def test_the_card_has_a_row_for_each_of_the_three_fullest_disks(tmp_path, monkeypatch):
+    """The disks of a mergerfs pool that is measured itself are its fill, so they have no row; nor has a boot partition or
+    another mount under 2 GiB. A finding is judged of each all the same."""
+    fills = {"/": (15, 211), "/boot/efi": (0, 0.5), "/etc/pve": (0, 0.125), "/srv/fast": (553, 570), "/srv/vmdisk": (859, 1863),
+             "/srv/pool": (9.6 * 1024, 39 * 1024), "/srv/other": (2, 9), "/srv/pool_data/a1": (1900, 2000), "/srv/pool_data/b2": (300, 2000),
+             "/media/x": (1.8, 1.9)}
+    root = build_root(tmp_path)
+    write(root / "proc/self/mountinfo", mountinfo([
+        ("mergerfs" if t == "/srv/pool" else "/dev/sd%c1" % (97 + i), t, "fuse.mergerfs" if t == "/srv/pool" else "f2fs", "rw", "8:%d" % i, "/")
+        for i, t in enumerate(fills)]))
+    monkeypatch.setenv("HK_HOST", "hub")
+
+    def card(argv=("mergerfs", "/srv/pool_data/*=RW,50G:/mnt/none", "/srv/pool", "-o", "rw,fsname=pool")):
+        proc(root, 31, "mergerfs", 1, 1)
+        cmdline(root, 31, argv)
+        out = io.StringIO()
+        host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out, globs=[],
+                  statvfs=lambda t: tuple(int(n * GIB) for n in (fills[t][0], fills[t][1] - fills[t][0], fills[t][1])))
+        text = out.getvalue()
+        return [line for line in text.split("\n") if line.startswith("|")], [(f.level, f.key) for f in parse(text).findings if f.key.startswith("disk")]
+    rows, found = card()
+    assert rows == ["| /srv/fast | {{bar:97}} | {{fail:97%}} | {{dim:17 GiB free}} |", "| /srv/vmdisk | {{bar:46.1}} | 46% | {{dim:1004 GiB free}} |",
+                    "| /srv/pool | {{bar:24.6}} | 24% | {{dim:29 TiB free}} |"]
+    assert found == [("warn", "disk:/media/x"), ("fail", "disk:/srv/fast"), ("fail", "disk:/srv/pool_data/a1")]
+    # one whose daemon's branches can't be read: its disks have their rows, as any disk's
+    assert [r.split()[1] for r in card(("mergerfs", "/srv/pool"))[0]] == ["/srv/fast", "/srv/pool_data/a1", "/srv/vmdisk"]
+    fills["/srv/pool"] = (0, 0)    # the pool can't be read: nothing else says how full its disks are
+    assert [r.split()[1] for r in card()[0]] == ["/srv/fast", "/srv/pool_data/a1", "/srv/vmdisk"]
+
+
+def test_a_pools_disks_are_the_branches_its_daemon_was_started_with():
+    disks = ["/srv/d/1", "/srv/d/2", "/srv/e", "/srv/pool", "/srv/x"]
+    members = lambda *argv, pools=("/srv/pool",): sorted(host.pool_members(set(pools), [list(argv)], disks))
+    assert members("mergerfs", "/srv/d/*", "/srv/pool", "-o", "rw") == ["/srv/d/1", "/srv/d/2"]
+    assert members("mergerfs", "-o", "rw", "/srv/d/1=NC,2T:/srv/e", "/srv/pool") == ["/srv/d/1", "/srv/e"]
+    assert members("mergerfs", "/srv/*", "/srv/pool") == ["/srv/e", "/srv/x"]    # as glob(3): no `/` in a `*`; never the pool
+    assert members("mergerfs", "/srv/d/1/:/srv/e/", "/srv/pool") == ["/srv/d/1", "/srv/e"]    # a slash behind a path
+    assert members("mergerfs", "/srv/d*/*/=NC", "/srv/pool") == ["/srv/d/1", "/srv/d/2"]
+    assert members("mergerfs", ":/srv/e:", "/srv/pool", pools=("/srv/pool", "/")) == ["/srv/e"]    # nothing between two colons
+    assert members("mergerfs", "/srv/d/*", "/srv/other") == members("mergerfs") == members() == []
+
+
+def test_a_host_with_no_disk_of_its_own_has_no_row_and_one_with_one_has_one():
+    size = 40 * GIB
+    assert host.fullest({}, {}, set()) == host.fullest({"/boot": (1, 2)}, {"/boot": GIB}, set()) == []
+    assert host.fullest({"/": (1, 4)}, {"/": size}, set()) == [("/", 1, 4)]
+    alike = {"/d%d" % n: (5, 10) for n in (4, 2, 3, 1)}
+    assert [m for m, _, _ in host.fullest(alike, dict.fromkeys(alike, size), {"/d1"})] == ["/d2", "/d3", "/d4"]
+
+
 def test_btrfs_subvolumes_are_one_disk():
     mounts = host.read_mounts(mountinfo([
         ("/dev/sdb1", "/", "btrfs", "rw", "0:30", "/@"),
@@ -2737,7 +2790,7 @@ def test_main_local_fixture(tmp_path, monkeypatch):
     rc = host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out)
     assert rc == 0
     text = out.getvalue()
-    card = strip_spans(text.split("```")[0]).strip().split("\n")
+    card = strip_spans(text.split("```")[0].split("\n\n")[0]).split("\n")
     assert len(card) == 3 and card[0].startswith("CPU ") and card[1].startswith("MEM ")
     assert card[2].startswith("disks ok (2) · NVMe ok (1) · SSD ok (1) · net ↓")
     assert "Hypervisor:" not in text and "Top CPU" not in text and "Top mem" not in text    # in --detail
@@ -2767,6 +2820,11 @@ def test_main_detail_has_the_tables(tmp_path, monkeypatch):
     out = io.StringIO()
     host.main(["--detail"], root=root, run=fake_run(RUN_TABLE), interval=0, out=out)
     text = out.getvalue()
+    assert parse(text).charts == [{"metrics": ["host.cpu_pct", "host.mem_used_pct", "host.cpu_temp_c"],
+                                   "names": ["CPU", "Memory", "CPU temperature"], "since": "24h"}]
+    out = io.StringIO()    # a guest: no CPU temperature to read
+    host.main(["--detail"], root=root, run=fake_run({**RUN_TABLE, ("sensors", "-j"): (0, "{}", "")}), interval=0, out=out)
+    assert parse(out.getvalue()).charts[0]["names"] == ["CPU", "Memory"]
     for word in ("Filesystems", "NVMe", "SATA/SAS SSD", "HDDs: watched by smartd", "Interfaces", "Top processes", "Failed units"):
         assert word in text, word
     assert "| eth0 |" in text and "veth9" not in text and "| lo |" not in text

@@ -33,6 +33,7 @@ import email.errors
 import hmac
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
+import itertools
 import json
 import math
 import os
@@ -58,12 +59,14 @@ from hkcore.engine import BUSY, FIXING, HOLD_RUN_FAILED, HoldRefused, Stopping, 
 from hkcore.inventory import KINDS, OVERVIEW_KINDS, READ_LATE_S, WORDS_MAX
 from hkcore.proposals import ProposalRefused
 from hkcore.safelist import OFFER_GONE, SAFE_VERBS
+from hkcore.store import ROLLUP_KEEP_S
 from hkcore.toolspec import CONFIRM_REQUIRED, ToolOff, parse_duration
 
 BODY_MAX = 64 * 1024    # the largest real body is an event, about 17 KB: its excerpt is cut at 16 KiB by its sender
 PROPOSE_BODY_MAX = 512 * 1024    # POST /api/tools/propose: a whole tool's text, as JSON: PROPOSAL_BYTES_MAX (256 KiB)
 # with room for JSON's escapes
 RUN_CODE_REFUSED = "this run needs the page's run code: reload the page"
+DAYS_MAX = 1 + ROLLUP_KEEP_S // 86400    # of GET /api/days: history is kept no longer
 DISCARD_MAX = 1 << 20    # an oversized body up to this size is read and dropped, so the client sees the 413 and not
 # a reset. 16 times the route's limit: no real client has sent an oversized body, so the figure is a call
 LISTEN_BACKLOG = 128    # socketserver's 5 overflows on a burst of hk or page calls: a client with a timeout gets EAGAIN
@@ -530,6 +533,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/history":
             self._method(method, "GET")
             return self._json(200, self._history(query))
+        if path == "/api/days":
+            self._method(method, "GET")
+            return self._json(200, self._days(query))
         if path == "/api/metrics":
             self._method(method, "GET")
             return self._json(200, self._metrics(query))
@@ -1291,6 +1297,46 @@ class _Handler(BaseHTTPRequestHandler):
             data = f.read()
         self._send(200, TYPES[name.rsplit(".", 1)[1]], data, cache="no-cache")
 
+    def _metric_hosts(self, metric, host):
+        """(the hosts that have history for `metric`, the name of `host`, "" when none is asked)."""
+        hosts = self.server.engine.metric_hosts(metric)
+        if not hosts:    # with a host too: "no data" is said of a metric that is there, never of a name no host has
+            raise _Reply(404, "no history for %s: hk history lists the names" % metric)
+        if host:    # as a run takes it (a name, an alias, an address, user@): a chart asks with the word its run was typed with
+            named = find_host(self.server.engine.hosts, host)
+            name = named.name if named else next((h for h in hosts if h.lower() == host.lower()), None)
+            if name is None:
+                raise self._no_host(host)
+            host = name
+        return hosts, host
+
+    def _days(self, query):
+        """GET /api/days?metric=&name=&days=&host=&to=: what each of the last `days` days of the hub's calendar, today the last
+        (or the day of `to`), says of a result stored as 1 or 0 (charts.days). `{days, rows, words}`: each day's start; a row
+        `{name, metric, host, days}` for each metric asked and each host of the fleet that has it (`host`: that one alone),
+        named by the metric's `name`, by its host, or by both where a metric with a name has several; and charts.DAY_WORDS."""
+        q = parse_qs(query, keep_blank_values=True)
+        metrics, names = [m.strip() for m in q.get("metric") or []], [n.strip() for n in q.get("name") or []]
+        host, to, n = ((q.get(name) or [""])[0].strip() for name in ("host", "to", "days"))
+        if not metrics or not all(metrics):
+            raise _Reply(400, "metric: required")
+        if not re.fullmatch(r"0*[1-9][0-9]{0,2}", n) or int(n) > DAYS_MAX:
+            raise _Reply(400, "days: expected a whole number from 1 to %d" % DAYS_MAX)
+        until = self._when(to, "to") if to else self.server.clock()
+        zone, fleet = self.server.config.zone, [h.name for h in self.server.engine.hosts]
+        last = datetime.datetime.fromtimestamp(until, zone).date()
+        starts = [datetime.datetime.combine(last - datetime.timedelta(days=i), datetime.time(), zone).timestamp()
+                  for i in reversed(range(int(n)))]
+        rows = []
+        for metric, name in itertools.zip_longest(metrics, names[:len(metrics)], fillvalue=""):
+            hosts, one = self._metric_hosts(metric, host)
+            hosts = [one] if one else [h for h in fleet if h in hosts]
+            for h in hosts:
+                said = charts.days(self.server.engine.history(metric, h, starts[0], until), starts)
+                rows.append({"name": " ".join(filter(None, (name, h if not name or len(hosts) > 1 else ""))), "metric": metric,
+                             "host": h, "days": said})
+        return {"days": starts, "rows": rows, "words": charts.DAY_WORDS}
+
     def _history(self, query):
         """GET /api/history?metric=&host=: the metric's samples over a window: `since` (a duration, 24h when nothing is said)
         up to `to` (now), or from `from`. With `points`, at most that many slices of it. `{metric, host, unit, first,
@@ -1304,19 +1350,11 @@ class _Handler(BaseHTTPRequestHandler):
         metric, host = arg("metric"), arg("host")
         if not metric:
             raise _Reply(400, "metric: required")
-        hosts = self.server.engine.metric_hosts(metric)
-        if not hosts:    # with a host too: "no data" is said of a metric that is there, never of a name no host has
-            raise _Reply(404, "no history for %s: hk history lists the names" % metric)
-        if host:    # as a run takes it (a name, an alias, an address, user@): a chart asks with the word its run was typed with
-            named = find_host(self.server.engine.hosts, host)
-            name = named.name if named else next((h for h in hosts if h.lower() == host.lower()), None)
-            if name is None:
-                raise self._no_host(host)
-            host = name
-        elif len(hosts) == 1:
+        hosts, host = self._metric_hosts(metric, host)
+        if not host:
+            if len(hosts) > 1:
+                raise _Reply(400, "host: required (%s has %s)" % (metric, ", ".join(hosts)))
             host = hosts[0]
-        else:
-            raise _Reply(400, "host: required (%s has %s)" % (metric, ", ".join(hosts)))
         points = arg("points")
         if points and not re.fullmatch(r"0*[1-9][0-9]{0,8}", points):
             raise _Reply(400, "points: expected a whole number above 0")

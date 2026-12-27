@@ -71,6 +71,13 @@ code, pre { font-family: var(--mono); font-size: max(13px, 0.86em); }
 .c-fail { color: var(--red); font-weight: 600; }
 .c-dim { color: var(--muted); }
 .error, .bad { color: var(--red); }
+/* a bar in tool text ({{bar:93/50}}, md.js bar()): the page's blue on a lighter step of it, the mark in the text's colour with
+   the card's own around it, a little taller than the bar. In a line it is as wide as four or five words */
+.bar { width: 10em; max-width: 40%; height: 10px; overflow: visible; }
+.bar-all { fill: var(--blue); opacity: 0.18; }
+.bar-full { fill: var(--blue); }
+.bar-mark { stroke: var(--text); stroke-width: 2; }
+.bar-gap { stroke: var(--surface); stroke-width: 6; }
 
 /* -- header ------------------------------------------------------------------------------------------ */
 
@@ -298,6 +305,15 @@ button.action.reads { border-color: var(--line); font-weight: inherit; }    /* a
 .md table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .md th, .md td { text-align: left; padding: 1px 10px 1px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 .md thead th { color: var(--muted); font-weight: 600; }
+/* A table with bars: their column (the second one, behind the names) takes the width the others leave, and those don't wrap.
+   420 px, so that in a wide panel a bar stays a few times as long as the words around it, and its notes stand under their
+   rows as in a narrow place. 48 px: a shorter bar says nothing, and the table scrolls in its place instead */
+.barred { max-width: 420px; }
+.barred table { width: 100%; }
+.barred td, .barred tr { border-bottom: 0; }
+.barred td.barcell { width: 100%; min-width: 48px; vertical-align: middle; }
+.barred td.barcell .bar { display: block; width: 100%; max-width: none; }
+.table.barred td:last-child:not(:first-child, .note) { white-space: nowrap; min-width: 0; }
 /* A column of notes (md.js table), in a card or a panel on a phone: each has a line of its own under its row, over the
    whole width and muted, and the columns before it stay in line. 420 px: a phone's card is up to 404 wide inside, a
    laptop's 434, where most notes fit beside the rest. */
@@ -311,6 +327,9 @@ button.action.reads { border-color: var(--line); font-weight: inherit; }    /* a
     .noted th, .noted td { border-bottom: 0; }
     .noted td.note { grid-column: 1 / -1; color: var(--muted); padding: 0 0 2px; }
     .noted th.note, .noted td.note:empty { display: none; }
+    .noted.barred table { grid-template-columns: auto minmax(48px, 1fr) repeat(calc(var(--beside) - 2), auto); }
+    .noted.barred tr { border-bottom: 0; }
+    .noted.barred td.barcell { width: auto; align-self: center; }
   }
 }
 table.metrics th { font-family: var(--mono); font-weight: 400; color: var(--muted); }
@@ -377,6 +396,23 @@ figure.chart { margin: 8px 0; }
 .ch-tip { position: absolute; top: 0; padding: 4px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18); white-space: nowrap; pointer-events: none; }
 .ch-tip b { color: var(--text); font-size: 15px; }
+/* A chart of days: a row of squares for each result; a failed and a mended one have a sign, a day with no measure is an outline
+   alone. */
+.days { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; align-items: center; margin: 4px 0; }
+.day-r { display: contents; }
+.day-n { color: var(--text); font-size: 14px; line-height: 17px; }
+.day-s { display: flex; gap: 3px; cursor: inherit; }
+.day-s > i { position: relative; flex: 1 1 0; max-width: 17px; }
+.days i, .day-w i { height: 17px; border-radius: 4px; font: 700 13px/17px system-ui, sans-serif; text-align: center; color: var(--on-fill); }
+.day-w i { display: inline-block; width: 17px; vertical-align: middle; }
+i.d-good { background: color-mix(in srgb, var(--green) 30%, var(--surface)); }
+i.d-failed { background: var(--red); }
+i.d-mended { background: var(--amber); }
+i.d-none { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--grey) 45%, var(--surface)); }
+.day-w { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.md .day-w { margin-top: 6px; }
+.day-at { position: absolute; inset: -2px; border: 2px solid var(--text); border-radius: 6px; pointer-events: none; }
+.day-s .ch-tip { top: 22px; z-index: 1; }
 .ranges { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
 .ranges .range { padding: 0 12px; color: var(--text); }
 .ranges .range[aria-pressed="true"] { border-color: var(--blue); color: var(--blue); font-weight: 600; }

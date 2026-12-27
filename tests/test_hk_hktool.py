@@ -879,3 +879,17 @@ def test_a_held_line_and_an_ignored_one_are_no_failed_step():
                                         ("-a", None), ("x", None), ("", None), ("a\tb", None), ("ünï", None)])
 def test_container_name_is_dockers_own_rule(text, name):
     assert hktool.container_name(text) == name
+
+
+def test_a_bar_is_written_as_hkcore_reads_it_and_never_comes_from_a_name():
+    from hkcore.blocks import BAR, bar_of
+    assert [hktool.bar(93), hktool.bar(93.456, 50.04), hktool.bar(-2, 180), hktool.bar(0.04)] == [
+        "{{bar:93}}", "{{bar:93.5/50}}", "{{bar:0/100}}", "{{bar:0}}"]
+    for value in (0, 1e-9, 1 / 3, 99.96, 1e300):
+        assert bar_of(BAR.fullmatch(hktool.bar(value, value)))[0] == pytest.approx(min(100, value), abs=0.05)
+    assert strip_spans(cell("{{bar:93}}")) == cell("{{bar:93}}") == "{ {bar:93} }"
+    text = "a {{bar:5}} 5% {{ Bar : 5 / 7.5 }} b {{bar:x}} {{warn:c {{bar:1}} d}}"
+    assert hktool._strip_spans(text) == strip_spans(text) == "a 5% b {{bar:x}} c d"
+    r = Report()
+    r.status("warn", "/srv %s 97%%" % hktool.bar(97), key="disk")
+    assert "warn [disk] /srv 97%" in emit(r)

@@ -3613,6 +3613,38 @@ entries go last, in the same commit as the change:
 - Lesson: a relative time in something that is kept (a window, an age, "today") is counted from when it was written. Ask of
   each relative value what "now" is for a reader who comes next week.
 
+## 2026-12-26 A state read by the clock holds the last event until the next one
+- Changed: a `chart` block has a third form, `{"days": 14, "metrics": [...], "names": [...]}`, how each of the last days ended
+  for results stored as 1 or 0, on every host that has them; `GET /api/days` answers for it (`charts.days`), and `term`'s
+  `history` callback with no metric (`history(None, spec)`). A tool stores such a result for today alone: 0 when a run that
+  ended today failed or one is overdue, 1 when nothing of that holds and a run ended today, nothing otherwise (`updates.ok`,
+  `night_result`). `hktool.bar(value, mark)` writes `{{bar:93/50}}` into card text
+  and table cells: the page and the terminal draw it, plain text drops it. An older client shows either as it is written. A
+  table whose head has no words draws no head.
+- Why we had to change: the user picked a row of squares for the last 14 nights of each host's updates and of the backups, a
+  failed night in red, and bars for the AI accounts and the fullest disks.
+- Original design was wrong because: the result was stored at every run of the tool, the last run's whatever its day, and the
+  days were worked out from it. Read every few minutes, a night that failed at 03:00 still reads 0 on the next day until the
+  next run. A day red at its lowest value made one failure two red squares (found by a fresh reader before anything was
+  built); the rule that took its place, red only where the value fell that day, made an hourly job that failed from 22:00
+  to 10:00 a green second day (found in review).
+- Lesson: a value that says how the last event went, read by the clock, holds that event until the next one: across midnight,
+  across a weekend. Don't undo that where it is read. Store the value only for the period it is of, and nothing while that
+  period has had no event and none is overdue. Test it with an event whose value outlives its day, and with a failure that
+  crosses the boundary.
+
+## 2026-12-26 A column one client moves aside, no client drops
+- Changed: in the terminal a table's last column with no heading (a column of notes) is no longer wrapped down to 12
+  columns and then dropped: a note that doesn't fit beside its row stands on lines of its own under it, dim, as on the page
+  (`term._table`). `hk`, `hk tui` and `hwstat` draw it so; with no width to wrap to nothing changes.
+- Why we had to change: a card's rows became a table with a bar, which took 25 columns or so, and at ordinary widths the
+  terminal dropped the whole column: each account's cost, which one is logged in, "stale" and the age of a reading.
+- Original design was wrong because: a narrow table had two rules, the page's (notes go under their row) and the terminal's
+  (the last column wraps, then goes), and only the page's kept the words. Nobody saw it while the last column was a short
+  one that a wider card held.
+- Lesson: where one client moves a part aside for want of room, every client does, and none leaves it out without saying so.
+  When a change makes a row wider, look at every width each client draws it in, at what goes first.
+
 ## 2026-12-26 A caller that may do less is held at one door, by a list of what it may
 - Changed: a config key `page_viewers` (addresses, as `page_devices`): the user's login from such a device may GET `/wall/`,
   `/static/`, `/api/status` and `/api/history`, and gets a 403 that says so for everything else. A config key `[paths] wall`:

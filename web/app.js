@@ -13,8 +13,8 @@
 // with the tool, host and arguments it will run (or, for a tool with a `label`, the server's filled-in label, the host
 // and the tool's description).
 import { bidiEscaped, confirmText, renderMarkdown, safeHref, Settler } from "./md.js";
-import { chartMetrics, hourLabel, makeLimiter, ownNumbers, RANGES, readChart, renderChart, saidChart, setZone,
-  wall } from "./chart.js";
+import { chartMetrics, daysUrl, hourLabel, makeLimiter, ofDays, ownNumbers, RANGES, readChart, readDay, renderChart, saidChart,
+  setZone, wall } from "./chart.js";
 
 const POLL_MS = 15000;
 const CHART_CACHE_MS = 60000;
@@ -767,6 +767,8 @@ const chartSizes = typeof ResizeObserver === "function" ? new ResizeObserver((se
 })) : null;
 const CHART_PX = 186;    // a drawing with its words, the most common height: the text under a chart that loads doesn't jump
 
+const DAY_PX = 21;    // and a row of days
+
 function historyUrl(metric, spec, since, points) {
   const q = new URLSearchParams({ metric, points: String(points) });
   if (spec.host) q.set("host", String(spec.host));
@@ -776,13 +778,15 @@ function historyUrl(metric, spec, since, points) {
   return "/api/history?" + q.toString();
 }
 
-// /api/history's answer for each metric of a chart, in their order: {error} for a refusal, and {error, lost: true} where
-// nothing answered at all. As many slices as its place shows, one every two pixels.
+// /api/history's answer for each metric of a chart, in their order (a chart of days: the one of /api/days): {error} for a
+// refusal, and {error, lost: true} where nothing answered at all. As many slices as its place shows, one every two pixels.
 function askHistory(c, since) {
   const points = Math.round((c.plot.clientWidth || 346) / 2);
-  return Promise.all(chartMetrics(c.spec).metrics.map(async (metric) => {
+  const urls = ofDays(c.spec) ? [daysUrl(c.spec)]
+    : chartMetrics(c.spec).metrics.map((metric) => historyUrl(metric, c.spec, since, points));
+  return Promise.all(urls.map(async (url) => {
     try {
-      const res = await historyLimit(() => fetch(historyUrl(metric, c.spec, since, points), { credentials: "same-origin" }));
+      const res = await historyLimit(() => fetch(url, { credentials: "same-origin" }));
       return res.ok ? await res.json() : { error: await errorText(res) };
     } catch {
       return { error: "could not load", lost: true };
@@ -884,16 +888,20 @@ function fillChart(fig, plot, ranged) {
   const since = typeof spec.since === "string" && spec.since ? spec.since : "24h";    // one that is no text is none
   c = { spec, key: fig.dataset.spec, plot, since, data: null, drawn: null, card: Boolean(fig.closest(".card")),
     said: fig.classList.contains("said"),
-    ranged: ranged && !ownNumbers(spec) && !spec.from && !spec.to && RANGES.some(([r]) => r === since) };
+    ranged: ranged && !ofDays(spec) && !ownNumbers(spec) && !spec.from && !spec.to && RANGES.some(([r]) => r === since) };
   charts.set(plot, c);
   chartSizes?.observe(plot);
   for (const type of ["pointerdown", "pointermove"]) plot.addEventListener(type, (e) => readUnder(c, e));
   plot.addEventListener("pointercancel", unread);    // the finger scrolls after all
+  // beside the page's own listener below: a mouse that leaves the window from a chart, or a page scrolled from under it,
+  // moves over nothing else
+  plot.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") unread(); });
   if (ownNumbers(spec)) {
     drawChart(c);
     return;
   }
-  plot.style.minHeight = `${chartMetrics(spec).metrics.length * CHART_PX}px`;
+  const hosts = lastStatus && lastStatus.hosts ? lastStatus.hosts.length : 1;    // one result of days is every host's, most often
+  plot.style.minHeight = `${ofDays(spec) ? (hosts + chartMetrics(spec).metrics.length) * DAY_PX : chartMetrics(spec).metrics.length * CHART_PX}px`;
   if (c.ranged) {
     plot.addEventListener("click", (e) => {
       const b = e.target.closest(".range");
@@ -913,6 +921,10 @@ function readUnder(c, e) {
   if (!box) unread();
   if (!box || (c.card && e.pointerType !== "mouse")) return;
   const [data, width] = c.drawn;
+  if (ofDays(c.spec)) {
+    showDay(c, data, box, e.clientX);
+    return;
+  }
   const at = readChart(c.spec, data, Number(box.parentNode.dataset.i), e.clientX - box.getBoundingClientRect().left,
     { width, now: serverNow() });
   if (!at) return;
@@ -929,6 +941,21 @@ function readUnder(c, e) {
   dot.style.top = `${at.y}px`;
   const room = tip.offsetWidth + 10;    // beside the line, on the side that has the room
   tip.style.left = `${Math.max(0, Math.min(at.x + room <= width ? at.x + 10 : at.x - room, width - room + 10))}px`;
+}
+
+// The day of the square under `x`, or the nearest, with its word, under its row; a ring says which it is.
+function showDay(c, data, box, x) {
+  const squares = [...box.children].filter((s) => s.tagName === "I");
+  const k = Math.max(0, squares.findLastIndex((s) => s.getBoundingClientRect().left <= x));
+  const day = readDay(data, Number(box.parentNode.dataset.i), k, serverNow());
+  const ring = el("div", { class: "day-at" });
+  const tip = el("div", { class: "ch-tip" }, el("b", {}, day.value), el("span", {}, ` ${day.range}`));
+  if (reading && reading.c !== c) unread();
+  for (const old of reading ? reading.els : []) old.remove();
+  reading = { c, els: [ring, tip] };
+  squares[k].append(ring);
+  box.append(tip);
+  tip.style.left = `${Math.max(0, Math.min(squares[k].offsetLeft, box.clientWidth - tip.offsetWidth))}px`;
 }
 
 function unread() {

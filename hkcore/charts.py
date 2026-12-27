@@ -2,6 +2,7 @@
 the page and the terminal (its unit, its last, lowest and highest value, the scale its lines stand on, its slices), and the
 words a terminal writes them in. web/chart.js has its own copy of the words (`amount`, `spread`, `when`), held to these by a
 test: it needs them for what a finger reads."""
+import bisect
 import datetime
 from decimal import ROUND_HALF_UP, Decimal
 import math
@@ -115,6 +116,23 @@ def scale(lo, hi, unit):
             best = first, last, step
     first, last, step = best    # a step of half to all of the range gives two or three parts, and one of these always is
     return [float("%.12g" % (k * step * size)) for k in range(first, last + 1)]
+
+
+# What a day says of a result that is stored as 1 (good) or 0 (failed), in the words both clients show.
+DAY_WORDS = {"good": "good", "failed": "failed", "mended": "mended the same day", "none": "not measured"}
+
+
+def days(rows, starts):
+    """One of DAY_WORDS for each of the calendar days that begin at `starts`: `failed` when its last value is 0, `mended` when
+    it ends at 1 after a 0, `good`, or `none` with no sample. A day is its own samples' alone: what stores such a result
+    stores it for today only. `rows` are answer()'s; a bucket of old samples counts as 0 when one of them was."""
+    last, zero = [None] * len(starts), [False] * len(starts)
+    for t, lo, *_ in rows:
+        k = bisect.bisect_right(starts, t) - 1
+        if k >= 0:
+            last[k] = lo > 0
+            zero[k] = zero[k] or lo <= 0
+    return ["none" if end is None else "failed" if not end else "mended" if failed else "good" for end, failed in zip(last, zero)]
 
 
 # -- the words ------------------------------------------------------------------------------------------------------------
