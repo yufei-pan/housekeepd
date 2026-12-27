@@ -299,6 +299,9 @@ function cells(line) {
   return s.split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
 }
 
+// A last column without a heading, beside two columns or more, is a column of notes and is marked: in a narrow place each
+// of its cells gets a line of its own under its row, over the whole width (style.css .noted), where it would break into
+// three or four lines at the edge. `n4`: how many columns stand beside it. A column with a name stays a column.
 function table(rows, ctx) {
   let head = null;
   let body = rows;
@@ -306,11 +309,15 @@ function table(rows, ctx) {
     head = cells(rows[0]);
     body = rows.slice(2);
   }
+  body = body.map(cells);
+  const last = (head || body[0] || []).length - 1;
+  const noted = Boolean(head) && last >= 2 && last <= 8 && !head[last];
+  const note = (i) => (noted && i === last ? ' class="note"' : "");
   let h = "<table>";
-  if (head) h += "<thead><tr>" + head.map((c) => `<th>${inline(c, ctx)}</th>`).join("") + "</tr></thead>";
-  h += "<tbody>" + body.map((r) => "<tr>" + cells(r).map((c) => `<td>${inline(c, ctx)}</td>`).join("") + "</tr>")
+  if (head) h += "<thead><tr>" + head.map((c, i) => `<th${note(i)}>${inline(c, ctx)}</th>`).join("") + "</tr></thead>";
+  h += "<tbody>" + body.map((r) => "<tr>" + r.map((c, i) => `<td${note(i)}>${inline(c, ctx)}</td>`).join("") + "</tr>")
     .join("") + "</tbody></table>";
-  return `<div class="table">${h}</div>`;
+  return `<div class="table${noted ? ` noted n${last}` : ""}">${h}</div>`;
 }
 
 function markdown(body, ctx) {
@@ -443,13 +450,14 @@ function codeBlock(body) {
   return `<pre class="code"><code>${esc(body)}</code></pre>`;
 }
 
-function chartBlock(seg, ctx) {
-  const spec = loads(seg.body);
-  if (!spec || typeof spec !== "object" || Array.isArray(spec)) return pyStrip(seg.body) ? codeBlock(seg.body) : "";
-  if (ctx.host && spec.host === undefined && spec.series === undefined) spec.host = ctx.host;
-  const title = typeof spec.title === "string" ? spec.title : "";
-  return `<figure class="chart" data-spec="${escMarkup(JSON.stringify(spec))}">` +
-    (title ? `<figcaption>${esc(title)}</figcaption>` : "") + `<div class="plot">loading chart…</div></figure>`;
+// A place for a chart: chart.js draws in it, once app.js has the history it asks for. `said`: the block is Claude's.
+function chartBlock(spec, ctx, said = false) {
+  if (spec.series === undefined) {
+    if (ctx.host && spec.host === undefined) spec.host = ctx.host;
+    if (ctx.at && spec.from === undefined && spec.to === undefined) spec.to = String(ctx.at);
+  }
+  return `<figure class="chart${said ? " said" : ""}" data-spec="${escMarkup(JSON.stringify(spec))}">` +
+    `<div class="plot">loading chart…</div></figure>`;
 }
 
 function argText(v) {
@@ -519,18 +527,22 @@ function actionBlock(body, ctx) {
 
 // -- the whole stream -------------------------------------------------------------------------------------
 
-// ctx: {runId, card, host, tool, textOnly, noButtons, reads}: `host` and `tool` are the run's that printed the text,
-// `reads(tool)` whether a button of that tool only reads. ctx.worst is
-// set to the worst status level seen ("ok" when there is none). textOnly is for a conversation's words, which a person answers, allows or accepts: nothing in them goes unseen.
+// ctx: {runId, card, host, tool, textOnly, noButtons, reads, at, said}: `host` and `tool` are the run's that printed the
+// text, `reads(tool)` whether a button of that tool only reads, `at` when the text was written, where a chart in it that
+// counts back from now ends: what an old line says of its day stands over that day. ctx.worst is set to the worst status
+// level seen ("ok" when there is none). textOnly is for a conversation's words, which a person answers, allows or accepts: nothing in them goes unseen.
 // Every fence is plain code, under its first line's words when it has any; spans, a single * or _ and __ stay as written,
-// and so does an image, or a link with a title, no label or a target that isn't http(s). noButtons is for output kept
+// and so does an image, or a link with a title, no label or a target that isn't http(s). `said(segment)` (chart.js saidChart)
+// makes one exception, for a line Claude wrote: the chart it asks for, or null for a fence that stays code. noButtons is for output kept
 // in a timeline fold: an action fence is plain code.
 export function renderMarkdown(text, ctx = {}) {
   if (!ctx.worst) ctx.worst = "ok";
   const out = [];
   for (const seg of segments(text || "")) {
     if (ctx.textOnly && seg.kind !== "markdown") {
-      out.push((seg.info ? `<div class="log-title">${esc(seg.info)}</div>` : "") + codeBlock(seg.body));
+      const chart = ctx.said && seg.kind === "chart" ? ctx.said(seg) : null;
+      out.push(chart ? chartBlock(chart, ctx, true)
+        : (seg.info ? `<div class="log-title">${esc(seg.info)}</div>` : "") + codeBlock(seg.body));
       continue;
     }
     switch (seg.kind) {
@@ -538,7 +550,12 @@ export function renderMarkdown(text, ctx = {}) {
       case "status": out.push(statusBlock(seg.body, ctx)); break;
       case "metrics": out.push(metricsBlock(seg.body, ctx)); break;
       case "log": out.push(logBlock(seg)); break;
-      case "chart": out.push(chartBlock(seg, ctx)); break;
+      case "chart": {
+        const spec = loads(seg.body);
+        if (spec && typeof spec === "object" && !Array.isArray(spec)) out.push(chartBlock(spec, ctx));
+        else if (pyStrip(seg.body)) out.push(codeBlock(seg.body));
+        break;
+      }
       case "action": out.push(actionBlock(seg.body, ctx)); break;
       case "detail":    // the detail view's alone; one inside another is text
         if (ctx.card) break;

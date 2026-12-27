@@ -32,6 +32,7 @@ import hmac
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 import json
+import math
 import os
 from pathlib import Path
 import queue
@@ -46,7 +47,7 @@ import time
 import traceback
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from hkcore import scrub
+from hkcore import charts, scrub
 from hkcore.agent import PROMPT_GONE, AgentOff, AllowRefused, PromptGone, ScoutBusy
 from hkcore.cases import (TEXT_MAX, USER, NotesStale, SuggestRefused, TooLong, parse_after, resolve_verb, teach_verb,
                           turn_name)
@@ -1282,6 +1283,10 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(200, TYPES[name.rsplit(".", 1)[1]], data, cache="no-cache")
 
     def _history(self, query):
+        """GET /api/history?metric=&host=: the metric's samples over a window: `since` (a duration, 24h when nothing is said)
+        up to `to` (now), or from `from`. With `points`, at most that many slices of it. `{metric, host, unit, first,
+        scale}` and charts.answer; `first`: the oldest sample there is, when a window counted back begins well before it, and
+        then the window begins there, so a year of a young metric is no empty chart with a line at its end."""
         q = parse_qs(query, keep_blank_values=True)
 
         def arg(name):
@@ -1303,14 +1308,21 @@ class _Handler(BaseHTTPRequestHandler):
             host = hosts[0]
         else:
             raise _Reply(400, "host: required (%s has %s)" % (metric, ", ".join(hosts)))
+        points = arg("points")
+        if points and not re.fullmatch(r"0*[1-9][0-9]{0,8}", points):
+            raise _Reply(400, "points: expected a whole number above 0")
         now = self.server.clock()
-        if arg("from") or arg("to"):
-            since = self._when(arg("from"), "from") if arg("from") else now - 86400
-            until = self._when(arg("to"), "to") if arg("to") else now
-        else:
-            since, until = self._ago(arg("since") or "24h", now), now
-        points = self.server.engine.history(metric, host, since, until)
-        return {"metric": metric, "host": host, "points": [list(p) for p in points]}
+        until = self._when(arg("to"), "to") if arg("to") else now
+        since = self._when(arg("from"), "from") if arg("from") else self._ago(arg("since") or "24h", until)
+        first = None if arg("from") else self.server.engine.first_sample(metric, host)
+        if first is not None and not since + (until - since) / 100 < first <= until:
+            first = None    # less than a hundredth of the window is no gap to see: the oldest rows of a year go daily
+        unit = charts.unit_of(metric)
+        tool = self.server.engine.tools.get(metric.partition(".")[0])    # a metric's name starts with its tool's
+        said = charts.answer(self.server.engine.history(metric, host, since, until), since if first is None else first, until,
+                             int(points) if points else None, tool.every if tool else None, now)
+        return {"metric": metric, "host": host, "unit": unit, "first": first,
+                "scale": charts.scale(said["low"][1], said["high"][1], unit) if said["low"] else None, **said}
 
     def _detail(self, query):
         """GET /api/detail?tool=&host=: what a card's detail view shows at once (Engine.kept_detail). `host` may be left
@@ -1426,9 +1438,11 @@ class _Handler(BaseHTTPRequestHandler):
     def _when(self, text, name):
         """A timestamp, or an ISO date/time (local time unless it names a zone)."""
         try:
-            return float(text)
+            t = float(text)
         except ValueError:
-            pass
+            t = None
+        if t is not None and math.isfinite(t):    # `nan` and `inf` are numbers to Python and no time: refused below
+            return t
         try:
             t = datetime.datetime.fromisoformat(text)
         except ValueError:

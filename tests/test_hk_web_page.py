@@ -14,7 +14,7 @@ import threading
 
 import pytest
 
-from hk_testlib import HK, FakeEngine, as_streamed, unix_request, wait_until
+from hk_testlib import HK, FakeEngine, as_streamed, history_answer, unix_request, wait_until
 from hkcore import term, web
 from hkcore.blocks import KINDS, Parsed, Settler, _parse_status, segments
 from hkcore.config import Config
@@ -58,9 +58,9 @@ def test_page_has_no_inline_script_or_style():
         assert "javascript:" not in _without_comments(name, text).lower(), name
     for name in ("app.js", "md.js", "chart.js"):
         code = _without_comments(name, (WEB / name).read_text())
-        # One CSSOM write is allowed: the card packing's `.style.gridRowEnd` (a CSSOM property, which CSP's
-        # style-src does not block, unlike a style attribute in markup).
-        assert re.search(r"\beval\s*\(|new Function|setAttribute\(\s*['\"]style|\.style\.(?!gridRowEnd\b)|"
+        # A few CSSOM writes are allowed (properties, which CSP's style-src does not block, unlike a style attribute in
+        # markup): the card packing's `.style.gridRowEnd`, a loading chart's height and where a chart's box stands.
+        assert re.search(r"\beval\s*\(|new Function|setAttribute\(\s*['\"]style|\.style\.(?!(?:gridRowEnd|minHeight|left|top)\b)|"
                          r"insertAdjacentHTML|document\.write|outerHTML", code) is None, name
 
 
@@ -371,6 +371,10 @@ BLOCKS = [
     ("status, nothing to read", "```status quiet\n```\n"),
     ("metrics", "```metrics\ncpu.load1 3.25\ndisk_pct.srv-1a2b3c4d 91\n\nthree words here\nmem.pct\t45\n```\n"),
     ("chart, history", '```chart\n{"title": "Pack", "metrics": ["power.pack_v", "power.soc"], "since": "24h"}\n```\n'),
+    ("chart, names of its own", '```chart\n{"title": "Power", "metrics": ["power.pack_v", "power.soc_pct", "no.samples"], "names": '
+                                '["Pack voltage", "", "Nothing \u202ehere"], "since": "7d"}\n```\n'),
+    ("chart, one with a name", '```chart\n{"title": "Today", "metric": "power.soc_pct", "name": "Battery", "from": "2026-11-01"}\n```\n'),
+    ("chart, more than there is room for", '```chart\n%s\n```\n' % json.dumps({"metrics": ["m%d" % i for i in range(11)]})),
     ("chart, another host's", '```chart\n{"title": "Load", "metric": "cpu.load1", "host": "gpu1"}\n```\n'),
     ("chart, its own numbers", '```chart\n{"title": "Watts", "series": {"grid": [1, 5, 3], "sun": [0, 2]}}\n```\n'),
     ("chart, not JSON", '```chart\n{"title": "Pack",\n "metric": \n```\n'),
@@ -386,32 +390,41 @@ BLOCKS = [
     ("markdown, code beside marks", "{{warn:disk `x`}} is full\n\nfind `src/**` and `lib/**` now\n"),
 ]
 NODE_DRAW = r"""
-import { renderMarkdown } from "%s";
+import { renderMarkdown } from "%(web)s/md.js";
+import { chartMetrics, ownNumbers, renderChart } from "%(web)s/chart.js";
 let input = "";
 process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) input += chunk;
-process.stdout.write(JSON.stringify(JSON.parse(input).map((t) =>
-  [renderMarkdown(t, { runId: 7, host: "vps" }), renderMarkdown(t, { runId: 7, host: "vps", card: true })])));
+const { texts, answers } = JSON.parse(input);
+const unesc = (s) => s.replace(/&quot;/g, '"').replace(/&#61;/g, "=").replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+// a chart as app.js fills it in, with what the history says of each metric
+const draw = (t, ctx) => renderMarkdown(t, ctx).replace(/(<figure class="chart" data-spec="([^"]*)">).*?<\/figure>/gs, (_, open, spec) => {
+  const s = JSON.parse(unesc(spec));
+  return `${open}${renderChart(s, ownNumbers(s) ? null : chartMetrics(s).metrics.map((m) => answers[m] || {}))}</figure>`;
+});
+process.stdout.write(JSON.stringify(texts.map((t) =>
+  [draw(t, { runId: 7, host: "vps" }), draw(t, { runId: 7, host: "vps", card: true })])));
 """
 
 
 class _PageWords(HTMLParser):
     """What the page's markup draws, as the words a terminal writes for the same thing: a finding behind its dot and level,
-    a button as its `hk run` line on the host it runs on, a chart as its title and series (`asked`: the history it asks
-    for), code in its backticks. Two things are the page's alone: the fold over a log's earlier lines, and a run's metrics
+    a button as its `hk run` line on the host it runs on, a chart as its title and the name and last value of each
+    (`asked`: the history it asks for), code in its backticks. Each client has its own words for what a chart ranges over,
+    as it has its own picture. Two things are the page's alone: the fold over a log's earlier lines, and a run's metrics
     table (a terminal shows what was printed last, and a hundred names there push the report off the screen)."""
 
     def __init__(self, html):
         super().__init__(convert_charrefs=True)
         self.text, self.asked, self.skip, self.red = [], [], 0, []
-        html = re.sub(r'<table class="metrics">.*?</table>', "", html, flags=re.S)
+        html = re.sub(r'<table class="metrics">.*?</table>|<svg.*?</svg>|<p class="ch-s">.*?</p>', "", html, flags=re.S)
         self.feed(html)
         self.close()
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         put = self.text.append
-        if tag in ("button", "figure", "summary"):
+        if tag in ("button", "summary"):
             self.skip += 1
         if tag == "li" and (a.get("class") or "").startswith("lvl-"):
             put("\n● %s: " % a["class"][len("lvl-"):])
@@ -422,9 +435,8 @@ class _PageWords(HTMLParser):
             put("\n[%s] %s" % (b["label"], term.run_command(b["tool"], b["host"], b["args"])))
         elif tag == "figure":
             spec = json.loads(a["data-spec"])
-            names = list(spec["series"]) if "series" in spec else spec.get("metrics") or [spec["metric"]]
-            self.asked += [] if "series" in spec else [(name, spec["host"]) for name in names]
-            put("\n" + (spec["title"] if len(names) == 1 else "%s\n%s" % (spec["title"], "\n".join(names))))
+            if "series" not in spec:
+                self.asked += [(name, spec["host"]) for name in (spec.get("metrics") or [spec["metric"]])[:term.MAX_METRICS]]
         elif re.fullmatch(r"h\d", tag):
             put("\n#")
         elif tag == "code" and "code" not in self._open:
@@ -438,7 +450,7 @@ class _PageWords(HTMLParser):
     _open = ""    # the class of the tag opened last: the <code> of a code block follows its <pre class="code">
 
     def handle_endtag(self, tag):
-        self.skip -= tag in ("button", "figure", "summary")
+        self.skip -= tag in ("button", "summary")
 
     def handle_data(self, data):
         if not self.skip:
@@ -460,8 +472,11 @@ def test_the_page_and_the_terminal_draw_the_same_of_every_block_kind():
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is not installed")
-    r = subprocess.run([node, "--input-type=module", "-e", NODE_DRAW % (WEB / "md.js").as_uri()],
-                       input=json.dumps([text for _, text in BLOCKS]), capture_output=True, text=True, timeout=60)
+    answers = {"power.pack_v": history_answer([51.2, 50.5, 51.96], "power.pack_v"), "power.soc": history_answer([3, 2], "power.soc"),
+               "power.soc_pct": history_answer([12, 74, 71.25], "power.soc_pct"), "cpu.load1": history_answer([0.5], "cpu.load1"),
+               "m3": history_answer([3 * 2 ** 30, 0], "m.x_bytes")}
+    r = subprocess.run([node, "--input-type=module", "-e", NODE_DRAW % {"web": WEB.as_uri()}], capture_output=True, text=True,
+                       input=json.dumps({"texts": [text for _, text in BLOCKS], "answers": answers}), timeout=60)
     assert r.returncode == 0, r.stderr
     kinds = {seg.kind for _, text in BLOCKS for seg in segments(text)}
     assert kinds == {"markdown", "code", *KINDS}    # a new kind needs its sample here
@@ -469,14 +484,17 @@ def test_the_page_and_the_terminal_draw_the_same_of_every_block_kind():
     for card in (False, True):
         for (name, text), html in zip(BLOCKS, (page[card] for page in pages)):
             page, asked = _PageWords(html), []
-            history = lambda metric, spec: asked.append((metric, spec.get("host"))) or [1, 2, 3]
+            history = lambda metric, spec: asked.append((metric, spec.get("host"))) or answers.get(metric)
             if card:
                 drawn = term.section_lines({"host": "vps", "markdown": text}, 200, history, False)
                 drawn = "".join(term.unmark(line) + "\n" for line, _ in drawn)
             else:
                 drawn = term.render_stream(text, 200, False, history, host="vps")
-            # a sparkline is the terminal's own picture, behind its series' name
-            words = _words(re.sub(r": [▁▂▃▄▅▆▇█]+$", "", drawn, flags=re.M))
+            # the bars are the terminal's own picture, behind a chart's name and last value, and what they range over; the
+            # window over several charts is what the page's time axes show
+            bare = re.sub(r"  [▁▂▃▄▅▆▇█ ]*[▁▂▃▄▅▆▇█][▁▂▃▄▅▆▇█ ]*(  .*)?$", "", drawn, flags=re.M)
+            bare = re.sub(r"^last (?:%s)\n" % "|".join(term.SPANS.values()), "", bare, flags=re.M)
+            words = _words(bare.replace("(no data)", "no data"))
             assert words == _words("".join(page.text)), (name, card)
             assert asked == page.asked, (name, card)
             nothing = name in ("metrics", "status, nothing to read") or card and name in ("action", "detail")    # only there

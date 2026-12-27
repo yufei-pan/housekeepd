@@ -174,6 +174,12 @@ def segments(text, *, keep_blank=False):
     return out
 
 
+def prose(text):
+    """`text` without its fenced blocks: where one line of a person's or Claude's words is quoted (a push, a case's why), a
+    chart's JSON or a line of code is no line of words."""
+    return "\n".join(seg.body for seg in segments(text) if seg.kind == "markdown")
+
+
 class Settler:
     """Feed it a run's output as the server streams it, whole lines at a time (web._LineDoor; only the run's last line may
     lack its end): `feed()` returns what stands outside any fence, which a live view can draw now, and holds the rest,

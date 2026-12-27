@@ -1,0 +1,172 @@
+"""What a chart of a metric says (docs/design.md, "A metric's history"): GET /api/history's answer, computed once here for
+the page and the terminal (its unit, its last, lowest and highest value, the scale its lines stand on, its slices), and the
+words a terminal writes them in. web/chart.js has its own copy of the words (`amount`, `spread`, `when`), held to these by a
+test: it needs them for what a finger reads."""
+import datetime
+from decimal import ROUND_HALF_UP, Decimal
+import math
+import statistics
+
+from hkcore.store import BUCKET_S
+
+# A metric's unit, by how its name ends. `<tool>.<name>`, and after another dot which one of several (`disk_pct.root`):
+# that part says nothing of the unit. A name with none of these endings has no unit.
+UNITS = {"_pct": "%", "_pressure": "%", "_v": "V", "_a": "A", "_w": "W", "_c": "°C", "_s": "s", "_bytes": "B",
+         "_mb": "MB", "_bps": "B/s", "_mhz": "MHz", "_tps": "tokens/s", "_usd": "$"}
+AROUND = ("V", "°C")    # units whose zero says nothing: the scale stands around the values, and not from 0
+FLAT = 0.05    # and is at least this part of the value high, so that a line that hardly moves looks as it is: a battery's volts
+#   move about 13 % on an ordinary day, and under 1 % on one it stands still
+HOLE = 5    # times how often the metric comes (_due): a longer silence is a hole, and a slow or a failed run or two is none
+SIZES = {"B": (1024, ("B", "KiB", "MiB", "GiB", "TiB", "PiB")), "B/s": (1024, ("B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s", "PiB/s"))}
+TIMES = ((86400, "d"), (3600, "h"), (60, "min"), (1, "s"))
+
+
+def unit_of(metric):
+    parts = metric.split(".")
+    name = parts[1] if len(parts) > 1 else metric
+    return next((unit for ending, unit in UNITS.items() if name.endswith(ending)), "")
+
+
+def answer(rows, since, until, points=None, every=None, now=None):
+    """What `rows` ([(time, min, average, max, samples), ...] in time order) say of the window from `since` to `until`:
+    `last` ([time, value]), `low` and `high` over every sample (of equal ones the latest; a rolled-up row counts with its
+    own min and max), `avg` and `count`, the average and the number of every sample, `old`, whether the window ends (now,
+    where it isn't over) in a hole after the last value, and `points`: every row as [time, min, average, max], or with
+    `points` at most that many, each an equal slice of the window. A slice nothing was measured in has no row; where samples were due and none came stands one
+    [time, null, null, null], since only here is it known how often the metric comes: `every` seconds, its tool's, or None
+    where no tool says."""
+    low = high = None
+    count, total = 0, 0.0
+    for t, lo, avg, hi, n in rows:
+        if low is None or lo <= low[1]:
+            low = [t, lo]
+        if high is None or hi >= high[1]:
+            high = [t, hi]
+        count += n
+        total += avg * n
+    due = _due(rows, every)
+    old = bool(rows) and (until if now is None else min(until, now)) - rows[-1][0] > due
+    return {"from": round(since), "to": round(until), "last": [rows[-1][0], rows[-1][2]] if rows else None, "low": low,
+            "high": high, "avg": total / count if count else None, "count": count, "old": old,
+            "points": [list(r[:4]) for r in rows] if points is None else _slices(rows, since, until, points, due)}
+
+
+def _due(rows, every):
+    """The longest silence that is no hole. How often the metric comes is its tool's `every`, or the median time between
+    the samples where that is longer or no tool says: a tool may store a metric less often than it runs, and a long silence
+    now and then does not move a median."""
+    every = max(every or 0, statistics.median([b[0] - a[0] for a, b in zip(rows, rows[1:])] or [0]))
+    # and two of the buckets that old samples are kept as: the last of those is stamped at its start, more than a bucket
+    # before the first sample kept as it was taken
+    return max(HOLE * every, 2 * BUCKET_S)
+
+
+def _slices(rows, since, until, n, due):
+    width = max(1.0, until - since) / n
+    due = max(due, 1.5 * width)    # a shorter silence falls between two slices that both have samples
+    out, at, before, cur = [], None, None, None
+    for t, lo, avg, hi, count in rows:
+        k = min(n - 1, int((t - since) / width))
+        if k != at:
+            if cur:
+                out.append(_slice(*cur))
+            if before is not None and t - before > due:
+                out.append([(before + t) // 2, None, None, None])
+            at, cur = k, [0, 0, lo, 0.0, hi]
+        cur[0] += count
+        cur[1] += t * count
+        cur[2] = min(cur[2], lo)
+        cur[3] += avg * count
+        cur[4] = max(cur[4], hi)
+        before = t
+    return out + [_slice(*cur)] if cur else out
+
+
+def _slice(count, times, lo, total, hi):
+    # six digits are more than any chart shows, and keep a slice at about 40 bytes
+    return [round(times / count), lo, lo if lo == hi else float("%.6g" % (total / count)), hi]
+
+
+def scale(lo, hi, unit):
+    """The round values a chart's lines stand at, lowest first: its axis runs from the first to the last. Percents have 0 to
+    100 (more when a value is over it), amounts start at 0, volts and degrees stand around the values; a value below zero
+    has its room. Three or four lines: the closest fit of the steps 1, 2, 2.5 and 5 that gives so many."""
+    if unit in AROUND:
+        lack = FLAT * max(abs(lo), abs(hi)) - (hi - lo)
+        lo, hi = (lo - lack / 2, hi + lack / 2) if lack > 0 else (lo, hi)
+    else:
+        lo, hi = min(lo, 0), max(hi, 100 if unit == "%" else 0)
+    if lo == hi:
+        hi = lo + 1
+    if not math.isfinite(hi - lo):
+        return [lo, hi]
+    size, most = 1, max(abs(lo), abs(hi))    # a round number of what the words say it in: GiB, hours
+    if unit in SIZES:
+        while most >= 1024 * size and size < 1024 ** 5:
+            size *= 1024
+    elif unit == "s":
+        size = next((s for s, _ in TIMES if most >= s), 1)
+    lo, hi = lo / size, hi / size
+    best = None
+    power = math.floor(math.log10(hi - lo)) - 1
+    for step in (m * 10.0 ** (power + i) for i in range(3) for m in (1, 2, 2.5, 5)):
+        first, last = math.floor(round(lo / step, 9)), math.ceil(round(hi / step, 9))
+        if 2 <= last - first <= 3 and (best is None or (last - first) * step < (best[1] - best[0]) * best[2]):
+            best = first, last, step
+    first, last, step = best    # a step of half to all of the range gives two or three parts, and one of these always is
+    return [float("%.12g" % (k * step * size)) for k in range(first, last + 1)]
+
+
+# -- the words ------------------------------------------------------------------------------------------------------------
+
+def _fixed(v, places):
+    """`v` (not below 0) with `places` decimals, half up, as the page's toFixed rounds; past 15 digits as a power of ten."""
+    return "%.3e" % v if v >= 1e15 else format(Decimal(v).quantize(Decimal(1).scaleb(-places), ROUND_HALF_UP), "f")
+
+
+def _digits(v, places):
+    text = _fixed(v, places)
+    return text.rstrip("0").rstrip(".") if "." in text and "e" not in text else text
+
+
+def amount(v, unit):
+    """`v` as a person reads it: about four digits, percents and degrees at most one decimal, bytes and seconds in the size
+    that fits."""
+    a = abs(v)
+    if unit in SIZES:
+        k = 0
+        while a >= 1024 and k < 5:
+            a, k = a / 1024, k + 1
+        number, unit = _digits(a, 1), SIZES[unit][1][k]
+    elif unit == "s":
+        size, unit = next((x for x in TIMES if a >= x[0]), TIMES[-1])
+        number = _digits(a / size, 1 if size > 1 else 0)
+    elif unit == "$":
+        number, unit = "$" + _fixed(a, 2), ""
+    else:
+        number = _digits(a, 0 if a >= 1000 else 1 if a >= 100 or unit in ("%", "°C") else 2 if a >= 10 else 3)
+    minus = "-" if v < 0 and number.strip("$0.") else ""
+    return minus + number + (" " + unit if unit else "")
+
+
+def spread(lo, hi, unit):
+    """`31 to 80 %`: the unit once, where both have the same."""
+    a, b = amount(lo, unit), amount(hi, unit)
+    if a.partition(" ")[2] == b.partition(" ")[2]:
+        a = a.partition(" ")[0]
+    return "%s to %s" % (a, b)
+
+
+def beyond(lo, hi, unit):
+    """` (+15.9 GiB)`: what the highest is over the lowest, said behind it where the two print alike and are not (a counter
+    in the TiB that grew by a day's writes); else nothing."""
+    by = amount(hi - lo, unit)
+    return " (+%s)" % by if amount(lo, unit) == amount(hi, unit) and by != amount(0, unit) else ""
+
+
+def when(t, now):
+    """`14:38` today, `yesterday 14:38`, else `Mon, Dec 21, 12:59`; on the hub's clock, where `hk` runs."""
+    at, today = datetime.datetime.fromtimestamp(t), datetime.datetime.fromtimestamp(now)
+    days = (today.date() - at.date()).days
+    day = "" if days == 0 else "yesterday " if days == 1 else at.strftime("%a, %b ") + "%d, " % at.day
+    return day + at.strftime("%H:%M")

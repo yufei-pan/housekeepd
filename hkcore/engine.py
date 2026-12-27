@@ -2268,6 +2268,10 @@ class Engine:
     def history(self, metric, host, since, until):
         return self.store.history(metric, host, since, until)
 
+    def first_sample(self, metric, host):
+        """When the oldest stored sample of `metric` on `host` was taken, or None."""
+        return self.store.first_sample(metric, host)
+
     def metric_names(self, host, prefix, since=None):
         """{metric: its hosts}: the metrics of `host` (None: of every host) whose names start with `prefix` (literally),
         with a sample at or after `since` (a time) when it is given."""

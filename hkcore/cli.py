@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
-from hkcore import term
+from hkcore import charts, term
 from hkcore.cases import HOST_NOTES_MAX, NOTE_MAX, RESOLVE_WORDS, TEXT_MAX, teach_verb
 from hkcore.config import parse_bool
 from hkcore.inventory import KINDS
@@ -553,14 +553,15 @@ def term_rows():
 
 
 def history_values(client):
-    """The `history` callback of term: the averages of a chart's metric (None when the daemon has none)."""
+    """The `history` callback of term: GET /api/history's answer for a chart's metric, in as many slices as a line has bars
+    (None when the daemon has none)."""
     def fetch(metric, spec):
-        q = {"metric": metric}
+        q = {"metric": metric, "points": term.BARS}
         for key in ("host", "since", "from", "to"):
-            if spec.get(key):
+            if spec.get(key) and (key != "since" or isinstance(spec[key], str)):    # as the page: one that is no text is none
                 q[key] = str(spec[key])
         try:
-            return [p[2] for p in client.get_json("/api/history?" + urlencode(q))["points"]]
+            return client.get_json("/api/history?" + urlencode(q))
         except Fail:
             return None
     return fetch
@@ -948,10 +949,6 @@ def _run_exit(done):
     return code
 
 
-def _num(x):
-    return ("%.2f" % x).rstrip("0").rstrip(".") or "0"
-
-
 def _metric_list(client, found):
     """`hk history` with no metric: the names there are, those with a sample in the time a read of one would show."""
     if found.get("--from") or found.get("--to"):
@@ -973,8 +970,10 @@ def cmd_history(client, argv):
     found, positional = split_options(argv, HISTORY_USAGE, flags=("--json",),
                                       valued=("--host", "--since", "--from", "--to"))
     if found.get("--help"):
-        say(HISTORY_USAGE + "\n\nA sparkline of the metric with min/avg/max; --json for the points\n"
-            "([time, min, avg, max] each). --since takes 30m, 24h, 7d (default 24h); --from/--to take ISO times.\n"
+        say(HISTORY_USAGE + "\n\nA sparkline of the metric with its last value, min (when), avg and max (when), its unit where its\n"
+            "name has one and the number of samples; a blank in it is a time with no sample. --json for the\n"
+            "points, every one ([time, min, avg, max]). --since takes 30m, 24h, 7d (default 24h), back from --to\n"
+            "when that is given; --from/--to take ISO times.\n"
             "With no metric: the names with a sample in that time, one a line, each with the hosts that have it\n"
             "(--host H: that host's alone). A name no host has is refused (exit 2); \"no data\" is a metric that is\n"
             "there, with no sample in that time.\n")
@@ -987,23 +986,29 @@ def cmd_history(client, argv):
     for key in ("host", "since", "from", "to"):
         if found.get("--" + key):
             q[key] = found["--" + key]
-    data = client.get_json("/api/history?" + urlencode(q))
+    width = min(60, term_width())
+    data = client.get_json("/api/history?" + urlencode(q if "--json" in found else {**q, "points": width}))
     if "--json" in found:
         say(json.dumps(data) + "\n")
         return 0
     points = data.get("points") or []
     where = "%s on %s" % (term.safe(data.get("metric", positional[0])), term.safe(data.get("host", "?")))
-    span = "from %s to %s" % (q.get("from", "24h ago"), q.get("to", "now")) if "from" in q or "to" in q \
-        else "last %s" % q.get("since", "24h")
+    back = q.get("since", "24h")
+    span = "from %s to %s" % (q["from"], q.get("to", "now")) if "from" in q else "%s up to %s" % (back, q["to"]) if "to" in q \
+        else "last %s" % back
     if not points:
         say(term.clip("%s · %s · no data" % (where, span), term_width()) + "\n")
         return 0
-    avgs = [p[2] for p in points]
-    width = min(len(avgs), 60, term_width())
-    say("%s\n%s\nmin %s  avg %s  max %s\n" % (
-        term.clip("%s · %s · %d points" % (where, span, len(points)), term_width()),
-        term.sparkline(avgs, width), _num(min(p[1] for p in points)),
-        _num(sum(avgs) / len(avgs)), _num(max(p[3] for p in points))))
+    now = time.time()
+    if data["first"]:
+        span += ", since " + charts.when(data["first"], now)
+    span += " · %d sample%s" % (data["count"], "" if data["count"] == 1 else "s")
+    amount = lambda v: charts.amount(v, data["unit"])
+    words = "last %s · min %s (%s) · avg %s · max %s%s (%s)" % (
+        amount(data["last"][1]), amount(data["low"][1]), charts.when(data["low"][0], now), amount(data["avg"]),
+        amount(data["high"][1]), charts.beyond(data["low"][1], data["high"][1], data["unit"]), charts.when(data["high"][0], now))
+    say("\n".join([term.clip("%s · %s" % (where, span), term_width()), term.over_time(data, width),
+                   *term.wrap(words, term_width())]) + "\n")
     return 0
 
 

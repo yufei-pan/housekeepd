@@ -1424,7 +1424,7 @@ def test_broken_tool_keeps_its_pushed_fail_across_restarts(tmp_path):
 def test_metrics_are_stored_per_host(engine):
     feed(engine, "host", "router", [], extra="```metrics\ncpu_pct 12.5\nmem_pct 40\n```\n")
     t = engine.clock.t
-    assert engine.store.history("host.cpu_pct", "router", t - 10, t + 10) == [(t, 12.5, 12.5, 12.5)]
+    assert engine.store.history("host.cpu_pct", "router", t - 10, t + 10) == [(t, 12.5, 12.5, 12.5, 1)]
     assert engine.store.history("host.cpu_pct", "vps", 0, t + 10) == []
     assert engine.store.metric_hosts("host.mem_pct") == ["router"]
 
@@ -2966,7 +2966,7 @@ def test_inventory_and_history_delegate(engine):
     assert [t["name"] for t in engine.inventory()] == sorted(engine.tools)
     feed(engine, "host", "router", [], extra="```metrics\ncpu_pct 3\n```\n")
     t = engine.clock.t
-    assert engine.history("host.cpu_pct", "router", t - 1, t + 1) == [(t, 3, 3, 3)]
+    assert engine.history("host.cpu_pct", "router", t - 1, t + 1) == [(t, 3, 3, 3, 1)]
 
 
 def test_inventory_gives_the_fleets_names_for_a_tool_that_runs_on_any_host(engine):

@@ -9,6 +9,7 @@ This is the inside view, for someone changing the code. The README covers instal
     hkcore/toolspec.py tool folders, the overlay, tool.toml, params
     hkcore/runner.py   runs one tool on one host (locally or over ssh)
     hkcore/blocks.py   reads the markdown a tool prints
+    hkcore/charts.py   what a chart of a metric says: unit, extremes, scale, slices, and the terminal's words for them
     hkcore/engine.py   the schedule, findings, the security baseline, Expected, status JSON
     hkcore/cases.py    the CaseBook: cases, push decisions, fixes, notes, the inbox and the daily look
     hkcore/triage.py   the triage protocol and its worker; hkcore/llm.py is the HTTP client
@@ -1217,8 +1218,11 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   kept`). A card draws none. A run's output has them as a table on the page and draws none in a terminal: the report
   says the readings in words, and the names under it (101 for the largest real run) push it off the screen. A pipe,
   `--raw` and `hk history` have the numbers.
-- `chart`: JSON, either a history chart (metrics from the store; of the host the output came from, unless it names one)
-  or data the tool computed.
+- `chart`: JSON, either a history chart (metrics from the store; of the host the output came from, unless it names one) or
+  data the tool computed: `{"title", "metric", "name", "host", "since", "to" | "from", "to"}`, with `metrics` and `names` for
+  up to eight, one drawing each, or `{"title", "series": {"name": [numbers]}}`. A `name` is what a person reads for its
+  metric; without one it is the metric's own, and one chart alone goes by the block's `title`. What a chart says is under
+  *A metric's history*, how it is drawn under *Charts on the page*.
 - `log`: lines shown as they are, in a box, under the title that may follow the word (`log <title>`). The page folds all
   but the last 20 (`md.js` `LOG_FOLD`). A terminal draws every line of a run's output; only a box of `hk dashboard` cuts a
   block, to its last 20 (`term.LOG_TAIL`), under a line that says how many it leaves out and the `hk read` that prints
@@ -1255,9 +1259,10 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
 The page and the terminal draw the same of every kind, in a run's output and in a card, but for a run's `metrics`, which
 only the page draws: `web/md.js` and `term.py` are two renderers of one stream, and one test
 (`tests/test_hk_web_page.py`, `BLOCKS`) puts a sample of each kind, as messy as real output, through both and compares
-the words and their order, a log's red lines and the history a chart asks for. A new kind, or a new part of one, goes
-into that sample. Each has its own form of a thing: a chart is a sparkline in a terminal, a button its `hk run` line, a
-picture the markdown line that names it.
+the words and their order, a log's red lines, the history a chart asks for and, of each chart, its title, its name and its
+last value. A new kind, or a new part of one, goes into that sample. Each has its own form of a thing: a chart is a line of
+bars in a terminal, with what it ranges over behind them, a button its `hk run` line, a picture the markdown line that names
+it.
 
 Fences follow CommonMark, so a block inside a `log` fence is text. Inline `{{level:text}}` spans colour card text
 on the page and in the terminal; pushes and the digest get the bare text. A span's text holds no `{{` and no `}}`
@@ -1298,7 +1303,11 @@ its own copy in `web/md.js`, held to Python's by the parity test (`tests/test_hk
 `renderMarkdown` has two narrower readings, for text that must not look like the page's own:
 
 - `{textOnly: true}`, for what Claude says in a conversation, a plan and a suggestion's body: every fence is plain code
-  (`status`, `metrics`, `chart`, `log` and `action` alike), and `{{level:text}}` stays as written. A person answers,
+  (`status`, `metrics`, `chart`, `log` and `action` alike), and `{{level:text}}` stays as written. There is one exception, for a
+  line Claude wrote (`said: saidChart`, a `claude` line of a timeline): a `chart` fence that asks for a history chart with keys
+  the page knows is drawn, with the metric's own name and its host under each drawing, since the name above it is Claude's. Any
+  other `chart` fence (a tool's own numbers, a key we don't draw, words on the fence's line) stays code, and so does one in the
+  words Claude is still writing, in a plan, a suggestion, and in `hk`, which prints Claude's words as they are. A person answers,
   allows or accepts these words and Claude gets all of them, so none goes unseen: the words on a fence's first line stand
   over its code, an image, or a link with a title, no label or a target that isn't http(s), is drawn as it is written,
   and `**` is the only emphasis drawn, since a glob or a name holds a single `*` or `_`, or `__`. (In every reading the
@@ -1308,7 +1317,8 @@ its own copy in `web/md.js`, held to Python's by the parity test (`tests/test_hk
   (the box's edge cuts a long one) or with a leading zero, starts no list.
 - `{runId, noButtons: true}`, for a timeline fold, whatever the line's kind: an `action` fence is plain code and
   draws no button, even when a planted one sits in triage's tool output. Markdown, images and the other blocks stay, and a
-  `chart` fence is drawn (`foldEl` fills it, as a card's is). A button comes only from a tool run's own output and from
+  `chart` fence is drawn. In a timeline, here and in Claude's words, a chart that counts back from now ends when its line was
+  written (`at`): an answer of last week, "it went down to 31 %", stands over the curve it speaks of. A button comes only from a tool run's own output and from
   the fields the server sends. One fold is raw text instead: a capture's excerpt (an `opened` line with a detail) is log
   lines from outside that no tool shaped, so it is a `<pre>` set as text, like a `claude-tool`'s.
 
@@ -2992,7 +3002,7 @@ it; the scout reviews it, through `listeners:<host>`.
   `detail` and outlives its case, for `ASK_CODE_TTL_S`.
 - **A turn's result** pushes (kind `agent`, body `agent_why` or "open the case", title `Claude finished: <the case's
   title>` or `Claude failed: <...>`, `security` for a security note; `agent_why` is the first line of Claude's last words, as
-  plain text: no marks of bold or code, what stands between backticks as written, cut at a word, `_why_of`) at the turn's end when a person asked for the turn `TYPED_PUSH_S` or more before it
+  plain text: outside any fence, no marks of bold or code, what stands between backticks as written, cut at a word, `_why_of`) at the turn's end when a person asked for the turn `TYPED_PUSH_S` or more before it
   (`agent_asked_at`: *Whose turn it is*, in *Running Claude Code*), or when `agent_push_result` says to (`_wants_result`).
   A failed turn's body is always "open the case", since `agent_why` may still hold an older turn's. `agent_push_result` is 1
   when a tap on a push or an Accept asked for the result (`look(push_result=True)`, also on a turn already running or
@@ -3271,8 +3281,28 @@ names its address.
 callers. `hk` needs no code. The push button's `/api/fix/<code>` runs exactly one fix, once (409 while an auto-fix
 holds its problem or another tapped fix runs for it, and the code is kept), and an offer's `/api/safe/<code>` approves exactly one offer, once.
 
-**A metric's history.** `GET /api/history?metric=&host=&since=<duration>` (or `from=&to=`; 24 h when neither is given)
-answers `{metric, host, points}`. A metric no host has is a 404, whether or not a host is asked, and so is a host
+**A metric's history.** `GET /api/history?metric=&host=&since=<duration>` (24 h when nothing is said; it counts back from
+`to`, which is now without one) or `from=&to=` answers what a chart of it says (`hkcore/charts.py`), worked out here once for
+the page and the terminal: `metric`, `host`, `unit`; `from` and `to`, the window; `last`, `low` and `high`, each `[time, value]`
+over every sample in it (of equal extremes the latest; a rolled-up row counts with its own min and max); `avg` and `count`,
+the average and the number of every sample; `old`, true where the window ends (now, where it isn't over) in a hole after the
+last value; `scale`, the round values a chart's lines stand at, whose first and last are the ends of its axis; and `points`, `[time, min, average, max]`
+each: every row, or with `points=N` at most N of them, each an equal slice of the window. In a silence that is a hole stands
+one `[time, null, null, null]`: a silence longer than five times how often the metric comes, than two of the 5-minute buckets
+old samples are kept as, and than a slice and a half. How often it comes is the `every` of the tool its name begins with, or
+the median time between its samples where that is longer (a tool may store a metric less often than it runs) or where that
+tool is gone or has no schedule. Only the source knows how often a metric comes, so no client
+guesses at a hole; a metric that comes every six hours has none, and a VM that was off reads as off however often it was.
+In 180 slices a day, a month and a year are about 6 KB each (all rows of a year are 4.4 MB) and take 3, 30 and
+150 ms (measured 2026-12-26). When a window that counts back begins before the metric's first sample, it begins there
+instead, and `first` says when that is: a year of a metric two months old is not a line at the edge of an empty chart.
+
+A metric's unit is its name's own ending (`charts.UNITS`: `_pct` and `_pressure` %, `_v`, `_a`, `_w`, `_c`, `_s`, `_bytes`,
+`_mb`, `_bps`, `_mhz`, `_tps`, `_usd`), read before the second dot (`disk_pct.root` is a percentage); any other name has none.
+The scale is 0 to 100 for percents (more when a value is over it), from 0 for amounts, and around the values for volts and
+degrees, never closer than a twentieth of the value, so a line that hardly moves looks as it is; below zero has its room.
+
+A metric no host has is a 404, whether or not a host is asked, and so is a host
 nobody knows (neither configured nor with any history stored; a name is read in any case): `points: []`, "no data" in
 `hk`, is said only of a metric that is there and has no sample in that time. `GET /api/metrics?host=&prefix=&since=`
 lists the names, each of the three optional: `{host, metrics, hosts}`, `hosts` saying who has each. `hk history` with
@@ -3449,6 +3479,28 @@ posts the case route when the row has `cases`, else the finding route, and `hk s
 naming `hk dismiss --finding N` for a note with no case. A dismissed note can't be shown again before it changes or goes:
 Dismiss has no Undo, here as for a capture's note.
 
+**Charts on the page** (`web/chart.js`; `app.js` `fillCharts`). Over each drawing stand its name and last value (with its
+time where it is `old`), and under those the lowest and the highest with their times (of one sample neither, nor "no
+change"), as the page's own text; the drawing is made for the width of its
+place and again when that changes, so no text is scaled with it. Its axis is the asked window (a day is midnight to midnight
+before it is over), its line breaks at a hole, and around it stands what each slice ranges over, where that shows. The mouse,
+or a finger that taps or goes sideways, reads the nearest moment; a finger that goes up or down scrolls, and on a card a tap
+opens the card. A card's detail has a row over a block's charts, 24 h, 7 days, 30 days and 1 year, where the block counts back
+one of those: so the names in such a block say no time. The choice is that drawing's own and is kept nowhere. A card, a tool's
+run and a timeline have no row.
+
+The page asks for a slice every two pixels, for one window of a chart once a minute at most, and draws an answer once: not
+again for a poll that brings nothing new, and not under a finger or the mouse, where it waits (the mouse's reading ends when
+it moves off the chart, wherever the chart then is). A card whose text changed is drawn anew with what was asked before in
+it, a chart that loads holds its height, a reader who follows the panel's end stays there when a chart in it is drawn, and
+a housekeepd that doesn't answer takes no drawing away. A tool's own numbers are drawn once. What one chart throws is said
+in that chart alone.
+
+A table whose last column has no heading (a column of notes) gives each of those cells a line of its own under its row,
+muted, where the place is narrow (`md.js` `table`, `style.css` `.noted`): three rows of a card of five columns took eight
+lines on a phone, and take six. A column with a name stays a column, however long: under its row its values would stand
+with no name.
+
 **One clock.** Every time the page draws is on the hub's clock, since the server's own words are ("since 14:05", a
 verdict's "the 03:00 run"), and the phone may be in another zone: a time in the timeline and a chart's axis are read by
 one function (`wall`, web/chart.js, `Intl` in the zone the server names), and nothing asks the device's own zone. The
@@ -3568,7 +3620,7 @@ the reader's own opens in place (the reason box, a fold, a run's box) is no such
 does not see: a card moved later, by a chart that fills in, is not held, a tap on a card only opening it.
 
 **The page** (`web/`) is static files under a strict CSP: no inline script or style. It polls `/api/status`, draws cards
-from the markdown with `md.js` and charts with `chart.js`, and streams a tool run's output from `/api/run`.
+from the markdown with `md.js` and charts with `chart.js` (*Charts on the page*), and streams a tool run's output from `/api/run`.
 
 **A card's detail, kept or live.** A tap on a card opens its detail, per host: a live `--detail` run, except where the
 status's section says `detail_kept` (the tool keeps its detail, and the stored output is a whole `--detail` run's).
@@ -3805,8 +3857,16 @@ lined up, so one wide cell widens no other row. A finding's line starts with a d
 status` and a run's output. A wrapped finding, case or fold continues four spaces in, deeper than a button's ` → ` line,
 so words from outside never read as one. A chart whose numbers can't be scaled says `(no data)`. A card that can't be
 drawn says so in one line (`term.section_lines`, for the dashboard and `hk tui`), as on the page, and the others are
-drawn. A history chart asks for at most 8 metrics, in the terminal as on the page, and says how many it left out: each
-is a request to the daemon (`term.MAX_METRICS`, `web/chart.js`; the most a shipped chart asks for is 3).
+drawn. Where the lowest and the highest print alike and are not, the difference follows, here as on the page and in
+`hk history` (`7.5 to 7.5 TiB (+15.9 GiB)`: a counter that grew by a day's writes). A chart is a line:
+`Battery 72 %  ▆▆▅▄▂▁▂▃▅▆▆  31 to 80 %, lowest 05:10`, its bars on the scale the server gives, the window
+from edge to edge, a hole blank. It says what the page says: a last value that is `old` carries its time, a history that
+begins inside the window says `since <when>`, and one sample has no words of a change or a range. The bars are 40 columns where
+there is room; in a narrow place they give way down to 24 (one an hour of a day), then the words behind them go (the lowest
+first, then the range, then since when), then the bars again, down to 8. A block of several charts that counts back has
+`last 24 h` (or its `since`) over it. A history chart asks for at most 8 metrics, in
+the terminal as on the page, and says how many it left out: each is a request to the daemon (`term.MAX_METRICS`,
+`web/chart.js`).
 
 Three verbs exist so a permission rule can let them through with no tap: two only read, and the third only answers the
 agent's own note. `hk show` prints what `hk cases` and `hk case <id>` print (`cli.case_text`, which `hk tui` shows too: a

@@ -232,15 +232,21 @@ class Store:
             self._db.executemany("INSERT OR REPLACE INTO samples (metric, host, ts, value) VALUES (?, ?, ?, ?)", rows)
 
     def history(self, metric: str, host: str, since: float, until: float) -> list:
-        """[(ts, min, avg, max)] sorted by ts: rollup buckets where raw was thinned, then raw samples."""
+        """[(ts, min, avg, max, samples)] sorted by ts: rollup buckets where raw was thinned, then raw samples, each its own
+        min and max."""
         with self._lock:
             rolled = self._db.execute(
-                "SELECT ts, vmin, vavg, vmax FROM rollup WHERE metric=? AND host=? AND ts BETWEEN ? AND ?",
+                "SELECT ts, vmin, vavg, vmax, n FROM rollup WHERE metric=? AND host=? AND ts BETWEEN ? AND ?",
                 (metric, host, since, until)).fetchall()
             raw = self._db.execute(
-                "SELECT ts, value, value, value FROM samples WHERE metric=? AND host=? AND ts BETWEEN ? AND ?",
+                "SELECT ts, value, value, value, 1 FROM samples WHERE metric=? AND host=? AND ts BETWEEN ? AND ?",
                 (metric, host, since, until)).fetchall()
         return sorted(tuple(r) for r in rolled + raw)
+
+    def first_sample(self, metric: str, host: str):
+        """When the oldest stored sample of `metric` on `host` was taken, or None."""
+        return self._query("SELECT min(ts) FROM (SELECT min(ts) AS ts FROM rollup WHERE metric=? AND host=? UNION ALL "
+                           "SELECT min(ts) FROM samples WHERE metric=? AND host=?)", (metric, host, metric, host))[0][0]
 
     def metric_hosts(self, metric: str) -> list:
         rows = self._query("SELECT host FROM samples WHERE metric=? UNION SELECT host FROM rollup WHERE metric=? "

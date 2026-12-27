@@ -35,14 +35,14 @@ def result(tool="restic", host="hub", started=1000.0, wall=2.0, exit=0, timed_ou
 def test_samples_roundtrip_with_host_column(store):
     store.add_samples("host", "router", {"cpu_pct": 5}, 1000)
     store.add_samples("host", "vps", {"cpu_pct": 9}, 1000)
-    assert store.history("host.cpu_pct", "router", 0, 2000) == [(1000, 5, 5, 5)]
+    assert store.history("host.cpu_pct", "router", 0, 2000) == [(1000, 5, 5, 5, 1)]
     assert store.metric_hosts("host.cpu_pct") == ["router", "vps"]
 
 
 def test_sample_ts_is_rounded_and_a_repeat_replaces(store):
     store.add_samples("host", "router", {"x": 1}, 1000.4)
     store.add_samples("host", "router", {"x": 2}, 1000.2)
-    assert store.history("host.x", "router", 0, 2000) == [(1000, 2, 2, 2)]
+    assert store.history("host.x", "router", 0, 2000) == [(1000, 2, 2, 2, 1)]
 
 
 def test_history_range_is_inclusive_and_per_host(store):
@@ -68,8 +68,8 @@ def test_thin_folds_old_raw_into_5_minute_buckets(store):
     store.thin(NOW)
     rows = store.history("power.pack_v", "hub", 0, NOW)
     assert len(rows) == 2
-    assert rows[0][1:] == (1, 3.0, 5)          # bucket 0: values 1..5
-    assert rows[1][1:] == (6, 8.0, 10)
+    assert rows[0][1:] == (1, 3.0, 5, 5)       # bucket 0: values 1..5, five samples
+    assert rows[1][1:] == (6, 8.0, 10, 5)
     assert rows[1][0] - rows[0][0] == BUCKET_S
     assert raw_count(store) == 0
 
@@ -78,7 +78,7 @@ def test_thin_keeps_recent_raw(store):
     store.add_samples("power", "hub", {"pack_v": 3}, NOW - 86400)
     store.thin(NOW)
     assert raw_count(store) == 1
-    assert store.history("power.pack_v", "hub", 0, NOW) == [(NOW - 86400, 3, 3, 3)]
+    assert store.history("power.pack_v", "hub", 0, NOW) == [(NOW - 86400, 3, 3, 3, 1)]
 
 
 def test_thin_merges_into_an_existing_rollup_bucket_by_weighted_average(store):
@@ -106,8 +106,18 @@ def test_history_mixes_rollup_and_raw_in_order(store):
     store.add_samples("power", "hub", {"pack_v": 13}, NOW - 60)
     rows = store.history("power.pack_v", "hub", base, NOW)
     assert [r[0] for r in rows] == [base, base + 300, NOW - 3600, NOW - 60]
-    assert rows[0][1:] == (1, 3.0, 5) and rows[3][1:] == (13, 13, 13)
-    assert store.history("power.pack_v", "hub", base + 300, base + 300)[0][1:] == (6, 8.0, 10)
+    assert rows[0][1:] == (1, 3.0, 5, 5) and rows[3][1:] == (13, 13, 13, 1)
+    assert store.history("power.pack_v", "hub", base + 300, base + 300)[0][1:] == (6, 8.0, 10, 5)
+
+
+def test_the_first_sample_is_the_oldest_of_both_tables(store):
+    assert store.first_sample("power.pack_v", "hub") is None
+    store.add_samples("power", "hub", {"pack_v": 13}, NOW - 60)
+    assert store.first_sample("power.pack_v", "hub") == NOW - 60
+    base = old_samples(store, NOW)
+    assert store.first_sample("power.pack_v", "hub") == base
+    store.thin(NOW)
+    assert store.first_sample("power.pack_v", "hub") == base and store.first_sample("power.pack_v", "vps") is None
 
 
 def test_history_never_double_counts_a_bucket_across_the_cutoff(store):
@@ -117,7 +127,7 @@ def test_history_never_double_counts_a_bucket_across_the_cutoff(store):
     store.add_samples("t", "a", {"m": 3}, edge + 10)
     store.thin(NOW)
     rows = store.history("t.m", "a", 0, NOW)
-    assert rows == [(edge - BUCKET_S, 1, 1, 1), (edge + 10, 3, 3, 3)]
+    assert rows == [(edge - BUCKET_S, 1, 1, 1, 1), (edge + 10, 3, 3, 3, 1)]
 
 
 def test_thin_keeps_the_push_of_a_finding_still_open(store):
@@ -278,7 +288,7 @@ def test_meta_and_reopen_keeps_everything(tmp_path):
     s.close()
     s = Store(path)
     assert s.meta_get("digest_day") == "2026-11-02"
-    assert s.history("host.cpu_pct", "router", 0, 2000) == [(1000, 5, 5, 5)]
+    assert s.history("host.cpu_pct", "router", 0, 2000) == [(1000, 5, 5, 5, 1)]
     assert count(s, 'runs') == 1 and rid == 1
     assert len(s.due_pushes(10.0)) == 1
     s.close()

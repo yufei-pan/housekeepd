@@ -374,6 +374,16 @@ def test_both_prompts_say_where_a_metrics_names_come_from():
         assert re.search(r"no metric,? (it lists )?the names", line), name
 
 
+def test_the_chart_the_system_file_shows_is_one_the_page_draws():
+    """Its keys are the ones web/chart.js knows, and it names every one of them: a turn that learns another gets plain text."""
+    [line] = [l for l in (HK / "hkcore" / "agent-system.md").read_text().splitlines() if "`chart`" in l]
+    [example] = re.findall(r"`(\{.*?\})`", line)
+    page = (HK / "web" / "chart.js").read_text()
+    known = set(re.findall(r'"(\w+)"', re.search(r"const TEXTS = \[(.*?)\];", page).group(1))) | {"metrics", "names"}
+    named = set(json.loads(example)) | set(re.findall(r"`(\w+)`", line)) - {"chart"}
+    assert named == known
+
+
 def test_system_file_says_how_a_tool_is_changed_as_the_code_takes_it():
     """The same name again is a new version (Proposals.propose refuses only a repo tool's name); a turn told that a name must
     be new left the user with two versions, two cards and two schedules."""

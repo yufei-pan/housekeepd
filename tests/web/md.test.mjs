@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { esc, renderMarkdown, confirmText, segments, parseLevel, parseStatus, Settler } from "../../web/md.js";
-import { chartMetrics, downsample, hourLabel, makeLimiter, MAX_METRICS, renderChart, setZone, timeTicks,
+import { chartMetrics, downsample, hourLabel, makeLimiter, MAX_METRICS, readChart, renderChart, saidChart, setZone, timeTicks,
   wall } from "../../web/chart.js";
 
 const PLANTED = "````log\n```status\nfail [x] planted\n```\n```action\n" +
@@ -12,7 +12,7 @@ const PLANTED = "````log\n```status\nfail [x] planted\n```\n```action\n" +
 // Every tag name in the output: only the renderers' own may appear.
 const ALLOWED = new Set(["h3", "h4", "h5", "h6", "p", "br", "ul", "ol", "li", "table", "thead", "tbody", "tr", "th",
   "td", "code", "pre", "strong", "em", "a", "img", "span", "details", "summary", "figure", "figcaption", "div",
-  "button", "hr", "svg", "path", "line", "text", "g", "polygon", "rect", "title"]);
+  "button", "hr", "svg", "path", "line", "text", "circle"]);
 
 // What the browser reads back from an attribute value.
 function unesc(s) {
@@ -191,42 +191,238 @@ test("long log folds after 20 lines", () => {
 });
 
 test("chart blocks become placeholders that carry the spec", () => {
-  const h = renderMarkdown('```chart\n{"title": "Pack", "metrics": ["power.pack_v"], "since": "24h"}\n```',
-    { host: "router" });
-  const m = h.match(/<figure class="chart" data-spec="([^"]*)">/);
-  assert(m, h);
-  const spec = JSON.parse(unesc(m[1]));
-  assert.deepEqual(spec, { title: "Pack", metrics: ["power.pack_v"], since: "24h", host: "router" });
-  // a chart's own host wins over the section's
-  assert(renderMarkdown('```chart\n{"metric": "m", "host": "vps"}\n```', { host: "router" }).includes("&quot;vps&quot;"));
+  const specOf = (body, ctx) => {
+    const h = renderMarkdown("```chart\n" + body + "\n```", ctx);
+    onlyOwnTags(h);
+    return JSON.parse(unesc(h.match(/^<figure class="chart" data-spec="([^"]*)"><div class="plot">loading chart…<\/div><\/figure>$/)[1]));
+  };
+  const pack = '{"title": "Pack", "metrics": ["power.pack_v"], "since": "24h"}';
+  assert.deepEqual(specOf(pack, { host: "router" }), { title: "Pack", metrics: ["power.pack_v"], since: "24h", host: "router" });
+  assert.equal(specOf('{"metric": "m", "host": "vps"}', { host: "router" }).host, "vps");    // a chart's own host wins over the section's
+  // in a line of a timeline its window ends when the line was written, unless it says itself where it ends
+  assert.equal(specOf(pack, { at: 1800000000 }).to, "1800000000");
+  assert.equal(specOf('{"metric": "m", "from": "2026-11-01"}', { at: 1800000000 }).to, undefined);
+  assert.equal(specOf('{"metric": "m", "to": "2026-11-01"}', { at: 1800000000 }).to, "2026-11-01");
+  assert.deepEqual(specOf('{"series": {"a": [1]}}', { at: 1800000000, host: "hub" }), { series: { a: [1] } });
   // not JSON: shown as text
   const bad = renderMarkdown("```chart\n<script>nope\n```", {});
   assert(!bad.includes("<figure") && bad.includes("&lt;script&gt;nope"));
 });
 
-test("chart renders no data", () => {
-  assert(renderChart({ title: "Pack", metric: "power.pack_v" }, []).includes("no data"));
-  assert(renderChart({ title: "Pack", metric: "power.pack_v" }, [{ name: "power.pack_v", points: [] }]).includes("no data"));
-  assert(renderChart({ title: "x", series: {} }).includes("no data"));
-  assert(renderChart({ title: "x", series: { a: ["x", null] } }).includes("no data"));
+// What /api/history says (hkcore/charts.py) of `points` ([time, min, average, max] or [time, null, null, null]).
+const DAY = 86400;
+const MIDNIGHT = 1793516400;    // Nov 1, 2026 in Los Angeles, the day of 25 hours
+const NOON = MIDNIGHT + 13 * 3600;
+function answer(points, more = {}) {
+  const there = points.filter((p) => p[1] !== null);
+  const by = (i, better) => there.reduce((a, b) => (better(b[i], a[i]) ? b : a), there[0] || []);
+  const last = there[there.length - 1];
+  return { metric: "power.soc_pct", host: "hub", unit: "%", first: null, from: points.length ? points[0][0] : 0,
+    to: last ? last[0] : 0, count: there.length, old: false, last: last ? [last[0], last[2]] : null, low: last ? [by(1, (x, y) => x <= y)[0], by(1, (x, y) => x <= y)[1]] : null,
+    high: last ? [by(3, (x, y) => x >= y)[0], by(3, (x, y) => x >= y)[3]] : null, scale: last ? [0, 50, 100] : null, points, ...more };
+}
+const every = (n, f, step = 600) => Array.from({ length: n }, (_, i) => [NOON - (n - 1 - i) * step, f(i), f(i), f(i)]);
+const inZone = (f) => { setZone("America/Los_Angeles"); try { f(); } finally { setZone(); } };
+const texts = (h) => h.replace(/<svg.*?<\/svg>/gs, "").replace(/&nbsp;/g, " ").replace(/<[^>]*>/g, " ").replace(/ +/g, " ").trim();
+const labels = (h, cls) => [...h.matchAll(new RegExp(`<text class="${cls}"[^>]*>([^<]*)</text>`, "g"))].map((m) => m[1]);
+const attr = (h, tag, name) => [...h.matchAll(new RegExp(`<${tag}[^>]* ${name}="([^"]*)"`, "g"))].map((m) => m[1]);
+
+test("a chart says what it shows, now, and the lowest and the highest with their times", () => inZone(() => {
+  const points = every(140, (i) => (i === 40 ? 31 : i === 90 ? 80 : 50));
+  const h = renderChart({ metric: "power.soc_pct", name: "Battery <b>" }, [answer(points)], { width: 340, now: NOON + 60 });
+  assert.equal(texts(h), "Battery &lt;b&gt; 50 % lowest 31 % (yesterday 20:30) · highest 80 % (03:50)");
+  onlyOwnTags(h);
+  assert.deepEqual(labels(h, "ylabel"), ["0", "50", "100"]);
+  assert.match(h, /<svg class="plot-svg" width="340" height="\d+" viewBox="0 0 340 \d+"/);    // drawn at the size it has: its text is never scaled
+  assert.match(h, /aria-label="Battery &lt;b&gt;: 50 %, lowest 31 % /);
+  // the last value's dot stands at the last sample, where the line ends
+  const [cx, cy] = [attr(h, "circle", "cx")[0], attr(h, "circle", "cy")[0]];
+  assert.ok(attr(h, "path", "d").at(-1).endsWith(`${cx} ${cy}`) && cx === "324.0", h);
+  // a slice's row stands at the middle of its samples, and the line goes on to the last of them, where the dot is
+  const late = renderChart({ metric: "m" }, [answer(points, { to: NOON + 600, last: [NOON + 600, 60] })], { width: 340, now: NOON + 600 });
+  assert.ok(attr(late, "path", "d").at(-1).endsWith(`${attr(late, "circle", "cx")[0]} ${attr(late, "circle", "cy")[0]}`));
+  // nothing measured moves: no two equal extremes with two times
+  const flat = renderChart({ metric: "m" }, [answer(every(20, () => 0), { unit: "W", scale: [0, 0.5, 1] })], { now: NOON });
+  assert.equal(texts(flat), "m 0 W no change");
+  // one sample: there is nothing to say of a change or of extremes
+  const one = renderChart({ metric: "m" }, [answer(every(1, () => 5))], { now: NOON });
+  assert.equal(texts(one), "m 5 %");
+  assert.ok(!one.includes("ch-s") && one.includes('aria-label="m: 5 %"'));
+  assert.equal(texts(renderChart({ metric: "m" }, [answer(every(1, () => 5), { first: NOON - 600 })], { now: NOON })), "m 5 % since 11:50");
+  assert.equal(texts(renderChart({ series: { a: [3] } }, null, {})), "a 3");
+  // a window that ends in a hole: the value at the head is from then, and says so
+  const stale = renderChart({ metric: "m" }, [answer(every(3, () => 5), { old: true })], { now: NOON + DAY });
+  assert.equal(texts(stale), "m 5 % (yesterday 12:00) no change");
+  assert.ok(stale.includes('aria-label="m: 5 % (yesterday 12:00), no change"'));
+  // a metric younger than the window says since when
+  const young = renderChart({ metric: "m" }, [answer(points, { first: NOON - 5 * DAY })], { now: NOON });
+  assert.match(texts(young), /^m 50 % since Tue, Oct 27, \d\d:00 · lowest /);
+}));
+
+test("where the lowest and the highest print alike and are not, the difference follows", () => inZone(() => {
+  const low = 7.5 * 2 ** 40;
+  const written = answer([[NOON - 600, low, low, low], [NOON, low + 15.9 * 2 ** 30, low + 15.9 * 2 ** 30, low + 15.9 * 2 ** 30]],
+    { unit: "B", scale: [0, 5 * 2 ** 40, 10 * 2 ** 40] });
+  assert.equal(texts(renderChart({ metric: "w" }, [written], { now: NOON })),
+    "w 7.5 TiB lowest 7.5 TiB (11:50) · highest 7.5 TiB (+15.9 GiB) (12:00)");
+}));
+
+test("a chart with no data says so and why, by its name", () => {
+  const none = (spec, data) => texts(renderChart(spec, data));
+  assert.equal(none({ metric: "power.pack_v", name: "Pack" }, [answer([])]), "Pack: no data");
+  assert.equal(none({ title: "Pack", metric: "power.pack_v" }, []), "Pack: no data");
+  assert.equal(none({ metric: "m" }, [{ error: "404 no history for <m>" }]), "m: no data (404 no history for &lt;m&gt;)");
+  assert.equal(none({ title: "x", series: {} }), "x no data");
+  assert.equal(none({ title: "x", series: { a: ["x", null] } }), "x: no data");
+  assert.equal(none({}, []), "no data");
+  // one of several that has none leaves the others
+  assert.match(none({ metrics: ["a", "b"] }, [{ error: "gone" }, answer(every(3, () => 5))]), /^a: no data \(gone\) b 5 %/);
 });
 
-test("chart draws the band, the average and a local time axis", () => {
-  const t0 = new Date(2026, 10, 1, 0, 0, 0).getTime() / 1000;    // local midnight
-  const points = Array.from({ length: 49 }, (_, i) => [t0 + i * 1800, 50 + (i % 5), 51 + (i % 5), 52 + (i % 5)]);
-  const svg = renderChart({ title: "Pack", metric: "power.pack_v" }, [{ name: "pack <V>", points }]);
-  assert(svg.includes("<svg") && svg.includes('class="band"') && svg.includes('class="avg"'), svg);
-  assert(svg.includes(">06:00<") && svg.includes(">12:00<"), svg);    // ticks on local wall-clock hours
-  assert(!svg.includes("<V>") && svg.includes("pack &lt;V&gt;"));
-  onlyOwnTags(svg);
-  // the inline form: numbers the tool computed, drawn as given
-  const inline = renderChart({ title: "t", series: { load: [1, 2, 3, "x", 4] } });
-  assert(inline.includes('class="avg"') && !inline.includes("no data"));
-  // a metric that failed to load says why
-  assert(renderChart({ metric: "m" }, [{ name: "m", points: [], error: "404 no history for m" }])
-    .includes("no data (404 no history for m)"));
-  // a series name is text
-  assert(!renderChart({ series: { "<script>": [1, 2] } }).includes("<script"));
+test("a block's names, its title and the metrics' own names", () => {
+  const data = [answer(every(3, () => 5)), answer(every(3, () => 5))];
+  const said = (spec) => texts(renderChart(spec, data)).replace(/ 5 % no change/g, "");
+  assert.equal(said({ metric: "x.y" }), "x.y");
+  assert.equal(said({ metric: "x.y", title: "T" }), "T");    // one chart that has no name goes by the title, as in the terminal
+  assert.equal(said({ metric: "x.y", title: "T", name: "N" }), "T N");
+  assert.equal(said({ metrics: ["x.y", "x.z"], title: "T", names: ["N", ""] }), "T N x.z");
+  assert.equal(said({ metrics: ["x.y", "x.z"], names: "NM" }), "x.y x.z");
+  assert.equal(said({ metrics: ["x.y", "x.z"], names: [7, null] }), "x.y x.z");
+});
+
+test("a chart's axis is the asked window, with a gap where nothing was measured", () => inZone(() => {
+  // a day that isn't over: midnight to midnight, the line up to now
+  const points = [[MIDNIGHT + 300, 10, 10, 10], [MIDNIGHT + 6 * 3600, 20, 20, 20], [MIDNIGHT + 9 * 3600, null, null, null],
+    [MIDNIGHT + 12 * 3600, 30, 30, 30], [MIDNIGHT + 13 * 3600, 40, 40, 40]];
+  const h = renderChart({ metric: "m" }, [answer(points, { from: MIDNIGHT, to: MIDNIGHT + 25 * 3600 })], { width: 340, now: NOON });
+  assert.deepEqual(labels(h, "tlabel"), ["00:00", "06:00", "12:00", "18:00", "00:00"]);
+  const x = labels(h, "tlabel").map((_, i) => Number([...h.matchAll(/<text class="tlabel" x="([^"]*)"/g)][i][1]));
+  assert.ok(x[1] - x[0] > x[2] - x[1]);    // this day's night has an hour more
+  const line = attr(h, "path", "d").at(-1);
+  assert.equal(line.split("M").length - 1, 2);    // two pieces: nothing is drawn through the hole
+  assert.equal((h.match(/class="wash"/g) || []).length, 2);
+  assert.ok(Number(line.split(" ").at(-2).split("L").at(-1)) < x[3]);
+  // one sample alone is a dot, on either side of a hole
+  const lone = renderChart({ metric: "m" }, [answer([[NOON - 600, 1, 1, 1], [NOON - 300, null, null, null], [NOON, 2, 2, 2]])], { now: NOON });
+  assert.equal(attr(lone, "path", "d").at(-1).match(/h0\.1/g).length, 2);
+}));
+
+test("what a slice ranges over is drawn where it shows, and a finger reads it", () => inZone(() => {
+  const points = every(100, (i) => 200 + i).map(([t, , v], i) => [t, v - (i === 50 ? 150 : 1), v, v + (i === 50 ? 1700 : 1)]);
+  const load = answer(points, { unit: "W", scale: [0, 1000, 2000], metric: "power.inv_load_w" });
+  const h = renderChart({ metric: "m" }, [load], { width: 340, now: NOON });
+  assert.equal((h.match(/class="band"/g) || []).length, 1);
+  const band = h.match(/<path class="band" d="([^"]*)"/)[1];
+  assert.ok(band.includes(" 10.6L") && band.includes(" 106.8L"), band);    // where 1950 W and 100 W stand
+  const calm = renderChart({ metric: "m" }, [answer(every(100, () => 50).map(([t, , v]) => [t, v - 2, v, v + 2]))], { width: 340, now: NOON });
+  assert.ok(!calm.includes('class="band"') && calm.includes('class="wash"'));    // the line's own slope within a slice says nothing
+
+  const read = (px, data = [load], more = {}) => readChart({ metric: "m" }, data, 0, px, { width: 340, now: NOON, ...more });
+  const xs = attr(h, "path", "d").at(-1).slice(1).split("L").map((p) => p.split(" ").map(Number));
+  const at = read(xs[50][0] + 0.4);    // the nearest moment
+  assert.deepEqual([at.value, at.range, at.time], ["250 W", "100 to 1950 W", "03:50"]);
+  assert.ok(Math.abs(at.x - xs[50][0]) < 0.1 && Math.abs(at.y - xs[50][1]) < 0.1);
+  assert.equal(read(-50).value, "200 W");    // past either end: the end
+  assert.equal(read(9999).value, "299 W");
+  assert.equal(read(xs[50][0], [answer(every(100, () => 7))]).range, "");    // the same thing twice is said once
+  assert.equal(read(100, [answer([])]), null);
+  // a hole is no value: the nearest one on either side
+  const gap = answer([[NOON - 600, 1, 1, 1], [NOON - 300, null, null, null], [NOON, 2, 2, 2]]);
+  assert.deepEqual([read(150, [gap]).value, read(200, [gap]).value], ["1 %", "2 %"]);
+  // a slice of days has a day and no time of day
+  const year = answer(every(180, () => 5, 2 * DAY));
+  assert.equal(read(9999, [year]).time, "today");
+  assert.match(read(0, [year]).time, /^[A-Z][a-z]{2}, Nov \d+$/);
+  // one sample in a day: it has its time, whatever the number of rows, as the slices asked for say how long one is
+  const once = answer([[NOON, 5, 5, 5]], { from: NOON - DAY, to: NOON + 600 });
+  assert.equal(read(9999, [once]).time, "12:00");
+  // a tool's own numbers have no times
+  assert.deepEqual(readChart({ series: { a: [5, 7, 9] } }, null, 0, 9999, { width: 340, now: NOON }).time, "");
+}));
+
+test("the wash under a line stands on zero, or on the scale's end where zero isn't on it", () => {
+  const base = (scale, unit) => attr(renderChart({ metric: "m" }, [answer(every(3, () => scale[1]), { scale, unit })]), "path", "d")[0].split(" ").at(-1);
+  assert.equal(base([-100, 0, 100], "A"), "60.0Z");
+  assert.equal(base([160, 180, 200], "V"), "112.0Z");
+  assert.equal(base([-20, -10, 0], "A"), "8.0Z");
+});
+
+test("an axis says its unit where the size of a number needs one", () => {
+  const axis = (unit, scale) => labels(renderChart({ metric: "m" }, [answer(every(3, () => scale[1]), { unit, scale })]), "ylabel");
+  assert.deepEqual(axis("B", [0, 5 * 2 ** 30, 10 * 2 ** 30]), ["0 B", "5 GiB", "10 GiB"]);
+  assert.deepEqual(axis("s", [0, 3600, 7200]), ["0 s", "1 h", "2 h"]);
+  assert.deepEqual(axis("$", [0, 5, 10]), ["$0.00", "$5.00", "$10.00"]);
+  assert.deepEqual(axis("V", [160, 170, 180]), ["160", "170", "180"]);    // the head says volts
+});
+
+test("a finger reads the drawing it is on, of the several of a block", () => {
+  const data = [answer(every(3, () => 5)), answer(every(3, () => 7), { unit: "V" })];
+  const spec = { metrics: ["a", "b"] };
+  assert.deepEqual([...renderChart(spec, data).matchAll(/<div class="ch" data-i="(\d)">/g)].map((m) => m[1]), ["0", "1"]);
+  assert.deepEqual([0, 1].map((i) => readChart(spec, data, i, 100, { width: 340, now: NOON }).value), ["5 %", "7 V"]);
+});
+
+test("numbers a tool computed itself are drawn on their own scale, with no times and no unit", () => {
+  const h = renderChart({ title: "t", series: { load: [1, 2, 3, "x", 4], "<script>": [1, 1] } }, null, { width: 340 });
+  onlyOwnTags(h);
+  assert.equal(texts(h), "t load 4 lowest 1 · highest 4 &lt;script&gt; 1 no change");
+  assert.deepEqual([labels(h, "ylabel"), labels(h, "tlabel")], [["1", "4", "0", "2"], []]);
+  // many of them: they count places in a list, which no time of day stands for
+  const long = renderChart({ series: { load: Array.from({ length: 4000 }, (_, i) => i % 7) } }, null, { width: 340 });
+  assert.deepEqual(labels(long, "tlabel"), []);
+});
+
+test("the row of ranges stands over the charts where one is asked for, and says which is shown", () => {
+  const spec = { title: "Power", metric: "m", name: "Battery" };
+  const h = renderChart(spec, [answer(every(3, () => 5))], { range: "7d" });
+  assert.deepEqual([...h.matchAll(/data-since="([^"]*)" aria-pressed="([^"]*)">([^<]*)</g)].map((m) => m.slice(1)),
+    [["24h", "false", "24 h"], ["7d", "true", "7 days"], ["30d", "false", "30 days"], ["365d", "false", "1 year"]]);
+  assert.ok(!renderChart(spec, [answer(every(3, () => 5))]).includes("button"));
+  assert.ok(renderChart(spec, [{ error: "x" }], { range: "7d" }).includes("30 days"));    // a window with no data has the way out of it
+});
+
+test("a chart Claude asks for says under it what was measured, whatever it is called", () => {
+  const spec = { metrics: ["power.soc_pct", "no.such"], names: ["All is well", "Fine"] };
+  const h = renderChart(spec, [answer(every(3, () => 5)), { error: "404" }], { said: true });
+  assert.equal(texts(h), "All is well 5 % no change power.soc_pct on hub Fine: no data (404) no.such");
+  assert.ok(!texts(renderChart(spec, [answer(every(3, () => 5)), { error: "404" }])).includes("on hub"));
+});
+
+test("only a history chart of known keys is drawn in Claude's words: anything else stays the code it is", () => {
+  const seg = (body, info = "chart") => ({ kind: "chart", info, body: typeof body === "string" ? body : JSON.stringify(body) });
+  for (const ok of [{ metric: "a.b" }, { metric: "a.b", name: "N", title: "T", host: "hub", since: "7d" }, { metrics: ["a.b", "a.c"], names: ["N"] },
+    { metric: "a.b", from: "2026-11-01", to: "2026-11-02" }, { metric: "a.b", since: "7d", to: "2026-11-02" }]) {
+    assert.deepEqual(saidChart(seg(ok)), ok);
+  }
+  for (const no of [{ series: { a: [1] } }, { metric: "a.b", series: { a: [1] } }, { metric: "a.b", note: "read me" }, "{", "[]", "7", "null", "{}",
+    { title: "T" }, { metric: "" }, { metric: 7 }, { metric: "a.b", since: 7 }, { metric: "a.b", title: { x: 1 } }, { metric: "a.b", metrics: ["a.b"] },
+    { metrics: [] }, { metrics: ["a", 7] }, { metrics: Array(9).fill("a.b") }, { metrics: ["a.b"], names: ["N", "one more"] },
+    { metrics: ["a.b"], name: "N" }, { metric: "a.b", names: ["N"] }, { metric: "a.b", since: "7d", from: "2026-11-01" }]) {
+    assert.equal(saidChart(seg(no)), null, JSON.stringify(no));
+  }
+  assert.equal(saidChart(seg({ metric: "a.b" }, "chart and words")), null);    // words on the fence's line would go unseen
+
+  const text = 'low.\n```chart\n{"metric": "a.b", "since": "24h"}\n```\n```chart\n{"metric": "a.b", "x": 1}\n```\n```status\nfail [x] y\n```';
+  const h = renderMarkdown(text, { textOnly: true, said: saidChart, at: 1800000000 });
+  assert.deepEqual([...h.matchAll(/<figure class="chart said" data-spec="([^"]*)">/g)].map((m) => JSON.parse(unesc(m[1]))),
+    [{ metric: "a.b", since: "24h", to: "1800000000" }]);
+  assert.ok(h.includes("&quot;x&quot;: 1") && h.includes("fail [x] y") && !h.includes("lvl-fail"));
+  assert.ok(!renderMarkdown(text, { textOnly: true }).includes("<figure"));    // a plan, a suggestion, words still being written
+});
+
+test("a table's last column without a heading is notes, each with a line of its own on a phone", () => {
+  const table = (head, ...rows) => renderMarkdown([head, head.map(() => "---"), ...rows].map((r) => `| ${r.join(" | ")} |`).join("\n"), {});
+  const power = table(["", "Volts", ""], ["BATT", "176 V", "+16.8 V over cutoff · charger off"], ["12V", "13 V", "19 °C"]);
+  assert.ok(power.startsWith('<div class="table noted n2">'), power);
+  assert.equal((power.match(/ class="note"/g) || []).length, 3);    // the heading's empty cell too, which goes
+  assert.ok(power.includes('<td class="note">19 °C</td>') && power.includes("<td>13 V</td>"));
+  // a column with a name stays a column, however long: on a line of its own its values would stand with no name
+  assert.ok(table(["Mount", "Before", "After"], ["/srv", "91 %", "x".repeat(60)]).startsWith('<div class="table">'));
+  assert.ok(table(["Item", ""], ["Pack charger", "x".repeat(60)]).startsWith('<div class="table">'));    // a label and its value
+  assert.ok(table([...Array(9).fill("h"), ""], Array(10).fill("1")).startsWith('<div class="table">'));    // style.css has 2 to 8
+  assert.ok(!renderMarkdown("| 1 | 2 | 3 |", {}).includes("noted"));    // no heading row at all
+  const short = renderMarkdown("| a | b | |\n|---|---|---|\n| 1 | x |\n| 1 | 2 | y |", {});
+  assert.equal((short.match(/<td class="note">/g) || []).length, 1);    // a row that ends early has no such cell
 });
 
 test("an action runs on the host its output came from", () => {
@@ -286,21 +482,19 @@ test("the settler holds an open fence, from the line that opened it on", () => {
   assert.equal(st.held, "~~~\n");
 });
 
-test("long histories are drawn without throwing and stay small", () => {
-  const t0 = 1.7e9;
-  const points = Array.from({ length: 200000 }, (_, i) => [t0 + i * 60, i % 7, (i % 7) + 1, (i % 7) + 2]);
-  const svg = renderChart({ metric: "m" }, [{ name: "m", points }]);
-  assert(svg.includes('class="avg"') && svg.length < 100000, String(svg.length));
-  const inline = renderChart({ series: { s: Array.from({ length: 200000 }, (_, i) => i % 13) } });
-  assert(inline.includes('class="avg"') && inline.length < 100000);
-  const d = downsample(points.map(([x, lo, avg, hi]) => ({ x, lo, avg, hi })));
-  assert(d.length <= 600 && Math.min(...d.map((r) => r.lo)) === 0 && Math.max(...d.map((r) => r.hi)) === 8);
+test("a tool's own long list is drawn without throwing and stays small", () => {
+  const values = Array.from({ length: 200000 }, (_, i) => i % 13);
+  const inline = renderChart({ series: { s: values } });
+  assert(inline.includes('class="avg"') && inline.length < 60000, String(inline.length));
+  const d = downsample(values);
+  assert(d.length === 600 && Math.min(...d.map((r) => r.lo)) === 0 && Math.max(...d.map((r) => r.hi)) === 12);
+  assert.deepEqual(downsample([5, 7]), [{ x: 0, lo: 5, avg: 5, hi: 5 }, { x: 1, lo: 7, avg: 7, hi: 7 }]);
 });
 
 test("a chart's axis is the hub's wall clock, wherever the phone is", () => {
-  const ticks = (zone, t0, t1) => {
+  const ticks = (zone, t0, t1, width = 290) => {
     setZone(zone);
-    return timeTicks(t0, t1).map(({ t, label }) => [t, label]);
+    return timeTicks(t0, t1, width).map(({ t, label }) => [t, label]);
   };
   const H = 3600;
   // 12:00 in Kolkata, half an hour off everyone's full hours
@@ -311,15 +505,21 @@ test("a chart's axis is the hub's wall clock, wherever the phone is", () => {
   assert.ok(ticks("Asia/Kolkata", 1799994600, 1799994600 + 30 * H).some(([, label]) => label === "Jan 16"));
   // each day where that zone's day begins: 23 h and 25 h days in New York, a midnight that Cairo's clock leaves out
   const days = (zone, first) => ticks(zone, first - 7200, first + 3.5 * 24 * H);
-  assert.deepEqual(days("America/New_York", 1772859600), [[1772859600, "Mar 7"], [1772946000, "Mar 8"],
-    [1773028800, "Mar 9"], [1773115200, "Mar 10"]]);
-  assert.deepEqual(days("America/New_York", 1793419200), [[1793419200, "Oct 31"], [1793505600, "Nov 1"],
-    [1793595600, "Nov 2"], [1793682000, "Nov 3"]]);
-  assert.deepEqual(days("Africa/Cairo", 1776895200).slice(0, 3), [[1776895200, "Apr 23"], [1776981600, "Apr 24"],
-    [1777064400, "Apr 25"]]);
+  assert.deepEqual(days("America/New_York", 1772859600), [[1772859600, "Sat"], [1772946000, "Sun"], [1773028800, "Mon"], [1773115200, "Tue"]]);
+  assert.deepEqual(days("America/New_York", 1793419200), [[1793419200, "Sat"], [1793505600, "Sun"], [1793595600, "Mon"], [1793682000, "Tue"]]);
+  assert.deepEqual(days("Africa/Cairo", 1776895200).slice(0, 3), [[1776895200, "Thu"], [1776981600, "Fri"], [1777064400, "Sat"]]);
+  // the windows of the row of ranges, on a phone and in a laptop's panel: as many as fit, each name once
+  const names = (span, width) => ticks("Europe/London", 1.8e9 - span * DAY, 1.8e9, width).map(([, label]) => label);
+  assert.deepEqual([names(1, 290), names(1, 850).length], [["12:00", "18:00", "00:00", "06:00"], 13]);
+  assert.deepEqual(names(7, 290), ["Sat", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri"]);
+  assert.deepEqual(names(30, 290), ["Dec 17", "Dec 24", "Dec 31", "Jan 7", "Jan 14"]);
+  assert.equal(names(30, 850).length, 15);
   const t0 = performance.now();
-  assert.equal(ticks("Europe/London", 1.7e9, 1.7e9 + 365 * 86400).length, 6);    // a year, the longest chart there is
+  assert.deepEqual(names(365, 290), ["Mar", "May", "Jul", "Sep", "Nov", "Jan"]);
   assert(performance.now() - t0 < 500);    // 20 ms
+  assert.equal(names(365, 850).length, 12);
+  assert.deepEqual(names(56, 290), ["Nov 21", "Dec 5", "Dec 19", "Jan 2"]);
+  assert.deepEqual(ticks("Europe/London", 5, 5), []);
 
   setZone("Asia/Kolkata");
   setZone("Not/A_Zone");    // a name this browser doesn't know changes nothing
@@ -327,11 +527,29 @@ test("a chart's axis is the hub's wall clock, wherever the phone is", () => {
   setZone();    // the server named none: the device's own
 });
 
+test("no label of a chart leaves its drawing or stands on another", () => {
+  for (const width of [220, 290, 330, 434, 850]) {
+    for (const span of [1, 7, 30, 365]) {
+      for (let shift = 0; shift < 24; shift += 5) {
+        const to = NOON + shift * 3600;
+        const h = renderChart({ metric: "m" }, [answer([[to - span * DAY, 1e6, 1e6, 1e6], [to, 5e6, 5e6, 5e6]], { unit: "B/s", scale: [0, 5 * 2 ** 20] })], { width, now: to });
+        const at = [...h.matchAll(/<text class="tlabel" x="([^"]*)"[^>]*>([^<]*)</g)].map((m) => [Number(m[1]), m[2].length * 6.5]);
+        assert.ok(at.length > 1, `${width} ${span}`);
+        assert.ok(at.every(([x, w]) => x - w / 2 >= -1 && x + w / 2 <= width + 1), `${width} ${span} ${at}`);
+        assert.ok(at.every(([x, w], i) => !i || x - w / 2 > at[i - 1][0] + at[i - 1][1] / 2), `${width} ${span} ${at}`);
+        const y = [...h.matchAll(/<text class="ylabel" x="([^"]*)"[^>]*>([^<]*)</g)].map((m) => Number(m[1]) - m[2].length * 6.5);
+        assert.ok(y.every((x) => x >= 0), `${width} ${y}`);
+      }
+    }
+  }
+});
+
 test("a chart asks for at most eight metrics and says how many it left out", () => {
   const names = Array.from({ length: 11 }, (_, i) => `m${i}`);
-  assert.deepEqual(chartMetrics({ metrics: names }), { names: names.slice(0, MAX_METRICS), more: 3 });
-  assert.deepEqual(chartMetrics({ metric: "x" }), { names: ["x"], more: 0 });
-  const data = names.slice(0, 8).map((name) => ({ name, points: [[1, 1, 1, 1], [2, 2, 2, 2]] }));
+  assert.deepEqual(chartMetrics({ metrics: names, names: ["a"] }), { metrics: names.slice(0, MAX_METRICS),
+    names: ["a", ...names.slice(1, MAX_METRICS)], more: 3, own: true });
+  assert.deepEqual(chartMetrics({ metric: "x" }), { metrics: ["x"], names: ["x"], more: 0, own: false });
+  const data = names.slice(0, 8).map((metric) => answer(every(2, () => 5), { metric }));
   assert(renderChart({ metrics: names }, data).includes("3 more not shown"));
   const series = Object.fromEntries(names.map((n) => [n, [1, 2]]));
   const inline = renderChart({ series });
@@ -589,7 +807,6 @@ test("every kind of block draws a bidi mark, a separator and a tag character wri
     log: "```log title\n" + `${ODD}${BEL}\n` + "```\n", code: "```sh\n" + `${ODD}${BEL}\n` + "```\n",
     action: "```action\n" + JSON.stringify({ label: ODD, tool: "t", args: { a: ODD } }) + "\n```\n",
     actionAscii: "```action\n" + `{"label": "a${BS}u202eb${BS}u2028c${BS}udb40${BS}udc41d", "tool": "t"}` + "\n```\n",
-    chart: "```chart\n" + JSON.stringify({ title: ODD, series: { s: [1, 2] } }) + "\n```\n",
   };
   for (const [what, text] of Object.entries(forms)) {
     for (const ctx of what === "actionAscii" ? [{}] : [{}, { textOnly: true }]) {    // as code, that one is ASCII
@@ -602,6 +819,11 @@ test("every kind of block draws a bidi mark, a separator and a tag character wri
   }
   assert.match(renderMarkdown(forms.action, {}), new RegExp(`<button[^>]*>${ODD_SHOWN.replaceAll(BS, BS + BS)}</button>`));
   assert.equal(esc(`${ODD}${BEL}<`), `${ODD_SHOWN}${FFFD}&lt;`);
+  // a chart's words are chart.js's: its title, its names, a refusal and what stands under Claude's
+  const chart = renderChart({ title: ODD, metrics: [ODD, "b"], names: ["", ODD + BEL] }, [{ error: ODD }, answer(every(3, () => 5), { metric: ODD, host: ODD })],
+    { said: true });
+  assert.ok(!holdsBidi(chart) && !chart.includes(BEL), chart);
+  assert.ok(chart.split(ODD_SHOWN).length - 1 >= 7, chart);
 });
 
 test("a fix's confirm makes a control or a separator a space first, then writes out the rest, as the TUI's does", () => {

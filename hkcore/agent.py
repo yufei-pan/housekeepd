@@ -30,7 +30,7 @@ import urllib.parse
 import uuid
 
 from hkcore import agentrules, scrub, triage
-from hkcore.blocks import _LINES, DESCRIPTION_LEAD, bidi_escaped, one_line, strip_spans
+from hkcore.blocks import _LINES, DESCRIPTION_LEAD, bidi_escaped, one_line, prose, strip_spans
 from hkcore.cases import IDLE_STATES, REPLACED, look_on
 from hkcore.notify import PRIORITY, clean_text, cut_words, shown_body
 from hkcore.term import plain
@@ -2228,9 +2228,9 @@ class AgentRunner:
                                                    "started": self.clock()}
 
     def _why_of(self, text):
-        """The first line with words in it, without its marks of bold and code (_plain_line), cut at a word: every client
-        shows it as plain text. The cut comes after the redaction, so it can't leave half a secret that no pattern matches."""
-        for line in scrub.redact(clean_text(text), self.config.secrets()).splitlines():
+        """The first line with words in it, outside any fence (a chart's or code's lines are none), without its marks of bold
+        and code (_plain_line), cut at a word: every client shows it as plain text. The cut comes after the redaction, so it can't leave half a secret that no pattern matches."""
+        for line in prose(scrub.redact(clean_text(text), self.config.secrets())).splitlines():
             words = one_line(_plain_line(line))
             if words:
                 return cut_words(words, WHY_MAX)

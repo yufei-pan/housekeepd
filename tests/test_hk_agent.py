@@ -544,6 +544,19 @@ def test_a_turns_last_words_are_plain_where_they_are_one_line(runner, fake, cloc
     assert texts(runner, cid, "claude") == [said]    # the conversation keeps them as written
 
 
+A_CHART = '```chart\n{"metric": "power.soc_pct"}\n```\n'
+
+
+@pytest.mark.parametrize("said, why", [(A_CHART + "\nIt went down to 31 %.", "It went down to 31 %."),
+                                       ("~~~\ndf -h\n~~~\n**Half** full", "Half full"), (A_CHART, "")])
+def test_a_turns_last_words_are_never_a_line_of_a_fence(runner, fake, clock, said, why):
+    """The case's why and the push are one line of words: a chart's JSON or a line of code is none."""
+    play(fake, [{"text": said}] + GOOD)
+    cid = runner.ask(None, "how low", clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_why"] == why and texts(runner, cid, "claude")[0].strip() == said.strip()
+
+
 def test_a_turns_last_words_keep_what_stands_between_backticks(runner, fake, clock):
     """A code span is a file's name or a command: none of its _ or * is a mark, and a bold pair around one still is."""
     said = "`hkcore/__init__.py` is safe: **run `du -sh **/node_modules/**` first**, not ``a ` b``."

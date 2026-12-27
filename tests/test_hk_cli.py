@@ -1,5 +1,6 @@
 """bin/hk and hkcore.cli: `bin/hk` runs as a subprocess against make_servers + FakeEngine on a temp socket."""
 import dataclasses
+import datetime
 import io
 import json
 import os
@@ -20,7 +21,7 @@ from types import SimpleNamespace
 import pytest
 
 from hk_testlib import HK, HOSTS_TOML, FakeEngine, FakeRun, make_fake_claude, make_tool, wait_until
-from hkcore import cli, web
+from hkcore import cli, term, web
 from hkcore.agent import ALLOW_WHY, AgentOff, ScoutBusy
 from hkcore.config import AgentConfig, Config, ScoutConfig, load_hosts
 from hkcore.engine import Engine
@@ -459,35 +460,58 @@ def test_run_renders_on_a_tty_unless_raw(srv):
 
 def test_run_chart_fetches_history_from_the_daemon(srv):
     srv.engine.metric_hosts_result = {"power.pack_v": ["hub"]}
-    srv.engine.history_result = {("power.pack_v", "hub"): [(NOW + i, i, i, i) for i in range(8)]}
+    now = int(time.time())
+    srv.engine.history_result = {("power.pack_v", "hub"): [(now - 6 * 3600 + 2700 * i, i, i, i) for i in range(9)]}
     chart = '```chart\n{"title": "Pack", "metric": "power.pack_v", "since": "6h"}\n```\n'
     srv.engine.runs["c"] = FakeRun(lines=[chart])
     base = ["--socket", srv.sock, "--token-file", srv.token_file]
     out = tty_run(base + ["run", "c"], {"COLUMNS": "80", "TERM": "dumb"})
-    assert "Pack: ▁▂▃▄▅▆▇█" in out
+    assert re.search(r"Pack 8 V  ▁+▂+▃+▄+▅+▆+▇+  0 to 8 V, lowest ", out), out
     call = next(c for c in srv.engine.calls if c[0] == "history")
     assert call[1:3] == ("power.pack_v", "hub") and abs((call[4] - call[3]) - 6 * 3600) < 60
     srv.engine.metric_hosts_result["power.pack_v"] = ["hub", "vps"]    # a metric of two hosts: the run's own is asked for
-    srv.engine.history_result[("power.pack_v", "vps")] = [(NOW + i, 8 - i, 8 - i, 8 - i) for i in range(8)]
+    srv.engine.history_result[("power.pack_v", "vps")] = [(now - 6 * 3600 + 2700 * i, 8 - i, 8 - i, 8 - i) for i in range(9)]
     out = tty_run(base + ["run", "c", "--host", "vps"], {"COLUMNS": "80", "TERM": "dumb"})
-    assert "Pack: █▇▆▅▄▃▂▁" in out
+    assert re.search(r"Pack 0 V  ▇+▆+▅+▄+▃+▂+▁+  0 to 8 V, lowest ", out), out
+
+
+def test_a_charts_since_that_is_no_text_is_none_as_on_the_page():
+    from hkcore import cli
+    asked = []
+
+    class Client:
+        def get_json(self, url):
+            asked.append(url)
+
+    for since in ({"toString": 1}, ["7d"], 3600):
+        cli.history_values(Client())("m", {"host": "hub", "since": since})
+    cli.history_values(Client())("m", {"since": "7d"})
+    assert asked == ["/api/history?metric=m&points=40&host=hub"] * 3 + ["/api/history?metric=m&points=40&since=7d"]
 
 
 def test_history_sparkline_and_json(srv):
     srv.engine.metric_hosts_result = {"power.pack_v": ["hub"]}
-    pts = [(NOW + 60 * i, 50.0 + i, 51.0 + i, 52.0 + i) for i in range(8)]
+    noon = datetime.datetime.combine(datetime.date.today(), datetime.time()).timestamp()    # today, whatever the hour
+    pts = [(noon + 5 * i, 50.0 + i, 51.0 + i, 52.0 + i) for i in range(8)]
     srv.engine.history_result = {("power.pack_v", "hub"): pts}
-    code, out, _ = run_hk(["history", "power.pack_v", "--since", "2h"], srv, env={"COLUMNS": "60"})
+    code, out, _ = run_hk(["history", "power.pack_v", "--since", "24h"], srv, env={"COLUMNS": "100"})
     lines = out.splitlines()
-    assert code == 0 and "power.pack_v" in lines[0] and "hub" in lines[0] and "8 points" in lines[0]
-    assert "▁" in out and "█" in out and "min 50" in out and "avg 54.5" in out and "max 59" in out
+    assert code == 0 and lines[0] == "power.pack_v on hub · last 24h · 8 samples" and len(lines[1]) == 60 and set(lines[1]) & set(term.SPARKS)
+    assert lines[2] == "last 58 V · min 50 V (00:00) · avg 54.5 V · max 59 V (00:00)", lines[2]
+    srv.engine.first_result = {("power.pack_v", "hub"): noon}    # younger than what was asked: it says since when
+    out = run_hk(["history", "power.pack_v", "--since", "365d"], srv, env={"COLUMNS": "100"})[1]
+    assert out.splitlines()[0] == "power.pack_v on hub · last 365d, since 00:00 · 8 samples"
+    srv.engine.first_result = {}
+    run_hk(["history", "power.pack_v", "--since", "2h"], srv)
     call = srv.engine.calls[-1]
     assert call[0] == "history" and abs((call[4] - call[3]) - 7200) < 60
     code, out, _ = run_hk(["hist", "power.pack_v", "--host", "HUB", "--json"], srv)
     data = json.loads(out)
     assert code == 0 and data["metric"] == "power.pack_v" and data["points"][0][1:] == [50.0, 51.0, 52.0]
     code, out, _ = run_hk(["history", "power.pack_v", "--from", "2026-11-01T00:00", "--to", "2026-11-01T06:00"], srv)
-    assert code == 0 and srv.engine.calls[-1][4] - srv.engine.calls[-1][3] == 6 * 3600
+    assert code == 0 and srv.engine.calls[-1][4] - srv.engine.calls[-1][3] == 6 * 3600 and "from 2026-11-01T00:00 to 2026-11-01T06:00" in out
+    code, out, _ = run_hk(["history", "power.pack_v", "--since", "2h", "--to", "2026-11-01T06:00"], srv)
+    assert srv.engine.calls[-1][4] - srv.engine.calls[-1][3] == 2 * 3600 and "2h up to 2026-11-01T06:00" in out
     for more in ([], ["--host", "hub"]):    # with a host too: never "no data" for a name no host has
         code, out, err = run_hk(["history", "nosuch.metric", *more], srv)
         assert (code, out, err) == (2, "", "hk: no history for nosuch.metric: hk history lists the names\n")
@@ -496,6 +520,21 @@ def test_history_sparkline_and_json(srv):
     assert code == 0 and "no data" in out
     code, _, err = run_hk(["history", "power.pack_v", "--since", "forever"], srv)
     assert code == 2 and err.startswith("hk: since:")
+
+
+def test_history_averages_every_sample_and_says_by_how_much_a_counter_grew(srv):
+    srv.engine.metric_hosts_result = {"power.pack_v": ["hub"], "host.written_bytes": ["hub"]}
+    now = time.time()
+    # nine samples of 10 in one old row and one of 100: an average of the slices would be 55
+    srv.engine.history_result = {("power.pack_v", "hub"): [(now - 5000, 10.0, 10.0, 10.0, 9), (now - 600, 100.0, 100.0, 100.0)]}
+    out = run_hk(["history", "power.pack_v"], srv, env={"COLUMNS": "120"})[1]
+    assert "· 10 samples" in out and " · avg 19 V · " in out, out
+    low = 7.5 * 2 ** 40
+    srv.engine.history_result = {("host.written_bytes", "hub"): [(now - 3600, low, low, low), (now - 600, *[low + 15.9 * 2 ** 30] * 3)]}
+    out = run_hk(["history", "host.written_bytes"], srv, env={"COLUMNS": "120"})[1]
+    assert "· min 7.5 TiB (" in out and " · max 7.5 TiB (+15.9 GiB) (" in out, out
+    srv.engine.history_result = {("host.written_bytes", "hub"): [(now - 600, low, low, low)]}
+    assert "· 1 sample\n" in run_hk(["history", "host.written_bytes"], srv, env={"COLUMNS": "120"})[1]
 
 
 def test_history_with_no_metric_lists_the_names_there_are(srv):
