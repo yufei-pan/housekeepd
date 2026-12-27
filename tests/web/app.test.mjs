@@ -2633,7 +2633,7 @@ const CSS = readFileSync(new URL("../../web/style.css", import.meta.url), "utf8"
 
 // a click is no tap on its card while words are selected, and one on what can't be selected leaves them selected
 test("a card's chart can be selected like the card's words, so a click on it opens the card", () => {
-  assert.match(CSS, /\.card \.ch-p \{[^}]*[^-]user-select: auto;[^}]*\}/);
+  assert.match(CSS, /\.card \.ch-p \{[^}]*-webkit-user-select: auto; user-select: auto;[^}]*\}/);    // Safari reads the first alone
   assert.match(CSS, /\.card \.plot-svg \{ pointer-events: none; \}/);    // tried in three browsers: a click on a shape, in Firefox
 });
 const BASH = { id: 500, case: 300, host: "hub", kind: "tool", tool: "Bash", say: "Claude wants to run", shown: "df -h",
