@@ -3659,7 +3659,7 @@ entries go last, in the same commit as the change:
   short list of what it may do, before any route sees it. A check in each route ("not the page", "not a viewer") misses the
   next route, and each `who == "page"` already there takes an unknown word for the more trusted caller.
 
-## 2026-12-27 What a summary leaves out is judged before its reasons are one
+## 2026-12-27 A slice that saw both is not one nobody measured
 - Changed: `GET /api/history` takes `state=<metric>`, a second metric of the host that is stored as 1 or 0: each of `points`
   then has a fifth element (1, 0 or null) and the answer a `state` for the last value. A history chart block takes `state`
   (`{"metric", "on", "off"}`; `states` beside `metrics`): the page colours the line by it and says its word, the terminal says
@@ -3667,10 +3667,13 @@ entries go last, in the same commit as the change:
   callback gets the metric's own state in its `spec`.
 - Why we had to change: a chart said how much there was and never what was being done with it: a line that falls because
   something draws on it and one that rises because it is filled looked the same.
-- Original design was wrong because: nothing was wrong with the chart. The first form of this change was: a slice that saw both
-  states and one nobody measured were the same null, and the page was to draw a line with no state at all only where every
-  slice was null. With a year's slices two days wide, each saw both, but for one day on which the state never changed: that
-  one slice had a colour, and all the rest turned to the grey of "not known", though all of it was measured.
-- Lesson: an answer may say "no single value" for more than one reason, and need not name which. But what depends on the reason
-  (here, whether the window is too long for the state to be told at all) is decided where the reasons are still apart, at the
-  source, and not by a client that gets them as one. Try the longest window on real numbers with one odd day in it.
+- Original design was wrong because: nothing was wrong with the chart. The first form of this change gave a slice that saw both
+  states no state, as it gave one that nobody measured, and the page drew both grey, "not known". At 30 days, where a slice is
+  about four hours, a third of the line of a state that changes twice a day was grey though all of it was measured; the page
+  named the grey only where two slices stood in a row, which two changes in neighbouring slices make too; and over a year one
+  day on which the state never changed had the only colour. Now a slice says what held for most of it and null is for what
+  isn't known alone. What depends on how many saw both (whether the window is too long for the state to be told at all) is
+  counted at the source, from each slice's share, before it is rounded to 1 or 0.
+- Lesson: null is for what isn't known. Where a summary saw more than one value, say the one that held for most of it, and
+  decide what depends on how mixed it was at the source, while that is still known. Try the longest windows on real numbers
+  with one odd day in them.

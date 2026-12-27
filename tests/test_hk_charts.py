@@ -164,17 +164,23 @@ def held(values, states, points=None, *, every=60, state_every=60, **how):
     return [p[4] for p in a["points"] if p[1] is not None], a["state"]
 
 
-def test_a_point_says_the_state_that_held_in_its_slice_and_the_answer_the_one_at_the_last_value():
+def test_a_point_says_the_state_that_held_for_most_of_its_slice_and_the_answer_the_one_at_the_last_value():
     values = list(range(60))
     assert held(values, [0] * 30 + [1] * 30, 6) == ([0, 0, 0, 1, 1, 1], 1)
-    assert held(values, [0] * 35 + [1] * 25, 6) == ([0, 0, 0, None, 1, 1], 1)    # a slice that saw both
-    assert held(values, [1] * 59 + [0], 6) == ([1, 1, 1, 1, 1, None], 0)
+    # a slice that saw both has what held for most of it, and half of it counts as on
+    assert held(values, [0] * 36 + [1] * 24, 6) == ([0, 0, 0, 0, 1, 1], 1)
+    assert held(values, [0] * 35 + [1] * 25, 6) == ([0, 0, 0, 1, 1, 1], 1)
+    assert held(values, [1] * 59 + [0], 6) == ([1] * 6, 0)    # the last value's own is its sample's, not its slice's
     assert held(values, [0] * 58 + [1] * 2) == ([0] * 58 + [1] * 2, 1)    # every row as it is
-    # a bucket of old samples has its own lowest and highest: one that saw both is neither
+    # a bucket of old samples counts with its average, at the last value too
     old = [(T0, 0, 0, 0, 5), (T0 + 300, 0, 0.4, 1, 5), (T0 + 600, 1, 1, 1, 5)]
     a = charts.answer([(t, 5, 5, 5, 5) for t, *_ in old], T0, T0 + 900, state=old)
-    assert [p[4] for p in a["points"]] == [0, None, 1] and a["state"] == 1
-    assert charts.answer([(T0 + 300, 5, 5, 5, 5)], T0, T0 + 300, state=old)["state"] is None    # and so at the last value
+    assert [p[4] for p in a["points"]] == [0, 0, 1] and a["state"] == 1
+    assert charts.answer([(T0 + 300, 5, 5, 5, 5)], T0, T0 + 300, state=old)["state"] == 0
+    # and by the samples it holds: of one slice's two buckets, 5 on and 15 off, it was off
+    two = [(T0 + 300 * i, v, v, v, n) for i, (v, n) in enumerate([(1, 5), (0, 15), (1, 5), (1, 5), (1, 5), (1, 5)])]
+    a = charts.answer([(t, 5, 5, 5, 5) for t, *_ in two], T0, T0 + 1800, 3, state=two)
+    assert [p[4] for p in a["points"]] == [0, 1, 1]
 
 
 def test_where_more_slices_saw_both_states_than_one_none_is_said():
@@ -186,12 +192,15 @@ def test_where_more_slices_saw_both_states_than_one_none_is_said():
         a = charts.answer(rows([5] * 720, 3600), T0, T0 + 30 * DAY, 720 // hours, 3600, state=rows(states, 3600), state_every=3600)
         return [p[4] for p in a["points"]], a["state"]
 
-    assert month(4) == ([None, 1, 1, None, 0, 0] * 30, 0)
+    assert month(4) == ([1, 1, 1, 1, 0, 0] * 30, 0)    # two of six saw both
     assert month(8) == ([None] * 90, 0)    # what holds now is known all the same
     assert month(24, day * 29 + [1] * 24) == ([None] * 30, 1)    # a day that it was never off
+    assert held(list(range(4)), [0, 1, 1, 1], 2) == ([1, 1], 1)    # as many saw both as one: it is told
     # one that isn't known counts on neither side: a state measured since the last hour of a day
     young = charts.answer(rows([5] * 1440), T0, T0 + DAY, 24, 60, state=rows([None] * 1380 + [1] * 60), state_every=60)
     assert [p[4] for p in young["points"]] == [None] * 23 + [1]
+    mixed = charts.answer(rows([5] * 1440), T0, T0 + DAY, 24, 60, state=rows([None] * 1320 + [0, 1] * 60), state_every=60)
+    assert [p[4] for p in mixed["points"]] == [None] * 24 and mixed["state"] == 1    # two are known, and both saw both
 
 
 def test_a_state_that_was_not_measured_is_not_known():

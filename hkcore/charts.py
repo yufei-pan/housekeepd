@@ -37,9 +37,9 @@ def answer(rows, since, until, points=None, every=None, now=None, state=None, st
     [time, null, null, null], since only here is it known how often the metric comes: `every` seconds, its tool's, or None
     where no tool says.
     With `state`, the rows of a second metric that is stored as 1 (on) or 0 (off), each of `points` has a fifth element, what
-    held in it: 1, 0, or None where both did or it isn't known (_held); None in all of them where more saw both than one, as in
-    a year of something that changes twice a day: what is left says nothing of when. And `state` is what holds at the last
-    value, None at one that is `old`."""
+    held for most of it (_most): 1, 0, or None where it isn't known (_held); None in all of them where more saw both states than
+    one, as in a year of something that changes twice a day: what is left says nothing of when. And `state` is what holds at
+    the last value, None at one that is `old`."""
     low = high = None
     count, total = 0, 0.0
     for t, lo, avg, hi, n in rows:
@@ -56,11 +56,11 @@ def answer(rows, since, until, points=None, every=None, now=None, state=None, st
     said = {"from": round(since), "to": round(until), "last": [rows[-1][0], rows[-1][2]] if rows else None, "low": low,
             "high": high, "avg": total / count if count else None, "count": count, "old": old, "points": points}
     if state is not None:
-        was = [p[4] for p in points]
-        told = (0, 1) if was.count(BOTH) <= was.count(0) + was.count(1) else ()
+        known = [p[4] for p in points if p[4] is not None]
+        told = 2 * sum(0 < share < 1 for share in known) <= len(known)    # no more of them saw both states than one
         for p in points:
-            p[4] = p[4] if p[4] in told else None
-        said["state"] = next((s for s in held(rows[-1][0], rows[-1][0]) if s != BOTH), None) if rows and not old else None
+            p[4] = _most(p[4]) if told else None
+        said["state"] = _most(held(rows[-1][0], rows[-1][0])[0]) if rows and not old else None
     return said
 
 
@@ -74,13 +74,16 @@ def _due(rows, every):
     return max(HOLE * every, 2 * BUCKET_S)
 
 
-BOTH = 0.5    # of a state that was on and off: said here alone
+def _most(share):
+    """What held for most of a time of which the state was on for `share`: 1 from half on, 0 below, None where it isn't known."""
+    return None if share is None else int(share >= 0.5)
 
 
 def _held(rows, every):
-    """What a state was from one time to another, by its samples there: [1] or [0] where all of them say so, else [BOTH]. Where
-    there is none, what the last one before them said, unless a hole has begun since (_due): then, and before the first, it
-    isn't known, [None]."""
+    """For what share of the time from one moment to another a state was on, by its samples there: [1.0] where all of them say
+    1, [0.0] where all say 0, and between where both did (a bucket of old samples counts with its average). Where there is
+    none, what the last one before them says, unless a hole has begun since (_due): then, and before the first, it isn't
+    known, [None]."""
     times, due = [r[0] for r in rows], _due(rows, every)
 
     def held(first, last):
@@ -88,7 +91,7 @@ def _held(rows, every):
         if i == j and i and first - times[i - 1] <= due:
             i -= 1
         seen = rows[i:j]
-        return [None if not seen else 1 if all(r[1] > 0 for r in seen) else 0 if all(r[3] <= 0 for r in seen) else BOTH]
+        return [sum(r[2] * r[4] for r in seen) / sum(r[4] for r in seen) if seen else None]
     return held
 
 

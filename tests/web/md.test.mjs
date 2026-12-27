@@ -289,9 +289,10 @@ test("a line with a state is green where it is on, blue where it is off and grey
   assert.equal(line("avg on", renderChart(spec, [stated(holed, Array(12).fill(1))], how)).length, 2);
   assert.match(attr(renderChart(spec, [stated(holed, Array(12).fill(1))], how), 'path class="avg on"', "d")[0], /h0\.1$/);
   assert.match(attr(renderChart(spec, [stated(points, [...Array(11).fill(0), 1])], how), 'path class="avg on"', "d")[0], /^M\S+ \S+h0\.1$/);
-  // a slice alone with no state is where it changed: no word for its grey, beside a hole neither
-  const changed = renderChart(spec, [stated(holed, [0, 0, 0, null, 1, 1, 1, 1, 1, null, null, 1])], how);
-  assert.deepEqual([changed.includes("avg unknown"), changed.includes("not known")], [true, false]);
+  // one grey slice alone has its word as any other grey; a hole, which is not drawn, has none
+  const changed = renderChart(spec, [stated(points, [0, 0, 0, null, 1, 1, 1, 1, 1, 1, 1, 1])], how);
+  assert.deepEqual([changed.includes("avg unknown"), changed.includes("not known")], [true, true]);
+  assert.ok(!renderChart(spec, [stated(holed, Array(12).fill(1))], how).includes("not known"));
   // what the slices range over has the colours too, and the key names what is there
   const wide = renderChart(spec, [stated(points.map(([t, , v]) => [t, v - 9, v, v + 60]), Array(12).fill(0))], how);
   assert.deepEqual(classed(wide), ["ch-w", "ch-c", "wash", "band", "avg", "last"]);

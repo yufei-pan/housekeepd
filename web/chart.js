@@ -323,13 +323,11 @@ function plot(item, width, words) {
   return parts.join("");
 }
 
-// Which colour is which, of those that the drawing has: a square and its word. One grey slice alone is where the state changed,
-// and has none.
+// Which colour is which, of those that the drawing has (a hole is not drawn): a square and its word.
 function keyHtml({ coloured, rows, words }) {
   if (!coloured) return "";
-  const grey = (r) => r && r.avg !== null && r.tone === " unknown";
-  const there = [[" on", words[1]], ["", words[0]]].filter(([tone]) => rows.some((r) => r.tone === tone));
-  if (rows.some((r, i) => grey(r) && grey(rows[i + 1]))) there.push([" unknown", "not known"]);
+  const there = [[" on", words[1]], ["", words[0]], [" unknown", "not known"]]
+    .filter(([tone]) => rows.some((r) => r.avg !== null && r.tone === tone));
   return `<p class="ch-s ch-k">${there.map(([tone, word]) =>
     `<span class="nowrap"><span class="ch-c${tone}"></span>${esc(word)}</span>`).join(" ")}</p>`;
 }

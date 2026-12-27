@@ -3337,11 +3337,12 @@ In 180 slices a day, a month and a year are about 6 KB each (all rows of a year 
 instead, and `first` says when that is: a year of a metric two months old is not a line at the edge of an empty chart.
 
 With `state=<metric>`, a second metric of the same host that is stored as 1 (on) or 0 (off), the answer also says what that was
-(`charts._held`): each of `points` has a fifth element, 1 or 0 where every sample of the state among its own says so, and null
-where it was both or isn't known; and `state` is what holds at the last value, null when that isn't known or the value is
-`old`. A state sampled less often than the value holds until its next sample, for as long as a silence of its own that is no
-hole; before its first sample it isn't known. Where more slices saw both than one, all of them are null: a year's slice is two
-days wide, and one day on which a pump never stopped would else be the only one with a colour. A state that no host has yet
+(`charts._held`): each of `points` has a fifth element, what held for most of it: 1 where half or more of the samples of the
+state among its own were 1 (a bucket of old ones counts with its average), 0 where fewer were, and null only where it isn't
+known; and `state` is what holds at the last value, null when that isn't known or the value is `old`. A state sampled less
+often than the value holds until its next sample, for as long as a silence of its own that is no hole; before its first sample
+it isn't known. Where more slices saw both states than one, all of them are null: a year's slice is two days wide, and one day
+on which a pump never stopped would else be the only one with a colour. A state that no host has yet
 is one that isn't known, and no 404: the value's line is there without it. A request with no `state` gets the answer it always
 got. For a year (121,000 rows of each) it is a second read of the store, and 7 ms on the 45 that the slices take (measured
 2026-12-27).
@@ -3557,8 +3558,8 @@ A line with a `state` is green where it was on, blue as any other line where it 
 wash, its band and the last value's dot with it (`--ink`, by the class that `chart.js` gives each part: none, `on` or
 `unknown`). It stays whole: each part goes on to the first point of the next. No colour says it alone: the word stands beside
 the last value and in what a finger reads, and under the lowest and the highest a key names the colours that are in the
-drawing. A grey slice between two others is where the state changed, and has no word there; two in a row are "not known". Where
-no slice has a state, the line is drawn as one without, and the word beside the value, still true, has no colour.
+drawing, grey as "not known". Where no slice has a state, the line is drawn as one without, and the word beside the value,
+still true, has no colour.
 
 The page asks for a slice every two pixels, for one window of a chart once a minute at most, and draws an answer once: not
 again for a poll that brings nothing new, and not under a finger or the mouse, where it waits (the mouse's reading ends when
