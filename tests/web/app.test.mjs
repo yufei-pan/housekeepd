@@ -5389,7 +5389,7 @@ test("the case panel never reads or listens to the visual viewport", async () =>
   assert.doesNotMatch(code, /visualViewport|fitPanel|followViewport|releaseViewport|--vv-/);
   // the card packing's, a loading chart's height and where a chart's box stands, each on its own element: no script sizes
   // the panel
-  assert.deepEqual([...new Set(code.match(/[\w.$]+\.style\.\w+/g))].sort(), ["c.plot.style.minHeight", "c.style.gridRowEnd",
+  assert.deepEqual([...new Set(code.match(/[\w.$)\]?]*\.style\.\w+/g))].sort(), ["c.plot.style.minHeight", "c.style.gridRowEnd",
     "dot.style.left", "dot.style.top", "line.style.left", "plot.style.minHeight", "tip.style.left"]);
 });
 
