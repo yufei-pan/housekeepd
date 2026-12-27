@@ -1008,8 +1008,8 @@ def cmd_history(client, argv):
         span += ", since " + charts.when(data["first"], now)
     span += " · %d sample%s" % (data["count"], "" if data["count"] == 1 else "s")
     amount = lambda v: charts.amount(v, data["unit"])
-    words = "last %s · min %s (%s) · avg %s · max %s%s (%s)" % (
-        amount(data["last"][1]), amount(data["low"][1]), charts.when(data["low"][0], now), amount(data["avg"]),
+    words = "last %s%s · min %s (%s) · avg %s · max %s%s (%s)" % (
+        amount(data["last"][1]), " (%s)" % charts.when(data["last"][0], now) if data["old"] else "", amount(data["low"][1]), charts.when(data["low"][0], now), amount(data["avg"]),
         amount(data["high"][1]), charts.beyond(data["low"][1], data["high"][1], data["unit"]), charts.when(data["high"][0], now))
     say("\n".join([term.clip("%s · %s" % (where, span), term_width()), term.over_time(data, width),
                    *term.wrap(words, term_width())]) + "\n")

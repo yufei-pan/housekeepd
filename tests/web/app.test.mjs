@@ -2683,7 +2683,7 @@ const CSS = readFileSync(new URL("../../web/style.css", import.meta.url), "utf8"
 
 // a click is no tap on its card while words are selected, and one on what can't be selected leaves them selected
 test("a card's chart can be selected like the card's words, so a click on it opens the card", () => {
-  assert.match(CSS, /\.card \.ch-p \{[^}]*[^-]user-select: auto;[^}]*\}/);
+  assert.match(CSS, /\.card \.ch-p \{[^}]*-webkit-user-select: auto; user-select: auto;[^}]*\}/);    // Safari reads the first alone
   assert.match(CSS, /\.card \.plot-svg \{ pointer-events: none; \}/);    // tried in three browsers: a click on a shape, in Firefox
 });
 const BASH = { id: 500, case: 300, host: "hub", kind: "tool", tool: "Bash", say: "Claude wants to run", shown: "df -h",
@@ -5439,7 +5439,7 @@ test("the case panel never reads or listens to the visual viewport", async () =>
   assert.doesNotMatch(code, /visualViewport|fitPanel|followViewport|releaseViewport|--vv-/);
   // the card packing's, a loading chart's height and where a chart's box stands, each on its own element: no script sizes
   // the panel
-  assert.deepEqual([...new Set(code.match(/[\w.$]+\.style\.\w+/g))].sort(), ["c.plot.style.minHeight", "c.style.gridRowEnd",
+  assert.deepEqual([...new Set(code.match(/[\w.$)\]?]*\.style\.\w+/g))].sort(), ["c.plot.style.minHeight", "c.style.gridRowEnd",
     "dot.style.left", "dot.style.top", "line.style.left", "plot.style.minHeight", "tip.style.left"]);
 });
 

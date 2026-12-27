@@ -512,7 +512,8 @@ def test_history_sparkline_and_json(srv):
     code, out, _ = run_hk(["history", "power.pack_v", "--since", "24h"], srv, env={"COLUMNS": "100"})
     lines = out.splitlines()
     assert code == 0 and lines[0] == "power.pack_v on hub · last 24h · 8 samples" and len(lines[1]) == 60 and set(lines[1]) & set(term.SPARKS)
-    assert lines[2] == "last 58 V · min 50 V (00:00) · avg 54.5 V · max 59 V (00:00)", lines[2]
+    # the value's own time where it is an old one: it is but for the first minutes of a day
+    assert lines[2].replace("last 58 V (00:00)", "last 58 V") == "last 58 V · min 50 V (00:00) · avg 54.5 V · max 59 V (00:00)", lines[2]
     srv.engine.first_result = {("power.pack_v", "hub"): noon}    # younger than what was asked: it says since when
     out = run_hk(["history", "power.pack_v", "--since", "365d"], srv, env={"COLUMNS": "100"})[1]
     assert out.splitlines()[0] == "power.pack_v on hub · last 365d, since 00:00 · 8 samples"
@@ -543,7 +544,9 @@ def test_history_averages_every_sample_and_says_by_how_much_a_counter_grew(srv):
     # nine samples of 10 in one old row and one of 100: an average of the slices would be 55
     srv.engine.history_result = {("power.pack_v", "hub"): [(now - 5000, 10.0, 10.0, 10.0, 9), (now - 600, 100.0, 100.0, 100.0)]}
     out = run_hk(["history", "power.pack_v"], srv, env={"COLUMNS": "120"})[1]
-    assert "· 10 samples" in out and " · avg 19 V · " in out, out
+    assert "· 10 samples" in out and "last 100 V · " in out and " · avg 19 V · " in out, out
+    srv.engine.history_result = {("power.pack_v", "hub"): [(now - 7200 + 60 * i, 10.0, 10.0, 10.0) for i in range(3)]}
+    assert "last 10 V (" in run_hk(["history", "power.pack_v"], srv, env={"COLUMNS": "120"})[1]    # nothing for two hours
     low = 7.5 * 2 ** 40
     srv.engine.history_result = {("host.written_bytes", "hub"): [(now - 3600, low, low, low), (now - 600, *[low + 15.9 * 2 ** 30] * 3)]}
     out = run_hk(["history", "host.written_bytes"], srv, env={"COLUMNS": "120"})[1]
