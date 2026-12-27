@@ -2141,7 +2141,8 @@ class Engine:
         titles.update({cid: (self.store.case(cid) or {}).get("title") for cid in turns if cid not in titles})
         return {"verdict": {"text": verdict_text(need, notes, waiting), "need_you": need, "notes": notes,
                             "suggestions": waiting},
-                "generated": now, "findings": findings, "cards": cards,
+                "generated": now, "started": self.started,    # another start is another version, for a page nobody reloads
+                "findings": findings, "cards": cards,
                 "tools_off": off,
                 "tools_off_line": "Off: " + ", ".join("%s (%s)" % (o["name"], o["why"]) for o in off) if off else "",
                 "open_cases": open_cases,

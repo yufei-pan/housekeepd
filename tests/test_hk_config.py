@@ -77,6 +77,7 @@ out = "/tmp/out"
 tools = "/tmp/tools"
 hosts = "/tmp/hosts.toml"
 web = "/tmp/web"
+wall = "/tmp/wall"
 ''')
     c = load_config(f)
     assert (c.user_login, c.page_url, c.zellij_url, c.ntfy_url) == ("me@example.com", "https://x/", "https://z/", "http://127.0.0.1:1/t")
@@ -84,6 +85,7 @@ web = "/tmp/web"
     assert c.tokens == {"vps-firewatcher": "abc"}
     assert (c.socket, c.cli_token, c.db, c.out_dir) == (Path("/tmp/s.sock"), Path("/tmp/t"), Path("/tmp/h.sqlite"), Path("/tmp/out"))
     assert (c.tools_dirs, c.lib_dirs, c.hosts_file, c.web_dir) == ((Path("/tmp/tools"),), (Path("/tmp/tools/_lib"),), Path("/tmp/hosts.toml"), Path("/tmp/web"))
+    assert c.wall_dir == Path("/tmp/wall") and load_config(None).wall_dir is None
 
 
 def test_paths_tools_takes_a_list_or_one_string(tmp_path):
@@ -278,22 +280,24 @@ def test_timezone_is_matched_case_insensitively(tmp_path):
         load_config(write(tmp_path, "hk2.toml", 'timezone = "europe/nowhere"\n'))
 
 
-def test_page_devices_are_tolerant_and_normalized(tmp_path):
+@pytest.mark.parametrize("key", ["page_devices", "page_viewers"])
+def test_page_devices_are_tolerant_and_normalized(tmp_path, key):
     for value, want in (('"100.64.0.9"', ("100.64.0.9",)),
                         ('" 100.64.0.9 , FD7A:115C:A1E0:0:0:0:0:9 100.64.0.10"', ("100.64.0.9", "fd7a:115c:a1e0::9",
                                                                                    "100.64.0.10")),
                         ('["100.64.0.9", " [fd7a:115c:a1e0::9] ", "::ffff:100.64.0.9"]', ("100.64.0.9", "fd7a:115c:a1e0::9")),
                         ('[]', ()), ('""', ())):
-        f = write(tmp_path, "hk.toml", "page_devices = %s\n" % value)
-        assert load_config(f).page_devices == want, value
-    assert load_config(None).page_devices == ()
+        c = load_config(write(tmp_path, "hk.toml", "%s = %s\n" % (key, value)))
+        assert {"page_devices": c.page_devices, "page_viewers": c.page_viewers} == {"page_devices": (), "page_viewers": (), key: want}, value
+    assert load_config(None).page_devices == load_config(None).page_viewers == ()
 
 
 @pytest.mark.parametrize("value", ['"phone"', '["100.64.0.9", "100.64.0.999"]', "5", "[true]", "{a = 1}"])
 def test_bad_page_devices_name_file_and_key(tmp_path, value):
-    f = write(tmp_path, "hk.toml", "page_devices = %s\n" % value)
-    with pytest.raises(ValueError, match=r"hk\.toml: page_devices: "):
-        load_config(f)
+    for key in ("page_devices", "page_viewers"):
+        f = write(tmp_path, "hk.toml", "%s = %s\n" % (key, value))
+        with pytest.raises(ValueError, match=r"hk\.toml: %s: " % key):
+            load_config(f)
 
 
 def test_a_system_zone_that_cannot_be_loaded_is_utc_said_once(tmp_path, monkeypatch, capsys):

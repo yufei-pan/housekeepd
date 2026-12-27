@@ -11,6 +11,10 @@ user_login = ""
 # everyone (`hk` still works); a refused device is named in its 403, so adding a new phone is one line.
 page_devices = []
 
+# Devices that may only look: a screen on a wall, say. They get the status and the files of [paths] wall, and every tap or
+# command from them is refused. What such a screen shows, anyone in the room can read. A device in both lists is yours.
+page_viewers = []
+
 # The page's address, as the phone opens it (e.g. "https://hub.example.ts.net:8443/"); every push links here.
 page_url = ""
 
@@ -120,5 +124,7 @@ secret_paths = []
 #     param by param), and every folder listed must exist, or housekeepd refuses to start and names it
 # hosts = "/etc/housekeepd/hosts.toml"
 # web = "/usr/local/lib/housekeepd/web"
+# wall = "/srv/site/wall"                        # a page of your own for a screen on a wall: its wall.html, scripts and
+#     styles, served at /wall/ (absent: no such page)
 # agent_tools = "/var/lib/housekeepd/agent-tools"  # tools Claude Code wrote and you approved; by default beside db
 # proposals = "/var/lib/housekeepd/proposals"      # frozen copies of the tools it proposed; by default beside db

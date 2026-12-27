@@ -10,6 +10,8 @@ on any of them would carry the user's login: the device list is what keeps them 
 identity header that is not let in gets a 403 naming its device, so adding a new phone is one line. Only root
 can reach the socket at all (its folder is 0700, the socket 0600), so no other local user can forge the headers; a
 root process can (docs/limitations.md, "The agent runs as root, and its rules narrow it without walling it in").
+A device in `page_viewers` (a screen on a wall) with that login may only look: `_route` lets it GET the wall's folder, the
+page's files, the status and a metric's history (`_VIEWED`), and refuses everything else.
 Event clients (firewatcher) send their own token from `[tokens]`; the client name is its key.
 
 Every POST must say `Content-Type: application/json` and must not come from another web origin (`Origin`
@@ -86,6 +88,8 @@ TYPES = {"html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf
          "svg": "image/svg+xml", "png": "image/png", "ico": "image/x-icon", "jpg": "image/jpeg"}
 _LAST_PIECE = re.compile(r"[^/?&= ]*\Z")    # what follows a request line's last separator
 _STATIC = re.compile(r"[A-Za-z0-9_.-]+\.(js|css|svg|png|ico)")
+_VIEWED = re.compile(r"/api/(status|history)|/wall|/(wall|static)/.*")    # all that a device in page_viewers may GET
+VIEWER_REFUSED = "this device may only look: it is in page_viewers, not in page_devices"
 _OUT = re.compile(r"/out/(\d+)/([^/]+)")
 _OUT_NAME = re.compile(r"[A-Za-z0-9_.-]+\.(png|jpg)")    # what images.ImageFilter writes, by magic bytes: nothing else is served
 _SURROGATE = re.compile("[\ud800-\udfff]")
@@ -349,20 +353,21 @@ class _Handler(BaseHTTPRequestHandler):
     def _user(self):
         """Who the user is acting through: "page" (the configured login's Tailscale identity from a device in
         page_devices) or "cli" (the CLI token, on the socket itself: never a request the proxy forwarded, which carries
-        `Tailscale-User-Login` or `X-Forwarded-For`; `hk` sends neither). A refused identity is answered with what was
-        refused (its device, or its login)."""
+        `Tailscale-User-Login` or `X-Forwarded-For`; `hk` sends neither). "viewer" is that login from a device in
+        page_viewers alone, which may only look (_route). A refused identity is answered with what was refused (its device,
+        or its login)."""
         config = self.server.config
         login = self.headers.get("Tailscale-User-Login", "").strip()
         refused = None
         if login:
             device, shown = self._device()
-            if device is None or device not in config.page_devices:
+            if device is None or device not in (*config.page_devices, *config.page_viewers):
                 refused = "this device (%s) is not in page_devices" % shown
             elif not _same(login.lower(), config.user_login.strip().lower()):
                 refused = "this login (%s) is not user_login" % login[:100]
             else:
                 self._let_in = True
-                return "page"
+                return "page" if device in config.page_devices else "viewer"
         if "Tailscale-User-Login" in self.headers or "X-Forwarded-For" in self.headers:
             raise _Reply(403, refused or "forbidden")
         try:
@@ -514,6 +519,8 @@ class _Handler(BaseHTTPRequestHandler):
         if method == "POST":
             self._post_guard()
         who = self._user()
+        if who == "viewer" and not (method == "GET" and _VIEWED.fullmatch(path)):    # so no route below is asked who a viewer is
+            raise _Reply(403, VIEWER_REFUSED)
         api = {"/api/status": lambda: self._status(who),
                "/api/tools": srv.engine.inventory,
                "/api/self": lambda: srv.engine.self_stats(srv.clock())}
@@ -547,10 +554,12 @@ class _Handler(BaseHTTPRequestHandler):
         self._method(method, "GET")
         if path in ("/", "/index.html"):
             return self._file(srv.config.web_dir, "index.html")
-        if path.startswith("/static/"):
-            name = unquote(path[len("/static/"):])
-            if _STATIC.fullmatch(name):
-                return self._file(srv.config.web_dir, name)
+        if path in ("/wall", "/wall/", "/wall/wall.html") and srv.config.wall_dir:
+            return self._file(srv.config.wall_dir, "wall.html")
+        for prefix, folder in (("/static/", srv.config.web_dir), ("/wall/", srv.config.wall_dir)):
+            name = unquote(path[len(prefix):])
+            if folder and path.startswith(prefix) and _STATIC.fullmatch(name):
+                return self._file(folder, name)
         m = _OUT.fullmatch(path)
         if m and _OUT_NAME.fullmatch(unquote(m.group(2))):
             return self._file(Path(srv.config.out_dir) / m.group(1), unquote(m.group(2)))
@@ -1260,8 +1269,8 @@ class _Handler(BaseHTTPRequestHandler):
         return {"ok": True, "changed": True, "key": key}
 
     def _status(self, who):
-        """The engine's status; a page caller also gets the run code. A prompt's command is cut here for every caller:
-        the whole of it is in the case's detail."""
+        """The engine's status; a page caller, and no other, also gets the run code. A prompt's command is cut here for every
+        caller: the whole of it is in the case's detail."""
         status = self.server.engine.status(self.server.clock())
         return {**status, "run_code": self.server.run_code} if who == "page" else status
 

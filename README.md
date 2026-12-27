@@ -261,6 +261,13 @@ folders in `housekeepd.toml`:
 - Every listed folder must exist. If one is missing or unreadable, housekeepd refuses to start and names it.
 - The start log says what the site layer changed: `site layer: 2 files override public ones (…); 9 added (…)`.
 
+**A page of your own for a screen on a wall.** Name a folder in `[paths] wall`, and its `wall.html` is served at `/wall/`,
+with its scripts, styles and pictures beside it (`/wall/wall.js`; like the page's own, no inline script or style). It reads
+what the page reads: `GET /api/status`, whose `started` changes when housekeepd starts anew (a page that nobody reloads can
+then load itself), and `GET /api/history`. List the screen's address in `page_viewers`, not in `page_devices`: it gets those,
+`/wall/` and `/static/` and nothing else, so nobody at it, and no program on it, can tap, run or answer anything. It does get
+the whole status, with the names of your open sessions and the first 400 characters of a command that waits for your Allow.
+
 **Off-limits paths.** Some paths must never be touched, such as a pooled mount whose `statvfs` would wake every
 sleeping disk behind it. List them per host in `hosts.toml`, as `off_limits = ["/srv/pool*", "/srv/parity"]`.
 housekeepd sends the host's list with every tool run, and the `host`, `setuid` and `inventory` tools never stat a listed

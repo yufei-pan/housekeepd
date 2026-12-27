@@ -31,7 +31,7 @@ def test_example_config_loads():
     assert c == d    # every key shown is its default, so nothing changes
     assert c.tokens == {} and c.zellij_url == "" and c.ntfy_url == ""
     text = (HK / "housekeepd.toml.example").read_text()
-    for key in ("user_login", "page_devices", "page_url", "zellij_url", "ntfy_url", "digest_at", "timezone", "events_listen",
+    for key in ("user_login", "page_devices", "page_viewers", "page_url", "zellij_url", "ntfy_url", "digest_at", "timezone", "events_listen",
                 "[tokens]", "[paths]"):
         assert key in text, key
     assert "never paste it anywhere else" in text
@@ -74,7 +74,7 @@ def test_example_config_documents_every_agent_key():
     for key in ("command", "cwd", "path", "turn_mode", "max_running", "notes", "settings"):
         assert any(ln.startswith("# %s = " % key) for ln in agent), key
     paths = lines[lines.index("[paths]"):]
-    for key in ("agent_tools", "proposals"):
+    for key in ("agent_tools", "proposals", "wall"):
         assert any(ln.startswith("# %s = " % key) for ln in paths), key
 
 

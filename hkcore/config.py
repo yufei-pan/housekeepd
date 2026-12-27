@@ -203,7 +203,8 @@ def tailnet_address(text):
 
 
 def _devices(value):
-    """page_devices: addresses from a list or one string (commas or spaces between them), normalized, once each."""
+    """page_devices and page_viewers: addresses from a list or one string (commas or spaces between them), normalized, once
+    each."""
     found = []
     for item in str_list(value):
         for word in re.split(r"[\s,]+", item.strip()):
@@ -345,6 +346,7 @@ class ScoutConfig:
 class Config:
     user_login: str = ""
     page_devices: tuple = ()    # the tailnet addresses the page may be used from (normalized)
+    page_viewers: tuple = ()    # those that may only look (web._VIEWED), such as a screen on a wall; one in both is the user's
     page_url: str = ""
     zellij_url: str = ""
     ntfy_url: str = ""
@@ -366,6 +368,7 @@ class Config:
     tools_dirs: tuple = (INSTALL_DIR / "tools",)    # later folders win file by file (toolspec.overlay_files)
     hosts_file: Path = Path("/etc/housekeepd/hosts.toml")    # beside housekeepd.toml
     web_dir: Path = INSTALL_DIR / "web"
+    wall_dir: object = None    # paths.wall: a folder of the operator's own files, served at /wall/; None: no such page
     agent: AgentConfig = field(default_factory=AgentConfig)
     scout: ScoutConfig = field(default_factory=ScoutConfig)
     agent_tools: object = None    # paths.agent_tools; read agent_tools_dir, which has the default
@@ -493,7 +496,8 @@ def load_config(path=None):
     get("triage_extra", _json_fields, lambda v: setattr(c, "triage_extra", v))
     get("triage_name", text, lambda v: setattr(c, "triage_name", v.strip() or Config.triage_name))
     get("fix_buttons", _fix_buttons, lambda v: setattr(c, "fix_buttons", v))
-    get("page_devices", _devices, lambda v: setattr(c, "page_devices", v))
+    for key in ("page_devices", "page_viewers"):
+        get(key, _devices, lambda v, key=key: setattr(c, key, v))
     get("timezone", _zone, lambda v: setattr(c, "timezone", v or c.timezone))
     get("digest_at", _time, lambda v: setattr(c, "digest_at", v))
     get("look_at", _time, lambda v: setattr(c, "look_at", v))
@@ -511,8 +515,8 @@ def load_config(path=None):
     if not isinstance(paths, dict):
         raise ValueError("%s: paths: expected a table" % path)
     for attr, key in (("socket", "socket"), ("cli_token", "cli_token"), ("db", "db"), ("out_dir", "out"),
-                      ("hosts_file", "hosts"), ("web_dir", "web"), ("agent_tools", "agent_tools"),
-                      ("proposals", "proposals")):
+                      ("hosts_file", "hosts"), ("web_dir", "web"), ("wall_dir", "wall"),
+                      ("agent_tools", "agent_tools"), ("proposals", "proposals")):
         get(key, as_path, lambda v, attr=attr: setattr(c, attr, v), table=paths, prefix="paths.")
 
     def folders(v):

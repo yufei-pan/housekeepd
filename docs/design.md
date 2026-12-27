@@ -2567,6 +2567,7 @@ question that waits for them), which any session that can run `hk` could otherwi
 request the page made.
 - The web layer knows who asks (`_user`): `page` is the configured login on a `page_devices` device, `cli` the CLI token
   that every `hk` sends. The login is looked at first: with it a token changes nothing, and a refused login is refused.
+  A `viewer` (a `page_viewers` device) never reaches a route that runs anything.
   `/api/run` hands the door its keyword `page` from that alone, never from the body or the arguments.
 - At load it needs `changes` or `needs_confirm`: neither is ever scheduled, and a page run of either takes the page's
   one confirm and the run code. It can't have `auto`. Triage and `CaseBook.offered` leave it out as they do a
@@ -3274,6 +3275,19 @@ characters of its request line (`LOG_LINE_MAX`, cut after a whole piece: the red
 serve stamps every untagged device with its owner's login, so on a tailnet of untagged servers any process on any
 of them would carry the user's login. The device list is what keeps them out. A refused device gets a 403 that
 names its address.
+
+**Who may only look.** That login from a device in `page_viewers` (read as `page_devices` is; a screen on a wall) is a
+`viewer`. `_route` asks once, right after `_user`: a viewer may GET `/wall/…`, `/static/…`, `/api/status` and
+`/api/history` (`_VIEWED`), and anything else, every POST among it, is a 403 that says so. No route below that line sees a
+viewer, so none has to know the word: several of them ask for more only of a `page`. The status it gets is whole but for
+the run code. A device in both lists is the user's.
+
+**The wall's folder.** `[paths] wall` names a folder of the operator's own, served at `/wall/` by the rule for `/static/` (the
+same names and types, the same CSP, never through a link); `/wall` and `/wall/` give its `wall.html`. Without the key they
+are 404. Such a page says what one place wants to see from across a room, in its own words for its own checks, so it
+is no part of this repo; what it may read is what the page reads, `/api/status` and `/api/history`. The status says
+`started`, when this daemon started: a page that stays open for weeks loads itself anew when that changes, so a new version
+reaches a screen that nobody reloads.
 
 **POSTs.** Every POST must be `application/json` and must not come from another web origin (`Origin`,
 `Sec-Fetch-Site`). That stops browsers. Other clients send no such headers, so a page run of a tool that takes a confirm

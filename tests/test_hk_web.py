@@ -38,6 +38,8 @@ CSP = ("default-src 'self'; img-src 'self'; script-src 'self'; style-src 'self';
 PAGE = "https://hub.example.ts.net:8443/"
 PHONES = ("100.64.0.9", "fd7a:115c:a1e0::9")    # page_devices: the user's phone and laptop
 PHONE = {"Tailscale-User-Login": OWNER, "X-Forwarded-For": "100.64.0.9"}    # what serve sends for the phone
+SCREENS = ("100.64.0.20",)    # page_viewers: a screen on a wall
+SCREEN = {"Tailscale-User-Login": OWNER, "X-Forwarded-For": "100.64.0.20"}
 PNG = b"\x89PNG\r\n\x1a\nfake"
 JSON = {"Content-Type": "application/json"}
 VPS = {"Authorization": "Bearer t-vps", **JSON}
@@ -54,7 +56,7 @@ def serve(engine, base):
     config = Config(user_login="Owner@Example.com", tokens={"vps-firewatcher": "t-vps", "hub-firewatcher": "t-hub"},
                     socket=base / "run" / "web.sock", cli_token=base / "cli.token", web_dir=base / "web",
                     out_dir=base / "out", events_listen=("127.0.0.1", 0), timezone="Europe/London",
-                    page_url=PAGE, page_devices=PHONES)
+                    page_url=PAGE, page_devices=PHONES, page_viewers=SCREENS)
     token = "cli-secret-123"
     config.cli_token.write_text(token)
     servers = web.make_servers(engine, config)
@@ -745,6 +747,23 @@ def test_static_files_and_traversal(srv):
         assert status_of(srv, "GET", path, headers=user(srv)) == 404, path
 
 
+def test_the_walls_folder_is_served_as_the_pages_files_are(srv):
+    """`paths.wall`: the operator's own files at /wall/, by name and by type, and never through a link; without it, 404."""
+    for path in ("/wall", "/wall/", "/wall/wall.js"):
+        assert status_of(srv, "GET", path, PHONE) == 404, path
+    put_wall(srv)
+    for path, kind in (("/wall", "text/html"), ("/wall/", "text/html"), ("/wall/wall.html", "text/html"),
+                       ("/wall/wall.js", "text/javascript"), ("/wall/wall.css", "text/css")):
+        code, headers, body = unix_request(srv.sock, "GET", path, headers=PHONE)
+        assert code == 200 and b"wall" in body and headers["content-type"].startswith(kind), path
+        assert (headers["content-security-policy"], headers["cache-control"]) == (CSP, "no-cache"), path
+    for path in ("/wall/notes.txt", "/wall/other.html", "/wall/link.js", "/wall/missing.js", "/wall/../cli.token",
+                 "/wall/..%2Fcli.token", "/wall/%2e%2e/web/app.js", "/wall/app.js", "/static/wall.js"):
+        assert status_of(srv, "GET", path, PHONE) == 404, path
+    shutil.rmtree(srv.config.wall_dir)    # named, but not there
+    assert status_of(srv, "GET", "/wall/", PHONE) == 404
+
+
 def test_csp_header_on_every_response(srv):
     responses = [unix_request(srv.sock, "GET", "/api/health"),
                  unix_request(srv.sock, "GET", "/api/status"),
@@ -1049,6 +1068,52 @@ def test_identity_from_an_unlisted_device_is_403_naming_it(srv, xff, shown):
     assert unix_request(srv.sock, "GET", "/api/status", headers=headers) == (403, ANY, want)
     assert status_of(srv, "POST", "/api/run", {**headers, **JSON}, body=b'{"tool": "x"}') == 403
     assert [c for c in srv.engine.calls if c[0] == "run_now"] == []
+
+
+def put_wall(srv):
+    srv.config.wall_dir = srv.base / "wall"
+    srv.config.wall_dir.mkdir()
+    for name, text in (("wall.html", "<!doctype html><title>wall</title>"), ("wall.js", "// wall"), ("wall.css", "/* wall */"),
+                       ("notes.txt", "x"), ("other.html", "x")):
+        (srv.config.wall_dir / name).write_text(text)
+    (srv.config.wall_dir / "link.js").symlink_to(srv.base / "cli.token")
+
+
+def test_a_viewing_device_may_only_look(srv):
+    """The wall's folder, the page's files, the status and a metric's history, by GET: nothing else, whatever it asks for."""
+    put_wall(srv)
+    srv.engine.metric_hosts_result = {"power.soc_pct": ["hub"]}
+    for path in ("/wall", "/wall/", "/wall/wall.html", "/wall/wall.js", "/wall/wall.css", "/static/app.js", "/api/status",
+                 "/api/history?metric=power.soc_pct"):
+        assert status_of(srv, "GET", path, SCREEN) == 200, path
+    refused = (403, ANY, b'{"error": "this device may only look: it is in page_viewers, not in page_devices"}')
+    srv.engine.calls.clear()
+    for path in ("/", "/index.html", "/out/1/x.png", "/nope", "/walls", "/api/tools", "/api/self", "/api/metrics", "/api/inventory",
+                 "/api/detail?tool=power", "/api/cases", "/api/cases/1", "/api/cases/1?after=0", "/api/notes", "/api/safe",
+                 "/api/prompts/1", "/api/status/", "/static"):
+        assert unix_request(srv.sock, "GET", path, headers=SCREEN) == refused, path
+    code = json.dumps({"code": srv.servers[0].run_code, "tool": "power", "allow": True, "text": "x"}).encode()    # even with it
+    for path in ("/api/run", "/api/fix/abc", "/api/cases/1/resolve", "/api/cases/1/dismiss", "/api/cases/1,2/dismiss",
+                 "/api/findings/1/dismiss", "/api/notes/hub", "/api/notes/hub/append", "/api/expected", "/api/tell", "/api/settle",
+                 "/api/suggest", "/api/suggest/withdraw", "/api/hold", "/api/safe/abc", "/api/safe/entry/1/remove",
+                 "/api/safe/offer/1/approve", "/api/ask", "/api/ask/1/stop", "/api/ask/abc", "/api/scout", "/api/prompts/1",
+                 "/api/prompt/abc/allow", "/api/tools/propose", "/api/tools/power/disable", "/api/proposals/1/approve",
+                 "/api/status", "/api/history", "/wall", "/wall/wall.js", "/static/app.js"):
+        assert unix_request(srv.sock, "POST", path, headers={**SCREEN, **JSON}, body=code) == refused, path
+    assert srv.engine.calls == []
+
+
+def test_a_viewing_device_gets_no_run_code_and_no_token_makes_it_more(srv):
+    for headers in (SCREEN, {**SCREEN, **user(srv)}):
+        assert "run_code" not in json.loads(unix_request(srv.sock, "GET", "/api/status", headers=headers)[2])
+        assert status_of(srv, "POST", "/api/run", {**headers, **JSON}, body=b'{"tool": "x"}') == 403
+    assert status_of(srv, "GET", "/api/status", {**SCREEN, "Tailscale-User-Login": "someone@else"}) == 403
+
+
+def test_a_device_in_both_lists_acts_as_the_user(srv):
+    srv.config.page_viewers = SCREENS + PHONES
+    assert json.loads(unix_request(srv.sock, "GET", "/api/status", headers=PHONE)[2])["run_code"] == srv.servers[0].run_code
+    assert status_of(srv, "GET", "/", PHONE) == 200 and status_of(srv, "GET", "/", SCREEN) == 403
 
 
 def test_empty_page_devices_refuses_every_device(srv):

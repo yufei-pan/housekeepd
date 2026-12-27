@@ -2700,11 +2700,11 @@ def test_status_shape_verdict_and_order(engine):
     feed(engine, "updates", "gpu1", ["warn [update] daily update failed at agent-runner (ops)"])
     engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed", "push": False}, engine.clock.t)
     s = engine.status(NOW + 1000)
-    assert set(s) == {"verdict", "generated", "findings", "cards", "hosts", "links", "open_cases",
+    assert set(s) == {"verdict", "generated", "started", "findings", "cards", "hosts", "links", "open_cases",
                      "triage_name", "zone", "agent", "scout", "tools_off", "tools_off_line", "claude"}
     assert set(s["claude"]) == {"folder", "error", "sessions", "unreadable", "agents_note", "agents", "agents_words",
                                 "agent"}    # sessions.py
-    assert s["generated"] == NOW + 1000
+    assert s["generated"] == NOW + 1000 and s["started"] == engine.started == NOW
     assert [(c["id"], c["kind"], c["title"]) for c in s["open_cases"]] == [(2, "capture", "coturn crashed"),
                                                                            (1, "rule", "frps.service failed")]
     assert set(s["open_cases"][0]) == {"id", "host", "kind", "source", "title", "opened", "closed", "decided",

@@ -3612,3 +3612,16 @@ entries go last, in the same commit as the change:
   run, so the two times were the same until a chart stood in a record.
 - Lesson: a relative time in something that is kept (a window, an age, "today") is counted from when it was written. Ask of
   each relative value what "now" is for a reader who comes next week.
+
+## 2026-12-26 A caller that may do less is held at one door, by a list of what it may
+- Changed: a config key `page_viewers` (addresses, as `page_devices`): the user's login from such a device may GET `/wall/`,
+  `/static/`, `/api/status` and `/api/history`, and gets a 403 that says so for everything else. A config key `[paths] wall`:
+  a folder of the operator's own, served at `/wall/`. `/api/status` has `started`, when the daemon started.
+- Why we had to change: the user hung a screen on a wall to show how things are. In `page_devices` it could have answered
+  prompts and run fixes, and so could every program on that machine.
+- Original design was wrong because: it knew two callers, the page and the CLI, and both may do everything. The routes below
+  ask only whether a caller is the `page`, to ask more of it (the run code) or to refuse it what is Claude's to say. A third
+  word would have passed each of those as the CLI does: a viewer could have run a tool without the run code.
+- Lesson: when a new kind of caller may do less than those there are, refuse it at the one place every request passes, by a
+  short list of what it may do, before any route sees it. A check in each route ("not the page", "not a viewer") misses the
+  next route, and each `who == "page"` already there takes an unknown word for the more trusted caller.
