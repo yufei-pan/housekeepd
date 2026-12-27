@@ -3671,7 +3671,8 @@ builds anew where it stood stays a tap, and a scroll of the reader's own is no m
 exactly held Send and Stop for two fifths of the time a turn worked (both measured in a browser, 2026-12-25). Two moves
 within the time count from the last. The tap is made `inert`, not its row or block, so a field beside it keeps the focus
 and a phone its keyboard: the reply box's words stay, only Send waits. It covers the home page's draws but the page's
-own first, a case page's, the safe list's and a host's notes, a run's offer as it lands, an answered prompt's, and the
+own first (unless the page had loaded itself anew), a case page's, the safe list's and a host's notes, a run's offer as it
+lands, an answered prompt's, and the
 page's own scroll after Accept; the first draw of a case just opened holds all it brings into the panel's body, for the
 double tap that opened it, and leaves Close, which stood there before, a tap. The desktop's grid packs its cards within
 the draw (`renderCards`), so a card just built does not stand in one row of 2 px when the places are read. What a tap of
@@ -3680,6 +3681,18 @@ does not see: a card moved later, by a chart that fills in, is not held, a tap o
 
 **The page** (`web/`) is static files under a strict CSP: no inline script or style. It polls `/api/status`, draws cards
 from the markdown with `md.js` and charts with `chart.js` (*Charts on the page*), and streams a tool run's output from `/api/run`.
+
+**A new version reaches an open page by itself** (`loadsAnew`). An open page goes on with the script it was loaded with,
+which can't draw all that a newer server sends. So when the first status answered since the page came back into view names
+another `started` than the page's own first one did, the page loads itself anew. It asks for `/` before that, as a load
+that failed would leave the browser's own error page. It doesn't load once it was touched (a pointer, a key, the wheel)
+since it came back, nor while a load would take something from the reader (`IN_HAND`): an open panel, a tap or a run at
+work, an open fold (a tool's form and its run's output stand in one), words typed into a reason or an Other box. Then it
+waits for the next time it comes back, and so does a page that stays in view. A tool folded up is put away: what was typed
+into its form, or its last run printed, goes with the load. The reader's place and the page's own two folds (`#tasks`,
+`#closed`) are kept over the load in `sessionStorage` (`hk-place`) and put back with the first draw, since the page has no
+height before it, and WebKit and Chromium both left the reader at the top. It doesn't load while it is hidden either: a
+phone may stop a hidden page at any moment, and its reader would come back to half a load.
 
 **A card's detail, kept or live.** A tap on a card opens its detail, per host: a live `--detail` run, except where the
 status's section says `detail_kept` (the tool keeps its detail, and the stored output is a whole `--detail` run's).

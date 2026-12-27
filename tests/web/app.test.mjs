@@ -173,7 +173,8 @@ globalThis.document = {
   title: "",
   getElementById(id) {
     if (!byId.has(id)) {
-      const e = new FakeEl("div");
+      const e = new FakeEl({ panel: "dialog", tasks: "details", closed: "details" }[id] || "div");
+      e.setAttribute("id", id);
       e.root = true;
       byId.set(id, e);
     }
@@ -182,7 +183,18 @@ globalThis.document = {
   createElement: (tag) => new FakeEl(tag),
   addEventListener(type, fn) { listeners[type] = fn; },
   querySelectorAll: (sel) => [...byId.values()].flatMap((e) => e.querySelectorAll(sel)),
+  querySelector(sel) {    // what app.js asks with IN_HAND: a tag or a class, `main` before it or not, and one of STATES
+    const tests = sel.split(", ").map((one) => {
+      const [, main, name, states] = /^(main )?([.\w-]+)((?:\[|:).*)$/.exec(one);
+      const asked = states.match(/:not\([^)]*\)|:\w+|\[\w+\]/g).map((x) => STATES[x]);
+      return (e) => (!main || !document.getElementById("panel-body").contains(e)) && asked.every((is) => is(e))
+        && (name.startsWith(".") ? e.className.split(" ").includes(name.slice(1)) : e.tagName === name.toUpperCase());
+    });
+    return [...byId.values()].flatMap((e) => [e, ...e.descendants()]).find((e) => tests.some((t) => t(e))) || null;
+  },
 };
+const STATES = { "[open]": (e) => e.open === true, ":disabled": (e) => e.disabled === true, ":not([id])": (e) => !("id" in e.attrs),
+  "[placeholder]": (e) => "placeholder" in e.attrs, ":not(:placeholder-shown)": (e) => e.value !== "" };
 globalThis.setInterval = (fn, ms) => intervals.push({ fn, ms });
 const pollTimers = [];    // the case poll's timers, fired by hand; any other timer is a real one
 const inertTimers = [];    // the 600 ms in which what a draw moved takes no tap, ended by hand (`calm`)
@@ -6606,6 +6618,169 @@ test("with a ResizeObserver a chart waits for a width before it asks, and is dra
     delete globalThis.requestAnimationFrame;
     delete globalThis.getComputedStyle;
   }
+});
+
+// -- the page loads itself anew (loadsAnew) ---------------------------------------------------------------------
+// Each page here is the module loaded once more on the same stand-in for the DOM, and takes over the page's listeners.
+
+const pagesOpened = [];
+const loads = [];    // where the reader was, as kept at each load the page made of itself
+
+// A page whose first status names the start `first`. `back(now)`: it comes back into view and the status names `now`;
+// `poll(now)`: the interval's own poll does; `last()`: how many loads it made since it was last asked.
+async function openPage(first, agent = {}) {
+  const says = (now) => nextStatusAs({ started: now }, agent);
+  statuses.length = 0;
+  loads.length = 0;
+  window.location.hash = "";
+  window.location.reload = () => loads.push(JSON.parse(storage.get("hk-place") ?? "null"));
+  window.scrollY = 0;
+  storage.delete("hk-place");
+  document.visibilityState = "visible";
+  gets["/api/tools"] = [TOOL];
+  for (const id of ["tasks", "closed", "panel"]) document.getElementById(id).open = false;
+  says(first);
+  await import(`../../web/app.js?page${pagesOpened.push(first)}`);
+  await settle();
+  await settle();
+  calm();
+  const { fn } = intervals.filter((i) => i.ms === 15000).at(-1);
+  const seen = (state) => { document.visibilityState = state; listeners.visibilitychange(); };
+  return { says, seen, last: () => loads.splice(0).length,
+    poll: async (now) => { says(now); fn(); await settle(); },
+    back: async (now) => { says(now); seen("visible"); await settle(); await settle(); } };
+}
+const nextStatusAs = (more, agent) => { nextStatus(agent); Object.assign(statuses.at(-1), more); };
+
+test("a page that comes back into view after a new version loads itself anew, and only then", async () => {
+  const page = await openPage(1);
+  await page.back(1);
+  assert.equal(page.last(), 0);    // the same start
+  await page.poll(2);
+  await page.poll(2);
+  assert.equal(page.last(), 0);    // in view all along: it waits
+  await page.back(2);
+  assert.equal(page.last(), 1);
+});
+
+test("a server that names no start changes nothing", async () => {
+  const page = await openPage(undefined);
+  await page.back(undefined);
+  await page.back(5);    // the first start it hears of is the one it is of
+  assert.equal(page.last(), 0);
+  await page.back(undefined);
+  assert.equal(page.last(), 0);
+  await page.back(6);
+  assert.equal(page.last(), 1);
+});
+
+test("a page touched since it came back, or hidden again, waits for the next time", async () => {
+  const page = await openPage(1);
+  for (const touch of ["pointerdown", "keydown", "wheel"]) {
+    page.says(2);
+    page.seen("visible");
+    winListeners[touch]();
+    await settle();
+    assert.equal(page.last(), 0, touch);
+  }
+  page.says(2);
+  page.seen("visible");
+  page.seen("hidden");
+  await settle();
+  assert.equal(page.last(), 0);
+  await page.back(2);
+  assert.equal(page.last(), 1);
+});
+
+test("an answer asked for before the page came back doesn't settle it", async () => {
+  const page = await openPage(1);
+  const before = page.poll(1);    // on its way while the page is away
+  page.says(2);
+  page.seen("visible");
+  await before;
+  await settle();
+  assert.equal(page.last(), 1);
+});
+
+test("nothing that a load would take from the reader is taken", async () => {
+  const page = await openPage(1, { prompts: [{ ...BASH, id: 900, case: 900 }] });
+  const waits = async (what, take, give) => {
+    take();
+    await page.back(2);
+    assert.equal(page.last(), 0, what);
+    give();
+    await page.poll(2);
+    assert.equal(page.last(), 0, `${what}, gone while the page is in view`);
+    await page.back(2);
+    assert.equal(page.last(), 1, `${what}, gone`);
+  };
+  const panel = document.getElementById("panel");
+  await waits("the panel", () => panel.showModal(), () => panel.close());
+  const tool = toolRow("app-check");
+  await waits("a tool's fold, with its form and its run's output", () => { tool.open = true; }, () => { tool.open = false; });
+  const run = named(tool, "Run");
+  await waits("a run or a tap at work", () => { run.disabled = true; }, () => { run.disabled = false; });
+  const [reason] = byClass(promptRows()[0], "prompt-reason");
+  await waits("a reason", () => { reason.value = "not that disk"; }, () => { reason.value = ""; });
+  const left = document.createElement("input");
+  left.setAttribute("placeholder", "Other");
+  panelBody().replaceChildren(left);
+  await waits("words left in a panel closed over them", () => { left.value = "both"; }, () => panelBody().replaceChildren());
+});
+
+test("the page asks for itself before it loads anew, and stays where it isn't answered", async () => {
+  const page = await openPage(1);
+  const realFetch = globalThis.fetch;
+  const asked = [];
+  let answer = () => ({ ok: false, status: 502 });
+  globalThis.fetch = async (url, opts) => (url === "/" ? (asked.push(opts.cache), answer()) : realFetch(url, opts));
+  try {
+    await page.back(2);
+    assert.deepEqual([page.last(), asked], [0, ["no-store"]]);
+    assert.equal(document.getElementById("banner").textContent, "");    // the status was answered, and is drawn
+    await page.poll(2);
+    assert.equal(asked.length, 1);    // it asks as it comes back, not at every poll
+    answer = () => { throw new TypeError("network"); };
+    await page.back(2);
+    assert.equal(page.last(), 0);
+    answer = () => (winListeners.pointerdown(), { ok: true });    // a touch while it asks
+    await page.back(2);
+    assert.equal(page.last(), 0);
+    answer = () => ({ ok: true });
+    await page.back(2);
+    assert.equal(page.last(), 1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("after its own load the reader is where they were, and what is drawn takes no tap for a moment", async () => {
+  const page = await openPage(1);
+  window.scrollY = 1234;
+  document.getElementById("closed").open = true;    // the page's own folds hold nothing up: they are opened again
+  await page.back(2);
+  assert.deepEqual(loads, [[1234, "closed"]]);
+
+  const scrolls = [];
+  window.scrollTo = (x, y) => scrolls.push([x, y, Boolean(toolRow("app-check")), Boolean(button(need()))]);
+  document.getElementById("tool-list").replaceChildren();
+  document.getElementById("closed").open = false;
+  document.getElementById("tasks").open = true;
+  statuses.length = 0;
+  statuses.push({ ...status(T, [SMBD]), started: 2 });
+  await import("../../web/app.js?after-its-load");
+  await settle();
+  await settle();
+  assert.deepEqual(scrolls, [[0, 1234, true, true]]);    // once, when the page has its height: its rows and its tools
+  assert.deepEqual(["closed", "tasks"].map((id) => document.getElementById(id).open), [true, false]);
+  assert.equal(button(need().children[0]).held, true);    // a thumb may have been aimed at what stood there before the load
+  calm();
+
+  statuses.push({ ...status(T, [SMBD]), started: 2 });
+  await import("../../web/app.js?opened-by-hand");    // the next load is not the page's own
+  await settle();
+  assert.equal(scrolls.length, 1);
+  assert.equal(button(need().children[0]).held, false);
 });
 
 // The last test of the file: the module it loads takes over the page's listeners from the first.

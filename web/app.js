@@ -2851,6 +2851,48 @@ async function loadTools() {
   }
 }
 
+// -- a new version ----------------------------------------------------------------------------------------------
+
+// An open page goes on with the script it was loaded with, which can't draw all that a newer housekeepd sends. So it loads
+// itself anew, at one moment only: the first status answered since it came back into view names another start of housekeepd
+// than the one this page is of (another start is another version), nobody has touched the page since, and nothing on it
+// would be lost. Otherwise it waits for the next time it comes back: a page in view never goes from under its reader.
+let started;    // the start of housekeepd this page is of: the one its first status names
+let cameBack = false;    // into view, with no status answered and no touch since
+for (const touch of ["pointerdown", "keydown", "wheel"]) window.addEventListener(touch, () => { cameBack = false; });
+
+// What a load would take from the reader: the panel with all in it; a tap or a run at work; an open fold (a tool's form and
+// its run's output stand in one), but the page's own two, which are opened again (putBack); and words typed into a reason or
+// an Other box, one left in a closed panel too. The ask box keeps its draft, and a confirm that is up holds every script.
+const IN_HAND = "dialog[open], main button:disabled, main details[open]:not([id]), input[placeholder]:not(:placeholder-shown)";
+const OWN_FOLDS = ["tasks", "closed"];
+const PLACE = "hk-place";    // sessionStorage, as a draft: where the reader was, over the page's own load
+
+async function loadsAnew(s) {
+  started ??= s.started;
+  if (!cameBack || pollAgain) return false;    // pollAgain: this answer may be from before it came back, and one more comes
+  if (s.started && s.started !== started && !document.querySelector(IN_HAND)) {
+    // asked for first: a load that failed would leave the browser's own error page
+    const { ok } = await fetch("/", { credentials: "same-origin", cache: "no-store" });
+    if (ok && cameBack) {
+      draftSet(PLACE, JSON.stringify([window.scrollY, ...OWN_FOLDS.filter((id) => $(id).open)]));
+      window.location.reload();
+      return true;
+    }
+  }
+  cameBack = false;
+  return false;
+}
+
+// After its own load the page puts the reader back where they were: a browser puts back the scroll of a page that has its
+// height as it loads, and this one gets it with its first draw (WebKit and Chromium both left it at the top, 2026-12-26).
+function putBack(place) {
+  draftSet(PLACE, "");
+  const [y, ...open] = JSON.parse(place);
+  for (const id of OWN_FOLDS) $(id).open = open.includes(id);
+  window.scrollTo(0, y);
+}
+
 // -- polling --------------------------------------------------------------------------------------------------
 
 function banner(text) {
@@ -2873,9 +2915,12 @@ async function poll() {
     lastAt = Date.now();
     setZone(s.zone);
     if (s && typeof s.run_code === "string") runCode = s.run_code;
+    if (await loadsAnew(s)) return;
     const ids = new Set((s.open_cases || []).map((c) => c && c.id));
     await loadClosed([...openIds].some((id) => !ids.has(id)));    // a case closed since: list it at once
     openIds = ids;
+    const place = drawn ? "" : draftGet(PLACE);    // the first draw after the page's own load: held as any later one is
+    if (place) await loadTools();    // their list is the end of the page's height
     const draw = () => {
       banner("");
       const now = serverNow();
@@ -2891,8 +2936,9 @@ async function poll() {
       } else {
         shell.hidden = true;
       }
+      if (place) putBack(place);
     };
-    if (drawn) drawHeld(draw);
+    if (drawn || place) drawHeld(draw);
     else draw();
     drawn = true;
     if (routeWaits) route();
@@ -2976,8 +3022,9 @@ $("panel").addEventListener("click", (e) => {
   if (e.target === $("panel") && !selecting()) closePanel();    // a tap on the backdrop
 });
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") {
-    poll();
+  cameBack = document.visibilityState === "visible";
+  if (cameBack) {
+    poll();    // after a new version it loads the page anew (loadsAnew)
     loadTools();
     if (caseView) refreshCase(caseView.cid);    // a turn may have run and ended while the page was away
   }
