@@ -3344,7 +3344,7 @@ often than the value holds until its next sample, for as long as a silence of it
 it isn't known. Where more slices saw both states than one, all of them are null: a year's slice is two days wide, and one day
 on which a pump never stopped would else be the only one with a colour. A state that no host has yet
 is one that isn't known, and no 404: the value's line is there without it. A request with no `state` gets the answer it always
-got. For a year (121,000 rows of each) it is a second read of the store, and 7 ms on the 45 that the slices take (measured
+got. For a year (121,000 rows of each) it is a second read of the store, and 12 ms on the 33 that the slices take (measured
 2026-12-27).
 
 **How the last days ended.** `GET /api/days?days=&metric=&name=&host=&to=` answers for results that a tool stores as 1 or 0
