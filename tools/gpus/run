@@ -525,6 +525,11 @@ def metrics(cards, models):
     return [(n, v) for n, v in out if v is not None]
 
 
+# The detail's charts, of those of `metrics` that this run has, and what a person reads for each.
+CHARTS = {"gpu_temp_c": "Temperature", "gpu_power_w": "Power", "gtt_used_pct": "GTT used", "vram_used_pct": "VRAM used",
+          "gen_tps": "Tokens a second"}
+
+
 # -- main --------------------------------------------------------------------------------------------------------
 
 def main(argv=None, sys_root=Path("/sys"), proc_root=Path("/proc"), lspci=lspci_line, get=http_get, out=None):
@@ -537,8 +542,12 @@ def main(argv=None, sys_root=Path("/sys"), proc_root=Path("/proc"), lspci=lspci_
     if len(servers) > SERVERS_MAX:
         lines.append("LLM %d more not asked" % (len(servers) - SERVERS_MAX))
     report.md("\n".join(lines))
-    if cards and hktool.detail(argv or []):
-        report.md(sensor_table(cards))
+    if hktool.detail(argv or []):
+        drawn = [name for name, _ in metrics(cards, models) if name in CHARTS]
+        if drawn:
+            report.chart({"metrics": ["gpus." + n for n in drawn], "names": [CHARTS[n] for n in drawn], "since": "24h"})
+        if cards:
+            report.md(sensor_table(cards))
     if not cards:
         report.status("warn", "no AMD GPU with amdgpu hwmon readings found", "no-gpu")
     for f in judge(cards, models):

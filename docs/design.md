@@ -230,6 +230,14 @@ rises then. A stopped filesystem with recorded errors gets both findings, neithe
 stopped, this one that it has errors. A count that can't be read (no file under that name, an unreadable one, text that
 is not a decimal number) is `unknown [fserrors:<mount>]`, which holds an open finding and opens none.
 
+**The fullest disks.** Under its lines the host card has a row for each of its three fullest disks: mount, a bar, the percent
+in its finding's colour, what is free (`fullest`). A pool's own disks have none where the pool is measured itself: their
+fill is its fill, and a mergerfs pool says which they are in its daemon's command line (`pool_members`: the branches, paths or
+globs, before its mount point). Nor has a filesystem under 2 GiB (`SMALL_FS`): boot partitions and the system's own mounts,
+which nobody fills. Findings are judged of all of them, as before. A host with no disk of its own (its root read-only) has no
+row. In its detail one chart block shows the last 24 hours of CPU, memory and, where the host has one, CPU temperature; the
+GPU card's detail has its temperature, power, memory and, with a model server, its tokens a second.
+
 **The disks' metrics and `disk-trend`.** The host card writes `disk_pct.<name>` for each mount whose fill read answers
 some bytes used or available, `inode_pct.<name>` where that filesystem has an inode table (btrfs and vfat have none),
 and `disk_gap.<name>` (1) for each mount it measures but could not read or could not ask this run: an `unread:` one at
