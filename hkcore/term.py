@@ -13,7 +13,7 @@ import unicodedata
 from types import SimpleNamespace
 
 from hkcore import charts
-from hkcore.blocks import (DESCRIPTION_LEAD, SPAN, SPAN_LEVELS, Settler, bidi_escaped, lines, parse, segments,
+from hkcore.blocks import (BAR, DESCRIPTION_LEAD, SPAN, SPAN_LEVELS, Settler, bar_of, bidi_escaped, lines, parse, segments,
                            span_level, verdict_text)
 from hkcore.config import find_host
 
@@ -97,16 +97,36 @@ def paint(text, style, color):
     return "".join(out)
 
 
+def _marked(level, text):
+    """`text` (already safe) between the marks of a colour span of `level`."""
+    i = SPAN_LEVELS.index(level)
+    return chr(_MARK_OPEN + i) + text + chr(_MARK_CLOSE + i) if text else ""
+
+
+BAR_CELLS = 10    # of a bar: a tenth each, as near as the number beside it needs
+
+
+def bar(value, mark=None):
+    """`███████░░░`, or `█████┃██░░` with its mark in the cell it falls in, on top of what the bar shows there."""
+    cells = "█" * int(value / 100 * BAR_CELLS + 0.5)
+    cells += "░" * (BAR_CELLS - len(cells))
+    at = BAR_CELLS if mark is None else min(BAR_CELLS - 1, int(mark / 100 * BAR_CELLS))
+
+    def drawn(part):
+        full = part.rstrip("░")
+        return _marked("note", full) + _marked("dim", part[len(full):])
+    return drawn(cells[:at]) + ("" if mark is None else "┃" + drawn(cells[at + 1:]))
+
+
 def _mark(text):
-    """Safe text with its colour spans ({{level:text}}) turned into marks; a span may hold a code span (`...`), which
-    stays as written, as on the page."""
+    """Safe text with its bars ({{bar:93}}) drawn and its colour spans ({{level:text}}) turned into marks; a span may hold a
+    code span (`...`), which stays as written, as on the page."""
     def one(m):
         level = span_level(m.group(1))
-        i = SPAN_LEVELS.index(level) if level else None
-        return m.group(0) if i is None else chr(_MARK_OPEN + i) + m.group(2) + chr(_MARK_CLOSE + i)
+        return _marked(level, m.group(2)) if level else m.group(0)
     if "{{" not in text:
         return text
-    return _beside_code(text, lambda rest: SPAN.sub(one, rest))
+    return _beside_code(text, lambda rest: SPAN.sub(one, BAR.sub(lambda m: bar(*bar_of(m)), rest)))
 
 
 def _beside_code(text, read):
@@ -412,6 +432,8 @@ def _table(out, rows, width, wrap_to):
         pads.append(w if at <= room else 0)
     most = cols[-1][1]
     for i, (row, size) in enumerate(zip(grid, sizes)):
+        if head and i == 0 and not any(size):    # it has no heading, as on the page
+            continue
         lead = "".join(c + " " * (w - n) + "  " for c, n, w in zip(row, size, pads))
         last, n = (row[len(pads)], size[len(pads)]) if len(row) > len(pads) else ("", 0)
         for k, piece in enumerate(wrap(last, most) if n > most else [last]):
@@ -749,8 +771,7 @@ def _note_lines(notes, width, color=True):
     its `cases`), never one of hk's own. A note too long for a line is cut, as findings are (`_tagged`): its text, never
     its case tag, so the case stays readable; a fold is wrapped instead, its other lines indented (FINDING_INDENT), as a
     cut case list would lose case numbers. One without a case is cut at the line's end."""
-    mark = SPAN_LEVELS.index("note")
-    dot = _dot("note", color).replace("●", chr(_MARK_OPEN + mark) + "●" + chr(_MARK_CLOSE + mark))
+    dot = _dot("note", color).replace("●", _marked("note", "●"))
     room = width - vwidth(dot)
     lines, cur = [], ""
     for f in notes:
@@ -854,8 +875,7 @@ def _limit_lines(status):
 
 def _amber(text):
     """`text` (already safe) as an amber colour span."""
-    i = SPAN_LEVELS.index("warn")
-    return chr(_MARK_OPEN + i) + text + chr(_MARK_CLOSE + i)
+    return _marked("warn", text)
 
 
 def claude_line(claude):

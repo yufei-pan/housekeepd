@@ -1152,7 +1152,10 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
 - housekeepd keeps a run's first 500 metrics, and a tool has at most 1000 plain and 1000 security findings open on one
   host. A finding past that is on the card alone until there is room. A line on top of the card says so for either.
 - `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first, which leaves it no
-  colour span, link or image.
+  colour span, bar, link or image.
+- `hktool.bar(93)` is a bar that shows how full something is, 0 to 100, and `hktool.bar(93, 50)` has a line on it at 50 (where
+  it should be by now), in card text or a table's cell; alone in its cell it takes the width the other columns leave. Write
+  the number beside it: a push, the digest and the triage model get no bar.
 - A finding can be marked `kind="security"`, `"hog"` or `"detector"`, with `hold=` for a hog and `known=` for an
   item in the first baseline, and `again=` for an item seen before that is back with no open security finding (default
   what `known=` is, so a tool that never heard of it behaves as before; `again="warn"` shows it amber, with no case and

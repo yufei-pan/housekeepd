@@ -1270,6 +1270,15 @@ on the page and in the terminal; pushes and the digest get the bare text. A span
 one's characters as written: `{{warn:a {{fail:b}} c}}` reads `{{warn:a b c}}`, its `b` red on the page and in the terminal,
 plain in a push, the digest and a title quoted into the notes.
 
+`{{bar:93}}` is a bar, how full something is from 0 to 100, and `{{bar:93/50}}` one with a mark at 50 (`hktool.bar`), in the
+same places as a colour span and by the same rule: a tool's own text alone makes one, since `cell()` breaks up a name's
+braces and Claude's words keep theirs as written. A number outside 0 to 100 is drawn as the nearer end, and what holds no
+plain number stays as written. The page draws it 10 px high (`md.js` `bar`, `style.css` `.bar`), in a line about five words
+long, and alone in a table's cell as wide as the other columns leave (`.barred`, the table at most 420 px wide); the terminal
+draws ten cells, `█████┃███░` (`term.bar`). The number it stands for is always text beside it, so plain text drops the bar
+(`blocks.strip_bars`, in `strip_spans`): a push, the digest, a title, a finding's words, and what the triage model reads of
+a tool's output (`Triage._run_tool`; the case's timeline keeps it). A pipe and `--raw` keep it as written, as a colour span.
+
 Text from outside is read in one pass, so that reading it costs its length: every pattern that a tool's output, a
 finding's words or the model's reply meets (`blocks.py`, `term.py`, `triage.py`, `engine.py`, `web/md.js`), and the one
 that escapes a turn's command for the eye (`agent.visible`), has one way to read each character.

@@ -178,20 +178,34 @@ function imageSrc(src, ctx) {
 // level (any case, the synonyms, spaces around it) or dim. Another level, or a marker that does not close on its
 // line, stays as it is written.
 const SPAN = /\{\{([ \tA-Za-z]+):((?:(?!\{\{)[^\n\r])+?)\}\}/g;
+// A bar, {{bar:93}} or with a mark {{bar:93/50}} (hkcore/blocks.py BAR), beside the number it stands for: how full something
+// is, 0 to 100, a number outside that as the nearer end. What holds no plain number stays as it is written.
+const BAR = /\{\{[ \t]*bar[ \t]*:[ \t]*(-?[0-9]+(?:\.[0-9]+)?)[ \t]*(?:\/[ \t]*(-?[0-9]+(?:\.[0-9]+)?)[ \t]*)?\}\}/gi;
+const ONE_BAR = new RegExp(`^${BAR.source}$`, "i");
+
+// Lengths in percent, so it is as wide as style.css makes it. Under the mark a wider line in the card's own colour keeps it
+// apart from the bar.
+function bar(value, mark) {
+  const end = (n) => `${Math.min(100, Math.max(0, Number(n)))}%`;
+  const line = (cls) => `<line class="${cls}" x1="${end(mark)}" x2="${end(mark)}" y1="-3" y2="13"></line>`;
+  return `<svg class="bar" role="img" aria-label="${end(value)}${mark === undefined ? "" : `, mark at ${end(mark)}`}">` +
+    `<rect class="bar-all" width="100%" height="10" rx="3"></rect><rect class="bar-full" width="${end(value)}" height="10" rx="3"></rect>` +
+    `${mark === undefined ? "" : line("bar-gap") + line("bar-mark")}</svg>`;
+}
 
 export function spanLevel(word) {
   return pyStrip(word).toLowerCase() === "dim" ? "dim" : parseLevel(word);
 }
 
 export function spans(h) {
-  return h.replace(SPAN, (m, level, text) => {
+  return h.replace(BAR, (m, value, mark) => bar(value, mark)).replace(SPAN, (m, level, text) => {
     const l = spanLevel(level);
     return l ? `<span class="c-${l}">${text}</span>` : m;
   });
 }
 
-// Colour spans and emphasis on text that is already markup-escaped: the only tags added are these, around escaped text.
-// Text-only draws ** alone. A span's marker stays as it is written (colour is the page's own voice, not a
+// Colour spans, bars and emphasis on text that is already markup-escaped: the only tags added are these, around escaped text.
+// Text-only draws ** alone. A span's or a bar's marker stays as it is written (both are the page's own voice, not a
 // conversation's), and so do a single * or _ and __, which a glob or a name holds. A ** or __ that nothing closes takes
 // the rest of its line, as no later one on it can close either (hkcore/term.py _STRONG).
 function strong(h) {
@@ -313,11 +327,12 @@ function table(rows, ctx) {
   const last = (head || body[0] || []).length - 1;
   const noted = Boolean(head) && last >= 2 && last <= 8 && !head[last];
   const note = (i) => (noted && i === last ? ' class="note"' : "");
+  const isBar = (c) => !ctx.textOnly && ONE_BAR.test(c);    // alone in its cell: its column takes what the others leave (.barred)
   let h = "<table>";
-  if (head) h += "<thead><tr>" + head.map((c, i) => `<th${note(i)}>${inline(c, ctx)}</th>`).join("") + "</tr></thead>";
-  h += "<tbody>" + body.map((r) => "<tr>" + r.map((c, i) => `<td${note(i)}>${inline(c, ctx)}</td>`).join("") + "</tr>")
+  if (head && head.some(Boolean)) h += "<thead><tr>" + head.map((c, i) => `<th${note(i)}>${inline(c, ctx)}</th>`).join("") + "</tr></thead>";
+  h += "<tbody>" + body.map((r) => "<tr>" + r.map((c, i) => `<td${isBar(c) ? ' class="barcell"' : note(i)}>${inline(c, ctx)}</td>`).join("") + "</tr>")
     .join("") + "</tbody></table>";
-  return `<div class="table${noted ? ` noted n${last}` : ""}">${h}</div>`;
+  return `<div class="table${noted ? ` noted n${last}` : ""}${body.some((r) => r.some(isBar)) ? " barred" : ""}">${h}</div>`;
 }
 
 function markdown(body, ctx) {

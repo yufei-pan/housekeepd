@@ -795,6 +795,16 @@ def test_triage_runs_tools_then_verdict_and_records_the_timeline(world):
     assert all(b["reasoning_effort"] == "xhigh" for b in llm.bodies())
 
 
+def test_the_model_reads_a_tools_text_without_its_bars_and_the_timeline_keeps_them(world):
+    store, book, engine, llm, t, notifier = world
+    cid = rule_case(store, book)
+    engine.runs["host"] = FakeRun(lines=["| /srv | {{bar:97}} | {{fail:97%}} |\n"])
+    llm.replies = [run_req("host"), '{"why": ["full"]}']
+    t.run_one(book.next_triage())
+    assert "| /srv | | {{fail:97%}} |" in llm.bodies()[1]["messages"][3]["content"]
+    assert "{{bar:97}}" in store.lines(cid)[1]["detail"]
+
+
 def test_queue_order_is_priority_then_age(world):
     store, book, engine, llm, t, notifier = world
     look = book.open_for_finding(store.finding(store.upsert_finding(
