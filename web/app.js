@@ -2862,21 +2862,21 @@ let cameBack = false;    // into view, with no status answered and no touch sinc
 for (const touch of ["pointerdown", "keydown", "wheel"]) window.addEventListener(touch, () => { cameBack = false; });
 
 // What a load would take from the reader: the panel with all in it; a tap or a run at work; an open fold (a tool's form and
-// its run's output stand in one), but the page's own two, which are opened again (putBack); words typed into a reason or an
-// Other box, and an option picked, left in a closed panel too. The ask box keeps its draft, and a confirm that is up holds
-// every script.
-const IN_HAND = "dialog[open], main button:disabled, main details[open]:not([id]), input[placeholder]:not(:placeholder-shown), "
-  + '.q-opt[aria-pressed="true"]';
+// its run's output stand in one), but the page's own two, which are opened again (putBack), and one that a closed fold hides
+// (a run's earlier lines), which nobody would think to close; words typed into a reason or an Other box, and an option
+// picked, left in a closed panel too. The ask box keeps its draft, and a confirm that is up holds every script.
+const IN_HAND = "dialog[open], main button:disabled, main details[open]:not([id]):not(details:not([open]) *), "
+  + 'input[placeholder]:not(:placeholder-shown), .q-opt[aria-pressed="true"]';
 const OWN_FOLDS = ["tasks", "closed"];
 const PLACE = "hk-place";    // sessionStorage, as a draft: where the reader was, over the page's own load
 
 async function loadsAnew(s) {
   started ??= s.started;
   if (!cameBack || pollAgain) return false;    // pollAgain: this answer may be from before it came back, and one more comes
-  if (s.started && s.started !== started && !document.querySelector(IN_HAND)) {
+  if (s.started && s.started !== started) {
     // asked for first: a load that failed would leave the browser's own error page
     const ok = await fetch("/", { credentials: "same-origin", cache: "no-store" }).then((r) => r.ok, () => false);
-    if (ok && cameBack) {
+    if (ok && cameBack && !document.querySelector(IN_HAND)) {    // looked at last: `/` can take its time to answer
       draftSet(PLACE, JSON.stringify([window.scrollY, ...OWN_FOLDS.filter((id) => $(id).open)]));
       window.location.reload();
       return true;

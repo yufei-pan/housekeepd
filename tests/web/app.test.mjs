@@ -186,7 +186,7 @@ globalThis.document = {
   querySelector(sel) {    // what app.js asks with IN_HAND: a tag or a class, `main` before it or not, and one of STATES
     const tests = sel.split(", ").map((one) => {
       const [, main, name, states] = /^(main )?([.\w-]+)((?:\[|:).*)$/.exec(one);
-      const asked = states.match(/:not\([^)]*\)|:\w+|\[[^\]]+\]/g).map((x) => STATES[x]);
+      const asked = states.match(/:not\((?:[^()]|\([^)]*\))*\)|:\w+|\[[^\]]+\]/g).map((x) => STATES[x]);
       return (e) => (!main || !document.getElementById("panel-body").contains(e)) && asked.every((is) => is(e))
         && (name.startsWith(".") ? e.className.split(" ").includes(name.slice(1)) : e.tagName === name.toUpperCase());
     });
@@ -195,7 +195,8 @@ globalThis.document = {
 };
 const STATES = { "[open]": (e) => e.open === true, ":disabled": (e) => e.disabled === true, ":not([id])": (e) => !("id" in e.attrs),
   "[placeholder]": (e) => "placeholder" in e.attrs, ":not(:placeholder-shown)": (e) => e.value !== "",
-  '[aria-pressed="true"]': (e) => e.getAttribute("aria-pressed") === "true" };
+  '[aria-pressed="true"]': (e) => e.getAttribute("aria-pressed") === "true",
+  ":not(details:not([open]) *)": (e) => { while ((e = e.parentNode)) if (e.tagName === "DETAILS" && !e.open) return false; return true; } };
 globalThis.setInterval = (fn, ms) => intervals.push({ fn, ms });
 const pollTimers = [];    // the case poll's timers, fired by hand; any other timer is a real one
 const inertTimers = [];    // the 600 ms in which what a draw moved takes no tap, ended by hand (`calm`)
@@ -6719,6 +6720,10 @@ test("nothing that a load would take from the reader is taken", async () => {
   await waits("the panel", () => panel.showModal(), () => panel.close());
   const tool = toolRow("app-check");
   await waits("a tool's fold, with its form and its run's output", () => { tool.open = true; }, () => { tool.open = false; });
+  const earlier = document.createElement("details");    // a run's earlier lines, left open in its output
+  byClass(tool, "tout")[0].replaceChildren(earlier);
+  await waits("a fold inside a tool's", () => { tool.open = earlier.open = true; }, () => { tool.open = false; });
+  byClass(tool, "tout")[0].replaceChildren();
   const run = named(tool, "Run");
   await waits("a run or a tap at work", () => { run.disabled = true; }, () => { run.disabled = false; });
   const [reason] = byClass(promptRows()[0], "prompt-reason");
@@ -6745,21 +6750,31 @@ test("the page asks for itself before it loads anew, and stays where it isn't an
   const page = await openPage(1);
   const realFetch = globalThis.fetch;
   const asked = [];
+  const banner = document.getElementById("banner");
   let answer = () => ({ ok: false, status: 502 });
   globalThis.fetch = async (url, opts) => (url === "/" ? (asked.push(opts.cache), answer()) : realFetch(url, opts));
   try {
+    banner.textContent = "Status unavailable";
     await page.back(2);
     assert.deepEqual([page.last(), asked], [0, ["no-store"]]);
-    assert.equal(document.getElementById("banner").textContent, "");    // the status was answered, and is drawn
+    assert.equal(banner.textContent, "");    // the status was answered, and is drawn
     await page.poll(2);
     assert.equal(asked.length, 1);    // it asks as it comes back, not at every poll
     answer = () => { throw new TypeError("network"); };
+    banner.textContent = "Status unavailable";
     await page.back(2);
+    assert.deepEqual([page.last(), banner.textContent], [0, ""]);
     await page.poll(2);
-    assert.deepEqual([page.last(), document.getElementById("banner").textContent], [0, ""]);
+    assert.deepEqual([page.last(), banner.textContent], [0, ""]);
     answer = () => (winListeners.pointerdown(), { ok: true });    // a touch while it asks
     await page.back(2);
     assert.equal(page.last(), 0);
+    const panel = document.getElementById("panel");
+    answer = () => (page.seen("hidden"), panel.showModal(), page.says(2), page.seen("visible"), { ok: true });    // or a case
+    await page.back(2);    // opened, and away and back, while it asks
+    await settle();
+    assert.equal(page.last(), 0);
+    panel.close();
     answer = () => ({ ok: true });
     await page.back(2);
     assert.equal(page.last(), 1);
