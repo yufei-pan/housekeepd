@@ -3556,11 +3556,12 @@ entries go last, in the same commit as the change:
   others in silence.
 
 ## 2026-12-26 What a chart says is worked out where the numbers are
-- Changed: `GET /api/history` says of a window what a chart of it shows: `from`, `to`, `unit`, `last`, `low`, `high`, `scale` and
+- Changed: `GET /api/history` says of a window what a chart of it shows: `from`, `to`, `unit`, `last`, `low`, `high`, `scale`,
   `first`, `avg`, `count` and `old` beside `points`, and takes `points=N` for that many slices, with a row of nulls in a
-  hole. `since` counts back from `to` when both are given. A `chart` block takes `name` or `names`. `term`'s `history` callback gives back that answer, and no
-  longer a list of averages; a chart's line in a terminal is `<name> <last value>  <bars>  <range>, lowest <time>`, and `hk
-  history` prints the times, the unit and the count of samples, no longer of points.
+  hole. `since` counts back from `to` when both are given, and a time that is `nan` or `inf` is refused. A `chart` block
+  takes `name` or `names`. `term`'s `history` callback gives back that answer, and no longer a list of averages; a chart's
+  line in a terminal is `<name> <last value>  <bars>  <range>, lowest <time>`, and `hk history` prints the times, the unit
+  and the count of samples, no longer of points.
 - Why we had to change: a chart had no unit, no time of its extremes and nothing to read under a finger. A day of 74 to 76 %
   filled the drawing's whole height, a week's line ran straight through an hour without samples, a day that wasn't over
   ended at its last sample, and a week cost 317 KB each time a card asked.
