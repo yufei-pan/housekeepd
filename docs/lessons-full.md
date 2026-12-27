@@ -3658,3 +3658,19 @@ entries go last, in the same commit as the change:
 - Lesson: when a new kind of caller may do less than those there are, refuse it at the one place every request passes, by a
   short list of what it may do, before any route sees it. A check in each route ("not the page", "not a viewer") misses the
   next route, and each `who == "page"` already there takes an unknown word for the more trusted caller.
+
+## 2026-12-27 What a summary leaves out is judged before its reasons are one
+- Changed: `GET /api/history` takes `state=<metric>`, a second metric of the host that is stored as 1 or 0: each of `points`
+  then has a fifth element (1, 0 or null) and the answer a `state` for the last value. A history chart block takes `state`
+  (`{"metric", "on", "off"}`; `states` beside `metrics`): the page colours the line by it and says its word, the terminal says
+  the word. Neither changes a request or a block without one, an older page draws such a block as it did, and term's `history`
+  callback gets the metric's own state in its `spec`.
+- Why we had to change: a chart said how much there was and never what was being done with it: a line that falls because
+  something draws on it and one that rises because it is filled looked the same.
+- Original design was wrong because: nothing was wrong with the chart. The first form of this change was: a slice that saw both
+  states and one nobody measured were the same null, and the page was to draw a line with no state at all only where every
+  slice was null. With a year's slices two days wide, each saw both, but for one day on which the state never changed: that
+  one slice had a colour, and all the rest turned to the grey of "not known", though all of it was measured.
+- Lesson: an answer may say "no single value" for more than one reason, and need not name which. But what depends on the reason
+  (here, whether the window is too long for the state to be told at all) is decided where the reasons are still apart, at the
+  source, and not by a client that gets them as one. Try the longest window on real numbers with one odd day in it.

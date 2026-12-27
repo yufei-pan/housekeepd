@@ -1339,9 +1339,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _history(self, query):
         """GET /api/history?metric=&host=: the metric's samples over a window: `since` (a duration, 24h when nothing is said)
-        up to `to` (now), or from `from`. With `points`, at most that many slices of it. `{metric, host, unit, first,
-        scale}` and charts.answer; `first`: the oldest sample there is, when a window counted back begins well before it, and
-        then the window begins there, so a year of a young metric is no empty chart with a line at its end."""
+        up to `to` (now), or from `from`. With `points`, at most that many slices of it. With `state`, what that second metric
+        of the host, stored as 1 or 0, was at each of them: one that has no sample is a state that isn't known, and no 404, as
+        the value's line is there without it. `{metric, host, unit, first, scale}` and charts.answer; `first`: the oldest sample
+        there is, when a window counted back begins well before it, and then the window begins there, so a year of a young
+        metric is no empty chart with a line at its end."""
         q = parse_qs(query, keep_blank_values=True)
 
         def arg(name):
@@ -1365,9 +1367,14 @@ class _Handler(BaseHTTPRequestHandler):
         if first is not None and not since + (until - since) / 100 < first <= until:
             first = None    # less than a hundredth of the window is no gap to see: the oldest rows of a year go daily
         unit = charts.unit_of(metric)
-        tool = self.server.engine.tools.get(metric.partition(".")[0])    # a metric's name starts with its tool's
-        said = charts.answer(self.server.engine.history(metric, host, since, until), since if first is None else first, until,
-                             int(points) if points else None, tool.every if tool else None, now)
+
+        def of(name):
+            tool = self.server.engine.tools.get(name.partition(".")[0])    # a metric's name starts with its tool's
+            return self.server.engine.history(name, host, since, until), tool.every if tool else None
+
+        (rows, every), (state, state_every) = of(metric), of(arg("state")) if arg("state") else (None, None)
+        said = charts.answer(rows, since if first is None else first, until, int(points) if points else None, every, now,
+                             state, state_every)
         return {"metric": metric, "host": host, "unit": unit, "first": first,
                 "scale": charts.scale(said["low"][1], said["high"][1], unit) if said["low"] else None, **said}
 

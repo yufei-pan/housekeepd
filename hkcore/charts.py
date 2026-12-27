@@ -28,14 +28,18 @@ def unit_of(metric):
     return next((unit for ending, unit in UNITS.items() if name.endswith(ending)), "")
 
 
-def answer(rows, since, until, points=None, every=None, now=None):
+def answer(rows, since, until, points=None, every=None, now=None, state=None, state_every=None):
     """What `rows` ([(time, min, average, max, samples), ...] in time order) say of the window from `since` to `until`:
     `last` ([time, value]), `low` and `high` over every sample (of equal ones the latest; a rolled-up row counts with its
     own min and max), `avg` and `count`, the average and the number of every sample, `old`, whether the window ends (now,
     where it isn't over) in a hole after the last value, and `points`: every row as [time, min, average, max], or with
     `points` at most that many, each an equal slice of the window. A slice nothing was measured in has no row; where samples were due and none came stands one
     [time, null, null, null], since only here is it known how often the metric comes: `every` seconds, its tool's, or None
-    where no tool says."""
+    where no tool says.
+    With `state`, the rows of a second metric that is stored as 1 (on) or 0 (off), each of `points` has a fifth element, what
+    held in it: 1, 0, or None where both did or it isn't known (_held); None in all of them where more saw both than one, as in
+    a year of something that changes twice a day: what is left says nothing of when. And `state` is what holds at the last
+    value, None at one that is `old`."""
     low = high = None
     count, total = 0, 0.0
     for t, lo, avg, hi, n in rows:
@@ -47,9 +51,17 @@ def answer(rows, since, until, points=None, every=None, now=None):
         total += avg * n
     due = _due(rows, every)
     old = bool(rows) and (until if now is None else min(until, now)) - rows[-1][0] > due
-    return {"from": round(since), "to": round(until), "last": [rows[-1][0], rows[-1][2]] if rows else None, "low": low,
-            "high": high, "avg": total / count if count else None, "count": count, "old": old,
-            "points": [list(r[:4]) for r in rows] if points is None else _slices(rows, since, until, points, due)}
+    held = (lambda first, last: []) if state is None else _held(state, state_every)
+    points = [list(r[:4]) + held(r[0], r[0]) for r in rows] if points is None else _slices(rows, since, until, points, due, held)
+    said = {"from": round(since), "to": round(until), "last": [rows[-1][0], rows[-1][2]] if rows else None, "low": low,
+            "high": high, "avg": total / count if count else None, "count": count, "old": old, "points": points}
+    if state is not None:
+        was = [p[4] for p in points]
+        told = (0, 1) if was.count(BOTH) <= was.count(0) + was.count(1) else ()
+        for p in points:
+            p[4] = p[4] if p[4] in told else None
+        said["state"] = next((s for s in held(rows[-1][0], rows[-1][0]) if s != BOTH), None) if rows and not old else None
+    return said
 
 
 def _due(rows, every):
@@ -62,7 +74,25 @@ def _due(rows, every):
     return max(HOLE * every, 2 * BUCKET_S)
 
 
-def _slices(rows, since, until, n, due):
+BOTH = 0.5    # of a state that was on and off: said here alone
+
+
+def _held(rows, every):
+    """What a state was from one time to another, by its samples there: [1] or [0] where all of them say so, else [BOTH]. Where
+    there is none, what the last one before them said, unless a hole has begun since (_due): then, and before the first, it
+    isn't known, [None]."""
+    times, due = [r[0] for r in rows], _due(rows, every)
+
+    def held(first, last):
+        i, j = bisect.bisect_left(times, first), bisect.bisect_right(times, last)
+        if i == j and i and first - times[i - 1] <= due:
+            i -= 1
+        seen = rows[i:j]
+        return [None if not seen else 1 if all(r[1] > 0 for r in seen) else 0 if all(r[3] <= 0 for r in seen) else BOTH]
+    return held
+
+
+def _slices(rows, since, until, n, due, held):
     width = max(1.0, until - since) / n
     due = max(due, 1.5 * width)    # a shorter silence falls between two slices that both have samples
     out, at, before, cur = [], None, None, None
@@ -70,17 +100,17 @@ def _slices(rows, since, until, n, due):
         k = min(n - 1, int((t - since) / width))
         if k != at:
             if cur:
-                out.append(_slice(*cur))
+                out.append(_slice(*cur) + held(first, before))
             if before is not None and t - before > due:
-                out.append([(before + t) // 2, None, None, None])
-            at, cur = k, [0, 0, lo, 0.0, hi]
+                out.append([(before + t) // 2, None, None, None] + [None] * len(held(t, t)))
+            at, first, cur = k, t, [0, 0, lo, 0.0, hi]
         cur[0] += count
         cur[1] += t * count
         cur[2] = min(cur[2], lo)
         cur[3] += avg * count
         cur[4] = max(cur[4], hi)
         before = t
-    return out + [_slice(*cur)] if cur else out
+    return out + [_slice(*cur) + held(first, before)] if cur else out
 
 
 def _slice(count, times, lo, total, hi):

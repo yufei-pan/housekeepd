@@ -3333,6 +3333,16 @@ In 180 slices a day, a month and a year are about 6 KB each (all rows of a year 
 150 ms (measured 2026-12-26). When a window that counts back begins before the metric's first sample, it begins there
 instead, and `first` says when that is: a year of a metric two months old is not a line at the edge of an empty chart.
 
+With `state=<metric>`, a second metric of the same host that is stored as 1 (on) or 0 (off), the answer also says what that was
+(`charts._held`): each of `points` has a fifth element, 1 or 0 where every sample of the state among its own says so, and null
+where it was both or isn't known; and `state` is what holds at the last value, null when that isn't known or the value is
+`old`. A state sampled less often than the value holds until its next sample, for as long as a silence of its own that is no
+hole; before its first sample it isn't known. Where more slices saw both than one, all of them are null: a year's slice is two
+days wide, and one day on which a pump never stopped would else be the only one with a colour. A state that no host has yet
+is one that isn't known, and no 404: the value's line is there without it. A request with no `state` gets the answer it always
+got. For a year (121,000 rows of each) it is a second read of the store, and 7 ms on the 45 that the slices take (measured
+2026-12-27).
+
 **How the last days ended.** `GET /api/days?days=&metric=&name=&host=&to=` answers for results that a tool stores as 1 or 0
 for today alone what each of the last `days` days of the hub's calendar says, today the last, or the day of `to`
 (`charts.days`): `failed` when the day's last value is 0, `mended` when it ends at 1 after a 0, `good`, or `none` with no

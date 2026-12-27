@@ -695,6 +695,35 @@ def test_a_historys_holes_follow_how_often_the_metrics_tool_runs(srv):
     assert holes() == 1
 
 
+def test_a_history_says_what_a_second_metric_of_the_host_was(srv):
+    """`state=<metric>`, one stored as 1 or 0: what it was at each point and at the last value. Without it no byte is another."""
+    e, end = srv.engine, 1793523600
+    e.metric_hosts_result = {"power.soc_pct": ["hub", "vps"], "tank.pump": ["hub"]}
+    value = [(end - 3600 + 60 * i, 50, 50, 50) for i in range(60)]
+    e.history_result = {("power.soc_pct", "hub"): value, ("power.soc_pct", "vps"): value,
+                        ("tank.pump", "hub"): [(t, *[int(t >= end - 1800)] * 3) for t, *_ in value]}
+    e.tools = {"power": types.SimpleNamespace(every=60), "tank": types.SimpleNamespace(every=60)}
+    get = lambda q: unix_request(srv.sock, "GET", "/api/history?metric=power.soc_pct&since=1h&to=%d&points=4&%s" % (end, q),
+                                 headers=user(srv))[::2]
+    code, plain = get("host=hub")
+    code2, body = get("host=hub&state=tank.pump")
+    got = json.loads(body)
+    assert (code, code2, got["state"], [p[4] for p in got["points"]]) == (200, 200, 1, [0, 0, 1, 1])
+    assert [c[1:3] for c in e.calls[-2:]] == [("power.soc_pct", "hub"), ("tank.pump", "hub")] and len({c[3:] for c in e.calls[-2:]}) == 1
+    del got["state"]
+    assert plain == json.dumps({**got, "points": [p[:4] for p in got["points"]]}).encode()
+    assert get("host=hub&state=")[1] == plain
+    # one that this host, or no host, has yet: the value's line is there, and its state isn't known
+    for q in ("host=vps&state=tank.pump", "host=hub&state=no.such"):
+        code, body = get(q)
+        assert code == 200 and json.loads(body)["state"] is None and {p[4] for p in json.loads(body)["points"]} == {None}, q
+    # one sample of the hour before holds for all of it by how often the state's own tool runs
+    e.tools["pump"] = types.SimpleNamespace(every=3600)
+    e.history_result[("pump.on", "hub")] = [(end - 3600, 1, 1, 1)]
+    got = json.loads(get("host=hub&state=pump.on")[1])
+    assert [p[4] for p in got["points"]] == [1] * 4 and got["state"] == 1
+
+
 def test_api_metrics_lists_the_names_of_a_host_or_of_every_host(srv):
     from hkcore.config import Host
     e = srv.engine

@@ -155,11 +155,80 @@ def test_as_many_slices_as_samples_or_more_keep_every_sample():
     assert charts.answer(rows([7]), T0, T0, 10)["points"] == [[T0, 7, 7, 7]]    # a window of no length
 
 
+# -- a line's state: a second metric stored as 1 or 0 -------------------------------------------------------------------------
+
+def held(values, states, points=None, *, every=60, state_every=60, **how):
+    """(the state of each point, the answer's own) for a sample a minute of a value and of its state; None: no sample."""
+    a = charts.answer(rows(values), T0, T0 + 60 * len(values), points, every, state=rows(states), state_every=state_every, **how)
+    assert all(len(p) == 5 and (p[1] is not None or p == [p[0]] + [None] * 4) for p in a["points"])
+    return [p[4] for p in a["points"] if p[1] is not None], a["state"]
+
+
+def test_a_point_says_the_state_that_held_in_its_slice_and_the_answer_the_one_at_the_last_value():
+    values = list(range(60))
+    assert held(values, [0] * 30 + [1] * 30, 6) == ([0, 0, 0, 1, 1, 1], 1)
+    assert held(values, [0] * 35 + [1] * 25, 6) == ([0, 0, 0, None, 1, 1], 1)    # a slice that saw both
+    assert held(values, [1] * 59 + [0], 6) == ([1, 1, 1, 1, 1, None], 0)
+    assert held(values, [0] * 58 + [1] * 2) == ([0] * 58 + [1] * 2, 1)    # every row as it is
+    # a bucket of old samples has its own lowest and highest: one that saw both is neither
+    old = [(T0, 0, 0, 0, 5), (T0 + 300, 0, 0.4, 1, 5), (T0 + 600, 1, 1, 1, 5)]
+    a = charts.answer([(t, 5, 5, 5, 5) for t, *_ in old], T0, T0 + 900, state=old)
+    assert [p[4] for p in a["points"]] == [0, None, 1] and a["state"] == 1
+    assert charts.answer([(T0 + 300, 5, 5, 5, 5)], T0, T0 + 300, state=old)["state"] is None    # and so at the last value
+
+
+def test_where_more_slices_saw_both_states_than_one_none_is_said():
+    """Something on from 01:00 to 15:00 each day. In slices of four hours a day has two that saw both and four that saw one, of
+    eight hours two and one: there no colour says when, and one long day's would make all others look unknown."""
+    day = [int(1 <= h < 15) for h in range(24)]
+
+    def month(hours, states=day * 30):
+        a = charts.answer(rows([5] * 720, 3600), T0, T0 + 30 * DAY, 720 // hours, 3600, state=rows(states, 3600), state_every=3600)
+        return [p[4] for p in a["points"]], a["state"]
+
+    assert month(4) == ([None, 1, 1, None, 0, 0] * 30, 0)
+    assert month(8) == ([None] * 90, 0)    # what holds now is known all the same
+    assert month(24, day * 29 + [1] * 24) == ([None] * 30, 1)    # a day that it was never off
+    # one that isn't known counts on neither side: a state measured since the last hour of a day
+    young = charts.answer(rows([5] * 1440), T0, T0 + DAY, 24, 60, state=rows([None] * 1380 + [1] * 60), state_every=60)
+    assert [p[4] for p in young["points"]] == [None] * 23 + [1]
+
+
+def test_a_state_that_was_not_measured_is_not_known():
+    values = list(range(60))
+    assert held(values, [], 6) == ([None] * 6, None)    # never
+    assert held(values, [None] * 30 + [1] * 30, 6) == ([None] * 3 + [1] * 3, 1)    # from the middle on: not before, however near
+    assert held(values, [None] * 29 + [1] * 31) == ([None] * 29 + [1] * 31, 1)
+    # a hole in the state alone: the last sample holds as long as a silence that is no hole (ten minutes), and no longer
+    gap = [0] * 20 + [None] * 25 + [1] * 15
+    assert held(values, gap) == ([0] * 30 + [None] * 15 + [1] * 15, 1)
+    assert held(values, gap, 12) == ([0] * 6 + [None] * 3 + [1] * 3, 1)
+    assert held(values, [1] * 49 + [None] * 11)[1] is None and held(values, [1] * 50 + [None] * 10)[1] == 1
+    # one that comes less often than the value holds in between, by its own tool's time or the usual one between its samples
+    hourly = [i // 60 % 2 if i % 60 == 0 else None for i in range(300)]
+    for state_every in (3600, None):
+        assert held(list(range(300)), hourly, 10, state_every=state_every) == ([0, 0, 1, 1, 0, 0, 1, 1, 0, 0], 0)
+
+
+def test_a_last_value_that_is_old_has_no_state():
+    a = charts.answer(rows([5] * 60), T0, T0 + DAY, 24, 60, now=T0 + 2 * 3600, state=rows([1] * 120), state_every=60)
+    assert a["old"] and a["state"] is None and [p[4] for p in a["points"]] == [1]    # what held then, and none now
+
+
+def test_an_answer_with_no_state_asked_says_nothing_of_one():
+    r = rows([5] * 60 + [None] * 60 + [5] * 60)
+    for points in (None, 24):
+        a = charts.answer(r, T0, T0 + 3 * 3600, points, 60)
+        assert "state" not in a and {len(p) for p in a["points"]} == {4}
+        with_ = charts.answer(r, T0, T0 + 3 * 3600, points, 60, state=[], state_every=60)
+        assert [p[:4] for p in with_["points"]] == a["points"] and {**with_, "points": 0} == {**a, "points": 0, "state": None}
+
+
 def test_a_years_rows_are_cut_in_one_pass():
     """A year is 100,000 five-minute rows and 20,000 raw ones: about 50 ms, in a request that holds nothing else up."""
     r = [(T0 + i * 300, 1.0, 2.0, 3.0, 5) for i in range(100800)] + rows([2.0] * 20160, start=T0 + 100800 * 300)
     start = time.process_time()
-    a = charts.answer(r, T0, T0 + 365 * DAY, 180)
+    a = charts.answer(r, T0, T0 + 365 * DAY, 180, state=[(t, 1, 1, 1, n) for t, *_, n in r])
     assert time.process_time() - start < 2 and len(a["points"]) <= 180 and len(json.dumps(a)) < 10000
 
 
