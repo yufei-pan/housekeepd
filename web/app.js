@@ -766,11 +766,12 @@ const chartSizes = typeof ResizeObserver === "function" ? new ResizeObserver((se
   }
 })) : null;
 const CHART_PX = 186;    // a drawing with its words, the most common height: the text under a chart that loads doesn't jump
-
+const KEY_PX = 20;    // the line that says which colour is which, of a chart with a state
 const DAY_PX = 21;    // and a row of days
 
-function historyUrl(metric, spec, since, points) {
+function historyUrl(metric, state, spec, since, points) {
   const q = new URLSearchParams({ metric, points: String(points) });
+  if (state) q.set("state", state.metric);
   if (spec.host) q.set("host", String(spec.host));
   if (spec.from) q.set("from", String(spec.from));
   else q.set("since", since);
@@ -782,8 +783,8 @@ function historyUrl(metric, spec, since, points) {
 // refusal, and {error, lost: true} where nothing answered at all. As many slices as its place shows, one every two pixels.
 function askHistory(c, since) {
   const points = Math.round((c.plot.clientWidth || 346) / 2);
-  const urls = ofDays(c.spec) ? [daysUrl(c.spec)]
-    : chartMetrics(c.spec).metrics.map((metric) => historyUrl(metric, c.spec, since, points));
+  const { metrics, states } = chartMetrics(c.spec);
+  const urls = ofDays(c.spec) ? [daysUrl(c.spec)] : metrics.map((metric, i) => historyUrl(metric, states[i], c.spec, since, points));
   return Promise.all(urls.map(async (url) => {
     try {
       const res = await historyLimit(() => fetch(url, { credentials: "same-origin" }));
@@ -901,7 +902,9 @@ function fillChart(fig, plot, ranged) {
     return;
   }
   const hosts = lastStatus && lastStatus.hosts ? lastStatus.hosts.length : 1;    // one result of days is every host's, most often
-  plot.style.minHeight = `${ofDays(spec) ? (hosts + chartMetrics(spec).metrics.length) * DAY_PX : chartMetrics(spec).metrics.length * CHART_PX}px`;
+  const { metrics, states } = chartMetrics(spec);
+  plot.style.minHeight = `${ofDays(spec) ? (hosts + metrics.length) * DAY_PX
+    : metrics.length * CHART_PX + states.filter(Boolean).length * KEY_PX}px`;
   if (c.ranged) {
     plot.addEventListener("click", (e) => {
       const b = e.target.closest(".range");
@@ -929,9 +932,9 @@ function readUnder(c, e) {
     { width, now: serverNow() });
   if (!at) return;
   const line = el("div", { class: "ch-x" });
-  const dot = el("div", { class: "ch-dot" });
-  const tip = el("div", { class: "ch-tip" }, el("b", {}, at.value), at.time ? el("span", {}, ` ${at.time}`) : null,
-    at.range ? el("div", {}, at.range) : null);
+  const dot = el("div", { class: `ch-dot${at.tone}` });
+  const tip = el("div", { class: "ch-tip" }, el("b", {}, at.value),
+    ...[at.word, at.time].filter(Boolean).map((s) => el("span", {}, ` ${s}`)), at.range ? el("div", {}, at.range) : null);
   if (reading && reading.c !== c) unread();
   for (const old of reading ? reading.els : []) old.remove();
   reading = { c, els: [line, dot, tip] };

@@ -2049,7 +2049,7 @@ async function withCharts(run, says = () => ({})) {
     if (said.error) return { ok: false, status: 404, statusText: "x", json: async () => said };
     const value = nth;
     return { ok: true, status: 200, json: async () => ({ metric: q.metric, host: q.host || "hub", unit: "%", first: null, from: T - 86400, to: T,
-      last: [T, value], low: [T - 3600, 1], high: [T, value], scale: [0, 50, 100], points: [[T - 3600, 1, 1, 1], [T, value, value, value]] }) };
+      last: [T, value], low: [T - 3600, 1], high: [T, value], scale: [0, 50, 100], points: [[T - 3600, 1, 1, 1], [T, value, value, value]], ...said }) };
   };
   try {
     await run({ asked, at: figuresOf });
@@ -2183,6 +2183,23 @@ test("a card's chart is asked for once a minute, drawn once for each answer, and
     Date.now = realNow;
   }
 });
+
+test("a line's state is asked for with its history, and what is read under a finger says its word in its colour", () => withCharts(async ({ asked, at }) => {
+  const pump = { metric: "tank.pump", on: "filling", off: "draining" };
+  gets.keptAnswer = { ...KEPT, output: CHART({ metrics: ["tank.level_pct", "tank.temp_c"], states: [pump], since: "24h" }) };
+  await openCve(true);
+  await settle();
+  assert.deepEqual(asked.map((q) => [q.metric, q.state]), [["tank.level_pct", "tank.pump"], ["tank.temp_c", undefined]]);
+  const [fig] = at(panelBody());
+  const added = [];
+  const box = { className: "ch-p", parentNode: { dataset: { i: "0" } }, getBoundingClientRect: () => ({ left: 0 }), append: (...els) => added.push(...els) };
+  const read = (clientX) => {
+    fig.plot.on.pointermove({ target: { closest: (sel) => (sel === ".ch-p" ? box : null) }, pointerType: "touch", clientX });
+    return added.splice(0).slice(1).map((e) => (e.className === "ch-tip" ? e.textContent.replace(/ [^ ]*\d\d:\d\d$/, "") : e.className));
+  };
+  assert.deepEqual([read(5), read(9999)], [["ch-dot", "1 % draining"], ["ch-dot on", "2 % filling"]]);
+  listeners.pointerdown({ target: panelBody() });
+}, (q) => (q.state ? { state: 1, last: [T, 2], points: [[T - 3600, 1, 1, 1, 0], [T, 2, 2, 2, 1]] } : {})));
 
 test("a chart of days is one request, with no host and no ranges, and a square is read by the mouse on a card and by a finger in its detail", () => {
   const block = CHART({ days: 3, metrics: ["updates.ok", "copy.ok"], names: ["", "copy"] });
@@ -2437,10 +2454,10 @@ test("a chart holds its place's height while it loads, and lets it go once drawn
   let release;
   const held = new Promise((r) => { release = r; });
   return withCharts(async ({ at }) => {
-    gets.keptAnswer = { ...KEPT, output: CHART({ metrics: ["holds.one", "holds.two"] }) };
+    gets.keptAnswer = { ...KEPT, output: CHART({ metrics: ["holds.one", "holds.two"], states: [null, { metric: "holds.on" }] }) };
     await openCve(true);
     const [fig] = at(panelBody());
-    assert.equal(fig.plot.style.minHeight, "372px");
+    assert.equal(fig.plot.style.minHeight, "392px");    // 186 each, and the line of the second's colours
     release();
     await settle();
     assert.equal(fig.plot.style.minHeight, "");

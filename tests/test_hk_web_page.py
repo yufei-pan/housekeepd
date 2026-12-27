@@ -379,6 +379,8 @@ BLOCKS = [
     ("chart, one with a name", '```chart\n{"title": "Today", "metric": "power.soc_pct", "name": "Battery", "from": "2026-11-01"}\n```\n'),
     ("chart, more than there is room for", '```chart\n%s\n```\n' % json.dumps({"metrics": ["m%d" % i for i in range(11)]})),
     ("chart, another host's", '```chart\n{"title": "Load", "metric": "cpu.load1", "host": "gpu1"}\n```\n'),
+    ("chart, a line with a state", '```chart\n{"title": "Tank", "metrics": ["tank.level_pct", "tank.l_w", "tank.temp_c"], "names": ["Level"], '
+                                   '"states": [{"metric": "tank.pump", "on": "filling \u202e", "off": "draining"}, null, {"metric": "tank.heat"}]}\n```\n'),
     ("chart, days", '```chart\n{"title": "Nights \u202e", "days": 5, "metrics": ["updates.ok", "backups.ok"], "names": ["", "copy"]}\n```\n'),
     ("chart, days nobody measured", '```chart\n{"days": 3, "metric": "gone.ok"}\n```\n'),
     ("chart, its own numbers", '```chart\n{"title": "Watts", "series": {"grid": [1, 5, 3], "sun": [0, 2]}}\n```\n'),
@@ -415,7 +417,7 @@ process.stdout.write(JSON.stringify(texts.map((t) =>
 
 class _PageWords(HTMLParser):
     """What the page's markup draws, as the words a terminal writes for the same thing: a finding behind its dot and level,
-    a button as its `hk run` line on the host it runs on, a chart as its title and the name and last value of each
+    a button as its `hk run` line on the host it runs on, a chart as its title and the name, last value and state of each
     (`asked`: the history it asks for), a day of a chart of days as the terminal's sign, a bar as the terminal draws it, code
     in its backticks. Each client has its own words for what a chart ranges over, as it has its own picture. Two things are the page's alone: the fold over a log's earlier lines, and a run's metrics
     table (a terminal shows what was printed last, and a hundred names there push the report off the screen)."""
@@ -424,7 +426,7 @@ class _PageWords(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.text, self.asked, self.skip, self.red = [], [], 0, []
         html = re.sub(r'<svg class="bar".*?aria-label="([0-9.]+)%(?:, mark at ([0-9.]+)%)?">.*?</svg>', self._bar, html)
-        html = re.sub(r'<table class="metrics">.*?</table>|<svg.*?</svg>|<p class="ch-s">.*?</p>', "", html, flags=re.S)
+        html = re.sub(r'<table class="metrics">.*?</table>|<svg.*?</svg>|<p class="ch-s(?: ch-k)?">.*?</p>', "", html, flags=re.S)
         self.asked += [("days", url) for url in re.findall(r"<b>(.*?)</b>", html)]
         html = re.sub(r'<b>.*?</b>', "", html)
         html = re.sub(r'<i class="d-(\w+)">[^<]*</i>', lambda m: term.DAY_SIGNS[m.group(1)][0], html)
@@ -454,7 +456,9 @@ class _PageWords(HTMLParser):
         elif tag == "figure":
             spec = json.loads(a["data-spec"])
             if "series" not in spec and "days" not in spec:
-                self.asked += [(name, spec["host"]) for name in (spec.get("metrics") or [spec["metric"]])[:term.MAX_METRICS]]
+                states = [s and s["metric"] for s in spec.get("states") or ()] + [None] * term.MAX_METRICS
+                self.asked += [(name, spec["host"], state) for name, state in
+                               zip((spec.get("metrics") or [spec["metric"]])[:term.MAX_METRICS], states)]
         elif re.fullmatch(r"h\d", tag):
             put("\n#")
         elif tag == "code" and "code" not in self._open:
@@ -495,6 +499,8 @@ def test_the_page_and_the_terminal_draw_the_same_of_every_block_kind():
     answers = {"power.pack_v": history_answer([51.2, 50.5, 51.96], "power.pack_v"), "power.soc": history_answer([3, 2], "power.soc"),
                "power.soc_pct": history_answer([12, 74, 71.25], "power.soc_pct"), "cpu.load1": history_answer([0.5], "cpu.load1"),
                "m3": history_answer([3 * 2 ** 30, 0], "m.x_bytes"),
+               "tank.level_pct": history_answer([40, 50], "tank.level_pct", state=[0, 1]), "tank.l_w": history_answer([4, 5]),
+               "tank.temp_c": history_answer([20, 21], "tank.temp_c", state=[1, 0]),
                "/api/days?days=5&metric=updates.ok&name=&metric=backups.ok&name=copy": {
                    "days": [1.7e9 + 86400 * k for k in range(5)], "words": charts.DAY_WORDS, "rows": [
                        {"name": "gpu\u202e1", "days": ["none", "good", "failed", "mended", "good"]}, {"name": "copy", "days": ["good"] * 5}]}}
@@ -520,7 +526,7 @@ def test_the_page_and_the_terminal_draw_the_same_of_every_block_kind():
                         return cli.history_values(Client())(metric, spec)
                     finally:
                         asked.append(("days", urls["asked"]))
-                asked.append((metric, spec.get("host")))
+                asked.append((metric, spec.get("host"), spec["state"] and spec["state"]["metric"]))
                 return answers.get(metric)
             if card:
                 drawn = term.section_lines({"host": "vps", "markdown": text}, 200, history, False)

@@ -1,7 +1,8 @@
 // Chart blocks (docs/design.md, The markdown stream). Three forms (hkcore/term.py _chart):
 //   {"title", "metric", "name" | "metrics": [...], "names": [...], "host", "since", "to" | "from", "to"}: history from
 //     /api/history (hkcore/charts.py): what it was last, lowest and highest and the scale come with it, never worked out
-//     here again. A name is what a person reads for its metric;
+//     here again. A name is what a person reads for its metric. With "state": {"metric", "on", "off"} ("states": [...], null
+//     for none, beside "metrics") a line is coloured by what that metric, stored as 1 or 0, was, and says the word for it;
 //   {"title", "days": 14, "metric", "name" | "metrics", "names", "host", "to"}: what each day says of results stored as 1 or
 //     0, a row of squares for each host that has them, from /api/days;
 //   {"title", "series": {"name": [numbers, ...]}}: numbers the tool computed itself, drawn as given, with no times.
@@ -28,20 +29,26 @@ const finite = (v) => typeof v === "number" && Number.isFinite(v);
 export const ofDays = (spec) => Number.isInteger(spec.days) && spec.days > 0;
 export const ownNumbers = (spec) => Boolean(spec.series) && typeof spec.series === "object" && !Array.isArray(spec.series);
 
-// The metrics a chart block asks for, and the name it gives each ("" for none).
+const text = (v) => typeof v === "string" && v.trim() !== "";
+
+// The metrics a chart block asks for, the name it gives each ("" for none), and what else it gives the metric at a place.
 function namedMetrics(spec) {
   const many = Array.isArray(spec.metrics);
   const metrics = (many ? spec.metrics : [spec.metric]).filter((n) => (typeof n === "string" && n) || finite(n)).map(String);
-  const given = many ? spec.names : [spec.name];
-  return [metrics, (i) => (Array.isArray(given) && typeof given[i] === "string" ? given[i] : "")];
+  const given = (all, one) => (i) => (many ? (Array.isArray(all) ? all[i] : undefined) : one);
+  const name = given(spec.names, spec.name);
+  return [metrics, (i) => (typeof name(i) === "string" ? name(i) : ""), given(spec.states, spec.state)];
 }
 
-// The metrics a history chart asks for, at most MAX_METRICS, with the name of each, how many more were left out, and
-// whether the block names them itself (`own`).
+// The metrics a history chart asks for, at most MAX_METRICS, with the name of each, its state ({metric, words}, the words for
+// 0 and for 1; null for none), how many more were left out, and whether the block names them itself (`own`).
 export function chartMetrics(spec) {
-  const [metrics, name] = namedMetrics(spec);
-  return { metrics: metrics.slice(0, MAX_METRICS), names: metrics.slice(0, MAX_METRICS).map((m, i) => name(i) || m),
-    more: Math.max(0, metrics.length - MAX_METRICS), own: metrics.some((_, i) => name(i)) };
+  const [metrics, name, state] = namedMetrics(spec);
+  const drawn = metrics.slice(0, MAX_METRICS);
+  const states = drawn.map((_, i) => state(i)).map((s) => (s && text(s.metric)
+    ? { metric: s.metric, words: [text(s.off) ? s.off : "off", text(s.on) ? s.on : "on"] } : null));
+  return { metrics: drawn, names: drawn.map((m, i) => name(i) || m), states, more: Math.max(0, metrics.length - MAX_METRICS),
+    own: metrics.some((_, i) => name(i)) };
 }
 
 // The chart a `chart` fence in Claude's words asks for, or null: a history chart whose every key is known and says a text
@@ -56,7 +63,6 @@ export function saidChart(seg) {
     return null;
   }
   if (seg.info.toLowerCase() !== "chart" || !spec || typeof spec !== "object" || Array.isArray(spec)) return null;
-  const text = (v) => typeof v === "string" && v.trim() !== "";
   const known = ([k, v]) => (k === "metrics" || k === "names" ? Array.isArray(v) && v.length > 0 && v.every(text)
     : TEXTS.includes(k) && text(v));
   if (!Object.entries(spec).every(known)) return null;
@@ -225,9 +231,11 @@ export function downsample(values, n = MAX_ROWS) {
   return out;
 }
 
-// What each drawing of a block shows: a name, and its rows ({x, lo, avg, hi}, a hole's avg null), last, low, high, scale and
-// window; none of those when it has no data (`error` says why). `data`: /api/history's answers, or {error}, in the metrics'
-// order.
+// What each drawing of a block shows: a name, and its rows ({x, lo, avg, hi, tone}, a hole's avg null), last, low, high, scale
+// and window; none of those when it has no data (`error` says why). `data`: /api/history's answers, or {error}, in the metrics'
+// order. A line with a state has a `tone` for each row, the class its part is drawn in: "" where the state is off, as any other
+// line, " on", or " unknown", and all "" where no slice has one (not `coloured`), as in a year's days. `tone` and
+// `word` of the item are the last value's, `words` those for 0 and for 1.
 function chartItems(spec, data) {
   if (ownNumbers(spec)) {
     return Object.entries(spec.series).slice(0, MAX_METRICS).map(([name, values]) => {
@@ -243,15 +251,18 @@ function chartItems(spec, data) {
         scale: high > low ? [low, high] : [low - 1, high + 1] };
     });
   }
-  const { metrics, names } = chartMetrics(spec);
+  const { metrics, names, states } = chartMetrics(spec);
   return metrics.map((metric, i) => {
     const d = (Array.isArray(data) && data[i]) || {};
     const source = `${d.metric || metric}${d.host ? ` on ${d.host}` : ""}`;
     if (!d.last) return { name: names[i], error: d.error, source };
-    const rows = d.points.map(([x, lo, avg, hi]) => ({ x, lo, avg, hi }));
+    const words = states[i] ? states[i].words : [];
+    const coloured = words.length > 0 && d.points.some((p) => finite(p[4]));
+    const said = (state) => ({ tone: !coloured || state === 0 ? "" : state === 1 ? " on" : " unknown", word: words[state] || "" });
+    const rows = d.points.map(([x, lo, avg, hi, state]) => ({ x, lo, avg, hi, ...said(state) }));
     const [at, v] = d.last;    // the line ends at the last sample itself, where its dot is, not at its slice's middle
-    if (at > rows[rows.length - 1].x) rows.push({ x: at, lo: v, avg: v, hi: v });
-    return { ...d, name: names[i], source, rows, timed: true };
+    if (at > rows[rows.length - 1].x) rows.push({ x: at, lo: v, avg: v, hi: v, ...said(d.state) });
+    return { ...d, name: names[i], source, rows, timed: true, ...said(d.state), coloured, words };
   });
 }
 
@@ -285,28 +296,42 @@ function plot(item, width, words) {
       parts.push(`<text class="tlabel" x="${n1(x)}" y="${HEIGHT - 4}" text-anchor="middle">${esc(label)}</text>`);
     }
   }
-  const groups = [[]];
+  // the line's parts: a new one after a hole, and where its tone changes, there from the point the last one goes on to
+  const pieces = [];
+  let piece = null;
   for (const r of item.rows) {
-    if (r.avg === null) groups.push([]);
-    else groups[groups.length - 1].push(r);
+    if (piece && r.avg !== null) piece.rows.push(r);
+    if (r.avg === null) piece = null;
+    else if (!piece || piece.tone !== (r.tone || "")) pieces.push(piece = { tone: r.tone || "", rows: [r] });
   }
   // a light wash between the line and zero (or the nearest there is to it), and around the line what each slice's values range over, where that shows
   const banded = item.rows.some((r) => r.avg !== null && Y(r.lo) - Y(r.hi) > BAND_PX);
   const at = (r, v) => `${n1(X(r.x))} ${n1(Y(v))}`;
-  let line = "";
-  for (const g of groups.filter((x) => x.length)) {
+  const lines = {};    // by their tone
+  for (const { tone, rows: g } of pieces) {
     const along = g.map((r) => at(r, r.avg)).join("L");
-    line += `M${along}${g.length > 1 ? "" : "h0.1"}`;    // one alone shows as a dot
+    lines[tone] = `${lines[tone] || ""}M${along}${g.length > 1 ? "" : "h0.1"}`;    // one alone shows as a dot
     if (g.length < 2) continue;
-    parts.push(`<path class="wash" d="M${along}L${n1(X(g[g.length - 1].x))} ${n1(zero)}L${n1(X(g[0].x))} ${n1(zero)}Z"></path>`);
+    parts.push(`<path class="wash${tone}" d="M${along}L${n1(X(g[g.length - 1].x))} ${n1(zero)}L${n1(X(g[0].x))} ${n1(zero)}Z"></path>`);
     if (banded) {
       const around = g.map((r) => at(r, r.hi)).concat(g.map((r) => at(r, r.lo)).reverse());
-      parts.push(`<path class="band" d="M${around.join("L")}Z"></path>`);
+      parts.push(`<path class="band${tone}" d="M${around.join("L")}Z"></path>`);
     }
   }
-  parts.push(`<path class="avg" d="${line}"></path>`,
-    `<circle class="last" cx="${n1(X(item.last[0]))}" cy="${n1(Y(item.last[1]))}" r="5"></circle></svg>`);
+  parts.push(...Object.entries(lines).map(([tone, line]) => `<path class="avg${tone}" d="${line}"></path>`),
+    `<circle class="last${item.tone || ""}" cx="${n1(X(item.last[0]))}" cy="${n1(Y(item.last[1]))}" r="5"></circle></svg>`);
   return parts.join("");
+}
+
+// Which colour is which, of those that the drawing has: a square and its word. One grey slice alone is where the state changed,
+// and has none.
+function keyHtml({ coloured, rows, words }) {
+  if (!coloured) return "";
+  const grey = (r) => r && r.avg !== null && r.tone === " unknown";
+  const there = [[" on", words[1]], ["", words[0]]].filter(([tone]) => rows.some((r) => r.tone === tone));
+  if (rows.some((r, i) => grey(r) && grey(rows[i + 1]))) there.push([" unknown", "not known"]);
+  return `<p class="ch-s ch-k">${there.map(([tone, word]) =>
+    `<span class="nowrap"><span class="ch-c${tone}"></span>${esc(word)}</span>`).join(" ")}</p>`;
 }
 
 const noData = (name, why) => `<p class="nodata">${name ? `${esc(name)}: ` : ""}no data${why ? ` (${esc(why)})` : ""}</p>`;
@@ -322,11 +347,13 @@ function itemHtml(item, i, width, now, said) {
   if (item.first) words.unshift(`since ${when(item.first, now)}`);
   const last = amount(item.last[1], item.unit);
   const then = item.old ? `(${when(item.last[0], now)})` : "";    // from before the window's end, as the server says
+  const is = [last, item.word, then].filter(Boolean).join(" ");
   return `<div class="ch" data-i="${i}">` +
     `<div class="ch-h"><span class="ch-n">${esc(item.name)}</span> <span class="ch-v">${esc(last)}</span>` +
+    `${item.word ? ` <span class="ch-w${item.coloured ? item.tone : " plain"}">${esc(item.word)}</span>` : ""}` +
     `${then ? ` <span class="ch-at">${esc(then)}</span>` : ""}</div>` +
-    (words.length ? `<p class="ch-s">${words.map((w) => `<span class="nowrap">${esc(w)}</span>`).join("&nbsp;· ")}</p>` : "") +
-    `<div class="ch-p">${plot(item, width, `${item.name}: ${[then ? `${last} ${then}` : last, ...words].join(", ")}`)}</div>${source}</div>`;
+    (words.length ? `<p class="ch-s">${words.map((w) => `<span class="nowrap">${esc(w)}</span>`).join("&nbsp;· ")}</p>` : "") + keyHtml(item) +
+    `<div class="ch-p">${plot(item, width, `${item.name}: ${[is, ...words].join(", ")}`)}</div>${source}</div>`;
 }
 
 const DAY_SIGNS = { failed: "✕", mended: "!" };    // beside the colour
@@ -369,8 +396,9 @@ export function renderChart(spec, data, { width = 346, now = Date.now() / 1000, 
     (more ? `<p class="nodata">… ${more} more not shown</p>` : "");
 }
 
-// What stands under a finger or the mouse `px` from the left of drawing `i`: {x, y} of the nearest row there, its value, what
-// it ranges over within its slice ("" when that says the same) and its time. null where nothing is drawn.
+// What stands under a finger or the mouse `px` from the left of drawing `i`: {x, y} of the nearest row there, its value, the
+// word and the tone of its state ("" for none), what it ranges over within its slice ("" when that says the same) and its time.
+// null where nothing is drawn.
 export function readChart(spec, data, i, px, { width, now }) {
   const item = chartItems(spec, data)[i];
   if (!item || !item.rows) return null;
@@ -383,6 +411,6 @@ export function readChart(spec, data, i, px, { width, now }) {
   const range = spread(best.lo, best.hi, item.unit);
   // a slice of days has no time of day; how long one is comes from the slices asked for, not from those that have data
   const clocked = (item.to - item.from) / Math.round(width / 2) < DAY_S;
-  return { x: X(best.x), y: Y(best.avg), value, range: range === spread(best.avg, best.avg, item.unit) ? "" : range,
-    time: item.timed ? when(best.x, now, clocked) : "" };
+  return { x: X(best.x), y: Y(best.avg), value, word: best.word || "", tone: best.tone || "",
+    range: range === spread(best.avg, best.avg, item.unit) ? "" : range, time: item.timed ? when(best.x, now, clocked) : "" };
 }

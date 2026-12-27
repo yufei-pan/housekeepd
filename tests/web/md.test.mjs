@@ -267,6 +267,70 @@ test("where the lowest and the highest print alike and are not, the difference f
     "w 7.5 TiB lowest 7.5 TiB (11:50) · highest 7.5 TiB (+15.9 GiB) (12:00)");
 }));
 
+// The same with what a second metric, stored as 1 or 0, was in each slice, and at the last value.
+const stated = (points, states, more) => answer(points.map((p, i) => [...p, p[1] === null ? null : states[i]]), { state: states.at(-1), ...more });
+const PUMP = { metric: "tank.pump", on: "filling", off: "draining" };
+const classed = (h) => [...h.matchAll(/<(?:path|circle|i|span) class="((?:wash|band|avg|last|ch-c|ch-w)[^"]*)"/g)].map((m) => m[1]);
+
+test("a line with a state is green where it is on, blue where it is off and grey where it isn't known, and says the word", () => inZone(() => {
+  const [spec, how] = [{ metric: "m", name: "Tank", state: PUMP }, { width: 340, now: NOON }];
+  const points = every(12, (i) => 10 + i);
+  const h = renderChart(spec, [stated(points, [null, null, null, 0, 0, 0, 0, null, 1, 1, 1, 1])], how);
+  onlyOwnTags(h);
+  assert.equal(texts(h), "Tank 21 % filling lowest 10 % (10:10) · highest 21 % (12:00) filling draining not known");    // the last: the key
+  assert.match(h, /aria-label="Tank: 21 % filling, lowest /);
+  assert.deepEqual(classed(h), ["ch-w on", "ch-c on", "ch-c", "ch-c unknown", "wash unknown", "wash", "wash unknown", "wash on", "avg unknown", "avg", "avg on", "last on"]);
+  // whole: each part goes on to the first point of the next, a part of one slice too
+  const line = (cls, of = h) => attr(of, `path class="${cls}"`, "d")[0].split("M").slice(1).map((part) => part.split("L"));
+  const all = line("avg", renderChart({ metric: "m" }, [answer(points)], how))[0];
+  assert.deepEqual([line("avg unknown"), line("avg"), line("avg on")], [[all.slice(0, 4), all.slice(7, 9)], [all.slice(3, 8)], [all.slice(8)]]);
+  // a hole in what is measured ends a part; one sample alone behind it still shows
+  const holed = points.map((p, i) => (i === 10 ? [p[0], null, null, null] : p));
+  assert.equal(line("avg on", renderChart(spec, [stated(holed, Array(12).fill(1))], how)).length, 2);
+  assert.match(attr(renderChart(spec, [stated(holed, Array(12).fill(1))], how), 'path class="avg on"', "d")[0], /h0\.1$/);
+  assert.match(attr(renderChart(spec, [stated(points, [...Array(11).fill(0), 1])], how), 'path class="avg on"', "d")[0], /^M\S+ \S+h0\.1$/);
+  // a slice alone with no state is where it changed: no word for its grey, beside a hole neither
+  const changed = renderChart(spec, [stated(holed, [0, 0, 0, null, 1, 1, 1, 1, 1, null, null, 1])], how);
+  assert.deepEqual([changed.includes("avg unknown"), changed.includes("not known")], [true, false]);
+  // what the slices range over has the colours too, and the key names what is there
+  const wide = renderChart(spec, [stated(points.map(([t, , v]) => [t, v - 9, v, v + 60]), Array(12).fill(0))], how);
+  assert.deepEqual(classed(wide), ["ch-w", "ch-c", "wash", "band", "avg", "last"]);
+}));
+
+test("a line whose slices have no state is drawn as one without, and an old value says none", () => inZone(() => {
+  const [spec, how] = [{ metric: "m", state: PUMP }, { width: 340, now: NOON }];
+  const points = every(12, (i) => 10 + i);
+  const svg = (h) => h.match(/<svg.*<\/svg>/s)[0].replace(/aria-label="[^"]*"/, "");
+  const plain = renderChart({ metric: "m" }, [answer(points)], how);
+  // a year: each slice saw both, and only what holds now is known
+  const year = renderChart(spec, [stated(points, Array(12).fill(null), { state: 1 })], how);
+  assert.equal(svg(year), svg(plain));
+  assert.ok(texts(year).startsWith("m 21 % filling lowest") && year.includes('class="ch-w plain"') && !year.includes("ch-k"));
+  // never measured, and what a daemon of before says
+  for (const data of [stated(points, Array(12).fill(null)), answer(points)]) assert.equal(renderChart(spec, [data], how), plain);
+  assert.equal(renderChart({ metric: "m" }, [stated(points, Array(12).fill(1))], how), plain);    // a block that names none
+  const old = renderChart(spec, [stated(points, Array(12).fill(1), { state: null, old: true })], { width: 340, now: NOON + 7200 });
+  assert.ok(texts(old).startsWith("m 21 % (12:00) lowest"), texts(old));
+  assert.equal(classed(old).at(-1), "last unknown");
+}));
+
+test("a block of several charts names a state for each, and one with no words says on and off", () => {
+  const data = [1, 0, 1].map((v) => stated(every(3, () => 5), [v, v, v]));
+  const said = (spec) => texts(renderChart(spec, data)).replace(/ no change/g, "");
+  const b = (s) => `<b>${s}`;
+  assert.equal(said({ metrics: ["a", "b", "c"], states: [null, PUMP, { metric: "x", on: b("on") }] }), "a 5 % b 5 % draining draining c 5 % &lt;b&gt;on &lt;b&gt;on");
+  assert.deepEqual(chartMetrics({ metrics: ["a", "b"], states: [{ metric: "x" }] }).states, [{ metric: "x", words: ["off", "on"] }, null]);
+  for (const odd of [{ metric: "a", state: "x" }, { metric: "a", state: { on: "x" } }, { metric: "a", state: { metric: 7 } }, { metric: "a", states: [PUMP] },
+    { metrics: ["a"], state: PUMP }, { metrics: ["a"], states: PUMP }]) assert.equal(said(odd), "a 5 %", JSON.stringify(odd));
+});
+
+test("a finger reads the state of the moment it is on", () => {
+  const data = stated(every(4, () => 5), [null, 0, 0, 1]);
+  const read = (px, spec = { metric: "m", state: PUMP }) => { const at = readChart(spec, [data], 0, px, { width: 340, now: NOON }); return [at.word, at.tone]; };
+  assert.deepEqual([read(0), read(150), read(999)], [["", " unknown"], ["draining", ""], ["filling", " on"]]);
+  assert.deepEqual(read(999, { metric: "m" }), ["", ""]);
+});
+
 test("a chart with no data says so and why, by its name", () => {
   const none = (spec, data) => texts(renderChart(spec, data));
   assert.equal(none({ metric: "power.pack_v", name: "Pack" }, [answer([])]), "Pack: no data");
@@ -397,7 +461,7 @@ test("only a history chart of known keys is drawn in Claude's words: anything el
   for (const no of [{ series: { a: [1] } }, { metric: "a.b", series: { a: [1] } }, { metric: "a.b", note: "read me" }, "{", "[]", "7", "null", "{}",
     { title: "T" }, { metric: "" }, { metric: 7 }, { metric: "a.b", since: 7 }, { metric: "a.b", title: { x: 1 } }, { metric: "a.b", metrics: ["a.b"] },
     { metrics: [] }, { metrics: ["a", 7] }, { metrics: Array(9).fill("a.b") }, { metrics: ["a.b"], names: ["N", "one more"] },
-    { metrics: ["a.b"], name: "N" }, { metric: "a.b", names: ["N"] }, { metric: "a.b", since: "7d", from: "2026-11-01" }]) {
+    { metrics: ["a.b"], name: "N" }, { metric: "a.b", names: ["N"] }, { metric: "a.b", state: PUMP }, { metric: "a.b", state: "a.c" }, { metric: "a.b", since: "7d", from: "2026-11-01" }]) {
     assert.equal(saidChart(seg(no)), null, JSON.stringify(no));
   }
   assert.equal(saidChart(seg({ metric: "a.b" }, "chart and words")), null);    // words on the fence's line would go unseen
@@ -547,8 +611,8 @@ test("no label of a chart leaves its drawing or stands on another", () => {
 test("a chart asks for at most eight metrics and says how many it left out", () => {
   const names = Array.from({ length: 11 }, (_, i) => `m${i}`);
   assert.deepEqual(chartMetrics({ metrics: names, names: ["a"] }), { metrics: names.slice(0, MAX_METRICS),
-    names: ["a", ...names.slice(1, MAX_METRICS)], more: 3, own: true });
-  assert.deepEqual(chartMetrics({ metric: "x" }), { metrics: ["x"], names: ["x"], more: 0, own: false });
+    names: ["a", ...names.slice(1, MAX_METRICS)], states: Array(MAX_METRICS).fill(null), more: 3, own: true });
+  assert.deepEqual(chartMetrics({ metric: "x" }), { metrics: ["x"], names: ["x"], states: [null], more: 0, own: false });
   const data = names.slice(0, 8).map((metric) => answer(every(2, () => 5), { metric }));
   assert(renderChart({ metrics: names }, data).includes("3 more not shown"));
   const series = Object.fromEntries(names.map((n) => [n, [1, 2]]));

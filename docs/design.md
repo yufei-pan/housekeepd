@@ -1232,7 +1232,10 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   with `metrics` and `names` for up to eight, one drawing each; `{"title", "series": {"name": [numbers]}}`; or `{"title",
   "days": 14, "metrics", "names", "host", "to"}`, a row of days for each metric and each host that has it (*How the last days
   ended*). A `name` is what a person reads for its
-  metric; without one it is the metric's own, and one chart alone goes by the block's `title`. What a chart says is under
+  metric; without one it is the metric's own, and one chart alone goes by the block's `title`. A history chart may name a
+  `state` too, a second metric of the host that is stored as 1 or 0, with a word for each: `{"metric": "tank.pump", "on":
+  "filling", "off": "draining"}` (without words "on" and "off"), or beside `metrics` a list `states` in their order, null
+  where there is none; the line is then coloured by it. A chart in Claude's words has none. What a chart says is under
   *A metric's history*, how it is drawn under *Charts on the page*.
 - `log`: lines shown as they are, in a box, under the title that may follow the word (`log <title>`). The page folds all
   but the last 20 (`md.js` `LOG_FOLD`). A terminal draws every line of a run's output; only a box of `hk dashboard` cuts a
@@ -3549,6 +3552,13 @@ or a finger that taps or goes sideways, reads the nearest moment; a finger that 
 opens the card. A card's detail has a row over a block's charts, 24 h, 7 days, 30 days and 1 year, where the block counts back
 one of those: so the names in such a block say no time. The choice is that drawing's own and is kept nowhere. A card, a tool's
 run and a timeline have no row.
+
+A line with a `state` is green where it was on, blue as any other line where it was off, and grey where that isn't known, its
+wash, its band and the last value's dot with it (`--ink`, by the class that `chart.js` gives each part: none, `on` or
+`unknown`). It stays whole: each part goes on to the first point of the next. No colour says it alone: the word stands beside
+the last value and in what a finger reads, and under the lowest and the highest a key names the colours that are in the
+drawing. A grey slice between two others is where the state changed, and has no word there; two in a row are "not known". Where
+no slice has a state, the line is drawn as one without, and the word beside the value, still true, has no colour.
 
 The page asks for a slice every two pixels, for one window of a chart once a minute at most, and draws an answer once: not
 again for a poll that brings nothing new, and not under a finger or the mouse, where it waits (the mouse's reading ends when

@@ -366,16 +366,23 @@ ul.findings li.raw::before { background: none; }
 /* -- charts ------------------------------------------------------------------------------------------ */
 
 figure.chart { margin: 8px 0; }
-.plot { color: var(--muted); font-size: 13px; }
+.plot { --ink: var(--blue); color: var(--muted); font-size: 13px; }
+/* a line that has a state: green where it is on, blue as any other line where it is off, grey where it isn't known */
+.plot .on { --ink: var(--green); }
+.plot .unknown { --ink: var(--grey); }
 .ch { margin: 10px 0 6px; }
 .plot > .ch:first-child { margin-top: 4px; }
 .ch-t { color: var(--text); font-weight: 600; margin: 4px 0; }
 .ch-h { display: flex; align-items: baseline; gap: 8px; color: var(--text); font-weight: 600; font-size: 14px; }
 .ch-n { flex: 1; min-width: 0; }
 .ch-v { font-size: 15px; white-space: nowrap; }
+.ch-w { color: var(--ink); font-size: 15px; white-space: nowrap; }
+.ch-w.plain { color: inherit; }    /* beside a line that shows no state: a colour would say another one's */
 .ch-at { color: var(--muted); font-weight: 400; font-size: 13px; white-space: nowrap; }
 .md .ch-s, .md .ch-src { margin: 0 0 2px; }
 .md .ch-src { font-family: var(--mono); }
+.ch-k .nowrap { margin-right: 12px; }
+.ch-c { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 3px; background: var(--ink); }
 /* The drawing: its text is the page's, at its own size, since the drawing is made for the width it has. A finger that goes up
    or down on it scrolls what it is in; one that goes sideways reads the line. On a card it is part of the card's tap. */
 .ch-p { position: relative; touch-action: pan-y; -webkit-user-select: none; user-select: none; cursor: crosshair; }
@@ -385,13 +392,13 @@ figure.chart { margin: 8px 0; }
 .plot-svg { display: block; }
 .plot-svg text { font-size: 12px; fill: var(--muted); font-variant-numeric: tabular-nums; }
 .plot-svg .grid { stroke: var(--line); stroke-width: 1; }
-.plot-svg .wash { fill: var(--blue); opacity: 0.1; }
-.plot-svg .band { fill: var(--blue); opacity: 0.25; }    /* more than the wash: a spike in it is one or two pixels wide */
-.plot-svg .avg { fill: none; stroke: var(--blue); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
-.plot-svg .last { fill: var(--blue); stroke: var(--surface); stroke-width: 2; }
+.plot-svg .wash { fill: var(--ink); opacity: 0.1; }
+.plot-svg .band { fill: var(--ink); opacity: 0.25; }    /* more than the wash: a spike in it is one or two pixels wide */
+.plot-svg .avg { fill: none; stroke: var(--ink); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.plot-svg .last { fill: var(--ink); stroke: var(--surface); stroke-width: 2; }
 /* What a finger or the mouse reads (app.js readUnder): the line at the moment, the dot on the value, the box with both. */
 .ch-x { position: absolute; top: 8px; bottom: 20px; width: 1px; background: var(--muted); pointer-events: none; }
-.ch-dot { position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: var(--blue);
+.ch-dot { position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: var(--ink);
   border: 2px solid var(--surface); pointer-events: none; }
 .ch-tip { position: absolute; top: 0; padding: 4px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18); white-space: nowrap; pointer-events: none; }
