@@ -3687,9 +3687,9 @@ which can't draw all that a newer server sends. So when the first status answere
 another `started` than the page's own first one did, the page loads itself anew. It asks for `/` before that, as a load
 that failed would leave the browser's own error page. It doesn't load once it was touched (a pointer, a key, the wheel)
 since it came back, nor while a load would take something from the reader (`IN_HAND`): an open panel, a tap or a run at
-work, an open fold (a tool's form and its run's output stand in one), words typed into a reason or an Other box. Then it
-waits for the next time it comes back, and so does a page that stays in view. A tool folded up is put away: what was typed
-into its form, or its last run printed, goes with the load. The reader's place and the page's own two folds (`#tasks`,
+work, an open fold (a tool's form and its run's output stand in one), words typed into a reason or an Other box, a picked
+option of a question. Then it waits for the next time it comes back, and so does a page that stays in view. A tool folded up
+is put away: what was typed into its form, or its last run printed, goes with the load. The reader's place and the page's own two folds (`#tasks`,
 `#closed`) are kept over the load in `sessionStorage` (`hk-place`) and put back with the first draw, since the page has no
 height before it, and WebKit and Chromium both left the reader at the top. It doesn't load while it is hidden either: a
 phone may stop a hidden page at any moment, and its reader would come back to half a load.

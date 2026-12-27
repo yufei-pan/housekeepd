@@ -2856,15 +2856,17 @@ async function loadTools() {
 // An open page goes on with the script it was loaded with, which can't draw all that a newer housekeepd sends. So it loads
 // itself anew, at one moment only: the first status answered since it came back into view names another start of housekeepd
 // than the one this page is of (another start is another version), nobody has touched the page since, and nothing on it
-// would be lost. Otherwise it waits for the next time it comes back: a page in view never goes from under its reader.
+// would be lost. Otherwise it waits for the next time it comes back.
 let started;    // the start of housekeepd this page is of: the one its first status names
 let cameBack = false;    // into view, with no status answered and no touch since
 for (const touch of ["pointerdown", "keydown", "wheel"]) window.addEventListener(touch, () => { cameBack = false; });
 
 // What a load would take from the reader: the panel with all in it; a tap or a run at work; an open fold (a tool's form and
-// its run's output stand in one), but the page's own two, which are opened again (putBack); and words typed into a reason or
-// an Other box, one left in a closed panel too. The ask box keeps its draft, and a confirm that is up holds every script.
-const IN_HAND = "dialog[open], main button:disabled, main details[open]:not([id]), input[placeholder]:not(:placeholder-shown)";
+// its run's output stand in one), but the page's own two, which are opened again (putBack); words typed into a reason or an
+// Other box, and an option picked, left in a closed panel too. The ask box keeps its draft, and a confirm that is up holds
+// every script.
+const IN_HAND = "dialog[open], main button:disabled, main details[open]:not([id]), input[placeholder]:not(:placeholder-shown), "
+  + '.q-opt[aria-pressed="true"]';
 const OWN_FOLDS = ["tasks", "closed"];
 const PLACE = "hk-place";    // sessionStorage, as a draft: where the reader was, over the page's own load
 
@@ -2873,7 +2875,7 @@ async function loadsAnew(s) {
   if (!cameBack || pollAgain) return false;    // pollAgain: this answer may be from before it came back, and one more comes
   if (s.started && s.started !== started && !document.querySelector(IN_HAND)) {
     // asked for first: a load that failed would leave the browser's own error page
-    const { ok } = await fetch("/", { credentials: "same-origin", cache: "no-store" });
+    const ok = await fetch("/", { credentials: "same-origin", cache: "no-store" }).then((r) => r.ok, () => false);
     if (ok && cameBack) {
       draftSet(PLACE, JSON.stringify([window.scrollY, ...OWN_FOLDS.filter((id) => $(id).open)]));
       window.location.reload();

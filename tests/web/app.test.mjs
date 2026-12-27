@@ -186,7 +186,7 @@ globalThis.document = {
   querySelector(sel) {    // what app.js asks with IN_HAND: a tag or a class, `main` before it or not, and one of STATES
     const tests = sel.split(", ").map((one) => {
       const [, main, name, states] = /^(main )?([.\w-]+)((?:\[|:).*)$/.exec(one);
-      const asked = states.match(/:not\([^)]*\)|:\w+|\[\w+\]/g).map((x) => STATES[x]);
+      const asked = states.match(/:not\([^)]*\)|:\w+|\[[^\]]+\]/g).map((x) => STATES[x]);
       return (e) => (!main || !document.getElementById("panel-body").contains(e)) && asked.every((is) => is(e))
         && (name.startsWith(".") ? e.className.split(" ").includes(name.slice(1)) : e.tagName === name.toUpperCase());
     });
@@ -194,7 +194,8 @@ globalThis.document = {
   },
 };
 const STATES = { "[open]": (e) => e.open === true, ":disabled": (e) => e.disabled === true, ":not([id])": (e) => !("id" in e.attrs),
-  "[placeholder]": (e) => "placeholder" in e.attrs, ":not(:placeholder-shown)": (e) => e.value !== "" };
+  "[placeholder]": (e) => "placeholder" in e.attrs, ":not(:placeholder-shown)": (e) => e.value !== "",
+  '[aria-pressed="true"]': (e) => e.getAttribute("aria-pressed") === "true" };
 globalThis.setInterval = (fn, ms) => intervals.push({ fn, ms });
 const pollTimers = [];    // the case poll's timers, fired by hand; any other timer is a real one
 const inertTimers = [];    // the 600 ms in which what a draw moved takes no tap, ended by hand (`calm`)
@@ -6726,6 +6727,18 @@ test("nothing that a load would take from the reader is taken", async () => {
   left.setAttribute("placeholder", "Other");
   panelBody().replaceChildren(left);
   await waits("words left in a panel closed over them", () => { left.value = "both"; }, () => panelBody().replaceChildren());
+  const option = document.createElement("button");
+  option.className = "q-opt";
+  option.setAttribute("aria-pressed", "false");
+  panelBody().replaceChildren(option);
+  await waits("an option picked, in a closed panel", () => option.setAttribute("aria-pressed", "true"),
+    () => option.setAttribute("aria-pressed", "false"));
+  // a fold and a button at work that a closed panel still holds are nothing in hand: they would keep the page old for good
+  const [fold, work] = ["details", "button"].map((tag) => document.createElement(tag));
+  [fold.open, work.disabled] = [true, true];
+  panelBody().replaceChildren(fold, work);
+  await page.back(2);
+  assert.equal(page.last(), 1);
 });
 
 test("the page asks for itself before it loads anew, and stays where it isn't answered", async () => {
@@ -6742,7 +6755,8 @@ test("the page asks for itself before it loads anew, and stays where it isn't an
     assert.equal(asked.length, 1);    // it asks as it comes back, not at every poll
     answer = () => { throw new TypeError("network"); };
     await page.back(2);
-    assert.equal(page.last(), 0);
+    await page.poll(2);
+    assert.deepEqual([page.last(), document.getElementById("banner").textContent], [0, ""]);
     answer = () => (winListeners.pointerdown(), { ok: true });    // a touch while it asks
     await page.back(2);
     assert.equal(page.last(), 0);
