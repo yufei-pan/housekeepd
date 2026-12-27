@@ -479,8 +479,8 @@ SPANS = {"24h": "24 h", "7d": "7 days", "30d": "30 days", "365d": "1 year"}    #
 def _chart_line(label, room, data=None, numbers=None, state=None):
     """`Tank 72 % filling  ▆▆▅▄▂▁▂▃▅▆▆  31 to 80 %, lowest 05:10`: the last value, the word of its state where the chart
     has one (`state`, chart_states), the bars, and what they range over. `data` is an answer of GET /api/history, `numbers` a
-    tool's own, which have no unit and no times. In a narrow place first the state's word goes, then the words after the bars
-    (the lowest, then the range, then since when), then bars, down to BARS_MIN."""
+    tool's own, which have no unit and no times. In a narrow place first the lowest goes, then the state's word, then the
+    range, then since when, then bars, down to BARS_MIN."""
     nothing = safe(label) + ": (no data)"
     try:
         then = since = held = ""
@@ -504,7 +504,7 @@ def _chart_line(label, room, data=None, numbers=None, state=None):
         over = "" if count < 2 else "no change" if low == high else charts.spread(low, high, unit) + charts.beyond(low, high, unit)
         if count < 2 or low == high:
             lowest = ""
-        for word, said, tail in ((held, (since, over), lowest), ("", (since, over), lowest), ("", (since, over), ""), ("", (since,), "")):
+        for word, said, tail in ((held, (since, over), lowest), (held, (since, over), ""), ("", (since, over), ""), ("", (since,), "")):
             head = "%s %s%s%s" % (safe(label), charts.amount(last, unit), word, then)
             spare = room - vwidth(head) - 2
             words = ", ".join(w for w in said if w) + tail

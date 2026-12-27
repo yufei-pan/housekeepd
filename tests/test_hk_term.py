@@ -199,7 +199,8 @@ def test_a_last_value_that_is_old_carries_its_time():
 
 
 def test_a_line_with_a_state_says_the_word_of_the_one_that_holds():
-    """The word stands behind the value, and is the first to go in a narrow place; with no state known there is none."""
+    """The word stands behind the value; in a narrow place it goes after "lowest HH:MM" and before the range. With no state known
+    there is none."""
     values, noon = [80] * 30 + [31] + [40] * 30, int(datetime.datetime.combine(datetime.date.today(), datetime.time(12)).timestamp())
     of = lambda state, **how: history_answer(values, "power.soc_pct", end=noon, state=state, **how)
     pump = {"metric": "power.pump", "on": "filling\x1b", "off": "draining"}
@@ -208,10 +209,15 @@ def test_a_line_with_a_state_says_the_word_of_the_one_that_holds():
     assert plain.startswith("Tank 40 %  ") and full == plain.replace("Tank 40 %", "Tank 40 % filling\ufffd")
     assert _line(off, 200, name="Tank", state=pump).startswith("Tank 40 % draining  ")
     assert _line(on, 200, name="Tank", state={"metric": "power.pump"}).startswith("Tank 40 % on  ")    # a block with no words of its own
-    # with the bars at an hour a column and all the words there is room for it down to here, and then all but it stays
-    least = len(full) - term.BARS + term.BARS_WITH_WORDS
-    assert "filling" in _line(on, least, name="Tank", state=pump)
-    for width in range(22, least):
+    # with the bars at an hour a column there is room for all the words down to here
+    least, lowest = len(full) - term.BARS + term.BARS_WITH_WORDS, full[full.index(", lowest "):]
+    assert "filling" in _line(on, least, name="Tank", state=pump) and _line(on, least, name="Tank", state=pump).endswith(lowest)
+    # then "lowest" goes, and the word and the range stay
+    for width in (least - 1, least - len(lowest)):
+        line = _line(on, width, name="Tank", state=pump)
+        assert line.startswith("Tank 40 % filling\ufffd  ") and line.endswith("31 to 80 %"), (width, line)
+    # then the word goes, and all is as of a line with no state
+    for width in range(22, least - len(lowest)):
         assert _line(on, width, name="Tank", state=pump) == _line(on, width, name="Tank")
     for none in (of([]), {**on, "old": True, "state": None}, of(None)):    # never measured, old, or a daemon that says none
         assert "Tank 40 %" in _line(none, 200, name="Tank", state=pump) and "filling" not in _line(none, 200, name="Tank", state=pump)
