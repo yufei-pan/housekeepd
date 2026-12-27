@@ -2,6 +2,7 @@
 the page and the terminal (its unit, its last, lowest and highest value, the scale its lines stand on, its slices), and the
 words a terminal writes them in. web/chart.js has its own copy of the words (`amount`, `spread`, `when`), held to these by a
 test: it needs them for what a finger reads."""
+import bisect
 import datetime
 from decimal import ROUND_HALF_UP, Decimal
 import math
@@ -115,6 +116,25 @@ def scale(lo, hi, unit):
             best = first, last, step
     first, last, step = best    # a step of half to all of the range gives two or three parts, and one of these always is
     return [float("%.12g" % (k * step * size)) for k in range(first, last + 1)]
+
+
+# What a day says of a result that is stored as 1 (good) or 0 (failed), in the words both clients show.
+DAY_WORDS = {"good": "good", "failed": "failed", "mended": "mended the same day", "none": "not measured"}
+
+
+def days(rows, starts):
+    """One of DAY_WORDS for each of the calendar days that begin at `starts`: `failed` when its last value is 0, `mended` when
+    it fell to 0 that day and ended at 1, `good`, or `none` with no sample. A day that only began at 0 is good: a night that
+    failed at 03:00 reads 0 until the next night's run, some hours into the next day. `rows` are answer()'s, from well
+    before the first day: it can have fallen from the value it began with."""
+    last, fell, before = [None] * len(starts), [False] * len(starts), False
+    for t, lo, *_ in rows:
+        good, k = lo > 0, bisect.bisect_right(starts, t) - 1
+        if k >= 0:
+            last[k] = good
+            fell[k] = fell[k] or before and not good
+        before = good
+    return ["none" if end is None else "failed" if not end else "mended" if fallen else "good" for end, fallen in zip(last, fell)]
 
 
 # -- the words ------------------------------------------------------------------------------------------------------------

@@ -396,6 +396,23 @@ figure.chart { margin: 8px 0; }
 .ch-tip { position: absolute; top: 0; padding: 4px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18); white-space: nowrap; pointer-events: none; }
 .ch-tip b { color: var(--text); font-size: 15px; }
+/* A chart of days: a row of squares for each result; a failed and a mended one have a sign, a day with no measure is an outline
+   alone. */
+.days { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; align-items: center; margin: 4px 0; }
+.day-r { display: contents; }
+.day-n { color: var(--text); font-size: 14px; line-height: 17px; }
+.day-s { display: flex; gap: 3px; cursor: inherit; }
+.day-s > i { position: relative; flex: 1 1 0; max-width: 17px; }
+.days i, .day-w i { height: 17px; border-radius: 4px; font: 700 13px/17px system-ui, sans-serif; text-align: center; color: var(--on-fill); }
+.day-w i { display: inline-block; width: 17px; vertical-align: middle; }
+i.d-good { background: color-mix(in srgb, var(--green) 30%, var(--surface)); }
+i.d-failed { background: var(--red); }
+i.d-mended { background: var(--amber); }
+i.d-none { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--grey) 45%, var(--surface)); }
+.day-w { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.md .day-w { margin-top: 6px; }
+.day-at { position: absolute; inset: -2px; border: 2px solid var(--text); border-radius: 6px; pointer-events: none; }
+.day-s .ch-tip { top: 22px; z-index: 1; }
 .ranges { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
 .ranges .range { padding: 0 12px; color: var(--text); }
 .ranges .range[aria-pressed="true"] { border-color: var(--blue); color: var(--blue); font-weight: 600; }

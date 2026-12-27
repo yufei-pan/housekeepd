@@ -489,6 +489,21 @@ def test_a_charts_since_that_is_no_text_is_none_as_on_the_page():
     assert asked == ["/api/history?metric=m&points=40&host=hub"] * 3 + ["/api/history?metric=m&points=40&since=7d"]
 
 
+def test_a_chart_of_days_is_one_request_of_every_metric_and_its_name():
+    from hkcore import cli
+    asked = []
+
+    class Client:
+        def get_json(self, url):
+            asked.append(url)
+
+    days = cli.history_values(Client())
+    days(None, {"days": 14, "metrics": ["updates.ok", "backups.ok"], "names": ["", "copy & all"], "since": "24h"})
+    days(None, {"days": 7, "metric": "updates.ok", "name": "Updates", "host": "hub", "to": 1793523600})
+    assert asked == ["/api/days?days=14&metric=updates.ok&name=&metric=backups.ok&name=copy+%26+all",
+                     "/api/days?days=7&metric=updates.ok&name=Updates&host=hub&to=1793523600"]
+
+
 def test_history_sparkline_and_json(srv):
     srv.engine.metric_hosts_result = {"power.pack_v": ["hub"]}
     noon = datetime.datetime.combine(datetime.date.today(), datetime.time()).timestamp()    # today, whatever the hour

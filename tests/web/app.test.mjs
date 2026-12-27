@@ -2023,6 +2023,10 @@ async function withCharts(run, says = () => ({})) {
     return sel === "figure.chart[data-spec]" ? figuresOf(this) : all.call(this, sel);
   };
   globalThis.fetch = async (url, opts) => {
+    if (url.startsWith("/api/days?")) {
+      asked.push(url);
+      return { ok: true, status: 200, json: async () => says(url) };
+    }
     if (!url.startsWith("/api/history?")) return fetched(url, opts);
     const q = Object.fromEntries(new URLSearchParams(url.split("?")[1]));
     const nth = asked.push(q);
@@ -2164,6 +2168,52 @@ test("a card's chart is asked for once a minute, drawn once for each answer, and
   } finally {
     Date.now = realNow;
   }
+});
+
+test("a chart of days is one request, with no host and no ranges, and a square is read by the mouse on a card and by a finger in its detail", () => {
+  const block = CHART({ days: 3, metrics: ["updates.ok", "copy.ok"], names: ["", "copy"] });
+  const answer = { days: [T - 2 * 86400, T - 86400, T], words: { good: "good", failed: "failed", mended: "mended the same day", none: "not measured" },
+    rows: [{ name: "hub", days: ["good", "good", "good"] }, { name: "copy", days: ["none", "failed", "mended"] }] };
+  return withCharts(async ({ asked, at }) => {
+    statuses.push({ ...status(T, []), run_code: "code-9", cards: [{ id: "nights", tool: "nights", title: "Nights", order: 1, color: "green",
+      sections: [{ host: "hub", run_id: 1, updated: T, grey: null, color: "green", markdown: block }] }] });
+    await poll();
+    await settle();
+    const [fig] = at(document.getElementById("cards"));
+    assert.deepEqual(asked, ["/api/days?days=3&metric=updates.ok&name=&metric=copy.ok&name=copy"]);
+    assert.match(fig.plot.html, /aria-label="hub: good"/);
+    const { when } = await import("../../web/chart.js");
+    const day = (n) => when(answer.days[n], T, false);
+    assert.ok(fig.plot.html.includes(`aria-label="copy: ${day(0)} not measured, yesterday failed, today mended the same day"`), fig.plot.html);
+    assert.deepEqual([...fig.plot.html.split("<p ")[0].matchAll(/<i class="d-(\w+)">([^<]*)</g)].map((m) => [m[1], m[2]]),
+      [["good", ""], ["good", ""], ["good", ""], ["none", ""], ["failed", "\u2715"], ["mended", "!"]]);
+    // squares of 17 px, 3 apart, from 100 px on
+    const marks = [];
+    const marked = (...els) => { for (const e of els) { e.remove = () => marks.splice(marks.indexOf(e), 1); marks.push(e); } };
+    const squares = [0, 1, 2].map((k) => ({ tagName: "I", offsetLeft: 20 * k, getBoundingClientRect: () => ({ left: 100 + 20 * k }), append: marked }));
+    const box = { parentNode: { dataset: { i: "1" } }, children: squares, clientWidth: 60, append: marked };
+    const read = (plot, pointerType, clientX) => plot.on.pointermove({ target: { closest: (sel) => (sel === ".ch-p" ? box : null) }, pointerType, clientX });
+    const shown = () => marks.filter((e) => e.className === "ch-tip").map((e) => e.textContent);
+    read(fig.plot, "touch", 125);
+    assert.deepEqual(marks, []);    // a finger's tap on a card opens it
+    read(fig.plot, "mouse", 125);
+    assert.deepEqual([shown(), marks.length], [["yesterday failed"], 2]);    // the ring on the square, and the box
+    read(fig.plot, "mouse", 119);    // between two squares: the one before
+    assert.deepEqual(shown(), [`${day(0)} not measured`]);
+    listeners.pointermove({ target: document.getElementById("cards"), pointerType: "mouse" });
+    assert.deepEqual(marks, []);
+    gets.keptAnswer = { ...KEPT, output: block };
+    await openCve(true);
+    await settle();
+    const [whole] = at(panelBody());
+    assert.ok(!whole.plot.html.includes("ranges"));
+    read(whole.plot, "touch", 90);    // left of the first
+    assert.deepEqual(shown(), [`${day(0)} not measured`]);
+    read(whole.plot, "touch", 400);
+    assert.deepEqual(shown(), ["today mended the same day"]);
+    listeners.pointerdown({ target: panelBody() });
+    assert.deepEqual(marks, []);
+  }, () => answer);
 });
 
 test("a card's detail has the row of ranges, a tool's run and a block with its own dates have none", () => withCharts(async ({ asked, at }) => {

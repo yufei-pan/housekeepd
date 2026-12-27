@@ -15,7 +15,7 @@ import threading
 import pytest
 
 from hk_testlib import HK, FakeEngine, as_streamed, history_answer, unix_request, wait_until
-from hkcore import term, web
+from hkcore import charts, cli, term, web
 from hkcore.blocks import KINDS, Parsed, Settler, _parse_status, segments
 from hkcore.config import Config
 
@@ -366,6 +366,9 @@ BLOCKS = [
     ("markdown", "Kernel 6.8.12 · up 12 d\n**Pack** 51.2 V, {{warn:4 °C under the cutoff}} \u202eabc\n\n## Filesystems\n"
                  "- `/srv/data` 91 % {{fail:fills in about 3 h}}\n- `{{ok:as written}}` {{pink:too}}\n3. third\n\n"
                  "| Mount | Used | |\n|---|---:|---|\n| /srv/a\\|b | **91 %** | {{warn:+1.4 %/h}} |\n| / |\n|\n| | |\n\nafter\n"),
+    ("markdown, bars", "used {{bar:93/50}} 93% {{bar:x}} `{{bar:7}}` {{ Bar : 250 }}\n\n|  |  |  |  |\n|---|---|---|---|\n"
+                       "| Plan \u202eA | {{bar:48.6/76}} | {{warn:49%}} | $3 |\n| B | {{dim:no data}} | | |\n| C | {{bar:0/100}} | 0% | |\n\n"
+                       "| /srv | {{bar:97}} | {{fail:97%}} | 2 GiB free |\n"),
     ("status", "```status security hold=5m again=notify\nfail [disk:/srv] /srv 99 % full \x1b[2J\nWARNING [k2] seen \u2066twice\u2069\n"
                "crit: no key\nunknown [k3] could not look\nnot a finding at all\n\nok [k4]\ninfo a note\n```\n"),
     ("status, nothing to read", "```status quiet\n```\n"),
@@ -376,6 +379,8 @@ BLOCKS = [
     ("chart, one with a name", '```chart\n{"title": "Today", "metric": "power.soc_pct", "name": "Battery", "from": "2026-11-01"}\n```\n'),
     ("chart, more than there is room for", '```chart\n%s\n```\n' % json.dumps({"metrics": ["m%d" % i for i in range(11)]})),
     ("chart, another host's", '```chart\n{"title": "Load", "metric": "cpu.load1", "host": "gpu1"}\n```\n'),
+    ("chart, days", '```chart\n{"title": "Nights \u202e", "days": 5, "metrics": ["updates.ok", "backups.ok"], "names": ["", "copy"]}\n```\n'),
+    ("chart, days nobody measured", '```chart\n{"days": 3, "metric": "gone.ok"}\n```\n'),
     ("chart, its own numbers", '```chart\n{"title": "Watts", "series": {"grid": [1, 5, 3], "sun": [0, 2]}}\n```\n'),
     ("chart, not JSON", '```chart\n{"title": "Pack",\n "metric": \n```\n'),
     ("log", "````log smbd.service, last 40 journal lines\n" + "\n".join(LOG_40) + "\n\n```action\n" + BUTTONS + "```\n\n````\n"),
@@ -391,7 +396,7 @@ BLOCKS = [
 ]
 NODE_DRAW = r"""
 import { renderMarkdown } from "%(web)s/md.js";
-import { chartMetrics, ownNumbers, renderChart } from "%(web)s/chart.js";
+import { chartMetrics, daysUrl, ofDays, ownNumbers, renderChart } from "%(web)s/chart.js";
 let input = "";
 process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) input += chunk;
@@ -400,6 +405,7 @@ const unesc = (s) => s.replace(/&quot;/g, '"').replace(/&#61;/g, "=").replace(/&
 // a chart as app.js fills it in, with what the history says of each metric
 const draw = (t, ctx) => renderMarkdown(t, ctx).replace(/(<figure class="chart" data-spec="([^"]*)">).*?<\/figure>/gs, (_, open, spec) => {
   const s = JSON.parse(unesc(spec));
+  if (ofDays(s)) return `${open}<b>${daysUrl(s)}</b>${renderChart(s, [answers[daysUrl(s)] || {}])}</figure>`;
   return `${open}${renderChart(s, ownNumbers(s) ? null : chartMetrics(s).metrics.map((m) => answers[m] || {}))}</figure>`;
 });
 process.stdout.write(JSON.stringify(texts.map((t) =>
@@ -410,16 +416,28 @@ process.stdout.write(JSON.stringify(texts.map((t) =>
 class _PageWords(HTMLParser):
     """What the page's markup draws, as the words a terminal writes for the same thing: a finding behind its dot and level,
     a button as its `hk run` line on the host it runs on, a chart as its title and the name and last value of each
-    (`asked`: the history it asks for), code in its backticks. Each client has its own words for what a chart ranges over,
-    as it has its own picture. Two things are the page's alone: the fold over a log's earlier lines, and a run's metrics
+    (`asked`: the history it asks for), a day of a chart of days as the terminal's sign, a bar as the terminal draws it, code
+    in its backticks. Each client has its own words for what a chart ranges over, as it has its own picture. Two things are the page's alone: the fold over a log's earlier lines, and a run's metrics
     table (a terminal shows what was printed last, and a hundred names there push the report off the screen)."""
 
     def __init__(self, html):
         super().__init__(convert_charrefs=True)
         self.text, self.asked, self.skip, self.red = [], [], 0, []
+        html = re.sub(r'<svg class="bar".*?aria-label="([0-9.]+)%(?:, mark at ([0-9.]+)%)?">.*?</svg>', self._bar, html)
         html = re.sub(r'<table class="metrics">.*?</table>|<svg.*?</svg>|<p class="ch-s">.*?</p>', "", html, flags=re.S)
+        self.asked += [("days", url) for url in re.findall(r"<b>(.*?)</b>", html)]
+        html = re.sub(r'<b>.*?</b>', "", html)
+        html = re.sub(r'<i class="d-(\w+)">[^<]*</i>', lambda m: term.DAY_SIGNS[m.group(1)][0], html)
         self.feed(html)
         self.close()
+
+    @staticmethod
+    def _bar(m):
+        """The bar as the terminal draws it, once its lengths say what its label does."""
+        value, mark = (None if n is None else float(n) for n in m.groups())
+        assert re.findall(r'class="bar-full" width="([0-9.]+)%"', m.group()) == [m.group(1)]
+        assert re.findall(r'class="bar-mark" x1="([0-9.]+)%" x2="([0-9.]+)%"', m.group()) == [(m.group(2),) * 2] * (mark is not None)
+        return term.unmark(term.bar(value, mark))
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
@@ -435,7 +453,7 @@ class _PageWords(HTMLParser):
             put("\n[%s] %s" % (b["label"], term.run_command(b["tool"], b["host"], b["args"])))
         elif tag == "figure":
             spec = json.loads(a["data-spec"])
-            if "series" not in spec:
+            if "series" not in spec and "days" not in spec:
                 self.asked += [(name, spec["host"]) for name in (spec.get("metrics") or [spec["metric"]])[:term.MAX_METRICS]]
         elif re.fullmatch(r"h\d", tag):
             put("\n#")
@@ -443,6 +461,8 @@ class _PageWords(HTMLParser):
             put("`")
         elif tag == "span" and a.get("class") == "err":
             self.red.append("")
+        elif tag == "span" and "day-s" in (a.get("class") or ""):
+            put(" ")
         if tag in ("td", "th", "p", "tr", "pre", "div", "br", "h3", "h4"):
             put(" ")
         self._open = a.get("class") or ""
@@ -474,7 +494,16 @@ def test_the_page_and_the_terminal_draw_the_same_of_every_block_kind():
         pytest.skip("node is not installed")
     answers = {"power.pack_v": history_answer([51.2, 50.5, 51.96], "power.pack_v"), "power.soc": history_answer([3, 2], "power.soc"),
                "power.soc_pct": history_answer([12, 74, 71.25], "power.soc_pct"), "cpu.load1": history_answer([0.5], "cpu.load1"),
-               "m3": history_answer([3 * 2 ** 30, 0], "m.x_bytes")}
+               "m3": history_answer([3 * 2 ** 30, 0], "m.x_bytes"),
+               "/api/days?days=5&metric=updates.ok&name=&metric=backups.ok&name=copy": {
+                   "days": [1.7e9 + 86400 * k for k in range(5)], "words": charts.DAY_WORDS, "rows": [
+                       {"name": "gpu\u202e1", "days": ["none", "good", "failed", "mended", "good"]}, {"name": "copy", "days": ["good"] * 5}]}}
+    urls = {}    # the page's address of a chart of days, by the terminal's own request
+
+    class Client:
+        def get_json(self, path):
+            urls["asked"] = path
+            return answers[path]
     r = subprocess.run([node, "--input-type=module", "-e", NODE_DRAW % {"web": WEB.as_uri()}], capture_output=True, text=True,
                        input=json.dumps({"texts": [text for _, text in BLOCKS], "answers": answers}), timeout=60)
     assert r.returncode == 0, r.stderr
@@ -484,7 +513,15 @@ def test_the_page_and_the_terminal_draw_the_same_of_every_block_kind():
     for card in (False, True):
         for (name, text), html in zip(BLOCKS, (page[card] for page in pages)):
             page, asked = _PageWords(html), []
-            history = lambda metric, spec: asked.append((metric, spec.get("host"))) or answers.get(metric)
+
+            def history(metric, spec):
+                if metric is None:    # through hk's own request
+                    try:
+                        return cli.history_values(Client())(metric, spec)
+                    finally:
+                        asked.append(("days", urls["asked"]))
+                asked.append((metric, spec.get("host")))
+                return answers.get(metric)
             if card:
                 drawn = term.section_lines({"host": "vps", "markdown": text}, 200, history, False)
                 drawn = "".join(term.unmark(line) + "\n" for line, _ in drawn)
@@ -492,7 +529,7 @@ def test_the_page_and_the_terminal_draw_the_same_of_every_block_kind():
                 drawn = term.render_stream(text, 200, False, history, host="vps")
             # the bars are the terminal's own picture, behind a chart's name and last value, and what they range over; the
             # window over several charts is what the page's time axes show
-            bare = re.sub(r"  [▁▂▃▄▅▆▇█ ]*[▁▂▃▄▅▆▇█][▁▂▃▄▅▆▇█ ]*(  .*)?$", "", drawn, flags=re.M)
+            bare = drawn if name == "markdown, bars" else re.sub(r"  [▁▂▃▄▅▆▇█ ]*[▁▂▃▄▅▆▇█][▁▂▃▄▅▆▇█ ]*(  .*)?$", "", drawn, flags=re.M)
             bare = re.sub(r"^last (?:%s)\n" % "|".join(term.SPANS.values()), "", bare, flags=re.M)
             words = _words(bare.replace("(no data)", "no data"))
             assert words == _words("".join(page.text)), (name, card)

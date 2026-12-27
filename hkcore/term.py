@@ -5,6 +5,7 @@ Everything here is a pure function from text or the status JSON to text. Tool ou
 lines, process names): control characters are replaced before anything is drawn, so planted escape sequences
 never reach the user's terminal. Colour is only added around text that has already been wrapped or clipped,
 so no line ever counts an escape sequence toward its width."""
+import itertools
 import math
 import re
 import shlex
@@ -498,25 +499,72 @@ def _chart_line(label, room, data=None, numbers=None):
         return nothing
 
 
+def chart_metrics(spec):
+    """(the metrics a chart block asks for, the name it gives each, or "")."""
+    many = isinstance(spec.get("metrics"), list)
+    metrics = [str(m) for m in (spec["metrics"] if many else [spec.get("metric")]) if m]
+    names = spec.get("names") if many else [spec.get("name")]
+    names = [n if isinstance(n, str) else "" for n in names] if isinstance(names, list) else []
+    return metrics, (names + [""] * len(metrics))[:len(metrics)]
+
+
+def of_days(spec):
+    """Whether a chart block is one of days (`days`, a whole number above 0)."""
+    return isinstance(spec.get("days"), int) and spec["days"] is not True and spec["days"] > 0
+
+
+DAY_SIGNS = {"good": ("·", "ok"), "failed": ("x", "fail"), "mended": ("!", "warn"), "none": ("-", "dim")}
+#   a good day is a small sign: between squares, which many fonts draw wider than a cell, an x was hard to see
+
+
+def _days(out, spec, width, history, wrap_to):
+    """A chart of days: a row for each result, its days as signs, the oldest first, as many rows side by side as fit; and
+    under them what the signs that ask for a word mean."""
+    room = wrap_to or width
+    if spec.get("title"):
+        _emit(out, str(spec["title"]), "bold", wrap_to, "clip")
+    try:
+        said = history(None, spec) if history else None
+    except Exception:    # as in _chart
+        said = None
+    rows = said["rows"] if said else []
+    if not rows:
+        _emit(out, "(no data)", None, wrap_to)
+        return
+    names = [safe(r["name"]) for r in rows]
+    n = len(said["days"])
+    wide = min(max(map(vwidth, names)), max(1, room - 2 - n))    # a name gives way, no day does
+    drawn = []
+    for name, row in zip((clip(name, wide) for name in names), rows):
+        signs = (_marked(level, sign * len(list(run))) for (sign, level), run in itertools.groupby(DAY_SIGNS[d] for d in row["days"]))
+        drawn.append(name + " " * (wide - vwidth(name)) + "  " + "".join(signs))
+    across = max(1, (room + 3) // (wide + 2 + n + 3))
+    for i in range(0, len(drawn), across):
+        _emit(out, "   ".join(drawn[i:i + across]), None, wrap_to, "clip", ready=True)
+    there = [d for d in ("failed", "mended", "none") if any(d in r["days"] for r in rows)]
+    if there:
+        _emit(out, "\u00a0 ".join("%s %s" % (DAY_SIGNS[d][0], said["words"][d]) for d in there), "dim", wrap_to)
+
+
 def _chart(out, spec, width, history, wrap_to):
-    """One line per series (_chart_line). A chart block is JSON in one of two forms:
+    """One line per series (_chart_line). A chart block is JSON in one of three forms:
       {"title": T, "metric": M, "name": N | "metrics": [M, ...], "names": [N, ...], "host": H,
        "since": "24h", "to": T | "from": T, "to": T}
           the numbers come from the history store through the `history` callback; a name is what a person reads for its
           metric, which is its own name without one;
+      {"title": T, "days": 14, "metrics": [M, ...], "names": [N, ...]}
+          what each day says of results stored as 1 or 0, on every host that has them (_days);
       {"title": T, "series": {"name": [number, ...], ...}}
-          data the tool computed itself, drawn as it is. The web page draws the same two forms (web/chart.js)."""
+          data the tool computed itself, drawn as it is. The web page draws the same three forms (web/chart.js)."""
+    if of_days(spec):
+        return _days(out, spec, width, history, wrap_to)
     title, more, own = str(spec.get("title") or ""), 0, False
     if isinstance(spec.get("series"), dict):
         series = [(str(name), {"numbers": vals}) for name, vals in spec["series"].items()]
     else:
-        many = isinstance(spec.get("metrics"), list)
-        metrics = [str(m) for m in (spec["metrics"] if many else [spec.get("metric")]) if m]
-        names = spec.get("names") if many else [spec.get("name")]
-        names = [n if isinstance(n, str) else "" for n in names] if isinstance(names, list) else []
-        own = any(names)
-        series, more = [], max(0, len(metrics) - MAX_METRICS)
-        for metric, name in zip(metrics[:MAX_METRICS], names + [""] * MAX_METRICS):
+        metrics, names = chart_metrics(spec)
+        own, series, more = any(names), [], max(0, len(metrics) - MAX_METRICS)
+        for metric, name in zip(metrics[:MAX_METRICS], names):
             try:
                 data = history(metric, spec) if history else None
             except Exception:    # a chart that cannot be drawn is "(no data)", never a failed run
@@ -592,7 +640,7 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, h
         elif kind == "chart":
             p = parse(_fenced("chart", seg.body))
             for spec in p.charts:
-                _chart(out, {"host": host, **spec} if host else spec, width, history, wrap_to)
+                _chart(out, {"host": host, **spec} if host and not of_days(spec) else spec, width, history, wrap_to)
             if p.bad_lines:    # no JSON object: the block as it is, as code
                 _code(out, seg.body, wrap_to)
         elif kind == "action":

@@ -268,3 +268,31 @@ process.stdout.write(JSON.stringify([values.map((v) => amount(...v)), pairs.map(
         assert len(theirs) == len(ours)
         for a, b, what in zip(theirs, ours, asked):
             assert a == b, what
+
+
+# -- the days of a result ------------------------------------------------------------------------------------------------
+
+def said_of(samples, days=4):
+    """charts.days over days of 24 h that begin at T0: `samples` are (hours since T0, value)."""
+    return charts.days([(T0 + int(h * 3600), v, v, v, 1) for h, v in samples], [T0 + DAY * k for k in range(days)])
+
+
+def test_a_day_says_how_its_result_ended():
+    nightly = [(h, 1) for h in range(-24, 96)]
+    with_ = lambda zeros: said_of([(h, 0 if h in zeros else v) for h, v in nightly])
+    assert said_of(nightly) == ["good"] * 4
+    # a night that failed at 03:00 reads 0 until the next night's run: the day it failed is the failed one, not the next
+    assert with_(range(27, 51)) == ["good", "failed", "good", "good"]
+    assert with_(range(27, 75)) == ["good", "failed", "failed", "good"]    # and the next night failed too
+    assert with_(range(27, 34)) == ["good", "mended", "good", "good"]    # tried again that morning, and it worked
+    assert with_({30, 40}) == ["good", "mended", "good", "good"] and with_({30, 47}) == ["good", "failed", "good", "good"]
+    assert with_(range(24, 30))[1] == "mended"    # it fell with the day's first sample, from the evening's 1
+    assert with_(range(80, 96)) == ["good", "good", "good", "failed"]    # today, not mended yet
+
+
+def test_a_day_with_no_sample_says_so_and_what_came_before_the_first_one_is_no_fall():
+    assert said_of([]) == ["none"] * 4
+    assert said_of([(30, 1), (80, 1)]) == ["none", "good", "none", "good"]
+    assert said_of([(30, 0), (31, 1)]) == ["none", "good", "none", "none"]    # nothing says that it fell that day
+    assert said_of([(-3, 1), (30, 0), (31, 1)])[1] == "mended"    # a host that was off fell when it was seen to
+    assert set(charts.DAY_WORDS) == {"good", "failed", "mended", "none"}

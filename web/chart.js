@@ -1,7 +1,9 @@
-// Chart blocks (docs/design.md, The markdown stream). Two forms (hkcore/term.py _chart):
+// Chart blocks (docs/design.md, The markdown stream). Three forms (hkcore/term.py _chart):
 //   {"title", "metric", "name" | "metrics": [...], "names": [...], "host", "since", "to" | "from", "to"}: history from
 //     /api/history (hkcore/charts.py): what it was last, lowest and highest and the scale come with it, never worked out
 //     here again. A name is what a person reads for its metric;
+//   {"title", "days": 14, "metric", "name" | "metrics", "names", "host", "to"}: what each day says of results stored as 1 or
+//     0, a row of squares for each host that has them, from /api/days;
 //   {"title", "series": {"name": [numbers, ...]}}: numbers the tool computed itself, drawn as given, with no times.
 // Each series gets its own small drawing (its own scale), one under the other: pack volts, percent and load share no axis.
 // The words are the page's own text and only the lines are a picture, drawn at the width of its place in real pixels, so
@@ -23,15 +25,21 @@ export const MAX_METRICS = 8;    // per chart: a tool's chart block cannot fan o
 export const RANGES = [["24h", "24 h"], ["7d", "7 days"], ["30d", "30 days"], ["365d", "1 year"]];
 
 const finite = (v) => typeof v === "number" && Number.isFinite(v);
+export const ofDays = (spec) => Number.isInteger(spec.days) && spec.days > 0;
 export const ownNumbers = (spec) => Boolean(spec.series) && typeof spec.series === "object" && !Array.isArray(spec.series);
+
+// The metrics a chart block asks for, and the name it gives each ("" for none).
+function namedMetrics(spec) {
+  const many = Array.isArray(spec.metrics);
+  const metrics = (many ? spec.metrics : [spec.metric]).filter((n) => (typeof n === "string" && n) || finite(n)).map(String);
+  const given = many ? spec.names : [spec.name];
+  return [metrics, (i) => (Array.isArray(given) && typeof given[i] === "string" ? given[i] : "")];
+}
 
 // The metrics a history chart asks for, at most MAX_METRICS, with the name of each, how many more were left out, and
 // whether the block names them itself (`own`).
 export function chartMetrics(spec) {
-  const many = Array.isArray(spec.metrics);
-  const metrics = (many ? spec.metrics : [spec.metric]).filter((n) => (typeof n === "string" && n) || finite(n)).map(String);
-  const given = many ? spec.names : [spec.name];
-  const name = (i) => (Array.isArray(given) && typeof given[i] === "string" ? given[i] : "");
+  const [metrics, name] = namedMetrics(spec);
   return { metrics: metrics.slice(0, MAX_METRICS), names: metrics.slice(0, MAX_METRICS).map((m, i) => name(i) || m),
     more: Math.max(0, metrics.length - MAX_METRICS), own: metrics.some((_, i) => name(i)) };
 }
@@ -56,6 +64,18 @@ export function saidChart(seg) {
   const whole = metrics ? !metric && !name && metrics.length <= MAX_METRICS && (names || []).length <= metrics.length
     : metric && !names;
   return whole && !(spec.since && spec.from) ? spec : null;
+}
+
+// What a chart of days asks for, in one request.
+export function daysUrl(spec) {
+  const q = new URLSearchParams({ days: String(spec.days) });
+  const [metrics, name] = namedMetrics(spec);
+  metrics.forEach((metric, i) => {
+    q.append("metric", metric);
+    q.append("name", name(i));
+  });
+  for (const key of ["host", "to"]) if (spec[key]) q.set(key, String(spec[key]));
+  return `/api/days?${q}`;
 }
 
 // limit(fn) runs fn() with at most `n` of them in flight at once (page-wide, for history fetches).
@@ -309,9 +329,32 @@ function itemHtml(item, i, width, now, said) {
     `<div class="ch-p">${plot(item, width, `${item.name}: ${[then ? `${last} ${then}` : last, ...words].join(", ")}`)}</div>${source}</div>`;
 }
 
+const DAY_SIGNS = { failed: "✕", mended: "!" };    // beside the colour
+const square = (day) => `<i class="d-${esc(day)}">${DAY_SIGNS[day] || ""}</i>`;
+
+// A chart of days as markup, from GET /api/days: a row for each result, a square for each day with a sign in one that failed,
+// and under them what the squares that ask for a word mean. `days` holds each day's start.
+function daysHtml(spec, { rows = [], days = [], words = {}, error } = {}, now) {
+  const title = typeof spec.title === "string" && spec.title ? `<p class="ch-t">${esc(spec.title)}</p>` : "";
+  if (!rows.length) return title + noData("", error);
+  const bad = (row) => row.days.map((d, k) => (d === "good" ? "" : `${when(days[k], now, false)} ${words[d]}`)).filter(Boolean);
+  const there = ["failed", "mended", "none"].filter((d) => rows.some((row) => row.days.includes(d)));
+  return `${title}<div class="days">${rows.map((row, i) => `<div class="day-r" data-i="${i}"><span class="day-n">${esc(row.name)}</span>` +
+    `<span class="ch-p day-s" role="img" aria-label="${esc(`${row.name}: ${bad(row).join(", ") || words.good}`)}">` +
+    `${row.days.map(square).join("")}</span></div>`).join("")}</div>` +
+    (there.length ? `<p class="ch-s day-w">${there.map((d) => `<span class="nowrap">${square(d)} ${esc(words[d])}</span>`).join(" ")}</p>` : "");
+}
+
+// What stands under a finger or the mouse in row `i` of a chart of days, on its square `k`.
+export function readDay([said], i, k, now) {
+  const day = said.rows[i].days[k];
+  return { value: when(said.days[k], now, false), range: said.words[day] };
+}
+
 // A block's charts as markup. `width`: of their place, in px; `now`: the hub's time; `range`: the window the detail's row
 // has chosen ("": no row); `said`: the block is Claude's.
 export function renderChart(spec, data, { width = 346, now = Date.now() / 1000, range = "", said = false } = {}) {
+  if (ofDays(spec)) return daysHtml(spec, (data || [])[0], now);
   const items = chartItems(spec, data);
   const own = ownNumbers(spec);
   const { own: named, more: left } = own ? {} : chartMetrics(spec);

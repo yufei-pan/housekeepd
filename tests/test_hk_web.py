@@ -16,12 +16,13 @@ import time
 import types
 from types import SimpleNamespace
 from unittest.mock import ANY
+import zoneinfo
 
 import pytest
 
 from hk_testlib import (HOSTS_TOML, FakeEngine, FakeRun, UnixHTTPConnection, make_fake_claude, make_tool, unix_request,
                         wait_until)
-from hkcore import web
+from hkcore import charts, web
 from hkcore.agent import ALLOW_WHY, PROMPT_GONE, SHOWN_MAX
 from hkcore.agentrules import NO_WORDS
 from hkcore.cases import TEXT_MAX, WAIT_S
@@ -611,6 +612,42 @@ def test_a_history_in_slices_counts_back_from_its_end_and_begins_no_earlier_than
     for bad in ("0", "-1", "1.5", "x", "9" * 5000, "%C2%B2"):
         code, _, body = get("points=" + bad)
         assert (code, json.loads(body)["error"]) == (400, "points: expected a whole number above 0"), bad[:9]
+
+
+def test_api_days_says_what_each_of_the_hubs_calendar_days_ended_with(srv):
+    from hkcore.config import Host
+    e = srv.engine
+    e.hosts = [Host(n, n == "hub", "192.0.2.%d" % i, [], False, []) for i, n in enumerate(("hub", "vps", "web1"), 1)]
+    e.metric_hosts_result = {"updates.ok": ["OldBox", "vps", "hub"], "backups.ok": ["hub"]}
+    zone = zoneinfo.ZoneInfo("Europe/London")    # the config's
+    to = datetime.datetime(2026, 10, 26, 9, 30, tzinfo=zone)    # the clocks went back on the 25th: a day of 25 hours
+    at = lambda day, hour: int(datetime.datetime(2026, 10, day, hour, tzinfo=zone).timestamp())
+    e.history_result = {
+        ("updates.ok", "hub"): [(at(d, h), v, v, v) for d, h, v in ((22, 23, 1), (24, 4, 0), (25, 3, 0), (25, 5, 1), (26, 4, 1))],
+        ("updates.ok", "vps"): [(at(24, 4), 1, 1, 1), (at(25, 4), 0, 0, 0)],
+        ("backups.ok", "hub"): [(at(26, 8), 1, 1, 1), (at(26, 9), 0, 0, 0)]}
+    get = lambda q: (lambda r: (r[0], json.loads(r[2])))(unix_request(srv.sock, "GET", "/api/days?" + q, headers=user(srv)))
+    code, got = get("days=3&metric=updates.ok&name=&metric=backups.ok&name=copy&to=%s" % to.timestamp())
+    assert code == 200 and got == {
+        "days": [at(24, 0), at(25, 0), at(26, 0)], "words": charts.DAY_WORDS, "rows": [
+            # each host of the fleet that has it, in the fleet's order; one that left it has no row
+            {"name": "hub", "metric": "updates.ok", "host": "hub", "days": ["failed", "good", "good"]},
+            {"name": "vps", "metric": "updates.ok", "host": "vps", "days": ["good", "failed", "none"]},
+            {"name": "copy", "metric": "backups.ok", "host": "hub", "days": ["none", "none", "failed"]}]}
+    assert got["days"][2] - got["days"][1] == 25 * 3600
+    assert e.calls[-1] == ("history", "backups.ok", "hub", at(24, 0) - 86400, to.timestamp())
+    names = lambda q: [r["name"] for r in get("days=1&" + q)[1]["rows"]]
+    assert names("metric=updates.ok&name=Update") == ["Update hub", "Update vps"]
+    assert names("metric=updates.ok&host=VPS") == ["vps"] and names("metric=updates.ok&name=Update&host=vps") == ["Update"]
+    assert names("metric=backups.ok&host=vps") == ["vps"]    # it has none: a row that says so
+    assert get("days=1&metric=backups.ok")[1]["days"] == [datetime.datetime.combine(
+        datetime.datetime.now(zone).date(), datetime.time(), zone).timestamp()]
+    assert get("days=1&metric=backups.ok&metric=nothing.here") == (404, {"error": "no history for nothing.here: hk history lists the names"})
+    assert get("days=1&metric=updates.ok&host=nohost")[0] == 404
+    for q in ("days=3", "days=3&metric=", "metric=updates.ok"):
+        assert get(q)[0] == 400, q
+    for bad in ("0", "-1", "1.5", "x", "367", "9" * 5000, "%C2%B2"):
+        assert get("metric=updates.ok&days=" + bad) == (400, {"error": "days: expected a whole number from 1 to 366"}), bad[:9]
 
 
 def test_a_window_wholly_before_the_history_is_asked_as_it_was_and_has_no_data(srv):

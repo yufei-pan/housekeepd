@@ -554,14 +554,18 @@ def term_rows():
 
 def history_values(client):
     """The `history` callback of term: GET /api/history's answer for a chart's metric, in as many slices as a line has bars
-    (None when the daemon has none)."""
+    (None when the daemon has none). With no metric: GET /api/days' answer for the whole of a chart of days."""
     def fetch(metric, spec):
-        q = {"metric": metric, "points": term.BARS}
-        for key in ("host", "since", "from", "to"):
+        if metric is None:
+            route, q, keys = "days", [("days", spec["days"])], ("host", "to")
+            q += [pair for named in zip(*term.chart_metrics(spec)) for pair in zip(("metric", "name"), named)]
+        else:
+            route, q, keys = "history", [("metric", metric), ("points", term.BARS)], ("host", "since", "from", "to")
+        for key in keys:
             if spec.get(key) and (key != "since" or isinstance(spec[key], str)):    # as the page: one that is no text is none
-                q[key] = str(spec[key])
+                q.append((key, str(spec[key])))
         try:
-            return client.get_json("/api/history?" + urlencode(q))
+            return client.get_json("/api/%s?%s" % (route, urlencode(q)))
         except Fail:
             return None
     return fetch

@@ -3612,3 +3612,18 @@ entries go last, in the same commit as the change:
   run, so the two times were the same until a chart stood in a record.
 - Lesson: a relative time in something that is kept (a window, an age, "today") is counted from when it was written. Ask of
   each relative value what "now" is for a reader who comes next week.
+
+## 2026-12-26 A state read by the clock holds the last event until the next one
+- Changed: a `chart` block has a third form, `{"days": 14, "metrics": [...], "names": [...]}`, how each of the last days ended
+  for results stored as 1 or 0, on every host that has them; `GET /api/days` answers for it (`charts.days`), and `term`'s
+  `history` callback with no metric (`history(None, spec)`). `hktool.bar(value, mark)` writes `{{bar:93/50}}` into card text
+  and table cells: the page and the terminal draw it, plain text drops it. An older client shows either as it is written. A
+  table whose head has no words draws no head.
+- Why we had to change: the user picked a row of squares for the last 14 nights of each host's updates and of the backups, a
+  failed night in red, and bars for the AI accounts and the fullest disks.
+- Original design was wrong because: a day was to be red when its lowest value was 0. What is stored is no list of nights but
+  the last night's result, read every few minutes, so a night that failed at 03:00 still reads 0 on the next day until the
+  next run, and one failure would have been two red squares. A fresh reader found it before anything was built.
+- Lesson: a value that says how the last event went, read by the clock, holds that event until the next one: across midnight,
+  across a weekend. To say what a day brought, take where it ended and where it changed, never its lowest or its average,
+  and test it with an event whose value outlives its day.

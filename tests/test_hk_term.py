@@ -7,10 +7,10 @@ import unicodedata
 import pytest
 
 from hk_testlib import HK, as_streamed, history_answer
-from hkcore import sessions, term
+from hkcore import charts, sessions, term
 from hkcore.blocks import BIDI
 from hkcore.cases import needs_you
-from hkcore.term import (_fit, _packed_height, render_dashboard, render_status, render_stream, safe, sparkline,
+from hkcore.term import (_fit, _packed_height, paint, render_dashboard, render_status, render_stream, safe, sparkline,
                          stream_lines, unmark)
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -1899,3 +1899,45 @@ def test_session_names_are_drawn_safe():
     out = render_dashboard(st, 200, True)
     assert "\x1b]" not in out and "\x07" not in out and "\u202e" not in out
     assert "evil�]0;owned�\\u202e" in plain(out)    # ESC and BEL U+FFFD, the bidi mark written out
+
+
+def test_a_bar_is_ten_cells_with_its_mark_beside_the_number():
+    drawn = {"93/50": "█████┃███░", "48/76": "█████░░┃░░", "100/99.5": "█████████┃", "100/100": "█████████┃", "0/0": "┃░░░░░░░░░",
+             "97": "██████████", "250": "██████████", "44.9": "████░░░░░░", "0": "░░░░░░░░░░", "-5/50": "░░░░░┃░░░░"}
+    for text, bar in drawn.items():
+        assert render_stream("used {{bar:%s}} now" % text, 80, False) == "used %s now\n" % bar, text
+    assert render_stream("{{bar:48/76}} 48%", 80, True) == "\x1b[34m█████\x1b[0m\x1b[2m░░\x1b[0m┃\x1b[2m░░\x1b[0m 48%\n"
+    for text in ("`{{bar:5}}`", "{{bar:x}}"):
+        assert render_stream(text, 80, False) == text + "\n"
+    rows = "|  |  |  |\n|---|---|---|\n| A | {{bar:93/50}} | 93% |\n| Long name | {{dim:no data}} | |"    # a head with no heading
+    assert render_stream(rows, 80, False).split("\n")[:2] == ["A          █████┃███░  93%", "Long name  no data"]
+    assert render_stream("```status\nwarn [k] {{bar:5}} 5%\n```", 80, False) == "● warn: {{bar:5}} 5%\n"    # a finding is no tool's markdown
+
+
+DAYS_SAID = {"days": [0] * 14, "words": charts.DAY_WORDS, "rows": [
+    {"name": n, "days": ["none"] * 2 + ["good"] * 10 + [last, "good"]} for n, last in
+    (("hub", "good"), ("router", "failed"), ("vm1", "good"), ("copy", "mended"))]}
+
+
+def test_a_chart_of_days_is_a_sign_a_day_as_many_rows_side_by_side_as_fit():
+    text = '```chart\n{"days": 14, "metrics": ["updates.ok", "backups.ok"], "names": ["", "copy"]}\n```'
+    asked = []
+
+    def draw(width, said=DAYS_SAID):
+        return [line for line, _ in stream_lines(text, width, lambda metric, spec: asked.append((metric, spec)) or said,
+                                                 wrap_to=width, host="hub", card=True)]
+    good = "--" + "·" * 12
+    lines = ["hub     " + good, "router  --" + "·" * 10 + "x·", "vm1     " + good, "copy    --" + "·" * 10 + "!·"]
+    words = "x failed\u00a0 ! mended the same day\u00a0 - not measured"
+    plain = lambda said: [unmark(line) for line in said]
+    assert plain(draw(46))[:4] == lines and " ".join(plain(draw(46))[4:]) == words
+    assert plain(draw(47)) == ["   ".join(lines[:2]), "   ".join(lines[2:]), words]
+    assert plain(draw(200)) == ["   ".join(lines), words]
+    assert plain(draw(20))[1] == "rou…  --··········x·"    # a narrow place: a name gives way, no day does
+    # one request for the block, of every host: not the one whose run printed it
+    assert {metric for metric, _ in asked} == {None} and "host" not in asked[0][1]
+    calm = {**DAYS_SAID, "rows": [{"name": "hub", "days": ["good"] * 14}]}
+    assert plain(draw(40, calm)) == ["hub  " + "·" * 14]    # nothing to explain
+    for nothing in (None, {**DAYS_SAID, "rows": []}):
+        assert plain(draw(40, nothing)) == ["(no data)"]
+    assert "\x1b[31mx\x1b[0m" in paint(draw(200)[0], None, True) and "\x1b[33m!\x1b[0m" in paint(draw(200)[0], None, True)

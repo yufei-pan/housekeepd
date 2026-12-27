@@ -1226,9 +1226,11 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   kept`). A card draws none. A run's output has them as a table on the page and draws none in a terminal: the report
   says the readings in words, and the names under it (101 for the largest real run) push it off the screen. A pipe,
   `--raw` and `hk history` have the numbers.
-- `chart`: JSON, either a history chart (metrics from the store; of the host the output came from, unless it names one) or
-  data the tool computed: `{"title", "metric", "name", "host", "since", "to" | "from", "to"}`, with `metrics` and `names` for
-  up to eight, one drawing each, or `{"title", "series": {"name": [numbers]}}`. A `name` is what a person reads for its
+- `chart`: JSON, either a history chart (metrics from the store; of the host the output came from, unless it names one), data
+  the tool computed, or how each of the last days ended: `{"title", "metric", "name", "host", "since", "to" | "from", "to"}`,
+  with `metrics` and `names` for up to eight, one drawing each; `{"title", "series": {"name": [numbers]}}`; or `{"title",
+  "days": 14, "metrics", "names", "host", "to"}`, a row of days for each metric and each host that has it (*How the last days
+  ended*). A `name` is what a person reads for its
   metric; without one it is the metric's own, and one chart alone goes by the block's `title`. What a chart says is under
   *A metric's history*, how it is drawn under *Charts on the page*.
 - `log`: lines shown as they are, in a box, under the title that may follow the word (`log <title>`). The page folds all
@@ -3314,6 +3316,18 @@ In 180 slices a day, a month and a year are about 6 KB each (all rows of a year 
 150 ms (measured 2026-12-26). When a window that counts back begins before the metric's first sample, it begins there
 instead, and `first` says when that is: a year of a metric two months old is not a line at the edge of an empty chart.
 
+**How the last days ended.** `GET /api/days?days=&metric=&name=&host=&to=` answers for results that a tool stores as 1 or 0
+(`updates.ok`: the last run went well) what each of the last `days` days of the hub's calendar says, today the last, or the
+day of `to` (`charts.days`): `failed` when the day's last value is 0, `mended` when it fell to 0 that day and ended at 1,
+`good`, or `none` with no sample. Not the day's lowest value: a night that failed at 03:00 reads 0 until the next night's run,
+so the next day's first hours hold it too, and one failed night would show as two. Today reads as it stands now: it is
+`failed` from midnight on while last night's failure lasts. `metric` and `name` may stand several times, in pairs. The answer
+is `{days, rows, words}`: each day's start; a row `{name, metric, host, days}` for each metric and each host of the fleet
+that has it, in the fleet's order (with `host`, that one alone); and what a person reads for each of the four. A row goes by
+its metric's name, by its host where it has none, by both where a named metric has several hosts. `days` is at most 366, as
+long as history is kept. A metric no host has is a 404 for the whole request, as for a history. Nine rows of 14 days (34,000
+samples of 740,000 stored) take about 32 ms (measured 2026-12-26, on a loaded host).
+
 A metric's unit is its name's own ending (`charts.UNITS`: `_pct` and `_pressure` %, `_v`, `_a`, `_w`, `_c`, `_s`, `_bytes`,
 `_mb`, `_bps`, `_mhz`, `_tps`, `_usd`), read before the second dot (`disk_pct.root` is a percentage); any other name has none.
 The scale is 0 to 100 for percents (more when a value is over it), from 0 for amounts, and around the values for volts and
@@ -3512,6 +3526,11 @@ it moves off the chart, wherever the chart then is). A card whose text changed i
 it, a chart that loads holds its height, a reader who follows the panel's end stays there when a chart in it is drawn, and
 a housekeepd that doesn't answer takes no drawing away. A tool's own numbers are drawn once. What one chart throws is said
 in that chart alone.
+
+A chart of days (`daysHtml`) is a row of squares for each result, its name before it: a failed day is red with a `✕`, a mended
+one amber with a `!`, a good one a light green, a day with no sample an outline. Under them stands what those that ask for a
+word mean, when one is there. The mouse, or a finger in a card's detail, reads a square's day and its word. It is one request
+(`/api/days`), at most once a minute, has no row of ranges, and in a line of a timeline ends on that line's day.
 
 A table whose last column has no heading (a column of notes) gives each of those cells a line of its own under its row,
 muted, where the place is narrow (`md.js` `table`, `style.css` `.noted`): three rows of a card of five columns took eight
@@ -3881,7 +3900,8 @@ from edge to edge, a hole blank. It says what the page says: a last value that i
 begins inside the window says `since <when>`, and one sample has no words of a change or a range. The bars are 40 columns where
 there is room; in a narrow place they give way down to 24 (one an hour of a day), then the words behind them go (the lowest
 first, then the range, then since when), then the bars again, down to 8. A block of several charts that counts back has
-`last 24 h` (or its `since`) over it. A history chart asks for at most 8 metrics, in
+`last 24 h` (or its `since`) over it. A chart of days is a sign a day, `-·····x····!·` (not measured, good, failed, mended),
+as many rows side by side as fit, over a line that says what the signs mean (`term._days`). A history chart asks for at most 8 metrics, in
 the terminal as on the page, and says how many it left out: each is a request to the daemon (`term.MAX_METRICS`,
 `web/chart.js`).
 

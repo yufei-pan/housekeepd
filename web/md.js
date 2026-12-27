@@ -468,7 +468,7 @@ function codeBlock(body) {
 // A place for a chart: chart.js draws in it, once app.js has the history it asks for. `said`: the block is Claude's.
 function chartBlock(spec, ctx, said = false) {
   if (spec.series === undefined) {
-    if (ctx.host && spec.host === undefined) spec.host = ctx.host;
+    if (ctx.host && spec.host === undefined && spec.days === undefined) spec.host = ctx.host;    // days are every host's
     if (ctx.at && spec.from === undefined && spec.to === undefined) spec.to = String(ctx.at);
   }
   return `<figure class="chart${said ? " said" : ""}" data-spec="${escMarkup(JSON.stringify(spec))}">` +
