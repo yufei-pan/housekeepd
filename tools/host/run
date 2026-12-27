@@ -961,10 +961,14 @@ def collect_disks(mounts, statvfs, globs, sizes=None, inodes=None, unread=None, 
 def pool_members(pools, daemons, targets):
     """Those of the mount points `targets` that are the disks of a mergerfs pool mounted at one of `pools`. `daemons` are the
     command lines of its processes, `mergerfs <branches> <mount point> -o ...`: the branches are paths or globs with a `:`
-    between them, each perhaps with its mode behind it (`/srv/disks/*=RW,50G`)."""
-    branches = [b.partition("=")[0] for argv in daemons for spec, target in zip(argv, argv[1:]) if target in pools
-                for b in spec.split(":")]
-    return {t for t in targets if t not in pools and any(fnmatch.fnmatchcase(t, b) for b in branches)}
+    between them, each perhaps with its mode behind it (`/srv/disks/*=RW,50G`). mergerfs expands a glob with glob(3), where a
+    `*` stops at a `/`: they are matched part by part, as off-limits paths are (`hktool._parts`)."""
+    branches = [hktool._parts(b.partition("=")[0]) for argv in daemons for spec, target in zip(argv, argv[1:]) if target in pools
+                for b in spec.split(":") if b]
+
+    def of_one(parts):
+        return any(len(b) == len(parts) and all(map(fnmatch.fnmatchcase, parts, b)) for b in branches)
+    return {t for t in targets if t not in pools and of_one(hktool._parts(t))}
 
 
 def fullest(usage, sizes, members):

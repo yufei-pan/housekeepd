@@ -221,7 +221,10 @@ def test_a_pools_disks_are_the_branches_its_daemon_was_started_with():
     members = lambda *argv, pools=("/srv/pool",): sorted(host.pool_members(set(pools), [list(argv)], disks))
     assert members("mergerfs", "/srv/d/*", "/srv/pool", "-o", "rw") == ["/srv/d/1", "/srv/d/2"]
     assert members("mergerfs", "-o", "rw", "/srv/d/1=NC,2T:/srv/e", "/srv/pool") == ["/srv/d/1", "/srv/e"]
-    assert members("mergerfs", "/srv/*", "/srv/pool") == ["/srv/d/1", "/srv/d/2", "/srv/e", "/srv/x"]    # never the pool itself
+    assert members("mergerfs", "/srv/*", "/srv/pool") == ["/srv/e", "/srv/x"]    # as glob(3): no `/` in a `*`; never the pool
+    assert members("mergerfs", "/srv/d/1/:/srv/e/", "/srv/pool") == ["/srv/d/1", "/srv/e"]    # a slash behind a path
+    assert members("mergerfs", "/srv/d*/*/=NC", "/srv/pool") == ["/srv/d/1", "/srv/d/2"]
+    assert members("mergerfs", ":/srv/e:", "/srv/pool", pools=("/srv/pool", "/")) == ["/srv/e"]    # nothing between two colons
     assert members("mergerfs", "/srv/d/*", "/srv/other") == members("mergerfs") == members() == []
 
 
