@@ -365,7 +365,7 @@ class _Handler(BaseHTTPRequestHandler):
         if login:
             device, shown = self._device()
             if device is None or device not in (*config.page_devices, *config.page_viewers):
-                refused = "this device (%s) is not in page_devices" % shown
+                refused = "this device (%s) is in neither page_devices nor page_viewers" % shown
             elif not _same(login.lower(), config.user_login.strip().lower()):
                 refused = "this login (%s) is not user_login" % login[:100]
             else:

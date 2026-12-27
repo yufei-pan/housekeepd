@@ -1101,7 +1101,7 @@ def test_identity_from_a_listed_device_is_the_user(srv, xff):
 ])
 def test_identity_from_an_unlisted_device_is_403_naming_it(srv, xff, shown):
     headers = {"Tailscale-User-Login": OWNER, **({"X-Forwarded-For": xff} if xff is not None else {})}
-    want = json.dumps({"error": "this device (%s) is not in page_devices" % shown}).encode()
+    want = json.dumps({"error": "this device (%s) is in neither page_devices nor page_viewers" % shown}).encode()
     assert unix_request(srv.sock, "GET", "/api/status", headers=headers) == (403, ANY, want)
     assert status_of(srv, "POST", "/api/run", {**headers, **JSON}, body=b'{"tool": "x"}') == 403
     assert [c for c in srv.engine.calls if c[0] == "run_now"] == []
@@ -1157,7 +1157,7 @@ def test_a_device_in_both_lists_acts_as_the_user(srv):
 def test_empty_page_devices_refuses_every_device(srv):
     srv.config.page_devices = ()
     got = unix_request(srv.sock, "GET", "/api/status", headers=PHONE)
-    assert got == (403, ANY, b'{"error": "this device (100.64.0.9) is not in page_devices"}')
+    assert got == (403, ANY, b'{"error": "this device (100.64.0.9) is in neither page_devices nor page_viewers"}')
     assert status_of(srv, "GET", "/", PHONE) == 403
 
 
