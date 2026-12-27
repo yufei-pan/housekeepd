@@ -489,8 +489,11 @@ def test_the_page_and_the_terminal_draw_the_same_of_every_block_kind():
                 drawn = "".join(term.unmark(line) + "\n" for line, _ in drawn)
             else:
                 drawn = term.render_stream(text, 200, False, history, host="vps")
-            # the bars are the terminal's own picture, behind a chart's name and last value, and what they range over
-            words = _words(re.sub(r"  [▁▂▃▄▅▆▇█ ]*[▁▂▃▄▅▆▇█][▁▂▃▄▅▆▇█ ]*(  .*)?$", "", drawn, flags=re.M).replace("(no data)", "no data"))
+            # the bars are the terminal's own picture, behind a chart's name and last value, and what they range over; the
+            # window over several charts is what the page's time axes show
+            bare = re.sub(r"  [▁▂▃▄▅▆▇█ ]*[▁▂▃▄▅▆▇█][▁▂▃▄▅▆▇█ ]*(  .*)?$", "", drawn, flags=re.M)
+            bare = re.sub(r"^last (?:%s)\n" % "|".join(term.SPANS.values()), "", bare, flags=re.M)
+            words = _words(bare.replace("(no data)", "no data"))
             assert words == _words("".join(page.text)), (name, card)
             assert asked == page.asked, (name, card)
             nothing = name == "metrics" or card and name in ("action", "detail")    # only there

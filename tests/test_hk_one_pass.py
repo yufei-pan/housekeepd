@@ -192,6 +192,7 @@ def test_a_chart_that_cannot_be_drawn_says_no_data(spec):
 def test_a_historys_numbers_that_cannot_be_drawn_are_no_data():
     chart = '```chart\n{"metric": "m"}\n```\n'
     far = {"unit": "", "from": 0, "to": 60, "last": [60, 1e308], "low": [0, -1e308], "high": [60, 1e308], "scale": [-1e308, 1e308],
+           "count": 2, "old": False, "first": None,
            "points": [[0, -1e308, -1e308, -1e308], [60, 1e308, 1e308, 1e308]]}
     assert term.render_stream(chart, 80, False, lambda metric, spec: far) == "m: (no data)\n"
     assert term.sparkline([1e308, -1e308], 2) == "" and term.sparkline([10 ** 400], 2) == ""
