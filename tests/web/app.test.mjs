@@ -2189,7 +2189,9 @@ test("a chart of days is one request, with no host and no ranges, and a square i
       [["good", ""], ["good", ""], ["good", ""], ["none", ""], ["failed", "\u2715"], ["mended", "!"]]);
     // squares of 17 px, 3 apart, from 100 px on
     const marks = [];
-    const marked = (...els) => { for (const e of els) { e.remove = () => marks.splice(marks.indexOf(e), 1); marks.push(e); } };
+    const marked = function (...els) {    // a function: what was appended notes to what
+      for (const e of els) { e.owner = this; e.remove = () => marks.splice(marks.indexOf(e), 1); marks.push(e); }
+    };
     const squares = [0, 1, 2].map((k) => ({ tagName: "I", offsetLeft: 20 * k, getBoundingClientRect: () => ({ left: 100 + 20 * k }), append: marked }));
     const box = { parentNode: { dataset: { i: "1" } }, children: squares, clientWidth: 60, append: marked };
     const read = (plot, pointerType, clientX) => plot.on.pointermove({ target: { closest: (sel) => (sel === ".ch-p" ? box : null) }, pointerType, clientX });
@@ -2198,9 +2200,14 @@ test("a chart of days is one request, with no host and no ranges, and a square i
     assert.deepEqual(marks, []);    // a finger's tap on a card opens it
     read(fig.plot, "mouse", 125);
     assert.deepEqual([shown(), marks.length], [["yesterday failed"], 2]);    // the ring on the square, and the box
+    assert.equal(marks.find((e) => e.className === "day-at").owner, squares[1]);
     read(fig.plot, "mouse", 119);    // between two squares: the one before
     assert.deepEqual(shown(), [`${day(0)} not measured`]);
     listeners.pointermove({ target: document.getElementById("cards"), pointerType: "mouse" });
+    assert.deepEqual(marks, []);
+    // a mouse that leaves the window, or a page scrolled from under it, sends the page no move: the chart's own leave does
+    read(fig.plot, "mouse", 125);
+    fig.plot.on.pointerleave({ pointerType: "mouse" });
     assert.deepEqual(marks, []);
     gets.keptAnswer = { ...KEPT, output: block };
     await openCve(true);
@@ -2210,6 +2217,7 @@ test("a chart of days is one request, with no host and no ranges, and a square i
     read(whole.plot, "touch", 90);    // left of the first
     assert.deepEqual(shown(), [`${day(0)} not measured`]);
     read(whole.plot, "touch", 400);
+    whole.plot.on.pointerleave({ pointerType: "touch" });    // a finger that lifts: what it read stays
     assert.deepEqual(shown(), ["today mended the same day"]);
     listeners.pointerdown({ target: panelBody() });
     assert.deepEqual(marks, []);
@@ -2292,6 +2300,28 @@ test("a reader at the end of a case stays there when a chart is drawn, and one w
       pollTimers.length = 0;
     }
   }, (q) => new Promise((r) => { release[q.metric] = () => r({}); }));
+});
+
+test("a case that fits its panel follows its chart past it while a turn goes", () => {
+  let release;
+  return withCharts(async () => {
+    const panel = panelBody();
+    const was = panel.scrollHeight;
+    Object.defineProperty(panel, "scrollHeight", { configurable: true, set() {},
+      get: () => 2000 + 100 * panel.descendants().filter((e) => e.tagName === "FIGURE" && e.plot.html).length });
+    panel.clientHeight = 2000;    // nothing to scroll yet: the reader is at its end without having gone there
+    try {
+      pollTimers.length = 0;
+      await showCase(talk(409, { state: "running" }, { lines: [ln(1, "claude", CHART({ metric: "grows.fits" }))] }));
+      panel.scrollTop = 0;
+      release();
+      await settle();
+      assert.equal(panel.scrollTop, 2100);
+    } finally {
+      Object.defineProperty(panel, "scrollHeight", { configurable: true, enumerable: true, writable: true, value: was });
+      pollTimers.length = 0;
+    }
+  }, () => new Promise((r) => { release = () => r({}); }));
 });
 
 test("a tool's own numbers on a card are drawn once", async () => {
@@ -2421,18 +2451,36 @@ test("a chart asked for a while ago stands at once, while the new answer is on i
   }, async () => (await silent, {})).finally(() => { Date.now = realNow; });
 });
 
-test("a history that is refused is not asked for again at each poll, as one that got no answer is", () =>
-  withCharts(async ({ asked, at }) => {
+test("a history that is refused is not asked for again at each poll, as one that got no answer is", () => {
+  const realNow = Date.now;
+  let ahead = 0;
+  Date.now = () => realNow() + ahead;
+  return withCharts(async ({ asked, at }) => {
     const c = talk(4092, { state: "running" }, { lines: [ln(1, "claude", CHART({ metric: "no.such", since: "30d" }))] });
     pollTimers.length = 0;
     await showCase(c);
     await settle();
     assert.equal(said(at(panelBody())[0]).split(")")[0], "no.such: no data (404 no history");
+    ahead = 61000;    // a case's chart stands as it was opened, a refused one too: a minute on, it isn't asked for
     pollAnswers.push(answer(c, {}, []));
     await fire();
     await settle();
     assert.equal(asked.length, 1);
     pollTimers.length = 0;
+  }, () => ({ error: "no history" })).finally(() => { Date.now = realNow; });
+});
+
+test("a card's chart whose history is refused is asked for once a minute, not at each poll", () =>
+  withCharts(async ({ asked }) => {
+    const card = { id: "power", tool: "power", title: "Power", order: 1, color: "green",
+      sections: [{ host: "hub", run_id: 1, updated: T, grey: null, color: "green", markdown: CHART({ metric: "card.refused" }) }] };
+    for (let polls = 0; polls < 2; polls++) {
+      statuses.length = 0;
+      statuses.push({ ...status(T, []), run_code: "code-9", cards: [card] });
+      await poll();
+      await settle();
+    }
+    assert.equal(asked.length, 1);
   }, () => ({ error: "no history" })));
 
 // a tap on a button that a renderer made: it opens the panel for its run

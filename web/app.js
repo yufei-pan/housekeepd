@@ -893,6 +893,9 @@ function fillChart(fig, plot, ranged) {
   chartSizes?.observe(plot);
   for (const type of ["pointerdown", "pointermove"]) plot.addEventListener(type, (e) => readUnder(c, e));
   plot.addEventListener("pointercancel", unread);    // the finger scrolls after all
+  // beside the page's own listener below: a mouse that leaves the window from a chart, or a page scrolled from under it,
+  // moves over nothing else
+  plot.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") unread(); });
   if (ownNumbers(spec)) {
     drawChart(c);
     return;
