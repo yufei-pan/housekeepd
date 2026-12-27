@@ -1286,7 +1286,9 @@ same places as a colour span and by the same rule: a tool's own text alone makes
 braces and Claude's words keep theirs as written. A number outside 0 to 100 is drawn as the nearer end, and what holds no
 plain number stays as written. The page draws it 10 px high (`md.js` `bar`, `style.css` `.bar`), in a line about five words
 long, and alone in a table's cell as wide as the other columns leave (`.barred`, the table at most 420 px wide); the terminal
-draws ten cells, `█████┃███░` (`term.bar`). The number it stands for is always text beside it, so plain text drops the bar
+draws ten cells, and with a mark one column more for it, between two of them, `█████┃████░` (`term.bar`), rounded as the fill
+is: a bar a tenth or more short of its mark shows an empty cell before it, and one that is not past it has no filled cell
+behind it. The number it stands for is always text beside it, so plain text drops the bar
 (`blocks.strip_bars`, in `strip_spans`): a push, the digest, a title, a finding's words, and what the triage model reads of
 a tool's output (`Triage._run_tool`; the case's timeline keeps it). A pipe and `--raw` keep it as written, as a colour span.
 

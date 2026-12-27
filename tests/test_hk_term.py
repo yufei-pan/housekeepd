@@ -1901,16 +1901,30 @@ def test_session_names_are_drawn_safe():
     assert "evil�]0;owned�\\u202e" in plain(out)    # ESC and BEL U+FFFD, the bidi mark written out
 
 
-def test_a_bar_is_ten_cells_with_its_mark_beside_the_number():
-    drawn = {"93/50": "█████┃███░", "48/76": "█████░░┃░░", "100/99.5": "█████████┃", "100/100": "█████████┃", "0/0": "┃░░░░░░░░░",
-             "97": "██████████", "250": "██████████", "44.9": "████░░░░░░", "0": "░░░░░░░░░░", "-5/50": "░░░░░┃░░░░"}
+def test_a_bar_is_ten_cells_with_its_mark_between_two_of_them():
+    drawn = {"93/50": "█████┃████░", "48/76": "█████░░░┃░░", "100/99.5": "██████████┃", "100/100": "██████████┃", "0/0": "┃░░░░░░░░░░",
+             "97": "██████████", "250": "██████████", "44.9": "████░░░░░░", "0": "░░░░░░░░░░", "-5/50": "░░░░░┃░░░░░"}
     for text, bar in drawn.items():
         assert render_stream("used {{bar:%s}} now" % text, 80, False) == "used %s now\n" % bar, text
-    assert render_stream("{{bar:48/76}} 48%", 80, True) == "\x1b[34m█████\x1b[0m\x1b[2m░░\x1b[0m┃\x1b[2m░░\x1b[0m 48%\n"
+    assert render_stream("{{bar:48/76}} 48%", 80, True) == "\x1b[34m█████\x1b[0m\x1b[2m░░░\x1b[0m┃\x1b[2m░░\x1b[0m 48%\n"
+
+
+def test_a_bar_short_of_its_mark_shows_it_and_one_that_is_not_has_nothing_behind_it():
+    """The mark stands between two cells and is rounded as the fill is: cut down, and on top of a cell, it made a bar up to 14
+    points short of it look on pace."""
+    for mark in range(101):
+        for value in range(101):
+            line = render_stream("{{bar:%d/%d}}" % (value, mark), 80, False).rstrip("\n")
+            before, behind = line.split("┃")
+            assert len(before + behind) == 10
+            if mark - value >= 10:    # a whole cell short, or more: seen
+                assert "░" in before, (value, mark)
+            if value <= mark:
+                assert "█" not in behind, (value, mark)
     for text in ("`{{bar:5}}`", "{{bar:x}}"):
         assert render_stream(text, 80, False) == text + "\n"
     rows = "|  |  |  |\n|---|---|---|\n| A | {{bar:93/50}} | 93% |\n| Long name | {{dim:no data}} | |"    # a head with no heading
-    assert render_stream(rows, 80, False).split("\n")[:2] == ["A          █████┃███░  93%", "Long name  no data"]
+    assert render_stream(rows, 80, False).split("\n")[:2] == ["A          █████┃████░  93%", "Long name  no data"]
     assert render_stream("```status\nwarn [k] {{bar:5}} 5%\n```", 80, False) == "● warn: {{bar:5}} 5%\n"    # a finding is no tool's markdown
 
 

@@ -108,15 +108,18 @@ BAR_CELLS = 10    # of a bar: a tenth each, as near as the number beside it need
 
 
 def bar(value, mark=None):
-    """`███████░░░`, or `█████┃██░░` with its mark in the cell it falls in, on top of what the bar shows there."""
+    """`███████░░░`, or `█████┃██░░░` with its mark between two cells, one column more. The mark is rounded as the fill is, so
+    a bar a tenth or more short of it shows a cell of that, and one that is not past it has nothing filled behind it."""
     cells = "█" * int(value / 100 * BAR_CELLS + 0.5)
     cells += "░" * (BAR_CELLS - len(cells))
-    at = BAR_CELLS if mark is None else min(BAR_CELLS - 1, int(mark / 100 * BAR_CELLS))
 
     def drawn(part):
         full = part.rstrip("░")
         return _marked("note", full) + _marked("dim", part[len(full):])
-    return drawn(cells[:at]) + ("" if mark is None else "┃" + drawn(cells[at + 1:]))
+    if mark is None:
+        return drawn(cells)
+    at = int(mark / 100 * BAR_CELLS + 0.5)
+    return drawn(cells[:at]) + "┃" + drawn(cells[at:])
 
 
 def _mark(text):
