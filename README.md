@@ -1168,7 +1168,8 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   host. A finding past that is on the card alone until there is room. A line on top of the card says so for either.
 - `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first, which leaves it no
   colour span, bar, link or image.
-- `hktool.bar(93)` is a bar that shows how full something is, 0 to 100, and `hktool.bar(93, 50)` has a line on it at 50 (where
+- `hktool.bar(93, kind="disk")` is a bar that shows how full something is, 0 to 100, in the colour of its kind (`cpu`, `memory`, `gpu`,
+  `disk`, `plan`; none: blue), and `hktool.bar(93, 50)` has a line on it at 50 (where
   it should be by now), in card text or a table's cell; alone in its cell it takes the width the other columns leave. Write
   the number beside it: a push, the digest and the triage model get no bar.
 - A finding can be marked `kind="security"`, `"hog"` or `"detector"`, with `hold=` for a hog and `known=` for an

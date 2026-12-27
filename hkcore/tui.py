@@ -147,11 +147,12 @@ def _case_meta(c):
     return str(c.get("claude_label") or c.get("kind") or "case")
 
 
-def row_line(row, width, color=True):
-    """(safe text, style) of one row, cut to `width`: a finding's case tag is kept whole, as the dashboard keeps it."""
+def row_line(row, width, color=True, hues=None):
+    """(safe text, style) of one row, cut to `width`: a finding's case tag is kept whole, as the dashboard keeps it. A
+    finding's and a case's host has its colour of `hues`."""
     it = row.item
     if row.kind == "finding":
-        return term.clip(term._tagged(it, width, True, color), width), term.LEVEL_STYLE.get(it.get("level"), None)
+        return term.clip(term._tagged(it, width, True, color, hues), width), term.LEVEL_STYLE.get(it.get("level"), None)
     if row.kind == "prompt":
         text = "prompt %s: %s · case %s on %s: %s" % (it.get("id"), it.get("say") or "", it.get("case"), it.get("host"),
                                                       it.get("title") or "")
@@ -159,8 +160,8 @@ def row_line(row, width, color=True):
     if row.kind == "turn":
         text = "case %s %s: %s" % (it.get("case"), it.get("words") or it.get("state") or "", it.get("title") or "")
         return term.clip(term.safe(text), width), "yellow" if it.get("state") == "waiting" else None
-    text = term._case_line(it) + ("" if row.group == NEED else " · " + _case_meta(it))
-    return term.clip(term.safe(text), width), term._case_style(it)
+    text = term._case_line(it, hues) + term.safe("" if row.group == NEED else " · " + _case_meta(it))
+    return term.clip(text, width), term._case_style(it)
 
 
 def list_head(status):
@@ -172,7 +173,7 @@ def list_head(status):
     return head
 
 
-def list_body(rows, index, width, color=True):
+def list_body(rows, index, width, color=True, hues=None):
     """The list's body: each group under its heading with its rows numbered, the row at `index` marked; and that
     row's place in the body, which the window scrolls to."""
     digits = len(str(len(rows))) if rows else 1
@@ -183,7 +184,8 @@ def list_body(rows, index, width, color=True):
             body.append(("", None))
             body.append((group + ":", "bold"))
         lead = "%s%*d " % ("> " if i == index else "  ", digits, i + 1)
-        text, style = row_line(row, max(1, width - len(lead)), color)
+        # the marked row is drawn reversed, where a colour of its own would be a block over the name
+        text, style = row_line(row, max(1, width - len(lead)), color, None if i == index else hues)
         if i == index:
             at = len(body)
             style = " ".join(s for s in ("reverse", style) if s)
@@ -274,7 +276,7 @@ def card_of(status, tool, host):
 def finding_lines(f, status, width):
     """A finding's own lines: its line, what it is and since when, the why of its case."""
     now = status.get("generated") or time.time()
-    out = [(term._tagged(f, 10 ** 6, True), term.LEVEL_STYLE.get(f.get("level")))]
+    out = [(term._tagged(f, 10 ** 6, True, hues=term._hues(status)), term.LEVEL_STYLE.get(f.get("level")))]
     out.append((term.safe("%s · %s · open %s" % (f.get("level"), f.get("tool"), _age(f.get("since"), now))), "dim"))
     why = next((c.get("why") for c in status.get("open_cases") or [] if isinstance(c, dict)
                 and c.get("id") == f.get("case") and c.get("why")), None)
@@ -290,12 +292,13 @@ def card_lines(f, status, width, history=None, color=True):
         return []
     now = status.get("generated") or time.time()
     title, sec = card
-    out = hard_wrap([(term.safe("%s · %s · %s" % (title, sec.get("host"), _age(sec.get("updated"), now)
-                                                  if sec.get("updated") else "no data")), "bold")], width)
+    hues = term._hues(status)
+    out = hard_wrap([(term._named(title, hues) + " · " + term._named(sec.get("host"), hues) + " · "
+                      + (_age(sec.get("updated"), now) if sec.get("updated") else "no data"), "bold")], width)
     if sec.get("grey"):
         out += hard_wrap([(term.safe("○ " + str(sec["grey"])), "grey")], width)
     if sec.get("markdown"):
-        out += term.section_lines(sec, width, history, color)
+        out += term.section_lines(sec, width, history, color, hues=hues)
     return out
 
 
@@ -749,7 +752,7 @@ class ListView(View):
         self.rows, self.index = rows, max(0, index)    # what the next key acts on: this frame's rows
         self.at = rows[self.index].key if rows else None
         head = list_head(app.status)
-        body, at = list_body(rows, self.index, width, app.color)
+        body, at = list_body(rows, self.index, width, app.color, term._hues(app.status))
         over = [line for t, s in head if term.vwidth(t) > width for line in titled(t, width, s)[1]]
         if over:
             body, at = over + body, None if at is None else at + len(over)
@@ -868,7 +871,7 @@ class FindingView(ItemView):
                 own = [("This finding is no longer listed: it closed, or was dismissed.", "yellow")] + own
             self._cache = (at, (own, card_lines(self.f, app.status, width, app.history, app.color)))
         own, card = self._cache[1]
-        head = [(term.safe("finding · %s · %s" % (self.f.get("host"), self.f.get("tool"))), "bold")]
+        head = [("finding · %s · %s" % (term._named(self.f.get("host"), term._hues(app.status)), term.safe(self.f.get("tool"))), "bold")]
         taps = [] if self.gone else finding_taps(self.f)
         extra = [] if self.gone else hard_wrap(page_only_lines(self.f), width)
         return self.item_frame(app, head, own, extra, card, taps, width, height)

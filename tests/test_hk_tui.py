@@ -198,6 +198,27 @@ def test_the_cursor_row_is_reverse_and_each_row_has_its_levels_colour():
     assert style["  9 "] == "blue"    # an idea, level note
 
 
+def test_a_hosts_name_has_its_colour_in_the_list_and_in_a_findings_view_but_not_in_the_marked_row():
+    st = status()
+    st["hosts"] = [{"name": "hub", "color": "blue"}, {"name": "gpu1", "color": "pink"}]
+    view = tui.ListView()
+    view.at = tui.rows_of(st)[1].key
+    row = {t[:4]: term.paint(t, s, True) for t, s in view.frame(_app(st), 100, 30)}
+    blue, pink = "38;5;69mhub\x1b[0m", "38;5;205mgpu1\x1b[0m"
+    assert pink in row["  3 "] and blue in row["  4 "]    # a finding and a case
+    assert "hub" in row["> 2 "] and "38;5;" not in row["> 2 "]    # reversed, a colour would be a block over the name
+    f = st["findings"][0]
+    painted = [term.paint(t, s, True) for t, s in tui.finding_lines(f, st, 80) + tui.card_lines(f, st, 80)]
+    assert sum(blue in line for line in painted) == 2 and painted[0].count(blue) == 1    # its line, its card's heading
+    f, card = {**f, "tool": "nights"}, {"id": "n", "tool": "nights", "title": "hub", "sections": [
+        {"host": "hub", "updated": NOW, "markdown": '```chart\n{"days": 1, "metric": "x.ok"}\n```'}]}
+    days = {"days": [0], "words": {}, "rows": [{"name": "hub", "host": "hub", "days": ["good"]}]}
+    card = [term.paint(t, s, True) for t, s in tui.card_lines(f, {**st, "cards": [card]}, 80, lambda metric, spec: days)]
+    assert card[0].count(blue) == 2 and blue in card[1]    # a card that is all the host's own, and its row in a chart of days
+    assert blue in term.paint(*tui.FindingView(f).frame(_app(st), 100, 30)[0], True)
+    assert all("38;5;" not in term.paint(t, s, True) for t, s in tui.finding_lines(f, status(), 80))
+
+
 def test_an_empty_list_says_nothing_is_open():
     lines = texts(tui.ListView().frame(_app({}), 60, 6))
     assert lines[1:3] == ["", "Nothing is open."] and lines[-1] == tui.LIST_KEYS and len(lines) == 6

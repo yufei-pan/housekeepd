@@ -566,6 +566,21 @@ def test_every_text_the_page_writes_itself_goes_through_set_text_and_every_confi
     assert not re.search(r"\bcreateTextNode\s*\(", code)
 
 
+def test_the_page_and_the_terminal_know_the_same_colours():
+    """Each colour a host or a kind of bar can have is one on the page, in light and in dark, and one in the terminal; and a
+    kind of bar has the same on both."""
+    from hkcore.blocks import BAR_HUES
+    from hkcore.config import HUES
+    css = _without_comments("style.css", (WEB / "style.css").read_text())
+    light, dark = (re.findall(r"--h-(\w+): (#[0-9a-f]{6});", part) for part in css.split("prefers-color-scheme: dark", 1))
+    assert [n for n, _ in light] == [n for n, _ in dark] == list(HUES) and len({c for _, c in light + dark}) == 2 * len(HUES)
+    assert re.findall(r"^\.h-(\w+) \{ --h: var\(--h-(\w+)\); \}$", css, re.M) == [(h, h) for h in HUES]
+    code = (WEB / "md.js").read_text()
+    assert json.loads(re.search(r"const HUES = new Set\((\[.*?\])\);", code).group(1)) == list(HUES)
+    assert dict(json.loads(re.search(r"const BAR_HUES = new Map\((\[.*?\])\);", code).group(1))) == BAR_HUES
+    assert set(BAR_HUES.values()) <= set(HUES) and list(term.HUE_CODES) == list(HUES) and len(term.MARKED) <= 16
+
+
 def test_the_page_has_the_cases_section_and_no_text_under_13px():
     html = (WEB / "index.html").read_text()
     assert '<details id="closed" class="fold">' in html    # the longest part of the page after the cards, and nothing to do

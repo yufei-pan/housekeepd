@@ -230,8 +230,14 @@ rises then. A stopped filesystem with recorded errors gets both findings, neithe
 stopped, this one that it has errors. A count that can't be read (no file under that name, an unreadable one, text that
 is not a decimal number) is `unknown [fserrors:<mount>]`, which holds an open finding and opens none.
 
-**The fullest disks.** Under its lines the host card has a row for each of its three fullest disks: mount, a bar, the percent
-in its finding's colour, what is free (`fullest`). A pool's own disks have none where the pool is measured itself: their
+**The card's bars.** The host card opens with what fills up, a row each: the CPU with its temperature, the memory and each of
+the three fullest disks with what is free (name, bar, percent in its colour). Under them stand the lines of what else there is
+of the CPU and the memory, the disks' health and the network. The GPU card has two rows for each GPU: how busy it is, with its
+temperature and power, and how full its memory is. That is VRAM on a card with memory chips of its own, which the driver names
+the maker of (`mem_info_vram_vendor`), however much of the host's memory it may map; an APU's is what it maps of the host's
+(GTT) when that is the larger part.
+
+**The fullest disks** (`fullest`). A pool's own disks have no row where the pool is measured itself: their
 fill is its fill, and a mergerfs pool says which they are in its daemon's command line (`pool_members`: the branches, paths or
 globs, before its mount point, matched part by part as glob(3) expands them for mergerfs: a `*` stops at a `/`). Nor has a
 filesystem under 2 GiB (`SMALL_FS`): boot partitions and the system's own mounts,
@@ -1286,7 +1292,9 @@ plain in a push, the digest and a title quoted into the notes.
 
 `{{bar:93}}` is a bar, how full something is from 0 to 100, and `{{bar:93/50}}` one with a mark at 50 (`hktool.bar`), in the
 same places as a colour span and by the same rule: a tool's own text alone makes one, since `cell()` breaks up a name's
-braces and Claude's words keep theirs as written. A number outside 0 to 100 is drawn as the nearer end, and what holds no
+braces and Claude's words keep theirs as written. A word after the numbers says what it is of, `{{bar:93 cpu}}` (`cpu`,
+`memory`, `gpu`, `disk`, `plan`), and gives it that kind's colour, one of *The colours that tell things apart*, the same on
+every card (`BAR_HUES`); a bar with none, or with another word, is the page's blue. A number outside 0 to 100 is drawn as the nearer end, and what holds no
 plain number stays as written. The page draws it 10 px high (`md.js` `bar`, `style.css` `.bar`), in a line about five words
 long, and alone in a table's cell as wide as the other columns leave (`.barred`, the table at most 420 px wide); the terminal
 draws ten cells, and with a mark one column more for it, between two of them, `█████┃████░` (`term.bar`), rounded as the fill
@@ -1294,6 +1302,17 @@ is: a bar a tenth or more short of its mark shows an empty cell before it, and o
 behind it. The number it stands for is always text beside it, so plain text drops the bar
 (`blocks.strip_bars`, in `strip_spans`): a push, the digest, a title, a finding's words, and what the triage model reads of
 a tool's output (`Triage._run_tool`; the case's timeline keeps it). A pipe and `--raw` keep it as written, as a colour span.
+
+**The colours that tell things apart.** Eight, none near the green, amber and red that say how something is (`config.HUES`:
+blue, violet, pink, cyan, lime, clay, plum, slate): five of them are the kinds of bar, and a host has one when its table in
+`hosts.toml` says so (`color = "pink"`), so the eye finds a machine whose row or card has moved. The status carries it with the
+host (`hosts[].color`), and the clients draw it where a host's name stands by itself: a finding's and a case's row, a card's
+section and its shared line, on the page a prompt's too, and over a card that is all the host's own a band (the page) or its
+title (the terminal). A name inside a sentence has none. On the page the name stays in the text's colour on a tint of its own, with a line of it before the name, as coloured
+words mean a level there; in the terminal, which has no tint that every scheme can read, the name has the colour. Colour never
+says anything alone: the name and the number are always beside it. A word that is no such colour is said on stderr at the start,
+and that host's name has none. Each colour is a pair, for light and for dark, in `web/style.css`, and one of the terminal's 256
+in `term.HUE_CODES`; a test holds the page, the terminal and the config to one list.
 
 Text from outside is read in one pass, so that reading it costs its length: every pattern that a tool's output, a
 finding's words or the model's reply meets (`blocks.py`, `term.py`, `triage.py`, `engine.py`, `web/md.js`), and the one

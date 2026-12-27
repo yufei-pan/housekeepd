@@ -18,6 +18,14 @@
   --blue-bg: #eaf1fc;
   --on-fill: #ffffff;    /* text on a filled button */
   --focus: #2563c9;
+  --h-blue: #2d74ca;
+  --h-violet: #7c5ec2;
+  --h-pink: #b7447e;
+  --h-cyan: #0b909b;
+  --h-lime: #7b8b1d;
+  --h-clay: #8e5433;
+  --h-plum: #834288;
+  --h-slate: #627180;
   --shadow: 0 1px 2px rgba(16, 24, 40, 0.06);
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
   color-scheme: light dark;
@@ -41,6 +49,14 @@
     --blue-bg: #17233a;
     --on-fill: #0b0e12;
     --focus: #6ea2ff;
+    --h-blue: #60a7ff;
+    --h-violet: #ac8ff8;
+    --h-pink: #ee76af;
+    --h-cyan: #47c5d2;
+    --h-lime: #adbf59;
+    --h-clay: #bf825f;
+    --h-plum: #b36fb7;
+    --h-slate: #91a0b1;
     --shadow: none;
   }
 }
@@ -71,11 +87,26 @@ code, pre { font-family: var(--mono); font-size: max(13px, 0.86em); }
 .c-fail { color: var(--red); font-weight: 600; }
 .c-dim { color: var(--muted); }
 .error, .bad { color: var(--red); }
-/* a bar in tool text ({{bar:93/50}}, md.js bar()): the page's blue on a lighter step of it, the mark in the text's colour with
-   the card's own around it, a little taller than the bar. In a line it is as wide as four or five words */
+/* The colours that tell things apart, none near the levels' green, amber and red (hkcore/config.py HUES): each kind of bar has
+   one, and each machine. A machine's is a tint behind its name wherever it stands, with a line of it before the name, and a
+   band over a card that is all its own: the name stays in the text's colour, as red or amber words mean something here */
+.h-blue { --h: var(--h-blue); }
+.h-violet { --h: var(--h-violet); }
+.h-pink { --h: var(--h-pink); }
+.h-cyan { --h: var(--h-cyan); }
+.h-lime { --h: var(--h-lime); }
+.h-clay { --h: var(--h-clay); }
+.h-plum { --h: var(--h-plum); }
+.h-slate { --h: var(--h-slate); }
+.fname.hue { background: color-mix(in srgb, var(--h) 20%, transparent); box-shadow: inset 3px 0 0 var(--h); border-radius: 3px;
+  padding: 0 5px 0 8px; }
+.card.hue { box-shadow: inset 0 5px 0 var(--h); padding-top: 11px; }
+/* a bar in tool text ({{bar:93/50}}, md.js bar()): its kind's colour, or the page's blue, on a lighter step of it, the mark
+   in the text's colour with the card's own around it, a little taller than the bar. In a line it is as wide as four or five words */
+.bar:not([class*="h-"]) { --h: var(--blue); }    /* and never the card's, a machine's */
 .bar { width: 10em; max-width: 40%; height: 10px; overflow: visible; }
-.bar-all { fill: var(--blue); opacity: 0.18; }
-.bar-full { fill: var(--blue); }
+.bar-all { fill: var(--h); opacity: 0.18; }
+.bar-full { fill: var(--h); }
 .bar-mark { stroke: var(--text); stroke-width: 2; }
 .bar-gap { stroke: var(--surface); stroke-width: 6; }
 

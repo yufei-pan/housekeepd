@@ -14,6 +14,9 @@ import zoneinfo
 
 INSTALL_DIR = Path("/usr/local/lib/housekeepd")
 LOCALTIME = "/etc/localtime"
+# The colours that tell things apart, none near the levels' green, amber and red: a machine's own (hosts.toml `color`) and each
+# kind of bar's (blocks.BAR_HUES). What each looks like: web/style.css `.h-*` and term.HUE_CODES.
+HUES = ("blue", "violet", "pink", "cyan", "lime", "clay", "plum", "slate")
 
 _BOOL = {"true": True, "yes": True, "on": True, "y": True, "1": True,
          "false": False, "no": False, "off": False, "n": False, "0": False}
@@ -47,6 +50,7 @@ class Host:
     may_be_off: bool
     aliases: list
     off_limits: list = field(default_factory=list)    # path globs its tools never stat (off-limits.txt in every tar)
+    color: str = ""    # the colour its name has on the page and in the terminal, one of HUES
 
 
 def _off_limits(value):
@@ -79,6 +83,17 @@ def _is_off_limits_key(key):
     return re.fullmatch(r"offlimits?", re.sub(r"[-_\s]", "", str(key)).lower()) is not None
 
 
+def _hue(t, where):
+    """A host's `color` (or `colour`, in any case), "" for none; and for a word that is no colour "" too, said on stderr: a
+    daemon never stops over how a name looks."""
+    value = next((v for k, v in t.items() if k.strip().lower() in ("color", "colour")), "")
+    word = str(value).strip().lower()
+    if word and word not in HUES:
+        sys.stderr.write("%s color: %r is none of %s: its name has no colour\n" % (where, value, ", ".join(HUES)))
+        return ""
+    return word
+
+
 def load_hosts(path):
     """The hosts in file order. address defaults to the name; off_limits (path globs) to none."""
     path = Path(path)
@@ -108,7 +123,8 @@ def load_hosts(path):
                           address=field_of("address", str, name), ssh_options=field_of("ssh_options", options, []),
                           may_be_off=field_of("may_be_off", parse_bool, False),
                           aliases=field_of("aliases", str_list, []),
-                          off_limits=_off_limits_of(t, "%s: [%s]" % (path, name))))
+                          off_limits=_off_limits_of(t, "%s: [%s]" % (path, name)),
+                          color=_hue(t, "%s: [%s]" % (path, name))))
     return hosts
 
 

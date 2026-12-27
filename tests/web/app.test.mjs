@@ -2204,15 +2204,18 @@ test("a line's state is asked for with its history, and what is read under a fin
 test("a chart of days is one request, with no host and no ranges, and a square is read by the mouse on a card and by a finger in its detail", () => {
   const block = CHART({ days: 3, metrics: ["updates.ok", "copy.ok"], names: ["", "copy"] });
   const answer = { days: [T - 2 * 86400, T - 86400, T], words: { good: "good", failed: "failed", mended: "mended the same day", none: "not measured" },
-    rows: [{ name: "hub", days: ["good", "good", "good"] }, { name: "copy", days: ["none", "failed", "mended"] }] };
+    rows: [{ name: "hub", host: "hub", days: ["good", "good", "good"] }, { name: "copy", host: "hub", days: ["none", "failed", "mended"] }] };
   return withCharts(async ({ asked, at }) => {
-    statuses.push({ ...status(T, []), run_code: "code-9", cards: [{ id: "nights", tool: "nights", title: "Nights", order: 1, color: "green",
+    statuses.push({ ...status(T, []), run_code: "code-9", hosts: [{ name: "hub", color: "blue" }], cards: [{ id: "nights", tool: "nights", title: "Nights", order: 1, color: "green",
       sections: [{ host: "hub", run_id: 1, updated: T, grey: null, color: "green", markdown: block }] }] });
     await poll();
     await settle();
     const [fig] = at(document.getElementById("cards"));
     assert.deepEqual(asked, ["/api/days?days=3&metric=updates.ok&name=&metric=copy.ok&name=copy"]);
     assert.match(fig.plot.html, /aria-label="hub: good"/);
+    // the row a host names alone has the host's colour, and another result's of that host has none
+    assert.deepEqual([...fig.plot.html.matchAll(/<span class="day-n">(.*?)<\/span><span class="ch-p/g)].map((m) => m[1]),
+      ['<span class="fname hue h-blue">hub</span>', "copy"]);
     const { when } = await import("../../web/chart.js");
     const day = (n) => when(answer.days[n], T, false);
     assert.ok(fig.plot.html.includes(`aria-label="copy: ${day(0)} not measured, yesterday failed, today mended the same day"`), fig.plot.html);
@@ -4194,7 +4197,8 @@ test("suggestions are listed once, under the notes", async () => {
   assert.deepEqual(idsIn("cases-open"), [42]);    // an accepted one is a normal case now
   assert.equal(document.getElementById("suggestions").hidden, false);
   const first = document.getElementById("suggestion-list").children[0];
-  assert.ok(first.textContent.includes("hub, web1") && first.textContent.includes("two hosts"));
+  assert.deepEqual(byClass(first, "fname").map((e) => e.textContent), ["hub", "web1"]);
+  assert.ok(byClass(first, "fhost")[0].text === ", " && first.textContent.includes("two hosts"));
   assert.ok(first.descendants().some((e) => e.tagName === "A" && e.getAttribute("href") === "#case/40"));
   assert.equal(byClass(first, "since").length, 1);
 });
@@ -4239,7 +4243,9 @@ test("a suggestion's page shows the body as text-only markdown", async () => {
   await showCase(ideaPage(50, { title: "A long look", hosts: ["hub", "web1"] }));
   const body = byClass(panelBody(), "idea-body")[0];
   assert.ok(body.html.includes("<strong>Why</strong>") && body.html.includes("<li>one</li>"));
-  assert.equal(document.getElementById("panel-title").textContent, "hub, web1 · A long look");
+  const title = document.getElementById("panel-title");
+  assert.deepEqual(byClass(title, "fname").map((e) => e.textContent), ["hub", "web1"]);    // each name an element, for its colour
+  assert.ok(title.textContent.endsWith(" · A long look"));
   assert.equal(byClass(panelBody(), "evidence").length, 0);    // the body is shown once
   const kids = panelBody().children;
   assert.ok(kids.indexOf(body) < kids.indexOf(byClass(panelBody(), "timeline")[0]));
@@ -6293,6 +6299,34 @@ test("the hosts with nothing to read share a card's last line, as old as the old
   assert.equal(all.children.length, 2);    // the head and that line
   const none = await showsFolded([]);
   assert.deepEqual([headsOf(none), byClass(none, "fold-host")], [FLEET, []]);
+});
+
+test("a host's name has its own colour wherever it stands, and a card that is all its own a band of it", async () => {
+  const hosts = [{ name: "hub", color: "blue" }, { name: "vps", color: "pink" }, { name: "vm1", color: "red" }, { name: "router" }];
+  statuses.length = 0;
+  statuses.push({ ...status(T, [{ ...SMBD, key: "hue" }]), run_code: "code-9", hosts, open_cases: [row(40, { hosts: ["hub", "vps"] })],
+    cards: [{ ...TWO_HOSTS, title: "Hues", sections: FLEET.map((h) => secOf(h)), folded: ["vps", "router"] }, { ...PER_HOST, title: "vps", order: 1, folded: [] }] });
+  await poll();
+  await settle();
+  const hues = (e) => byClass(e, "fname").map((n) => [n.textContent, n.className]);
+  const [blue, pink] = ["fname hue h-blue", "fname hue h-pink"];
+  assert.deepEqual(hues(document.getElementById("need")), [["hub", blue]]);
+  assert.deepEqual(hues(document.getElementById("suggestion-list")), [["hub", blue], ["vps", pink]]);
+  const [own, many] = document.getElementById("cards").children;
+  assert.deepEqual([own.className, hues(own)], ["card c-amber hue h-pink", []]);
+  // a colour the page doesn't know, a level's say, and a host with none: the name alone
+  assert.deepEqual([many.className, hues(many)], ["card c-amber", [["hub", blue], ["vm1", "fname"], ["router", "fname"], ["vps", pink]]]);
+  // and in the detail: over each host's part, and in its title
+  for (const h of FLEET) for (const t of ["updates", "host"]) gets[`/api/detail?tool=${t}&host=${h}`] = { ...KEPT, tool: t, host: h };
+  const title = document.getElementById("panel-title");
+  await goTo("#card/updates");
+  assert.deepEqual(hues(panelBody()), [["hub", blue], ["router", "fname"], ["vm1", "fname"], ["vps", pink]]);
+  await goTo("#card/updates/vps");
+  assert.deepEqual(hues(title), [["vps", pink]]);
+  await goTo("#card/host%40vps/vps");
+  assert.deepEqual(hues(title), [["vps", pink]]);
+  await showCase({ ...CASE, id: 4040, host: "hub" });
+  assert.deepEqual(hues(title), [["hub", blue]]);
 });
 
 test("a tap on a name in the shared line opens that host's detail, and one beside the names the whole card's", async () => {

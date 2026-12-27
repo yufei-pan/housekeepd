@@ -25,7 +25,7 @@ from collections import namedtuple
 from pathlib import Path
 
 import hktool
-from hktool import Report, cell, color
+from hktool import Report, bar, cell, color
 
 # hwstat colours these red (its `graded(..., warn, crit)` crit values: edge 92, hotspot 105, memory 100)
 TEMP_RED_C = (("edge", "edge", 92), ("hotspot", "hotspot", 105), ("mem", "memory", 100))
@@ -33,6 +33,7 @@ TEMP_RED_C = (("edge", "edge", 92), ("hotspot", "hotspot", 105), ("mem", "memory
 GUFO_NAMES = ("gufo", ".gufo-wrapped")
 GUFO_NON_TEXT = ("tts", "asr", "image", "video")
 GIB = 1024.0 ** 3
+AMDGPU_IDS = "/usr/share/libdrm/amdgpu.ids"    # comes with Mesa: what each device and revision is sold as
 REPLY_MAX = 1 << 18
 #   bytes of one reply: 14 times the largest real one, a model server's /metrics of 18 KB
 ASK_S = 5
@@ -159,13 +160,25 @@ def lspci_line(bus):
         return ""
 
 
+def product_name(dev_path, ids):
+    """The card's own name by its device and revision, as libdrm's list has it, e.g. 'Radeon RX 6600M', or None."""
+    device, revision = read_text(dev_path + "/device"), read_text(dev_path + "/revision")
+    if device and revision:
+        for line in (read_text(ids) or "").splitlines():    # 73FF,\tC3,\tAMD Radeon RX 6600M
+            row = [x.strip() for x in line.split(",", 2)]
+            if len(row) == 3 and ["0x" + x.lower() for x in row[:2]] == [device, revision]:
+                return re.sub(r"^AMD | Graphics$", "", row[2])
+    return None
+
+
 def card_name(bus, lspci=lspci_line):
-    """A short SKU from lspci, e.g. 'Radeon AI PRO R9600D' or 'Radeon 780M'."""
+    """A short SKU from lspci, e.g. 'Radeon AI PRO R9600D' or 'Radeon 780M': one of those it lists where several share a
+    device number, so it is asked only for a card that product_name doesn't know."""
     line = lspci(bus)
     desc = line.split(":", 1)[1].strip() if line else ""
     brackets = re.findall(r"\[([^\]]+)\]", desc)
     raw = (brackets[-1] if brackets else desc) or "AMD GPU"
-    skus = re.findall(r"Radeon(?: AI PRO)? \S+", raw)
+    skus = re.findall(r"Radeon(?: AI PRO| RX| PRO| Pro)? \w+", raw)
     return skus[-1] if skus else raw
 
 
@@ -180,7 +193,7 @@ def fan_percent(hwmon):
     return None if pwm is None or pwm_max <= pwm_min else round((pwm - pwm_min) * 100 / (pwm_max - pwm_min))
 
 
-def collect_cards(sys_root=Path("/sys"), lspci=lspci_line):
+def collect_cards(sys_root=Path("/sys"), lspci=lspci_line, ids=AMDGPU_IDS):
     records = []
     for bus in amd_display_devices(sys_root):
         dev_path = str(Path(sys_root) / "bus/pci/devices" / bus)
@@ -194,7 +207,7 @@ def collect_cards(sys_root=Path("/sys"), lspci=lspci_line):
         power_uw = read_int(hwmon + "/power1_average")
         sclk_hz, mclk_hz = read_int(hwmon + "/freq1_input"), read_int(hwmon + "/freq2_input")
         records.append({
-            "name": card_name(bus, lspci),
+            "name": product_name(dev_path, ids) or card_name(bus, lspci),
             "bus": bus.split(":", 1)[1] if len(bus.split(":")) == 3 else bus,
             "edge": celsius(edge),
             "hotspot": celsius(hotspot),
@@ -205,6 +218,7 @@ def collect_cards(sys_root=Path("/sys"), lspci=lspci_line):
             "gfxclk": None if sclk_hz is None else sclk_hz // 1000000,
             "memclk": None if mclk_hz is None else mclk_hz // 1000000,
             "activity": read_int(drm + "/gpu_busy_percent") if drm else None,
+            "own_vram": bool(drm) and (read_text(drm + "/mem_info_vram_vendor") or "unknown") != "unknown",
             "vram_used": read_int(drm + "/mem_info_vram_used") if drm else None,
             "vram_total": read_int(drm + "/mem_info_vram_total") if drm else None,
             "gtt_used": read_int(drm + "/mem_info_gtt_used") if drm else None,
@@ -404,11 +418,12 @@ def gib_text(n):
 
 
 def mem_kind(card):
-    """('GTT'|'VRAM', used, total): an APU with unified memory works out of GTT with a tiny carved VRAM."""
+    """('GTT'|'VRAM', used, total): an APU with unified memory works out of GTT with a tiny carved VRAM. A card with memory
+    chips of its own, whose maker the driver names, works out of those, however much of the host's it may map."""
     vram_used, vram_total = card.get("vram_used"), card.get("vram_total")
     gtt_used, gtt_total = card.get("gtt_used"), card.get("gtt_total")
-    prefer_gtt = gtt_used is not None and (vram_used is None or (gtt_total or 0) > (vram_total or 0) * 2
-                                           or (gtt_used or 0) > (vram_used or 0))
+    prefer_gtt = gtt_used is not None and not card.get("own_vram") and (
+        vram_used is None or (gtt_total or 0) > (vram_total or 0) * 2 or (gtt_used or 0) > (vram_used or 0))
     return ("GTT", gtt_used, gtt_total) if prefer_gtt else ("VRAM", vram_used, vram_total)
 
 
@@ -427,19 +442,21 @@ def temp_text(value, sensor):
     return color("warn", text) if value >= red else text
 
 
-def gpu_line(card):
-    parts = ["GPU " + cell(card.get("name") or "GPU", 40).split()[-1]]
+def gpu_rows(card):
+    """The card's two rows: how busy it is, with its temperature and power, and how full its memory is."""
     temp = temp_of(card)
-    if temp is not None:
-        parts.append(temp_text(temp, "edge" if card.get("edge") is not None else "hotspot"))
-    if card.get("activity") is not None:
-        parts.append("gfx %d%%" % card["activity"])
+    vitals = [] if temp is None else [temp_text(temp, "edge" if card.get("edge") is not None else "hotspot")]
     if card.get("power") is not None:
-        parts.append("%d W" % card["power"])
+        vitals.append(color("dim", "%d W" % card["power"]))
+    busy = card.get("activity")
+    rows = [(re.sub(r"^Radeon (?:AI PRO )?", "", cell(card.get("name") or "GPU", 40)) + " busy",
+             "" if busy is None else bar(busy, kind="gpu"), "-" if busy is None else "%d%%" % busy, " · ".join(vitals))]
     kind, used, total = mem_kind(card)
     if used is not None:
-        parts.append("%s %s/%s GiB" % (kind, gib_text(used), gib_text(total)) if total else "%s %s GiB" % (kind, gib_text(used)))
-    return " · ".join(parts)
+        pct = used_pct(used, total)
+        rows.append((kind, "" if pct is None else bar(pct, kind="memory"), "-" if pct is None else "%d%%" % round(pct),
+                     color("dim", "%s of %s GiB" % (gib_text(used), gib_text(total)) if total else gib_text(used) + " GiB")))
+    return rows
 
 
 def sensor_rows(cards):
@@ -532,13 +549,15 @@ CHARTS = {"gpu_temp_c": "Temperature", "gpu_power_w": "Power", "gtt_used_pct": "
 
 # -- main --------------------------------------------------------------------------------------------------------
 
-def main(argv=None, sys_root=Path("/sys"), proc_root=Path("/proc"), lspci=lspci_line, get=http_get, out=None):
-    cards = collect_cards(sys_root, lspci)
+def main(argv=None, sys_root=Path("/sys"), proc_root=Path("/proc"), lspci=lspci_line, get=http_get, out=None,
+         ids=AMDGPU_IDS):
+    cards = collect_cards(sys_root, lspci, ids)
     servers = find_servers(proc_root)
     models = collect_models(servers[:SERVERS_MAX], get)
     report = Report()
-    lines = [gpu_line(c) for c in cards] or ["GPU none found"]
-    lines += [model_line(m) for m in models] or ["LLM no model server"]
+    rows = [r for c in cards for r in gpu_rows(c)]
+    report.md("\n".join("| %s |" % " | ".join(r) for r in rows) or "GPU none found")
+    lines = [model_line(m) for m in models] or ["LLM no model server"]
     if len(servers) > SERVERS_MAX:
         lines.append("LLM %d more not asked" % (len(servers) - SERVERS_MAX))
     report.md("\n".join(lines))

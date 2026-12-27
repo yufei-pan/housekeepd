@@ -61,7 +61,8 @@ cell(name)). Status lines never carry spans: status() drops the markers and keep
 color() prints exactly what it printed before.
 
 Bars: bar(93) shows how full something is, 0 to 100, and bar(93, 50) puts a line on it at 50 (what it should have come to by
-now), in md() text and table cells. Alone in a table's cell it takes the width the other columns leave. Write the number
+now), in md() text and table cells. kind="cpu", "memory", "gpu", "disk" or "plan" (what is used of a paid plan) gives it that
+kind's colour, the same on every card. Alone in a table's cell it takes the width the other columns leave. Write the number
 beside it: pushes, the digest, the model and a status line get no bar."""
 import base64
 from collections import namedtuple
@@ -161,14 +162,16 @@ def color(level, text):
     return "{{%s:%s}}" % (lv, t) if t else ""
 
 
-_BAR = re.compile(r"\{\{[ \t]*bar[ \t]*:[ \t]*-?[0-9]+(?:\.[0-9]+)?[ \t]*(?:/[ \t]*-?[0-9]+(?:\.[0-9]+)?[ \t]*)?\}\}[ \t]?", re.I)
+_BAR = re.compile(r"\{\{[ \t]*bar[ \t]*:[ \t]*-?[0-9]+(?:\.[0-9]+)?[ \t]*(?:/[ \t]*-?[0-9]+(?:\.[0-9]+)?[ \t]*)?"
+                  r"(?:[a-z]+[ \t]*)?\}\}[ \t]?", re.I)
 #   a bar and the blank after it (hkcore/blocks.py strip_bars)
 
 
-def bar(value, mark=None):
-    """A bar that shows `value`, 0 to 100, with a line at `mark` when that is given: {{bar:93}}, {{bar:93/50}}."""
+def bar(value, mark=None, kind=None):
+    """A bar that shows `value`, 0 to 100, with a line at `mark` when that is given, in the colour of its `kind`: "cpu",
+    "memory", "gpu", "disk" or "plan" (what is used of a paid plan). {{bar:93}}, {{bar:93/50}}, {{bar:93 cpu}}."""
     ends = ["%g" % round(min(100, max(0, n)), 1) for n in (value, mark) if n is not None]
-    return "{{bar:%s}}" % "/".join(ends)
+    return "{{bar:%s%s}}" % ("/".join(ends), " " + kind if kind else "")
 
 
 def _span_level(word):

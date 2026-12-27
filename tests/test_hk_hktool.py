@@ -885,6 +885,10 @@ def test_a_bar_is_written_as_hkcore_reads_it_and_never_comes_from_a_name():
     from hkcore.blocks import BAR, bar_of
     assert [hktool.bar(93), hktool.bar(93.456, 50.04), hktool.bar(-2, 180), hktool.bar(0.04)] == [
         "{{bar:93}}", "{{bar:93.5/50}}", "{{bar:0/100}}", "{{bar:0}}"]
+    from hkcore.blocks import BAR_HUES
+    for kind, hue in BAR_HUES.items():    # each kind, with and without a mark, and the plain text of both readers
+        for text, mark in ((hktool.bar(5, kind=kind), None), (hktool.bar(5, 7, kind), 7)):
+            assert bar_of(BAR.fullmatch(text)) == (5, mark, hue) and hktool._strip_spans(text + " 5%") == strip_spans(text + " 5%") == "5%"
     for value in (0, 1e-9, 1 / 3, 99.96, 1e300):
         assert bar_of(BAR.fullmatch(hktool.bar(value, value)))[0] == pytest.approx(min(100, value), abs=0.05)
     assert strip_spans(cell("{{bar:93}}")) == cell("{{bar:93}}") == "{ {bar:93} }"

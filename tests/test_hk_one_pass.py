@@ -62,9 +62,9 @@ SPAN_MARKS = (["{{", "}}", "ok", ":", "a", " "], [("", ""), ("fail [x] ", "")])
 READERS = {
     "a colour span": (blocks.strip_spans, *SPAN_MARKS),
     "a colour span, in a tool": (hktool._strip_spans, *SPAN_MARKS),
-    "a bar": (blocks.strip_spans, ["{{", "bar", ":", "5", ".", "/", " ", "}}"], [("", ""), ("{{bar:", ""), ("{{bar:5", "x")]),
-    "a bar, in a tool": (hktool._strip_spans, ["{{", "bar", ":", "5", ".", "/", " ", "}}"], [("", ""), ("{{bar:", ""), ("{{bar:5", "x")]),
-    "a bar, in a terminal": (term._mark, ["{{", "bar:", "5", ".", "/", " ", "}}"], [("", ""), ("{{bar:5", "x")]),
+    "a bar": (blocks.strip_spans, ["{{", "bar", ":", "5", ".", "/", " ", "a", "}}"], [("", ""), ("{{bar:", ""), ("{{bar:5", "x"), ("{{bar:5 a", "5")]),
+    "a bar, in a tool": (hktool._strip_spans, ["{{", "bar", ":", "5", ".", "/", " ", "a", "}}"], [("", ""), ("{{bar:", ""), ("{{bar:5", "x"), ("{{bar:5 a", "5")]),
+    "a bar, in a terminal": (term._mark, ["{{", "bar:", "5", ".", "/", " ", "a", "}}"], [("", ""), ("{{bar:5", "x"), ("{{bar:5 a", "5")]),
     "a status fence's words": (status_info, [" ", "=", "hold", "x", "\t"], [("", ""), ("", "x")]),
     "a group's fence": (group_head, [" ", "group", "x"], [("", ""), ("", "x")]),
     "a status line": (lambda t: blocks.parse("```status\n" + t + "\n```\n"), ["warn", " ", "[", "]", ":", "x"],

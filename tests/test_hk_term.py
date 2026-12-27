@@ -2003,6 +2003,35 @@ def test_a_bar_is_ten_cells_with_its_mark_between_two_of_them():
     assert render_stream("{{bar:48/76}} 48%", 80, True) == "\x1b[34m█████\x1b[0m\x1b[2m░░░\x1b[0m┃\x1b[2m░░\x1b[0m 48%\n"
 
 
+def test_a_bar_has_its_kinds_colour():
+    assert render_stream("{{bar:20 gpu}} 20%", 80, True) == "\x1b[38;5;205m██\x1b[0m\x1b[2m░░░░░░░░\x1b[0m 20%\n"
+    assert render_stream("{{bar:100 tape}}", 80, True) == "\x1b[34m██████████\x1b[0m\n"    # a word it doesn't know: a plain bar
+
+
+def test_a_hosts_name_has_its_own_colour_wherever_it_stands():
+    def sec(h, color):
+        return {"host": h, "markdown": "fine", "updated": 990, "grey": None, "color": color}
+    f = {"tool": "host", "host": "hub", "key": "k", "level": "warn", "text": "disk full", "since": 0, "actions": [], "case": None}
+    st = {"generated": 1000, "verdict": {"text": "2 things need you"}, "hosts": [{"name": "hub", "color": "blue"}, {"name": "vps", "color": "pink"}, {"name": "vm1"}],
+          "findings": [f, {**f, "host": "vps", "level": "note", "text": "reboot pending"}],
+          "open_cases": [{"id": 7, "host": "vps", "title": "a look", "needs_you": True, "level": "warn"}],
+          "cards": [{"id": "host@vps", "tool": "host", "title": "vps", "color": "green", "sections": [sec("vps", "green")]},
+                    {"id": "u", "tool": "u", "title": "Updates", "color": "amber", "sections": [sec("hub", "amber"), sec("vm1", "green"), sec("vps", "green")],
+                     "folded": ["vm1", "vps"]}]}
+    blue, pink = "38;5;69m%s\x1b[0m" % "hub", "38;5;205m%s\x1b[0m" % "vps"
+    out = render_dashboard(st, 80, True)
+    lines = out.splitlines()
+    assert [n for n, line in enumerate(lines) if blue in line] and out.count(blue) == 2 and out.count(pink) == 4
+    assert any("disk full" in l and blue in l for l in lines) and any("reboot pending" in l and pink in l for l in lines)
+    assert any("a look" in l and pink in l for l in lines) and any("╭─" in l and pink in l for l in lines)    # a case, a box's title
+    assert any("vm1, " in plain(l) and pink in l and "ok" in l for l in lines)    # the shared line, a host with no colour in it
+    assert render_status(st, 80, True).count(blue) == 1 and render_status(st, 80, True).count(pink) == 2
+    bare = render_dashboard(st, 80, False)
+    assert "\x1b" not in bare and not re.search("[\ufdd0-\ufdef]", bare) and "● warn: hub: disk full" in bare
+    del st["hosts"]    # a server that sends none
+    assert "38;5;" not in render_dashboard(st, 80, True)
+
+
 def test_a_bar_short_of_its_mark_shows_it_and_one_that_is_not_has_nothing_behind_it():
     """The mark stands between two cells and is rounded as the fill is: cut down, and on top of a cell, it made a bar up to 14
     points short of it look on pace."""
@@ -2044,6 +2073,14 @@ def test_a_chart_of_days_is_a_sign_a_day_as_many_rows_side_by_side_as_fit():
     assert plain(draw(20))[1] == "rou…  --··········x·"    # a narrow place: a name gives way, no day does
     # one request for the block, of every host: not the one whose run printed it
     assert {metric for metric, _ in asked} == {None} and "host" not in asked[0][1]
+    # a row named by its host alone has the host's colour; another result's row, on that host too, has none
+    rows = [{"name": "hub", "host": "hub", "days": ["good"]}, {"name": "copy", "host": "hub", "days": ["good"]}, {"name": "vm1", "host": "vm1", "days": ["good"]}]
+    sec = {"host": "hub", "markdown": text}
+    drawn = term.section_lines(sec, 60, lambda metric, spec: {**DAYS_SAID, "days": [0], "rows": rows}, True, hues={"hub": "blue", "copy": "pink"})
+    assert [paint(t, s, True) for t, s in drawn] == ["\x1b[38;5;69mhub\x1b[0m   \x1b[32m·\x1b[0m   copy  \x1b[32m·\x1b[0m   vm1   \x1b[32m·\x1b[0m"]
+    st = {"generated": 1000, "findings": [], "hosts": [{"name": "hub", "color": "blue"}],
+          "cards": [{"id": "n", "tool": "n", "title": "Nights", "color": "green", "sections": [{**sec, "updated": 990, "grey": None, "color": "green"}]}]}
+    assert "38;5;69mhub" in render_dashboard(st, 80, True, history=lambda metric, spec: {**DAYS_SAID, "days": [0], "rows": rows})
     calm = {**DAYS_SAID, "rows": [{"name": "hub", "days": ["good"] * 14}]}
     assert plain(draw(40, calm)) == ["hub  " + "·" * 14]    # nothing to explain
     for nothing in (None, {**DAYS_SAID, "rows": []}):

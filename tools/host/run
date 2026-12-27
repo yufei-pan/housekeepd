@@ -1605,27 +1605,35 @@ def ssd_summary(health):
 
 def render(report, d, detail):
     """Add the card lines (and with detail the purpose and the tables) to the report. d is the dict main() collects.
-    The card is three lines: CPU, memory, disks and network; vitals past their lines are amber, disks as their
-    findings. Under them a row for each of the fullest disks (`fullest`)."""
+    The card opens with its bars: CPU, memory, each of the fullest disks (`fullest`). Under them what else there is of the
+    CPU and the memory, then the disks' health and the network; vitals past their lines are amber, disks as their
+    findings."""
     if detail and d["purpose"]:
         report.md(clean_purpose(d["purpose"]))
-    cpu = ["CPU " + amber("%d%%" % round(d["cpu_pct"]), d["cpu_pct"], CPU_PCT)]
+    temp = d.get("cpu_temp")
+    rows = [("CPU", bar(d["cpu_pct"], kind="cpu"), amber("%d%%" % round(d["cpu_pct"]), d["cpu_pct"], CPU_PCT),
+             "" if temp is None else amber("%d °C" % round(temp), temp, CPU_TEMP_C))]
+    if d.get("mem_pct") is not None:
+        free = "" if d.get("mem_avail") is None else color("dim", size(d["mem_avail"]) + " free")
+        rows.append(("Memory", bar(d["mem_pct"], kind="memory"),
+                     amber("%d%%" % round(d["mem_pct"]), d.get("mem_pressure"), MEM_PRESSURE_FULL, above=True), free))
+    rows += [(cell(m, 30), bar(u / t * 100, kind="disk"), graded("%d%%" % int(u / t * 100), u / t * 100, (WARN_PCT, FAIL_PCT)),
+              color("dim", size(t - u) + " free")) for m, u, t in fullest(d["usage"], d.get("sizes") or {}, d.get("pooled") or ())]
+    report.md("\n".join("| %s |" % " | ".join(r) for r in rows))
+    lines, cpu = [], []
     if d.get("mhz"):
         cpu.append("%.1f GHz" % (d["mhz"] / 1000.0))
-    if d.get("cpu_temp") is not None:
-        cpu.append(amber("%d °C" % round(d["cpu_temp"]), d["cpu_temp"], CPU_TEMP_C))
     if d.get("cpu_w") is not None:    # cores/package, as hwstat showed it; the gap is the IO die and the fabric
         cpu.append(("%d/%d W" % (round(d["core_w"]), round(d["cpu_w"]))) if d.get("core_w") is not None
                    else "%d W" % round(d["cpu_w"]))
     if d.get("load"):
         cpu.append("load " + amber(" ".join("%.2f" % x for x in d["load"]), d.get("cpu_pressure"), CPU_PRESSURE_SOME))
-    lines = [" · ".join(cpu)]
+    if cpu:
+        lines.append("CPU " + " · ".join(cpu))
     if d.get("mem_pct") is not None:
         swap_total = d.get("swap_total")
         swap_pct = d["swap_used"] / swap_total * 100.0 if swap_total else None
-        mem = ["MEM %s of %s" % (amber("%d%%" % round(d["mem_pct"]), d.get("mem_pressure"), MEM_PRESSURE_FULL,
-                                       above=True), size(d["mem_total"])),
-               "swap " + amber(size(d["swap_used"]), swap_pct, SWAP_PCT)]
+        mem = ["Memory " + size(d["mem_total"]), "swap " + amber(size(d["swap_used"]), swap_pct, SWAP_PCT)]
         if d.get("dimm_temp") is not None:
             mem.append("DIMM " + amber("%d °C" % round(d["dimm_temp"]), d["dimm_temp"], DIMM_TEMP_C))
         lines.append(" · ".join(mem))
@@ -1641,10 +1649,6 @@ def render(report, d, detail):
         disks.append("net ↓%s ↑%s" % (rate(d["net_rx"]), rate(d["net_tx"])))
     lines.append(" · ".join(disks))
     report.md("\n".join(lines))
-    rows = [(cell(m, 30), bar(u / t * 100), graded("%d%%" % int(u / t * 100), u / t * 100, (WARN_PCT, FAIL_PCT)),
-             color("dim", size(t - u) + " free")) for m, u, t in fullest(d["usage"], d.get("sizes") or {}, d.get("pooled") or ())]
-    if rows:
-        report.md("\n".join("| %s |" % " | ".join(r) for r in rows))
     if detail:
         render_detail(report, d)
 

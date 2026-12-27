@@ -105,7 +105,8 @@ def test_vm1_card_and_model_lines_from_a_guest_fixture(tmp_path):
     proc = make_proc(tmp_path, (4242, ".gufo-wrapped", GUFO))
     net = Net(props={"total_slots": 4, "default_generation_settings": {"n_ctx": 131072}}, slots=SLOTS, metrics=METRICS)
     text, parsed = run_main(tmp_path, sys_root, proc, net)
-    assert "GPU R9600D · 54 °C · gfx 12% · 120 W · VRAM 21.3/32.0 GiB" in text
+    assert text.startswith("| R9600D busy | {{bar:12 gpu}} | 12% | 54 °C · {{dim:120 W}} |\n"
+                           "| VRAM | {{bar:66.6 memory}} | 67% | {{dim:21.3 of 32.0 GiB}} |\n\nLLM ")
     assert "LLM Testmodel-9B-Test Q4Mix · gufo · 1/4 slots busy · ctx 5.1k/131k · 25 t/s · pp 800 t/s · mtp 70%" in text
     assert finding_keys(text) == []
     m = dict(parsed.metrics)
@@ -119,10 +120,50 @@ def test_gpu1_prefers_gtt_over_the_carved_vram(tmp_path):
                         gtt_used=int(54.2 * GIB), gtt_total=96 * GIB, power_uw=40_000_000, edge=48000, hot=None)
     proc = make_proc(tmp_path, (7, ".gufo-wrapped", GUFO))
     text, parsed = run_main(tmp_path, sys_root, proc, Net(props={}, slots=[], metrics=""), lspci_line=APU)
-    assert "GPU 780M · 48 °C · gfx 12% · 40 W · GTT 54.2/96.0 GiB" in text
+    assert ("| 780M busy | {{bar:12 gpu}} | 12% | 48 °C · {{dim:40 W}} |\n"
+            "| GTT | {{bar:56.5 memory}} | 56% | {{dim:54.2 of 96.0 GiB}} |\n") in text
     m = dict(parsed.metrics)
     assert "vram_used_pct" not in m and round(m["gtt_used_pct"], 1) == 56.5
     assert "LLM Testmodel-9B-Test Q4Mix · gufo · 0/4 slots busy · ctx 0/131k" in text    # slots from --sessions, ctx from --context
+
+
+def test_a_card_with_memory_chips_of_its_own_shows_those_however_much_of_the_hosts_it_may_map(tmp_path):
+    """A small card in a host with much memory may map more than twice its own (8 GiB and 40): the driver names the chips'
+    maker for a card that has some, and nothing, or "unknown", for an APU."""
+    for vendor, kind in (("hynix", "VRAM"), ("", "GTT"), ("unknown", "GTT"), (None, "GTT")):
+        sub = tmp_path / ("v" + str(vendor))
+        sub.mkdir()
+        sys_root = make_sys(sub, vram_used=GIB, vram_total=8 * GIB, gtt_used=0, gtt_total=40 * GIB)
+        if vendor is not None:
+            put(sys_root / "bus/pci/devices/0000:03:00.0/mem_info_vram_vendor", vendor + "\n")
+        text, parsed = run_main(sub, sys_root, make_proc(sub))
+        assert text.split("\n")[1].startswith("| %s | " % kind), vendor
+        assert ("vram_used_pct" if kind == "VRAM" else "gtt_used_pct") in dict(parsed.metrics)
+
+
+def test_a_card_is_named_by_its_own_device_and_revision_and_by_lspci_where_the_list_has_none(tmp_path):
+    """Models that share a device number share an lspci line, which names them all."""
+    line = "03:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] Navi 23 [Radeon RX 6600/6600 XT/6600M] (rev c3)"
+    sys_root = make_sys(tmp_path)
+    ids = tmp_path / "amdgpu.ids"
+    ids.write_text("# device_id,\trevision_id,\tproduct_name\n1.0.0\n73FF,\tC1,\tAMD Radeon RX 6600 XT\n73FF,\tC3,\tAMD Radeon RX 6600M\n"
+                   "15E7,\tC1,\tAMD Radeon Graphics\n1900,\tC4,\tAMD Radeon 780M Graphics\n")
+    def name(device, revision, lspci=line):
+        put(sys_root / "bus/pci/devices/0000:03:00.0/device", device + "\n")
+        put(sys_root / "bus/pci/devices/0000:03:00.0/revision", revision + "\n")
+        return gpus.gpu_rows(gpus.collect_cards(sys_root, lambda bus: lspci, str(ids))[0])[0][0].replace(" busy", "")
+    assert [name("0x73ff", "0xc3"), name("0x1900", "0xc4"), name("0x73ff", "0xc7")] == ["RX 6600M", "780M", "RX 6600"]
+    ids.unlink()
+    assert name("0x73ff", "0xc3") == "RX 6600"
+    for sku in ("Radeon PRO W7700", "Radeon Pro W7900"):
+        assert name("0x73ff", "0xc3", "03:00.0 Display controller: AMD [AMD/ATI] Navi 32 [%s] (rev 00)" % sku) == sku.replace("Radeon ", "")
+
+
+def test_a_card_that_says_little_has_rows_with_no_bar(tmp_path):
+    card = {"name": "a|b {{bar:5}}", "activity": None, "vram_used": GIB, "vram_total": None}
+    rows = gpus.gpu_rows(card)
+    assert [r[1:] for r in rows] == [("", "-", ""), ("", "-", "{{dim:1.0 GiB}}")] and "{{" not in rows[0][0] and "|" not in rows[0][0].replace("\\|", "")
+    assert len(gpus.gpu_rows({"name": None})) == 1
 
 
 def test_detail_view_has_the_sensors_hwstat_showed(tmp_path):
@@ -255,7 +296,7 @@ def test_red_temperatures_are_warns_per_card(tmp_path):
         sub.mkdir()
         text, _ = run_main(sub, make_sys(sub, **{"edge": 50000, "hot": 60000, "mem": 70000, **fields}), make_proc(sub))
         assert finding_keys(text) == ([("warn", "gpu-temp:03:00.0")] if hit else []), fields
-    assert "GPU R9600D " in text
+    assert "| R9600D busy |" in text
 
 
 def test_no_model_server_is_not_a_finding_and_no_gpu_is(tmp_path):
@@ -313,7 +354,7 @@ def test_a_reply_of_odd_values_shows_what_it_can(tmp_path, odd):
     sys_root, proc = make_sys(tmp_path), make_proc(tmp_path, (1, "llama-server", ("llama-server", "-c", str(odd))))
     for net in nets:
         text, parsed = run_main(tmp_path, sys_root, proc, net)
-        assert "GPU R9600D" in text and text.count("LLM ") == 1 and parsed.bad_lines == [], net.values
+        assert "| R9600D busy |" in text and text.count("LLM ") == 1 and parsed.bad_lines == [], net.values
         assert finding_keys(text) == [], net.values
 
 
@@ -322,7 +363,7 @@ def test_a_reply_of_odd_values_shows_what_it_can(tmp_path, odd):
 def test_json_no_reader_takes_is_an_answer_not_read(tmp_path, body):
     proc = make_proc(tmp_path, (1, "llama-server", ("llama-server",)))
     text, _ = run_main(tmp_path, make_sys(tmp_path), proc, Net(props=body, slots=body, metrics=body))
-    assert "GPU R9600D" in text and text.count("LLM ") == 1 and finding_keys(text) == []
+    assert "| R9600D busy |" in text and text.count("LLM ") == 1 and finding_keys(text) == []
 
 
 def test_a_server_that_never_ends_its_reply_takes_no_other_servers_time(tmp_path, monkeypatch):
@@ -401,7 +442,7 @@ def test_gpus_on_python_39(tmp_path):
     ''') % {"lib": str(HK / "tools" / "_lib"), "tests": str(HK / "tests"), "sys": str(sys_root), "proc": str(proc), "lspci": LSPCI}
     r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=dict(os.environ, HK_HOST="vm1"), timeout=60)
     assert r.returncode == 0, r.stderr
-    assert "GPU R9600D · 54 °C · gfx 12% · 120 W · VRAM 21.3/32.0 GiB" in r.stdout and "warn [model-server]" in r.stdout
+    assert "| R9600D busy | {{bar:12 gpu}} | 12% | 54 °C · {{dim:120 W}} |" in r.stdout and "warn [model-server]" in r.stdout
 
 
 def test_temperatures_are_amber_at_the_red_line_and_slots_stay_plain(tmp_path):
@@ -410,6 +451,6 @@ def test_temperatures_are_amber_at_the_red_line_and_slots_stay_plain(tmp_path):
     sub = tmp_path / "hot"
     sub.mkdir()
     text, _ = run_main(sub, make_sys(sub, edge=92000, hot=100000, mem=70000), make_proc(sub), argv=["--detail"])
-    assert "GPU R9600D · {{warn:92 °C}}" in text and "| {{warn:92 °C}} | 100 °C | 70 °C |" in text
+    assert "| R9600D busy | {{bar:12 gpu}} | 12% | {{warn:92 °C}} ·" in text and "| {{warn:92 °C}} | 100 °C | 70 °C |" in text
     assert "· 2/2 slots busy" in gpus.model_line({"name": "m", "engine": "e", "state": "ok", "slots_total": 2,
                                                  "slots_busy": 2})    # busy is no finding

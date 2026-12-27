@@ -2729,8 +2729,8 @@ def test_status_shape_verdict_and_order(engine):
     updates = next(c for c in s["cards"] if c["id"] == "updates")
     assert [x["host"] for x in updates["sections"]] == [h.name for h in HOSTS] and updates["color"] == "amber"
     assert [x["color"] for x in updates["sections"]] == ["green", "green", "green", "amber", "green", "green", "green"]
-    assert s["hosts"][2] == {"name": "vm1", "address": "vm1", "aliases": ["192.0.2.74"]}
-    assert len(s["hosts"]) == 7 and s["links"] == {"page": PAGE, "zellij": "https://zellij/"}
+    assert s["hosts"][2] == {"name": "vm1", "address": "vm1", "aliases": ["192.0.2.74"], "color": "violet"}
+    assert len(s["hosts"]) == 7 and s["hosts"][3]["color"] == "" and s["links"] == {"page": PAGE, "zellij": "https://zellij/"}
 
 
 ALL = [h.name for h in HOSTS]    # hub, router, vm1, gpu1, web1, vps, kvm

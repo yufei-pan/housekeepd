@@ -3677,3 +3677,15 @@ entries go last, in the same commit as the change:
 - Lesson: null is for what isn't known. Where a summary saw more than one value, say the one that held for most of it, and
   decide what depends on how mixed it was at the source, while that is still known. Try the longest windows on real numbers
   with one odd day in them.
+
+## 2026-12-27 What a thing is, is asked of what knows it, not read from its size
+- Changed: the GPU card shows the VRAM of a card whose memory chips the driver names the maker of (`mem_info_vram_vendor`),
+  and `vram_used_pct` is stored of it. With it, `hktool.bar` takes a `kind`, written `{{bar:93 cpu}}`, `hosts.toml` a host's
+  `color`, and the status' `hosts` carry it; each is optional, and nothing written before reads otherwise.
+- Why we had to change: a small card in a host with much memory showed how much of the host's it had mapped, and its own
+  nowhere.
+- Original design was wrong because: it told a chip that works out of the host's memory from a card with its own by size: what
+  may be mapped is more than twice the VRAM. The kernel lets a GPU map a large part of the host's memory whatever the GPU is, so any
+  small card in a host with much memory passed for such a chip.
+- Lesson: before a rule tells two kinds apart by a ratio or a size, look whether the system names the kind. A ratio is only as
+  good as the machines it was tried on.

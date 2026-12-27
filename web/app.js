@@ -12,7 +12,7 @@
 // keep the text as served. Fix buttons exist only where those renderers or this file made them, and each one confirms
 // with the tool, host and arguments it will run (or, for a tool with a `label`, the server's filled-in label, the host
 // and the tool's description).
-import { bidiEscaped, confirmText, renderMarkdown, safeHref, Settler } from "./md.js";
+import { bidiEscaped, confirmText, HUES, renderMarkdown, safeHref, Settler } from "./md.js";
 import { chartMetrics, daysUrl, hourLabel, makeLimiter, ofDays, ownNumbers, RANGES, readChart, readDay, renderChart, saidChart,
   setZone, wall } from "./chart.js";
 
@@ -373,7 +373,7 @@ function findingEl(f, now) {
   if (f.dismiss === true && (cid || caseId(f.id))) taps.push(...dismissTap(f));
   return el("li", { class: `finding lvl-${f.level}${f.quiet ? " quiet" : ""}` },
     dotEl(f.level, f.quiet),
-    el("span", { class: "ftext" }, rowMeta(f.tool, f.since, now), f.host ? el("span", { class: "fhost" }, f.host) : null,
+    el("span", { class: "ftext" }, rowMeta(f.tool, f.since, now), f.host ? hostsEl(f.host) : null,
       to ? el("a", { href: to, class: "caselink" }, f.text) : f.text),
     f.why ? el("span", { class: "fwhy" }, withDates(shortWhy(f.why))) : null,
     taps.length ? el("span", { class: "actions" }, taps) : null);
@@ -486,8 +486,25 @@ function withDates(text) {
 }
 
 // Where a case is about: a suggestion may name several hosts.
-function hostsText(c) {
-  return Array.isArray(c.hosts) && c.hosts.length ? c.hosts.join(", ") : c.host || "";
+function hostsOf(c) {
+  return Array.isArray(c.hosts) && c.hosts.length ? c.hosts : c.host ? [c.host] : [];
+}
+
+// A host's name in its own colour (hosts.toml `color`), the same wherever it stands, so the eye finds a machine whose row or
+// card has moved. A host with none has its name alone, and so has every host before the first status.
+function hueOf(name) {
+  const host = ((lastStatus && lastStatus.hosts) || []).find((h) => h && h.name === name);
+  return host && HUES.has(host.color) ? ` hue h-${host.color}` : "";
+}
+
+function nameEl(name) {
+  return el("span", { class: `fname${hueOf(name)}` }, name);
+}
+
+const nameEls = (names) => names.flatMap((n, i) => [i ? ", " : "", nameEl(n)]);
+
+function hostsEl(...names) {
+  return names.length ? el("span", { class: "fhost" }, nameEls(names)) : null;
 }
 
 function caseMeta(c) {
@@ -507,7 +524,7 @@ function caseRowEl(c, now, where) {
   return el("li", { class: `finding case-row lvl-${caseLevel(c)}${quiet}`, "data-case": c.id },
     dotEl(caseLevel(c), c.quiet),
     el("span", { class: "ftext" }, rowMeta(caseMeta(c), when, now),
-      hostsText(c) ? el("span", { class: "fhost" }, hostsText(c)) : null,
+      hostsEl(...hostsOf(c)),
       el("a", { href: `#case/${c.id}`, class: "caselink" }, c.title || `case ${c.id}`)),
     why ? el("span", { class: "fwhy" }, withDates(why)) : null);
 }
@@ -631,7 +648,7 @@ function cardTimes(card) {
 // The line of the hosts with nothing to read: "web1, vps: ok" and the age of the oldest. Each name is that host's own tap, as
 // its section is (cardFor).
 function foldedEl(card, folded) {
-  const names = folded.flatMap((s, i) => [i ? ", " : "", el("span", { class: "fold-host", "data-host": s.host }, s.host)]);
+  const names = folded.flatMap((s, i) => [i ? ", " : "", el("span", { class: "fold-host", "data-host": s.host }, nameEl(s.host))]);
   return el("div", { class: "section" }, el("div", { class: "shead" }, el("span", { class: "dot c-green" }),
     el("span", { class: "fold-hosts" }, ...names, ":\u00a0ok"), ageSpan(cardTimes(card).at(-1))));
 }
@@ -645,13 +662,13 @@ function cardEl(card) {
     el("span", { class: `dot c-${color}` }),
     el("h3", {}, card.title || card.id),
     !many && sections[0] ? ageSpan(sections[0].updated) : null);
-  const art = el("article", { class: `card c-${color}`, tabindex: "0", role: "button", "data-id": card.id,
+  const art = el("article", { class: `card c-${color}${hueOf(card.title)}`, tabindex: "0", role: "button", "data-id": card.id,
     "aria-label": `${card.title || card.id}: show details` }, head);
   for (const sec of whole) {
     const box = el("div", { class: "section", "data-host": sec.host || "" });
     if (many) {
       box.append(el("div", { class: "shead" }, el("span", { class: `dot c-${sec.color || "grey"}` }),
-        el("span", { class: "shost" }, sec.host), ageSpan(sec.updated)));
+        el("span", { class: "shost" }, nameEl(sec.host)), ageSpan(sec.updated)));
     }
     if (sec.grey) box.append(el("p", { class: "grey" }, sec.grey));
     if (sec.markdown) {
@@ -850,7 +867,7 @@ function drawChart(c) {
   // a reader who follows the panel's end stays there: a drawn chart is taller than the place held for it
   const stay = panel.contains(c.plot) && following(panel, ...(caseView && caseView.agent ? [caseView.agent] : []));
   try {
-    c.plot.innerHTML = renderChart(c.spec, c.data, { width, now: serverNow(), range, said: c.said });
+    c.plot.innerHTML = renderChart(c.spec, c.data, { width, now: serverNow(), range, said: c.said, hue: hueOf });
     c.plot.style.minHeight = "";
   } catch (err) {
     chartBroke(c.plot, err);
@@ -1141,11 +1158,12 @@ function closePanel() {
 function openDetail(card, hosts) {
   const title = card.title || card.id;
   const one = hosts.length === 1 && (card.sections || []).length > 1;
-  const { body, signal } = openPanel(one ? `${title} · ${hosts[0]}` : title);
+  const { body, signal } = openPanel(title);
+  $("panel-title").replaceChildren(one ? el("span", {}, `${title} · `, nameEl(hosts[0])) : nameEl(title));
   detailShown = true;
   for (const host of hosts) {
     const box = el("div", { class: "run" });
-    body.append(hosts.length > 1 ? el("section", { class: "prun" }, el("h3", {}, host), box) : box);
+    body.append(hosts.length > 1 ? el("section", { class: "prun" }, el("h3", {}, nameEl(host)), box) : box);
     const sec = (card.sections || []).find((s) => s && s.host === host);
     if (sec && sec.detail_kept === true) showKept(box, card.tool, host, signal);
     else runDetail(box, card.tool, host, signal);
@@ -1401,7 +1419,7 @@ function safeEntryEl(e, now, say, after) {
     e.resumed ? whoWhen("resumed", e.resumed, now) : [], last, runs]);
   const words = String(e.words ?? "");
   return el("li", { class: `safe-entry${paused ? " paused" : ""}`, "data-entry": e.id },
-    el("span", { class: "ftext" }, e.host ? el("span", { class: "fhost" }, e.host) : null, withDates(words)),
+    el("span", { class: "ftext" }, e.host ? hostsEl(e.host) : null, withDates(words)),
     el("span", { class: "safe-meta dim" }, meta),
     e.cant_run ? el("span", { class: "safe-cant error" }, `can't run: ${e.cant_run}`) : null,
     el("span", { class: "actions" }, entryTap(e.id, paused ? "resume" : "pause", words, say, after),
@@ -1457,7 +1475,7 @@ async function drawSafe(signal, message = "", fromPoll = false) {
       : el("p", { class: "dim" }, "No auto-fixes yet. One is offered after a fix button works."),
     el("h3", { class: "case-h" }, "Open offers"),
     offers.length ? el("ul", { class: "safe-list" }, offers.map((o) => el("li", { class: "safe-offer-row" },
-      o.host ? el("span", { class: "fhost" }, o.host) : null,
+      o.host ? hostsEl(o.host) : null,
       offerEl({ ...o, button: "Approve" }, "list", redraw)))) : el("p", { class: "dim" }, "None."),
     say));
 }
@@ -1718,7 +1736,8 @@ async function drawCase(cid, signal, message = "") {
   drawHeld(() => {
     $("panel-title").replaceChildren(
       dotEl(caseLevel(c), c.quiet),
-      el("span", { class: counts ? "case-title counts" : "case-title" }, `${hostsText(c) || "?"} · ${c.title || "case " + cid}`));
+      el("span", { class: counts ? "case-title counts" : "case-title" }, el("span", {},    // one element: a phone's clamp makes a row of each
+        nameEls(hostsOf(c)), el("span", {}, `${hostsOf(c).length ? "" : "?"} · ${c.title || "case " + cid}`))));
     syncChildren(body, caseEls(c, now, message, view));
     for (const d of body.querySelectorAll(".tl-fold[data-fold]")) if (open.has(d.dataset.fold)) d.open = true;
     fillCharts(body);
@@ -1906,7 +1925,7 @@ function promptEl(p, where) {
   const toCase = !onCase && (p.kind !== "tool" || p.cut || p.differs);
   const box = el("div", { class: "prompt" });
   if (!onCase) {    // a half-awake reader needs to know which conversation this is about before they tap
-    box.append(el("p", { class: "prompt-title" }, p.host ? el("span", { class: "fhost" }, p.host) : null,
+    box.append(el("p", { class: "prompt-title" }, p.host ? hostsEl(p.host) : null,
       el("a", { href: `#case/${p.case}`, class: "caselink" }, p.title || `case ${p.case}`)));
   }
   box.append(el("p", { class: "prompt-say" }, String(p.say ?? "")));

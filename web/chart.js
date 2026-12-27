@@ -358,13 +358,15 @@ const DAY_SIGNS = { failed: "✕", mended: "!" };    // beside the colour
 const square = (day) => `<i class="d-${esc(day)}">${DAY_SIGNS[day] || ""}</i>`;
 
 // A chart of days as markup, from GET /api/days: a row for each result, a square for each day with a sign in one that failed,
-// and under them what the squares that ask for a word mean. `days` holds each day's start.
-function daysHtml(spec, { rows = [], days = [], words = {}, error } = {}, now) {
+// and under them what the squares that ask for a word mean. `days` holds each day's start. A row named by its host alone has the
+// host's own look (`hue`).
+function daysHtml(spec, { rows = [], days = [], words = {}, error } = {}, now, hue) {
   const title = typeof spec.title === "string" && spec.title ? `<p class="ch-t">${esc(spec.title)}</p>` : "";
   if (!rows.length) return title + noData("", error);
   const bad = (row) => row.days.map((d, k) => (d === "good" ? "" : `${when(days[k], now, false)} ${words[d]}`)).filter(Boolean);
+  const named = (row) => (row.name === row.host ? `<span class="fname${esc(hue(row.name))}">${esc(row.name)}</span>` : esc(row.name));
   const there = ["failed", "mended", "none"].filter((d) => rows.some((row) => row.days.includes(d)));
-  return `${title}<div class="days">${rows.map((row, i) => `<div class="day-r" data-i="${i}"><span class="day-n">${esc(row.name)}</span>` +
+  return `${title}<div class="days">${rows.map((row, i) => `<div class="day-r" data-i="${i}"><span class="day-n">${named(row)}</span>` +
     `<span class="ch-p day-s" role="img" aria-label="${esc(`${row.name}: ${bad(row).join(", ") || words.good}`)}">` +
     `${row.days.map(square).join("")}</span></div>`).join("")}</div>` +
     (there.length ? `<p class="ch-s day-w">${there.map((d) => `<span class="nowrap">${square(d)} ${esc(words[d])}</span>`).join(" ")}</p>` : "");
@@ -377,9 +379,9 @@ export function readDay([said], i, k, now) {
 }
 
 // A block's charts as markup. `width`: of their place, in px; `now`: the hub's time; `range`: the window the detail's row
-// has chosen ("": no row); `said`: the block is Claude's.
-export function renderChart(spec, data, { width = 346, now = Date.now() / 1000, range = "", said = false } = {}) {
-  if (ofDays(spec)) return daysHtml(spec, (data || [])[0], now);
+// has chosen ("": no row); `said`: the block is Claude's; `hue`: the classes a host's name has beside its own (app.js hueOf).
+export function renderChart(spec, data, { width = 346, now = Date.now() / 1000, range = "", said = false, hue = () => "" } = {}) {
+  if (ofDays(spec)) return daysHtml(spec, (data || [])[0], now, hue);
   const items = chartItems(spec, data);
   const own = ownNumbers(spec);
   const { own: named, more: left } = own ? {} : chartMetrics(spec);

@@ -560,7 +560,10 @@ def test_a_bar_leaves_nothing_in_plain_text_and_what_is_no_number_stays():
     assert strip_spans("/srv {{bar:97}} {{fail:97%}} · 2 GiB") == "/srv 97% · 2 GiB"
     assert strip_spans("{{ BAR : 93.5 / 50 }} 93%, {{bar:-3/1}}") == "93%, "
     assert strip_spans("{{warn:a {{bar:5}} b}}") == "a b"    # as both clients read it: the bar first
-    odd = "{{bar:}} {{bar:x}} {{bar:1e3}} {{bar:5/}} {{bar:/5}} {{bar:5/5/5}} {{bar:nan}} {{bar:5%}} {bar:5} {{bar:\u0665}} {{bar 5}}"
+    odd = "{{bar:}} {{bar:x}} {{bar:1e3}} {{bar:5/}} {{bar:/5}} {{bar:5/5/5}} {{bar:nan}} {{bar:5%}} {bar:5} {{bar:\u0665}} {{bar 5}} {{bar:5 cpu now}} {{bar:cpu}}"
     assert strip_spans(odd) == strip_bars(odd) == odd
-    ends = {"{{bar:93.5/50}}": (93.5, 50), "{{bar:250/-4}}": (100, 0), "{{bar:0}}": (0, None), "{{bar:%s}}" % ("9" * 4000): (100, None)}
+    ends = {"{{bar:93.5/50}}": (93.5, 50, None), "{{bar:250/-4}}": (100, 0, None), "{{bar:0}}": (0, None, None),
+            "{{bar:%s}}" % ("9" * 4000): (100, None, None), "{{bar:93 cpu}}": (93, None, "blue"),
+            "{{ bar : 5 / 7 Memory }}": (5, 7, "violet"), "{{bar:5 tape}}": (5, None, None)}    # a word it doesn't know: a plain bar
     assert {text: bar_of(BAR.fullmatch(text)) for text in ends} == ends
+    assert strip_spans("CPU {{bar:97 cpu}} 97%, {{bar:5/6 tape }} 5%") == "CPU 97%, 5%"

@@ -207,13 +207,14 @@ def test_the_card_has_a_row_for_each_of_the_three_fullest_disks(tmp_path, monkey
         text = out.getvalue()
         return [line for line in text.split("\n") if line.startswith("|")], [(f.level, f.key) for f in parse(text).findings if f.key.startswith("disk")]
     rows, found = card()
-    assert rows == ["| /srv/fast | {{bar:97}} | {{fail:97%}} | {{dim:17 GiB free}} |", "| /srv/vmdisk | {{bar:46.1}} | 46% | {{dim:1004 GiB free}} |",
-                    "| /srv/pool | {{bar:24.6}} | 24% | {{dim:29 TiB free}} |"]
+    assert rows[0].startswith("| CPU | {{bar:") and rows[1].startswith("| Memory | {{bar:")    # in one table with them
+    assert rows[2:] == ["| /srv/fast | {{bar:97 disk}} | {{fail:97%}} | {{dim:17 GiB free}} |", "| /srv/vmdisk | {{bar:46.1 disk}} | 46% | {{dim:1004 GiB free}} |",
+                        "| /srv/pool | {{bar:24.6 disk}} | 24% | {{dim:29 TiB free}} |"]
     assert found == [("warn", "disk:/media/x"), ("fail", "disk:/srv/fast"), ("fail", "disk:/srv/pool_data/a1")]
     # one whose daemon's branches can't be read: its disks have their rows, as any disk's
-    assert [r.split()[1] for r in card(("mergerfs", "/srv/pool"))[0]] == ["/srv/fast", "/srv/pool_data/a1", "/srv/vmdisk"]
+    assert [r.split()[1] for r in card(("mergerfs", "/srv/pool"))[0][2:]] == ["/srv/fast", "/srv/pool_data/a1", "/srv/vmdisk"]
     fills["/srv/pool"] = (0, 0)    # the pool can't be read: nothing else says how full its disks are
-    assert [r.split()[1] for r in card()[0]] == ["/srv/fast", "/srv/pool_data/a1", "/srv/vmdisk"]
+    assert [r.split()[1] for r in card()[0][2:]] == ["/srv/fast", "/srv/pool_data/a1", "/srv/vmdisk"]
 
 
 def test_a_pools_disks_are_the_branches_its_daemon_was_started_with():
@@ -1522,7 +1523,7 @@ def test_a_mount_that_does_not_answer_keeps_the_card_running_and_names_it(tmp_pa
     assert ["unknown [disk:/srv/fuse] /srv/fuse did not answer",
             "unknown [inodes:/srv/fuse] /srv/fuse did not answer"] == [l for l in status if l.startswith("unknown")]
     assert "fail [disk:/] / at 98% (20 B free)" in status and "fail [disk:/data] /data at 98% (20 B free)" in status
-    assert strip_spans(text.split("```")[0]).split("\n")[2].startswith("disks /srv/fuse no answer, /data 98%, / 98%")
+    assert strip_spans(text.split("```")[0]).split("\n\n")[1].split("\n")[-1].startswith("disks /srv/fuse no answer, /data 98%, / 98%")
     assert "{{fail:/srv/fuse no answer}}" in text
     assert sorted(asked) == sorted([str(root), str(root / "data"), hung])    # each asked once
     metrics = dict(l.split() for l in parse_output(text)["metrics"][0].splitlines())
@@ -2790,8 +2791,11 @@ def test_main_local_fixture(tmp_path, monkeypatch):
     rc = host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out)
     assert rc == 0
     text = out.getvalue()
-    card = strip_spans(text.split("```")[0].split("\n\n")[0]).split("\n")
-    assert len(card) == 3 and card[0].startswith("CPU ") and card[1].startswith("MEM ")
+    bars, card = (part.split("\n") for part in text.split("```")[0].split("\n\n")[:2])
+    assert bars[0] == "| CPU | {{bar:0 cpu}} | 0% | 54 °C |"    # what fills up first, each kind its own word for its colour
+    assert bars[1] == "| Memory | {{bar:42.8 memory}} | 43% | {{dim:143 GiB free}} |" and len(bars) == 4 and "disk}}" in bars[2]
+    card = [strip_spans(line) for line in card]
+    assert len(card) == 3 and card[:2] == ["CPU 3.1 GHz · load 1.50 1.00 0.50", "Memory 250 GiB · swap 0 B · DIMM 48 °C"]
     assert card[2].startswith("disks ok (2) · NVMe ok (1) · SSD ok (1) · net ↓")
     assert "Hypervisor:" not in text and "Top CPU" not in text and "Top mem" not in text    # in --detail
     assert "DIMM 48" in text and "54 °C" in text
@@ -3077,7 +3081,7 @@ def test_main_survives_an_empty_root(tmp_path, monkeypatch):
     monkeypatch.setenv("HK_HOST", "kvm")
     out = io.StringIO()
     assert host.main([], root=tmp_path, run=fake_run(), interval=0, out=out) == 3    # no systemctl: incomplete
-    assert out.getvalue().startswith("CPU 0%\ndisks ")
+    assert out.getvalue().startswith("| CPU | {{bar:0 cpu}} | 0% |  |\n\ndisks ")    # no memory known, nothing else of the CPU
     out = io.StringIO()
     host.main(["--detail"], root=tmp_path, run=fake_run(), interval=0, out=out)
     assert out.getvalue().startswith("KVM")    # the purpose line is in --detail
@@ -3267,19 +3271,20 @@ def test_the_card_colours_values_past_hwstat_limits():
         r.emit(out)
         return out.getvalue()
     calm = card()
-    assert calm.count("{{") == 1 and "disks {{ok:ok}} (1)" in calm    # normal numbers stay plain; ok is green
+    spans = re.findall(r"\{\{(\w+):", calm)    # normal numbers stay plain; ok is green
+    assert sorted(set(spans)) == ["bar", "ok"] and "disks {{ok:ok}} (1)" in calm
     hot = card(cpu_pct=99.0, cpu_temp=95.0, load=[8.0, 1, 1], cpu_pressure=62.5, mem_pct=99.0, mem_pressure=12.5,
                swap_used=2 ** 30, dimm_temp=70.0, usage={"/": (91, 100), "/x": (96, 100)})
-    for span in ("{{warn:99%}}", "{{warn:95 °C}}", "load {{warn:8.00 1.00 1.00}}", "MEM {{warn:99%}}", "swap {{warn:1.0 GiB}}",
+    for span in ("{{warn:99%}}", "{{warn:95 °C}}", "load {{warn:8.00 1.00 1.00}}", "memory}} | {{warn:99%}} |", "swap {{warn:1.0 GiB}}",
                  "DIMM {{warn:70 °C}}", "{{fail:/x 96%}}", "{{warn:/ 91%}}"):
         assert span in hot, span
     assert hot.count("{{fail:") == 1    # vitals have no finding: amber at most; red is the disk's fail finding
     edge = card(cpu_pct=85.0, cpu_temp=75.0, load=[3.6, 1, 1], cpu_pressure=50.0, mem_pct=85.0, mem_pressure=5.0,
                 swap_used=2 ** 29, dimm_temp=50.0)
-    assert edge.count("{{warn:") == 5 and "MEM 85%" in edge    # at the lines; pressure must pass 5, not reach it
+    assert edge.count("{{warn:") == 5 and "memory}} | 85% |" in edge    # at the lines; pressure must pass 5, not reach it
     full = card(mem_pct=98.0, mem_pressure=0.0)    # a host that holds memory resident, with no stall: plain
-    assert "MEM 98%" in full and "{{warn" not in full
-    assert "MEM {{warn:40%}}" in card(mem_pct=40.0, mem_pressure=30.0)    # stalls on memory however full it is
+    assert "memory}} | 98% |" in full and "{{warn" not in full
+    assert "memory}} | {{warn:40%}} |" in card(mem_pct=40.0, mem_pressure=30.0)    # stalls on memory however full it is
     # the load's colour is CPU pressure's, whatever the load: work waiting, not a share of the threads
     assert "load {{warn:0.50 1.00 1.00}}" in card(load=[0.5, 1, 1], cpu_pressure=80.0)
     assert "load 40.00 1.00 1.00" in card(load=[40.0, 1, 1], cpu_pressure=49.99)    # 10x the 4 threads, under the line
@@ -3506,12 +3511,12 @@ def test_main_keeps_both_pressures_as_metrics(tmp_path, monkeypatch):
     assert host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out) == 0
     metrics = dict(l.split() for l in parse_output(out.getvalue())["metrics"][0].splitlines())
     assert float(metrics["cpu_pressure"]) == 38.02 and float(metrics["mem_pressure"]) == 6.25
-    assert "MEM {{warn:" in out.getvalue()    # memory's colour reads the same full avg60 as before
+    assert "memory}} | {{warn:" in out.getvalue()    # memory's colour reads the same full avg60 as before
     (root / "proc" / "pressure" / "memory").write_text("some avg10=1.00 avg60=9.50 avg300=0.10 total=1\n"
                                                        "full avg10=0.36 avg60=1.25 avg300=0.09 total=2\n")
     out = io.StringIO()
     assert host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out) == 0
-    assert "MEM {{warn:" not in out.getvalue()    # CPU pressure at 38.02 never colours memory
+    assert "memory}} | {{warn:" not in out.getvalue()    # CPU pressure at 38.02 never colours memory
 
 
 def test_disk_health_reads_get_the_measured_timeout():

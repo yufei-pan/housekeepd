@@ -193,6 +193,15 @@ def test_hosts_off_limits_key_spellings_and_comma_strings_never_drop_the_list(tm
             load_hosts(write(tmp_path, "h.toml", "[a]\n%s\n" % bad))
 
 
+def test_a_hosts_color_is_one_of_a_few_and_another_word_never_stops_the_daemon(tmp_path, capsys):
+    from hkcore.config import HUES
+    f = write(tmp_path, "hosts.toml", '[a]\ncolor = " Blue "\n[b]\n[c]\ncolor = "red"\n[d]\ncolor = 5\n[e]\nColour = "pink"\n')
+    assert [h.color for h in load_hosts(f)] == ["blue", "", "", "", "pink"]    # red, amber and green say how something is
+    said = capsys.readouterr().err.splitlines()
+    assert len(said) == 2 and "[c] color: 'red' is none of blue, violet," in said[0] and "[d] color: 5" in said[1]
+    assert not {"red", "amber", "green", "yellow", "grey"} & set(HUES)
+
+
 def test_bad_hosts_value_names_file_and_key(tmp_path):
     f = write(tmp_path, "hosts.toml", '[a]\nlocal = "maybe"\n')
     with pytest.raises(ValueError, match=r"hosts\.toml.*\[a\].*local"):

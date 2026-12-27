@@ -16,12 +16,17 @@ from types import SimpleNamespace
 from hkcore import charts
 from hkcore.blocks import (BAR, DESCRIPTION_LEAD, SPAN, SPAN_LEVELS, Settler, bar_of, bidi_escaped, lines, parse, segments,
                            span_level, verdict_text)
-from hkcore.config import find_host
+from hkcore.config import HUES, find_host
 
 SPARKS = "▁▂▃▄▅▆▇█"
 CODES = {"bold": "1", "dim": "2", "reverse": "7", "red": "31", "green": "32", "yellow": "33", "blue": "34", "grey": "90"}
+# config.HUES in the 256 colours nearly every terminal has, as near to the page's as they come: the 16 have no eight left
+# beside the levels'
+HUE_CODES = {"blue": 69, "violet": 141, "pink": 205, "cyan": 38, "lime": 106, "clay": 173, "plum": 133, "slate": 103}
+CODES.update(("hue-" + h, "38;5;%d" % n) for h, n in HUE_CODES.items())
 LEVEL_STYLE = {"ok": "green", "note": "blue", "warn": "yellow", "fail": "red"}
-SPAN_STYLE = [{"dim": "dim"}.get(lv) or LEVEL_STYLE[lv] for lv in SPAN_LEVELS]
+MARKED = SPAN_LEVELS + HUES    # what a mark in drawn text can say: a colour span's level, or a bar's or a machine's colour
+SPAN_STYLE = [{"dim": "dim"}.get(lv) or LEVEL_STYLE[lv] for lv in SPAN_LEVELS] + ["hue-" + h for h in HUES]
 CARD_STYLE = {"green": "green", "blue": "blue", "amber": "yellow", "red": "red", "grey": "grey"}
 LOG_TAIL = 20    # a log block's lines in a dashboard's box: as many as the page shows unfolded (web/md.js LOG_FOLD)
 # metrics a history chart draws, each one request to the history: web/chart.js's number (the most a shipped chart asks for
@@ -43,8 +48,8 @@ _STRONG = (re.compile(r"()\*\*(?=\S)(?:(.+?)(?<=\S)\*\*|.*)"),
            re.compile(r"(^|[^A-Za-z0-9_])__(?=\S)(?:(.+?)(?<=\S)__(?![A-Za-z0-9_])|.*)"))
 _LINE_END = re.compile(r"\r\n|\r|\n")    # the line breaks blocks.segments() splits on
 _TABLE_SEP = re.compile(r"^\s*(?:\|\s*)?:?-+:?(?:\s*\|\s*:?-+:?)*\s*(?:\|\s*)?$")    # one way to read each blank
-# A colour span inside drawn text is two marks, U+FDD0+i before it and U+FDE0+i after it (i: its level's index in
-# SPAN_LEVELS). They are noncharacters, take no columns, and come only from _mark(): safe() replaces any in tool text.
+# A colour span inside drawn text is two marks, U+FDD0+i before it and U+FDE0+i after it (i: its index in MARKED, at most
+# 16 of them). They are noncharacters, take no columns, and come only from _mark(): safe() replaces any in tool text.
 _MARK_OPEN, _MARK_CLOSE = 0xFDD0, 0xFDE0
 _MARKS = re.compile("[\ufdd0-\ufdef]")
 _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\ufdd0-\ufdef]")    # blocks.BIDI is written out before these
@@ -99,23 +104,24 @@ def paint(text, style, color):
 
 
 def _marked(level, text):
-    """`text` (already safe) between the marks of a colour span of `level`."""
-    i = SPAN_LEVELS.index(level)
+    """`text` (already safe) between the marks of a colour span of `level`, one of MARKED."""
+    i = MARKED.index(level)
     return chr(_MARK_OPEN + i) + text + chr(_MARK_CLOSE + i) if text else ""
 
 
 BAR_CELLS = 10    # of a bar: a tenth each, as near as the number beside it needs
 
 
-def bar(value, mark=None):
-    """`███████░░░`, or `█████┃██░░░` with its mark between two cells, one column more. The mark is rounded as the fill is, so
-    a bar a tenth or more short of it shows a cell of that, and one that is not past it has nothing filled behind it."""
+def bar(value, mark=None, hue=None):
+    """`███████░░░` in its `hue`, or `█████┃██░░░` with its mark between two cells, one column more. The mark is rounded as the
+    fill is, so a bar a tenth or more short of it shows a cell of that, and one that is not past it has nothing filled
+    behind it."""
     cells = "█" * int(value / 100 * BAR_CELLS + 0.5)
     cells += "░" * (BAR_CELLS - len(cells))
 
     def drawn(part):
         full = part.rstrip("░")
-        return _marked("note", full) + _marked("dim", part[len(full):])
+        return _marked(hue or "note", full) + _marked("dim", part[len(full):])
     if mark is None:
         return drawn(cells)
     at = int(mark / 100 * BAR_CELLS + 0.5)
@@ -548,7 +554,7 @@ DAY_SIGNS = {"good": ("·", "ok"), "failed": ("x", "fail"), "mended": ("!", "war
 #   a good day is a small sign: between squares, which many fonts draw wider than a cell, an x was hard to see
 
 
-def _days(out, spec, width, history, wrap_to):
+def _days(out, spec, width, history, wrap_to, hues=None):
     """A chart of days: a row for each result, its days as signs, the oldest first, as many rows side by side as fit; and
     under them what the signs that ask for a word mean."""
     room = wrap_to or width
@@ -562,7 +568,7 @@ def _days(out, spec, width, history, wrap_to):
     if not rows:
         _emit(out, "(no data)", None, wrap_to)
         return
-    names = [safe(r["name"]) for r in rows]
+    names = [_named(r["name"], hues if r["name"] == r.get("host") else None) for r in rows]
     n = len(said["days"])
     wide = min(max(map(vwidth, names)), max(1, room - 2 - n))    # a name gives way, no day does
     drawn = []
@@ -577,7 +583,7 @@ def _days(out, spec, width, history, wrap_to):
         _emit(out, "\u00a0 ".join("%s %s" % (DAY_SIGNS[d][0], said["words"][d]) for d in there), "dim", wrap_to)
 
 
-def _chart(out, spec, width, history, wrap_to):
+def _chart(out, spec, width, history, wrap_to, hues=None):
     """One line per series (_chart_line). A chart block is JSON in one of three forms:
       {"title": T, "metric": M, "name": N | "metrics": [M, ...], "names": [N, ...], "host": H,
        "since": "24h", "to": T | "from": T, "to": T}
@@ -589,7 +595,7 @@ def _chart(out, spec, width, history, wrap_to):
       {"title": T, "series": {"name": [number, ...], ...}}
           data the tool computed itself, drawn as it is. The web page draws the same three forms (web/chart.js)."""
     if of_days(spec):
-        return _days(out, spec, width, history, wrap_to)
+        return _days(out, spec, width, history, wrap_to, hues)
     title, more, own = str(spec.get("title") or ""), 0, False
     if isinstance(spec.get("series"), dict):
         series = [(str(name), {"numbers": vals}) for name, vals in spec["series"].items()]
@@ -616,7 +622,7 @@ def _chart(out, spec, width, history, wrap_to):
 
 
 def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, host=None, card=False, box=None,
-                 color=True, inside=False):
+                 color=True, inside=False, hues=None):
     """The markdown stream as (plain text, style) lines: what the page draws of the same text (web/md.js renderMarkdown; a
     test holds the two together, block kind by block kind), but for a `metrics` block, which only the page draws, as a
     table: a run's view follows its last line, and a hundred metric names there push the report off the screen. A pipe,
@@ -628,7 +634,8 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, h
     `card`: a card's section, which has no button and no detail, as on the page. `box` is a card in one of the
     dashboard's boxes, where rows are few: one line a finding, and the last LOG_TAIL lines of a log under a line that
     counts the others; it is the command that prints them all.
-    `color`: whether the lines are painted; without it a finding's line says its level in a word."""
+    `color`: whether the lines are painted; without it a finding's line says its level in a word. `hues`: the hosts' own
+    colours (_hues), for a chart of days, whose rows are hosts."""
     out, card = [], card or box is not None
     for seg in segments(text, keep_blank=keep_blank):
         kind = seg.kind
@@ -672,7 +679,7 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, h
         elif kind == "chart":
             p = parse(_fenced("chart", seg.body))
             for spec in p.charts:
-                _chart(out, {"host": host, **spec} if host and not of_days(spec) else spec, width, history, wrap_to)
+                _chart(out, {"host": host, **spec} if host and not of_days(spec) else spec, width, history, wrap_to, hues)
             if p.bad_lines:    # no JSON object: the block as it is, as code
                 _code(out, seg.body, wrap_to)
         elif kind == "action":
@@ -764,8 +771,20 @@ FINDING_NOTE_HINT = ("hk dismiss --finding N: the note of finding N goes until i
                      "another level, or stops, as Dismiss on the page.")
 
 
-def _finding_text(f, color=True):
-    return _dot(f.get("level"), color) + (f["host"] + ": " if f.get("host") else "") + f["text"]
+def _hues(status):
+    """{host name: its colour} of the hosts that have one (hosts.toml `color`)."""
+    return {h["name"]: h["color"] for h in status.get("hosts") or [] if h.get("color") in HUES}
+
+
+def _named(name, hues):
+    """A host's name, safe, in its own colour."""
+    hue = (hues or {}).get(name)
+    return _marked(hue, safe(name)) if hue else safe(name)
+
+
+def _finding_text(f, color=True, hues=None):
+    """The finding's line, safe: its dot, the host in its own colour, the text."""
+    return safe(_dot(f.get("level"), color)) + (_named(f["host"], hues) + ": " if f.get("host") else "") + safe(f["text"])
 
 
 def _ids(f):
@@ -786,13 +805,13 @@ def _bare_note(f):
     return f.get("dismiss") is True and not _ids(f)
 
 
-def _tagged(f, width, compact, color=True):
+def _tagged(f, width, compact, color=True, hues=None):
     """The finding's line, its case tag kept whole after a clipped text in `compact` (the dashboard). In full (hk status)
     one the server says can be looked into, or dismissed with no case to name, has its number instead, for `hk ask
     --finding` and `hk dismiss --finding`."""
     tag = _case_tag(f) or (" [finding %s]" % f.get("id") if (f.get("look") is True or _bare_note(f)) and not compact
                            else "")
-    text = safe(_finding_text(f, color))
+    text = _finding_text(f, color, hues)
     if compact and tag and vwidth(text) + len(tag) > width:
         return clip(text, max(1, width - len(tag))) + tag
     return text + tag
@@ -813,8 +832,9 @@ def _case_style(c):
     return LEVEL_STYLE.get(level, "yellow")
 
 
-def _case_line(c):
-    return "case %s %s: %s" % (c.get("id"), c.get("host") or "?", c.get("title") or "")
+def _case_line(c, hues=None):
+    """The case's line, safe, its host in its own colour."""
+    return safe("case %s " % c.get("id")) + _named(c.get("host") or "?", hues) + safe(": %s" % (c.get("title") or ""))
 
 
 def case_ranges(ids):
@@ -845,7 +865,7 @@ def fold_command(f):
     return "hk case %s dismiss" % case_ranges(ids).replace(" ", "")
 
 
-def _note_lines(notes, width, color=True):
+def _note_lines(notes, width, color=True, hues=None):
     """The notes packed onto as few lines as they fit (whole notes, ` · ` between them), each line led by a blue dot
     (_dot) and dim, as (text, style). Each is a row as the server sent it: a fold of repeats is the server's (its ` ×N` text and
     its `cases`), never one of hk's own. A note too long for a line is cut, as findings are (`_tagged`): its text, never
@@ -855,7 +875,8 @@ def _note_lines(notes, width, color=True):
     room = width - vwidth(dot)
     lines, cur = [], ""
     for f in notes:
-        label, tag, many = safe((f["host"] + ": " if f.get("host") else "") + f["text"]), _case_tag(f), len(set(_ids(f))) > 1
+        label = (_named(f["host"], hues) + ": " if f.get("host") else "") + safe(f["text"])
+        tag, many = _case_tag(f), len(set(_ids(f))) > 1
         item = label + tag
         if tag and vwidth(item) > room:    # too long for a line of its own: the case goes first
             if cur:
@@ -1026,6 +1047,7 @@ def _head(status, host, width, compact=False, room=None, keep=0, color=True):
     button lines, then the end of the cases list, down to its "+N more" line. Where the buttons alone made room for the
     notes with no card cut, they are whole again. The verdict, the Claude line (claude_line), the findings, the prompts
     and the suggestions line are never cut, so the head can still have more."""
+    hues = _hues(status)
     findings = [f for f in status.get("findings") or [] if host is None or f.get("host") == host]
     need = [f for f in findings if f["level"] in ("warn", "fail")]
     notes = [f for f in findings if f["level"] == "note"]
@@ -1068,7 +1090,7 @@ def _head(status, host, width, compact=False, room=None, keep=0, color=True):
         lines.extend((clip(line, width), "dim") for line in _limit_lines(status))
         need_lines, bare = [], []    # each finding's line then its buttons; the findings' lines alone
         for f in need[:NEED_SHOWN]:
-            _emit(bare, _tagged(f, width, True, color), LEVEL_STYLE[f["level"]], width, "clip", ready=True)
+            _emit(bare, _tagged(f, width, True, color, hues), LEVEL_STYLE[f["level"]], width, "clip", ready=True)
             need_lines.append(bare[-1])
             for a in f.get("actions") or []:
                 _emit(need_lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}, a.get("label")),
@@ -1076,7 +1098,7 @@ def _head(status, host, width, compact=False, room=None, keep=0, color=True):
         more_need = []
         if len(need) > NEED_SHOWN:
             _emit(more_need, "+%d more (hk status)" % (len(need) - NEED_SHOWN), "dim", width, "clip")
-        note_lines = _note_lines(notes, width, color)
+        note_lines = _note_lines(notes, width, color, hues)
         ideas_line = []
         ideas = (status.get("verdict") or {}).get("suggestions") if host is None else 0
         if ideas:
@@ -1101,7 +1123,7 @@ def _head(status, host, width, compact=False, room=None, keep=0, color=True):
                 shown -= 1    # last the cases, down to the "+N more" line that takes the place of those cut
         lines.extend(need_lines + more_need + note_lines + ideas_line)
         for c in listed[:shown]:
-            _emit(lines, _case_line(c), _case_style(c), width, "clip")
+            _emit(lines, _case_line(c, hues), _case_style(c), width, "clip", ready=True)
         if len(listed) > shown:
             _emit(lines, "+%d more cases (hk cases --open)" % (len(listed) - shown), "dim", width, "clip")
         return lines
@@ -1115,7 +1137,7 @@ def _head(status, host, width, compact=False, room=None, keep=0, color=True):
         if group:
             lines.append(("", None))
         for f in group:
-            _emit(lines, _tagged(f, width, False, color), LEVEL_STYLE[f["level"]], width, indent=FINDING_INDENT,
+            _emit(lines, _tagged(f, width, False, color, hues), LEVEL_STYLE[f["level"]], width, indent=FINDING_INDENT,
                   ready=True)
             # a command is one line, never wrapped, so a copy pastes whole (the terminal folds it on screen)
             for a in f.get("actions") or []:
@@ -1127,7 +1149,7 @@ def _head(status, host, width, compact=False, room=None, keep=0, color=True):
     if listed:
         lines.append(("", None))
     for c in listed:
-        _emit(lines, _case_line(c), _case_style(c), width, indent=FINDING_INDENT)
+        _emit(lines, _case_line(c, hues), _case_style(c), width, indent=FINDING_INDENT, ready=True)
     hints = [h for h, shown in ((FINDING_HINT, any(f.get("look") is True for f in need + notes)),
                                 (NOTE_HINT, any(f.get("dismiss") is True and not _bare_note(f) for f in notes)),
                                 (FINDING_NOTE_HINT, any(_bare_note(f) for f in notes))) if shown]
@@ -1144,8 +1166,8 @@ def render_status(status, width, color, *, host=None):
 
 
 def _box(title, dot, edge, right, body, width, color):
-    """A card as lines of exactly `width` columns: ╭─ ● title ──── right ─╮, the body rows, ╰──╯."""
-    title = clip(safe(title), max(1, width - 9))
+    """A card as lines of exactly `width` columns: ╭─ ● title ──── right ─╮, the body rows, ╰──╯. `title` is safe."""
+    title = clip(title, max(1, width - 9))
     right = right if right and 7 + 2 + vwidth(title) + 2 + vwidth(right) <= width else ""
     fill = width - 7 - 2 - vwidth(title) - (1 + vwidth(right) if right else 0)
     e = lambda t: paint(t, edge, color)
@@ -1158,19 +1180,19 @@ def _box(title, dot, edge, right, body, width, color):
     return [top] + rows + [e("╰" + "─" * (width - 2) + "╯")]
 
 
-def section_lines(sec, width, history, color, box=None):
+def section_lines(sec, width, history, color, box=None, hues=None):
     """A card's section drawn, without its blank lines (`box` as in stream_lines). One that can't be drawn is a line that
     says so, as on the page, and the view goes on: what is in a card is a host's text, and one card never ends the rest."""
     out = []
     try:
         out = [line for line in stream_lines(sec["markdown"], width, history, wrap_to=width, host=sec.get("host"),
-                                             card=True, box=box, color=color) if unmark(line[0]).strip()]
+                                             card=True, box=box, color=color, hues=hues) if unmark(line[0]).strip()]
     except Exception as e:
         _emit(out, "This card could not be drawn: %s" % e, "red", width)
     return out
 
 
-def _card_body(card, sections, folded, inner, now, history, color):
+def _card_body(card, sections, folded, inner, now, history, color, hues=None):
     """(body lines, header age) of a card's box: each section's grey reason and markdown, without blank lines; with
     several sections, a line naming the host and the age of each. The hosts of `folded` (the server's: nothing to read in
     their sections) share the last line, as on the page, as old as the oldest of them."""
@@ -1179,16 +1201,18 @@ def _card_body(card, sections, folded, inner, now, history, color):
     for sec in (s for s in sections if s["host"] not in folded):
         age = _age(now - sec["updated"]) if sec.get("updated") else None
         if many:
-            body.append((clip(safe("%s · %s" % (sec["host"], age or "no data")), inner), "bold"))
+            body.append((clip("%s · %s" % (_named(sec["host"], hues), age or "no data"), inner), "bold"))
         if sec.get("grey"):
             _emit(body, "○ " + str(sec["grey"]), "grey", inner, indent="  ")
         if sec.get("markdown"):
-            body.extend(section_lines(sec, inner, history, color, "hk read %s %s" % (card.get("tool"), sec["host"])))
+            body.extend(section_lines(sec, inner, history, color, "hk read %s %s" % (card.get("tool"), sec["host"]), hues))
         elif not sec.get("grey"):
             body.append(("(no data yet)", "dim"))
     if folded:
         oldest = min(s["updated"] for s in sections if s["host"] in folded)
-        _emit(body, "%s: {{ok:ok}} · %s" % (", ".join(folded), _age(now - oldest)), None, inner, spans=True)
+        for line in wrap("%s: %s · %s" % (", ".join(_named(h, hues) for h in folded), _marked("ok", "ok"), _age(now - oldest)),
+                         inner):
+            body.append((line, None))
     return body, (None if many else (age if sections else None))
 
 
@@ -1266,7 +1290,7 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
     now = status.get("generated") or time.time()
     columns = columns_for(width)
     box_w = (width - (columns - 1)) // columns
-    boxes = []
+    boxes, hues = [], _hues(status)
     for card in status.get("cards") or []:
         if card.get("id", "").lower() in hidden or card.get("tool", "").lower() in hidden:
             continue
@@ -1274,10 +1298,10 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
         if not sections:
             continue
         folded = card.get("folded") or [] if name is None else []    # a host's own dashboard shows its sections whole
-        body, age = _card_body(card, sections, folded, box_w - 4, now, history, color)
+        body, age = _card_body(card, sections, folded, box_w - 4, now, history, color, hues)
         color_name = card.get("color")
         edge = CARD_STYLE.get(color_name) if color_name in ("red", "amber") else "dim"
-        boxes.append((card.get("title") or card.get("id") or "?", CARD_STYLE.get(color_name), edge, age, body))
+        boxes.append((_named(card.get("title") or card.get("id") or "?", hues), CARD_STYLE.get(color_name), edge, age, body))
     heights = [len(b[4]) + 2 for b in boxes]    # the body and the two borders
     limit = None if rows is None else max(1, rows - 1)
     room = keep = None

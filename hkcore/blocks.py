@@ -23,10 +23,13 @@ KINDS = ("status", "metrics", "chart", "log", "action", "detail")
 # keep the text. A marker with any other level stays as written.
 SPAN_LEVELS = ("ok", "note", "warn", "fail", "dim")
 SPAN = re.compile(r"\{\{([ \tA-Za-z]+):((?:(?!\{\{)[^\n\r])+?)\}\}")
-# A bar in tool markdown: {{bar:93}}, how full something is from 0 to 100, or {{bar:93/50}} with a mark at 50 (hktool's
-# bar()). The page (web/md.js) and the terminal (term.py) draw it; the number it stands for is text beside it, so a
-# plain-text use leaves nothing in its place. What holds no plain number stays as written.
-BAR = re.compile(r"\{\{[ \t]*bar[ \t]*:[ \t]*(-?[0-9]+(?:\.[0-9]+)?)[ \t]*(?:/[ \t]*(-?[0-9]+(?:\.[0-9]+)?)[ \t]*)?\}\}", re.I)
+# A bar in tool markdown: {{bar:93}}, how full something is from 0 to 100, or {{bar:93/50}} with a mark at 50, and what it
+# is of in a word, {{bar:93 cpu}} (hktool's bar()). The page (web/md.js) and the terminal (term.py) draw it; the number it
+# stands for is text beside it, so a plain-text use leaves nothing in its place. What holds no plain number stays as written.
+BAR = re.compile(r"\{\{[ \t]*bar[ \t]*:[ \t]*(-?[0-9]+(?:\.[0-9]+)?)[ \t]*(?:/[ \t]*(-?[0-9]+(?:\.[0-9]+)?)[ \t]*)?"
+                 r"(?:([a-z]+)[ \t]*)?\}\}", re.I)
+# Each kind's colour, of config.HUES. A bar of another word, or of none, is drawn in the notes' blue.
+BAR_HUES = {"cpu": "blue", "memory": "violet", "gpu": "pink", "disk": "cyan", "plan": "lime"}
 
 
 def parse_level(word):
@@ -43,8 +46,9 @@ def span_level(word):
 
 
 def bar_of(m):
-    """(value, mark or None) of a BAR match, a number outside 0 to 100 as the nearer end."""
-    return tuple(None if n is None else min(100.0, max(0.0, float(n))) for n in m.groups())
+    """(value, mark or None, hue or None) of a BAR match, a number outside 0 to 100 as the nearer end."""
+    value, mark = (None if n is None else min(100.0, max(0.0, float(n))) for n in m.groups()[:2])
+    return value, mark, BAR_HUES.get((m.group(3) or "").lower())
 
 
 def strip_bars(text):

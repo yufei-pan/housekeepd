@@ -7,6 +7,7 @@ off_limits = ["/srv/pool*", "/srv/parity"]
 [vm1]
 may_be_off = true
 aliases = ["192.0.2.74"]
+color = "violet"
 [gpu1]
 may_be_off = true
 [web1]
