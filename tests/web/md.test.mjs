@@ -293,9 +293,12 @@ test("a line with a state is green where it is on, blue where it is off and grey
   const changed = renderChart(spec, [stated(points, [0, 0, 0, null, 1, 1, 1, 1, 1, 1, 1, 1])], how);
   assert.deepEqual([changed.includes("avg unknown"), changed.includes("not known")], [true, true]);
   assert.ok(!renderChart(spec, [stated(holed, Array(12).fill(1))], how).includes("not known"));
-  // what the slices range over has the colours too, and the key names what is there
-  const wide = renderChart(spec, [stated(points.map(([t, , v]) => [t, v - 9, v, v + 60]), Array(12).fill(0))], how);
-  assert.deepEqual(classed(wide), ["ch-w", "ch-c", "wash", "band", "avg", "last"]);
+  // what the slices range over has the colours too, a band for each part, and the key names what is there
+  const spread = points.map(([t, , v]) => [t, v - 9, v, v + 60]);
+  const wide = renderChart(spec, [stated(spread, [null, null, null, 0, 0, 0, 0, 1, 1, 1, 1, 1])], how);
+  assert.deepEqual(classed(wide), ["ch-w on", "ch-c on", "ch-c", "ch-c unknown", "wash unknown", "band unknown", "wash", "band",
+    "wash on", "band on", "avg unknown", "avg", "avg on", "last on"]);
+  assert.deepEqual(classed(renderChart(spec, [stated(spread, Array(12).fill(0))], how)), ["ch-w", "ch-c", "wash", "band", "avg", "last"]);
 }));
 
 test("a line whose slices have no state is drawn as one without, and an old value says none", () => inZone(() => {
@@ -330,6 +333,15 @@ test("a finger reads the state of the moment it is on", () => {
   const read = (px, spec = { metric: "m", state: PUMP }) => { const at = readChart(spec, [data], 0, px, { width: 340, now: NOON }); return [at.word, at.tone]; };
   assert.deepEqual([read(0), read(150), read(999)], [["", " unknown"], ["draining", ""], ["filling", " on"]]);
   assert.deepEqual(read(999, { metric: "m" }), ["", ""]);
+});
+
+test("a line that goes on past its last slice ends in what held at the last sample", () => {
+  // a slice stands at the middle of its samples: here all of its were off, and the last sample, ten minutes on, was on
+  const data = stated(every(4, () => 5), [0, 0, 0, 0], { state: 1, last: [NOON + 600, 5], to: NOON + 600 });
+  const [spec, how] = [{ metric: "m", state: PUMP }, { width: 340, now: NOON + 600 }];
+  const at = readChart(spec, [data], 0, 999, how);
+  assert.deepEqual([at.word, at.tone], ["filling", " on"]);
+  assert.equal(classed(renderChart(spec, [data], how)).at(-1), "last on");
 });
 
 test("a chart with no data says so and why, by its name", () => {
