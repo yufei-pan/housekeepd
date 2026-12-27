@@ -31,8 +31,8 @@ def answer(rows, since, until, points=None, every=None, now=None):
     """What `rows` ([(time, min, average, max, samples), ...] in time order) say of the window from `since` to `until`:
     `last` ([time, value]), `low` and `high` over every sample (of equal ones the latest; a rolled-up row counts with its
     own min and max), `avg` and `count`, the average and the number of every sample, `old`, whether the window ends (now,
-    where it isn't over) in a hole after the last value, and `points`: every row as [time, min, average, max], or with `points` at most that many, each an
-    equal slice of the window. A slice nothing was measured in has no row; where samples were due and none came stands one
+    where it isn't over) in a hole after the last value, and `points`: every row as [time, min, average, max], or with
+    `points` at most that many, each an equal slice of the window. A slice nothing was measured in has no row; where samples were due and none came stands one
     [time, null, null, null], since only here is it known how often the metric comes: `every` seconds, its tool's, or None
     where no tool says."""
     low = high = None

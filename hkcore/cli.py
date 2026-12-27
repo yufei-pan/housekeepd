@@ -971,9 +971,9 @@ def cmd_history(client, argv):
                                       valued=("--host", "--since", "--from", "--to"))
     if found.get("--help"):
         say(HISTORY_USAGE + "\n\nA sparkline of the metric with its last value, min (when), avg and max (when), its unit where its\n"
-            "name has one and the number of samples; a blank in it is a time with no sample. --json for the points, every one\n"
-            "([time, min, avg, max]). --since takes 30m, 24h, 7d (default 24h), back from --to when that is given;\n"
-            "--from/--to take ISO times.\n"
+            "name has one and the number of samples; a blank in it is a time with no sample. --json for the\n"
+            "points, every one ([time, min, avg, max]). --since takes 30m, 24h, 7d (default 24h), back from --to\n"
+            "when that is given; --from/--to take ISO times.\n"
             "With no metric: the names with a sample in that time, one a line, each with the hosts that have it\n"
             "(--host H: that host's alone). A name no host has is refused (exit 2); \"no data\" is a metric that is\n"
             "there, with no sample in that time.\n")

@@ -880,7 +880,6 @@ function fillChart(fig, plot, ranged) {
   loadChart(c);
 }
 
-
 // The value under a finger or the mouse: a line at the nearest moment, a dot on the value and a box with both, inside the
 // drawing. On a card only a mouse reads: a finger's tap opens the card.
 function readUnder(c, e) {
