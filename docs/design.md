@@ -3338,8 +3338,8 @@ instead, and `first` says when that is: a year of a metric two months old is not
 
 With `state=<metric>`, a second metric of the same host that is stored as 1 (on) or 0 (off), the answer also says what that was
 (`charts._held`): each of `points` has a fifth element, what held for most of it: 1 where half or more of the samples of the
-state among its own were 1 (a bucket of old ones counts with its average), 0 where fewer were, and null only where it isn't
-known; and `state` is what holds at the last value, null when that isn't known or the value is `old`. A state sampled less
+state among its own were 1 (a bucket of old ones counts with its average), 0 where fewer were, and null where it isn't
+known, and in the case below; and `state` is what holds at the last value, null when that isn't known or the value is `old`. A state sampled less
 often than the value holds until its next sample, for as long as a silence of its own that is no hole; before its first sample
 it isn't known. Where more slices saw both states than one, all of them are null: a year's slice is two days wide, and one day
 on which a pump never stopped would else be the only one with a colour. A state that no host has yet
