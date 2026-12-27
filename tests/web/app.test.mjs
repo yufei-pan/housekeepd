@@ -2252,7 +2252,7 @@ test("a tool's own numbers on a card are drawn once", async () => {
 
 const tapRange = (fig, since) => fig.plot.on.click({ target: { closest: (sel) => (sel === ".range" ? { dataset: { since } } : null) } });
 
-test("a live detail's chart has the row of ranges, as the Power card's tap brings it", () => withCharts(async ({ at }) => {
+test("a live detail's chart has the row of ranges, as a tap on a card brings it", () => withCharts(async ({ at }) => {
   runs.push({ lines: [{ out: CHART({ metric: "live.detail" }) }, DONE] });
   posts.length = 0;
   await openCve(undefined);    // a tool that keeps no detail: the tap runs it

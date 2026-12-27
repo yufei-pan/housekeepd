@@ -764,7 +764,7 @@ function askHistory(c, since) {
   }));
 }
 
-// A card is drawn anew when its text changes, and the Power card's does each minute: its charts move over as they are, with
+// A card is drawn anew when its text changes, which a card with readings does each minute: its charts move over as they are, with
 // their drawing and what the mouse reads in it.
 function keepCharts(from, to) {
   const old = [...from.querySelectorAll("figure.chart[data-spec]")];
