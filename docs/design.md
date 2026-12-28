@@ -3682,7 +3682,8 @@ Code sessions, the ask box, what needs you, the notes, the suggestions, the card
 the first line read because it answers the question the page is opened with; it stood under the sessions and the ask
 box, two thirds down a phone's screen (551 of 844 px with twelve sessions). Its counts break between them, never inside
 one (`drawVerdict`). On a phone the header's name gives way to its links (two or more of the operator's own fill a row
-under the page's, in equal parts; the words that the status is late have a row too), and the sessions are two a row,
+under the page's, in equal parts; the words that the status is late stand beside the logo, on two lines, so nothing under
+them moves), and the sessions are two a row,
 each chip 44 px high, one tap on its name's link where it has one and one on `shell`, so twelve take about 300 px
 (`style.css`, the phone block).
 
