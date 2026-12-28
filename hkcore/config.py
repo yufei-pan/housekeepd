@@ -245,7 +245,8 @@ def _page_urls(value):
     return [str(value)]
 
 
-_WEB_ADDRESS = re.compile(r"""https?://[^/\x00-\x20\x7f-\x9f\\<>"'`][^\x00-\x20\x7f-\x9f\\<>"'`]*""", re.I)    # as web/md.js safeHref
+# A page elsewhere, or a path of this page itself ("/wall/"; "//" starts another host's address), in web/md.js safeHref's characters.
+_LINK = re.compile(r"""(?:https?://[^/\x00-\x20\x7f-\x9f\\<>"'`]|/(?!/))[^\x00-\x20\x7f-\x9f\\<>"'`]*""", re.I)
 
 
 def _links(value, path):
@@ -256,10 +257,11 @@ def _links(value, path):
         return ()
     found = []
     for label, url in value.items():
-        if label.strip() and isinstance(url, str) and _WEB_ADDRESS.fullmatch(url.strip()):
+        if label.strip() and isinstance(url, str) and _LINK.fullmatch(url.strip()):
             found.append((label.strip(), url.strip()))
         else:
-            sys.stderr.write("%s: links.%s: expected a label and its http(s) address: it gets no button\n" % (path, label))
+            sys.stderr.write("%s: links.%s: expected a label and its http(s) address, or a path such as /wall/: it gets no button\n"
+                             % (path, label))
     return tuple(found)
 
 
@@ -392,7 +394,7 @@ class Config:
     page_viewers: tuple = ()    # those that may only look (web._VIEWED), such as a screen on a wall; one in both is the user's
     page_url: str = ""    # the page's address: what every push and link opens
     page_also: tuple = ()    # its other addresses (the rest of a page_url list): a POST from a page at one is the page's own
-    links: tuple = ()    # ((label, address), ...): the header's buttons to other pages of the operator's
+    links: tuple = ()    # ((label, address), ...): the header's buttons to the operator's own pages
     zellij_url: str = ""
     ntfy_url: str = ""
     triage_url: str = ""    # the triage model's OpenAI-compatible API (also read as gufo_url)

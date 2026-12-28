@@ -5159,7 +5159,7 @@ test("the strip shows each open session with its links, state and folder, and ho
   const strip = await pollClaude(CLAUDE({ sessions: [
     SESS("api", "working", { link: "https://claude.ai/code/session_01Ab", shell: "https://hub.example/work" }),
     SESS("web", "waiting", { folder: "/srv/web-app" }),
-    SESS("odd", "idle", { link: "javascript:alert(1)", shell: "data:text/html,x" })], agent: AGENT_ON(12) }));
+    SESS("odd", "idle", { link: "/wall/", shell: "data:text/html,x" })], agent: AGENT_ON(12) }));    // nor is a path a session's
   assert.equal(strip.hidden, false);
   assert.equal(strip.children.length, 5);
   const [api, web, odd, label, turn] = strip.children;
@@ -5202,8 +5202,10 @@ test("the header has a button for each page the config links to, kept from poll 
   assert.equal(document.getElementById("shell").hidden, false);
   assert.deepEqual(await shows({ zellij: "", more: [screen, atlas] }), both);    // the same elements: a tap under way lands
   assert.equal(document.getElementById("shell").hidden, true);    // each with or without the other
-  const some = await shows({ more: [{ label: "Bad", url: "javascript:alert(1)" }, { label: "Near", url: "/wall/" }, screen] });
-  assert.deepEqual(some.map((a) => a.textContent), ["Screen"]);
+  const some = await shows({ more: [{ label: "Bad", url: "javascript:alert(1)" }, { label: "Near", url: "wall/" },
+    { label: "Two", url: "//evil.example/" }, { label: "Back", url: "/\\evil.example/" }, { label: "Wall", url: "/wall/" }, screen] });
+  assert.deepEqual(some.map((a) => [a.textContent, a.attrs.href, a.attrs.target, a.attrs.rel]),    // a path of the page itself is one too
+    [["Wall", "/wall/", "_blank", "noopener noreferrer"], ["Screen", screen.url, "_blank", "noopener noreferrer"]]);
   assert.deepEqual(await shows({}), []);    // a daemon from before there were any
 });
 

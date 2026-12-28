@@ -75,7 +75,7 @@ Then, once:
    - `ntfy_url`: your ntfy topic URL. Keep it private;
    - the `triage_*` keys, if you have a model (see Triage);
    - `[links]`, for buttons in the page's header to other pages of yours, one line each:
-     `Screen = "https://screen.example.ts.net/"`.
+     `Screen = "https://screen.example.ts.net/"`, or a path of this page itself, `Wall = "/wall/"`.
 3. `systemctl enable --now housekeepd`
 4. `tailscale serve --bg --https=8443 unix:/run/housekeepd/web.sock`
 

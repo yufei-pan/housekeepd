@@ -178,21 +178,22 @@ function drawHeld(draw, opened = false) {
 
 const claudeCache = new Map();    // a strip item's key -> {sig, el}: an unchanged chip keeps its element (a tap, focus)
 
-// A link out of the page, opened in its own tab; a link the server sent that isn't plainly http(s) is no link.
-function outLink(url, cls, text) {
+// A link out of the page, opened in its own tab; a link the server sent that isn't plainly http(s) is no link, nor a path of
+// this page where none is expected (`paths`).
+function outLink(url, cls, text, paths = false) {
   const href = safeHref(url);
-  return href && /^https?:\/\//i.test(href)
+  return href && (/^https?:\/\//i.test(href) || (paths && /^\/(?!\/)/.test(href)))
     ? el("a", { class: cls, href, target: "_blank", rel: "noopener noreferrer" }, text) : null;
 }
 
 let linksDrawn = "[]";    // what the header's own links say: drawn anew only when that changes (a tap, focus)
 
-// The operator's own pages in the header, after Shell, in the config's order.
+// The operator's own pages in the header, after Shell, in the config's order: elsewhere, or a path of this page ("/wall/").
 function renderLinks(links) {
   const sig = JSON.stringify(links);
   if (sig === linksDrawn) return;
   linksDrawn = sig;
-  $("links").replaceChildren(...links.map((l) => outLink(l.url, "toplink", String(l.label ?? ""))).filter(Boolean));
+  $("links").replaceChildren(...links.map((l) => outLink(l.url, "toplink", String(l.label ?? ""), true)).filter(Boolean));
 }
 
 // One open session: its name (its Remote Control page when it has one), its state in the server's words (amber when it

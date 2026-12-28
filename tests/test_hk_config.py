@@ -105,12 +105,13 @@ def test_links_are_buttons_in_the_files_order_and_a_bad_one_never_stops_the_daem
     def links(text):
         return load_config(write(tmp_path, "hk.toml", text)).links
     assert links('[links]\nScreen = "https://screen.example.ts.net/"\n"Films at home" = " HTTP://films.example/a?b=c#d "\n'
-                 'Atlas = "https://atlas.example/"\n') == (
+                 'Atlas = "https://atlas.example/"\nWall = "/wall/"\n') == (
         ("Screen", "https://screen.example.ts.net/"), ("Films at home", "HTTP://films.example/a?b=c#d"),
-        ("Atlas", "https://atlas.example/"))
+        ("Atlas", "https://atlas.example/"), ("Wall", "/wall/"))    # a path of the page itself
     assert capsys.readouterr().err == "" and load_config(None).links == ()
-    bad = ['"javascript:alert(1)"', '"screen.example.ts.net"', '"/wall/"', '"https:///x"', '"https://a b/"', '"https://a/\\"x"',
-           '""', "5", '["https://a/"]', '{url = "https://a/"}']    # what safeHref in web/md.js refuses, and what is no text
+    bad = ['"javascript:alert(1)"', '"screen.example.ts.net"', '"wall/"', '"//evil.example/"', '"/\\\\evil.example/"',
+           '"https:///x"', '"https://a b/"', '"https://a/\\"x"', '""', "5", '["https://a/"]',
+           '{url = "https://a/"}']    # what safeHref in web/md.js refuses, and what is no text
     assert links("[links]\n" + "".join("b%d = %s\n" % x for x in enumerate(bad)) + '" " = "https://a/"\nGood = "https://a/"\n') == (
         ("Good", "https://a/"),)
     said = capsys.readouterr().err.splitlines()

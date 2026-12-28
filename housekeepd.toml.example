@@ -71,9 +71,11 @@ look_at = "07:30"
 secret_paths = []
 
 # Buttons in the page's header to other pages of yours, after Shell: a label and its http(s) address each, in this order.
+# A path of this page itself (one slash first) works too: your own page for a wall, say, when [paths] wall is set.
 # Like every table, it ends the keys above it: a key such as ntfy_url written under it is read as a button, not as the setting.
 [links]
 # Screen = "https://screen.example.ts.net/"
+# Wall = "/wall/"
 # "Films at home" = "https://films.example.ts.net/"
 
 # One token per client allowed to post events: the key is the client's name (here firewatcher on a VPS, through
