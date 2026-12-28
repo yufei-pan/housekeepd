@@ -2032,6 +2032,16 @@ def test_a_hosts_name_has_its_own_colour_wherever_it_stands():
     assert "38;5;" not in render_dashboard(st, 80, True)
 
 
+def test_a_waiting_prompts_host_has_its_colour_where_a_caller_paints():
+    p = prompt_view(case=6, title="deploy the app", say="Claude wants to run on hub")
+    st = {**with_prompts(p), "hosts": [{"name": "hub", "color": "blue"}]}
+    named = "case 6 on \x1b[0m\x1b[33;38;5;69mhub\x1b[0m\x1b[33m: deploy the app"    # the line's own yellow goes on around it
+    for out in (render_status(st, 80, True), render_dashboard(st, 80, True)):
+        assert [named in line for line in out.splitlines() if "deploy the app" in plain(line)] == [True]
+        assert out.count("38;5;69m") == 1    # not in the lead, where the name stands in a sentence
+    assert term.prompt_block(p, named=True)[-1] == "  case 6 on hub: deploy the app"    # `hk prompts` prints it as it is: no mark in it
+
+
 def test_a_bar_short_of_its_mark_shows_it_and_one_that_is_not_has_nothing_behind_it():
     """The mark stands between two cells and is rounded as the fill is: cut down, and on top of a cell, it made a bar up to 14
     points short of it look on pace."""

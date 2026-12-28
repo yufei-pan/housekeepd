@@ -586,6 +586,26 @@ def test_the_page_and_the_terminal_know_the_same_colours():
     assert set(BAR_HUES.values()) <= set(HUES) and list(term.HUE_CODES) == list(HUES) and len(term.MARKED) <= 16
 
 
+def test_a_hosts_name_reads_on_its_tint_in_every_colour_on_every_ground():
+    """4.5:1, what WCAG asks of text this small, in light and in dark: the name says its own colour, so a muted line around it
+    (a quiet row, a prompt's title) does not count."""
+    css = _without_comments("style.css", (WEB / "style.css").read_text())
+    rule = re.search(r"^\.fname\.hue \{ color: var\(--(\w+)\); background: color-mix\(in srgb, var\(--h\) (\d+)%, transparent\);", css, re.M)
+    ink, part = rule[1], int(rule[2]) / 100
+    light, dark = (dict(re.findall(r"--([\w-]+): (#[0-9a-f]{6});", p)) for p in css.split("prefers-color-scheme: dark", 1))
+    rgb = lambda color: [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+
+    def luminance(color):    # WCAG 2.2, "relative luminance"
+        r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in color)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    for colors in (light, {**light, **dark}):
+        for ground in ("bg", "surface", "code-bg", "amber-bg", "red-bg", "blue-bg"):
+            for hue in (name for name in colors if name.startswith("h-")):
+                tint = [h * part + g * (1 - part) for h, g in zip(rgb(colors[hue]), rgb(colors[ground]))]
+                lo, hi = sorted((luminance(rgb(colors[ink])), luminance(tint)))
+                assert (hi + 0.05) / (lo + 0.05) >= 4.5, (hue, ground, colors is light)
+
+
 def test_the_page_has_the_cases_section_and_no_text_under_13px():
     html = (WEB / "index.html").read_text()
     assert '<details id="closed" class="fold">' in html    # the longest part of the page after the cards, and nothing to do

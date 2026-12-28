@@ -205,6 +205,7 @@ def test_a_hosts_name_has_its_colour_in_the_list_and_in_a_findings_view_but_not_
     view.at = tui.rows_of(st)[1].key
     row = {t[:4]: term.paint(t, s, True) for t, s in view.frame(_app(st), 100, 30)}
     blue, pink = "38;5;69mhub\x1b[0m", "38;5;205mgpu1\x1b[0m"
+    assert pink in row["  1 "] and "38;5;69m" not in row["  1 "]    # a prompt: its case's host, not one that a sentence names
     assert pink in row["  3 "] and blue in row["  4 "]    # a finding and a case
     assert "hub" in row["> 2 "] and "38;5;" not in row["> 2 "]    # reversed, a colour would be a block over the name
     f = st["findings"][0]

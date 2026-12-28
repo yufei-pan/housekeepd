@@ -89,7 +89,8 @@ code, pre { font-family: var(--mono); font-size: max(13px, 0.86em); }
 .error, .bad { color: var(--red); }
 /* The colours that tell things apart, none near the levels' green, amber and red (hkcore/config.py HUES): each kind of bar has
    one, and each machine. A machine's is a tint behind its name wherever it stands, with a line of it before the name, and a
-   band over a card that is all its own: the name stays in the text's colour, as red or amber words mean something here */
+   band over a card that is all its own: the name has the text's colour, as red or amber words mean something here, and in a
+   muted line too: muted on a tint is as low as 3.9:1 */
 .h-blue { --h: var(--h-blue); }
 .h-violet { --h: var(--h-violet); }
 .h-pink { --h: var(--h-pink); }
@@ -98,8 +99,8 @@ code, pre { font-family: var(--mono); font-size: max(13px, 0.86em); }
 .h-clay { --h: var(--h-clay); }
 .h-plum { --h: var(--h-plum); }
 .h-slate { --h: var(--h-slate); }
-.fname.hue { background: color-mix(in srgb, var(--h) 20%, transparent); box-shadow: inset 3px 0 0 var(--h); border-radius: 3px;
-  padding: 0 5px 0 8px; }
+.fname.hue { color: var(--text); background: color-mix(in srgb, var(--h) 20%, transparent); box-shadow: inset 3px 0 0 var(--h);
+  border-radius: 3px; padding: 0 5px 0 8px; }
 .card.hue { box-shadow: inset 0 5px 0 var(--h); padding-top: 11px; }
 /* a bar in tool text ({{bar:93/50}}, md.js bar()): its kind's colour, or the page's blue, on a lighter step of it, the mark
    in the text's colour with the card's own around it, a little taller than the bar. In a line it is as wide as four or five words */
@@ -505,7 +506,8 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 a.caselink { color: inherit; text-decoration: underline; text-decoration-color: var(--muted);
   text-underline-offset: 2px; }
 a.caselink:hover { color: var(--blue); text-decoration-color: currentColor; }
-/* Quiet (the triage model kept it quiet): the dot and the edge are dimmed, the text stays at the muted colour (4.5:1). */
+/* Quiet (the triage model kept it quiet): the dot and the edge are dimmed, the text stays at the muted colour (4.5:1),
+   a machine's name on its tint at the text's own. */
 .finding.quiet { border-left-color: var(--line); }
 .dot.quiet { background: var(--line); box-shadow: inset 0 0 0 1px var(--grey); }
 .finding.quiet .ftext, .finding.quiet a.caselink { color: var(--muted); }

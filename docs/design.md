@@ -1306,13 +1306,14 @@ a tool's output (`Triage._run_tool`; the case's timeline keeps it). A pipe and `
 **The colours that tell things apart.** Eight, none near the green, amber and red that say how something is (`config.HUES`:
 blue, violet, pink, cyan, lime, clay, plum, slate): five of them are the kinds of bar, and a host has one when its table in
 `hosts.toml` says so (`color = "pink"`), so the eye finds a machine whose row or card has moved. The status carries it with the
-host (`hosts[].color`), and the clients draw it where a host's name stands by itself: a finding's and a case's row, a card's
-section and its shared line, on the page a prompt's too, and over a card that is all the host's own a band (the page) or its
-title (the terminal). A name inside a sentence has none. On the page the name stays in the text's colour on a tint of its own, with a line of it before the name, as coloured
-words mean a level there; in the terminal, which has no tint that every scheme can read, the name has the colour. Colour never
-says anything alone: the name and the number are always beside it. A word that is no such colour is said on stderr at the start,
-and that host's name has none. Each colour is a pair, for light and for dark, in `web/style.css`, and one of the terminal's 256
-in `term.HUE_CODES`; a test holds the page, the terminal and the config to one list.
+host (`hosts[].color`), and the clients draw it where a host's name stands by itself: a finding's, a case's and a prompt's row,
+a card's section and its shared line, and over a card that is all the host's own a band (the page) or its title (the terminal).
+A name inside a sentence has none, and `hk cases` and `hk prompts` print no colour at all. On the page the name has the text's
+colour, in a muted line too, on a tint of its own, with a line of it before the name, as coloured words mean a level there; in
+the terminal, which has no tint that every scheme can read, the name has the colour. Colour never says anything alone: the name
+and the number are always beside it. A word that is no such colour is said on stderr at the start, and that host's name has
+none. Each colour is a pair, for light and for dark, in `web/style.css`, and one of the terminal's 256 in `term.HUE_CODES`; a
+test holds the page, the terminal and the config to one list, and another the name to 4.5:1 on every tint.
 
 Text from outside is read in one pass, so that reading it costs its length: every pattern that a tool's output, a
 finding's words or the model's reply meets (`blocks.py`, `term.py`, `triage.py`, `engine.py`, `web/md.js`), and the one

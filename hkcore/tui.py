@@ -148,15 +148,14 @@ def _case_meta(c):
 
 
 def row_line(row, width, color=True, hues=None):
-    """(safe text, style) of one row, cut to `width`: a finding's case tag is kept whole, as the dashboard keeps it. A
-    finding's and a case's host has its colour of `hues`."""
+    """(safe text, style) of one row, cut to `width`: a finding's case tag is kept whole, as the dashboard keeps it. The
+    host of a finding, a case and a prompt has its colour of `hues`."""
     it = row.item
     if row.kind == "finding":
         return term.clip(term._tagged(it, width, True, color, hues), width), term.LEVEL_STYLE.get(it.get("level"), None)
     if row.kind == "prompt":
-        text = "prompt %s: %s · case %s on %s: %s" % (it.get("id"), it.get("say") or "", it.get("case"), it.get("host"),
-                                                      it.get("title") or "")
-        return term.clip(term.safe(text), width), "yellow"
+        text = term.safe("prompt %s: %s · " % (it.get("id"), it.get("say") or "")) + term._prompt_case(it, hues)
+        return term.clip(text, width), "yellow"
     if row.kind == "turn":
         text = "case %s %s: %s" % (it.get("case"), it.get("words") or it.get("state") or "", it.get("title") or "")
         return term.clip(term.safe(text), width), "yellow" if it.get("state") == "waiting" else None
