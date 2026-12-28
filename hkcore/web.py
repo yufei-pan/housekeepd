@@ -15,7 +15,7 @@ page's files, the status, a metric's history and its days (`_VIEWED`), and refus
 Event clients (firewatcher) send their own token from `[tokens]`; the client name is its key.
 
 Every POST must say `Content-Type: application/json` and must not come from another web origin (`Origin`
-other than page_url's, or `Sec-Fetch-Site` cross-site/same-site): a web page the user opens elsewhere cannot
+other than one of page_url's addresses, or `Sec-Fetch-Site` cross-site/same-site): a web page the user opens elsewhere cannot
 send that without a CORS preflight, which is never answered. A request body is always read in full or the
 connection closes, so its bytes are never taken for a next request; after a chunked one it closes in any case. A
 caller who isn't let in is answered before its body is read: only one we know may have us wait for the rest of it.
@@ -398,8 +398,9 @@ class _Handler(BaseHTTPRequestHandler):
         """POSTs from another web origin are refused, and every POST must be JSON (see the module text)."""
         site = self.headers.get("Sec-Fetch-Site", "").strip().lower()
         origin = self.headers.get("Origin")
-        page = _origin(self.server.config.page_url)
-        if site in ("cross-site", "same-site") or (origin is not None and (page is None or _origin(origin) != page)):
+        config = self.server.config
+        ours = {_origin(url) for url in (config.page_url, *config.page_also)} - {None}    # None is no address: it matches nothing
+        if site in ("cross-site", "same-site") or (origin is not None and _origin(origin) not in ours):
             raise _Reply(403, "cross-site request refused")
         if self.headers.get_content_type() != "application/json":
             raise _Reply(415, "Content-Type must be application/json")

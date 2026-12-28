@@ -69,7 +69,9 @@ Then, once:
    - `page_devices`: the Tailscale addresses (`tailscale ip -4`) of the phone and laptop you browse from. Never list
      a server: serve stamps every untagged device with your login, so any process on a listed server could act
      as you;
-   - `page_url`: the page's address as your phone opens it, such as `https://hub.example.ts.net:8443/`;
+   - `page_url`: the page's address as your phone opens it, such as `https://hub.example.ts.net:8443/`. When the page
+     answers at more than one, a list of them all: pushes open the first, and the page's taps work from each and from no
+     other address (from one not listed it shows everything, and every tap is refused);
    - `ntfy_url`: your ntfy topic URL. Keep it private;
    - the `triage_*` keys, if you have a model (see Triage);
    - `[links]`, for buttons in the page's header to other pages of yours, one line each:

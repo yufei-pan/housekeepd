@@ -1111,8 +1111,33 @@ def test_page_origin_with_its_default_port(srv):
                          ("https://hub.example.ts.net:8443", 403)):
         assert status_of(srv, "POST", "/api/events", body=EV, headers={**VPS, "Origin": origin}) == code, origin
     srv.config.page_url = ""    # no page: no browser origin is ours
-    origin = {"Origin": "https://hub.example.ts.net"}
-    assert status_of(srv, "POST", "/api/events", body=EV, headers={**VPS, **origin}) == 403
+    for origin in ("https://hub.example.ts.net", "null"):
+        assert status_of(srv, "POST", "/api/events", body=EV, headers={**VPS, "Origin": origin}) == 403, origin
+
+
+@pytest.mark.parametrize("origin, code", [
+    ("https://hk.example.ts.net", 202),    # the first address
+    ("https://hub.example.ts.net:8443", 202),    # the second
+    ("HTTPS://HUB.example.ts.net:8443", 202),
+    ("https://hk.example.ts.net:8443", 403),    # one's name with the other's port
+    ("https://hub.example.ts.net", 403),
+    ("http://hk.example.ts.net", 403),
+    ("https://example.ts.net", 403),
+    ("https://other.example.ts.net", 403),
+    ("https://hk.example.ts.net.evil.example", 403),
+    ("https://screen.example.ts.net", 403),    # a page the header links to is not this page
+    ("https://hk.example.ts.net, https://hub.example.ts.net:8443", 403),
+    ("null", 403),    # no origin, as the list's last entry has none: two that are nothing are not the same
+    ("", 403),
+])
+def test_a_post_from_any_address_of_the_page_is_its_own_and_from_no_other(srv, origin, code):
+    srv.config.page_url, srv.config.page_also = "https://hk.example.ts.net/", (PAGE, "hub.example.ts.net")
+    srv.config.links = (("Screen", "https://screen.example.ts.net/"),)
+    assert status_of(srv, "POST", "/api/events", body=EV, headers={**VPS, "Origin": origin}) == code
+    got = status_of(srv, "POST", "/api/run", body={"tool": "x"}, headers={**PHONE, "Origin": origin})
+    assert got == (404 if code == 202 else 403)    # x is unknown to the FakeEngine
+    site = {"Origin": origin, "Sec-Fetch-Site": "same-site"}    # from one address to another: only itself is the page's own
+    assert status_of(srv, "POST", "/api/run", body={"tool": "x"}, headers={**PHONE, **site}) == 403
 
 
 @pytest.mark.parametrize("xff", [

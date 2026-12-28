@@ -3334,8 +3334,11 @@ own checks, so it is no part of this repo; what it may read is what the page rea
 when that changes, so a new version reaches a screen that nobody reloads.
 
 **POSTs.** Every POST must be `application/json` and must not come from another web origin (`Origin`,
-`Sec-Fetch-Site`). That stops browsers. Other clients send no such headers, so a page run of a tool that takes a confirm
-(`changes` or `needs_confirm`) must also carry the **run code**: a secret made at each start that only `/api/status` hands out, to page
+`Sec-Fetch-Site`). `page_url` names the page's own origins: one address, or a list when the page answers at several. The
+first is `Config.page_url`, which every push and link opens; the rest are `Config.page_also`, read only here, and an
+`Origin` is the page's when its scheme, host and port are those of one of them. From one of the page's addresses to another
+is still another origin (`same-site`), and refused. That stops browsers. Other clients send no such headers, so a page run
+of a tool that takes a confirm (`changes` or `needs_confirm`) must also carry the **run code**: a secret made at each start that only `/api/status` hands out, to page
 callers. `hk` needs no code. The push button's `/api/fix/<code>` runs exactly one fix, once (409 while an auto-fix
 holds its problem or another tapped fix runs for it, and the code is kept), and an offer's `/api/safe/<code>` approves exactly one offer, once.
 

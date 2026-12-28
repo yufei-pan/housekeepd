@@ -88,6 +88,19 @@ wall = "/tmp/wall"
     assert c.wall_dir == Path("/tmp/wall") and load_config(None).wall_dir is None
 
 
+def test_page_url_takes_a_list_whose_first_address_is_the_one_everything_links_to(tmp_path):
+    def urls(value):
+        c = load_config(write(tmp_path, "hk.toml", "page_url = %s\n" % value))
+        return c.page_url, c.page_also
+    assert urls('"https://hub.example.ts.net:8443/"') == ("https://hub.example.ts.net:8443/", ())
+    assert urls('["https://hk.example.ts.net/", " https://hub.example.ts.net:8443/ ", ""]') == (
+        "https://hk.example.ts.net/", ("https://hub.example.ts.net:8443/",))
+    assert urls("[]") == ("", ()) == urls('""')
+    for bad in ('["https://x/", ["https://y/"]]', '{a = "https://x/"}'):
+        with pytest.raises(ValueError, match=r"hk\.toml: page_url"):
+            urls(bad)
+
+
 def test_links_are_buttons_in_the_files_order_and_a_bad_one_never_stops_the_daemon(tmp_path, capsys):
     def links(text):
         return load_config(write(tmp_path, "hk.toml", text)).links

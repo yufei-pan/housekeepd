@@ -16,6 +16,8 @@ page_devices = []
 page_viewers = []
 
 # The page's address, as the phone opens it (e.g. "https://hub.example.ts.net:8443/"); every push links here.
+# When the page answers at more than one address, list them all, the one pushes should open first:
+# page_url = ["https://hk.example.ts.net/", "https://hub.example.ts.net:8443/"]. The page can act only from an address named here.
 page_url = ""
 
 # The URL you open a terminal with (zellij web); leave empty to hide the link.

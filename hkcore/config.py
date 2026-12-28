@@ -236,6 +236,15 @@ def _devices(value):
     return tuple(found)
 
 
+def _page_urls(value):
+    """page_url: one address, or a list of them with the first the one everything links to."""
+    if isinstance(value, dict):
+        raise ValueError("expected an address or a list of them")
+    if isinstance(value, list):
+        return [v.strip() for v in str_list(value) if v.strip()] or [""]
+    return [str(value)]
+
+
 _WEB_ADDRESS = re.compile(r"""https?://[^/\x00-\x20\x7f-\x9f\\<>"'`][^\x00-\x20\x7f-\x9f\\<>"'`]*""", re.I)    # as web/md.js safeHref
 
 
@@ -381,7 +390,8 @@ class Config:
     user_login: str = ""
     page_devices: tuple = ()    # the tailnet addresses the page may be used from (normalized)
     page_viewers: tuple = ()    # those that may only look (web._VIEWED), such as a screen on a wall; one in both is the user's
-    page_url: str = ""
+    page_url: str = ""    # the page's address: what every push and link opens
+    page_also: tuple = ()    # its other addresses (the rest of a page_url list): a POST from a page at one is the page's own
     links: tuple = ()    # ((label, address), ...): the header's buttons to other pages of the operator's
     zellij_url: str = ""
     ntfy_url: str = ""
@@ -519,8 +529,9 @@ def load_config(path=None):
         return Path(v)
 
     c = Config(timezone=_system_timezone(), path=os.path.abspath(path) if path is not None else None)
-    for key in ("user_login", "page_url", "zellij_url", "ntfy_url"):
+    for key in ("user_login", "zellij_url", "ntfy_url"):
         get(key, text, lambda v, key=key: setattr(c, key, v))
+    get("page_url", _page_urls, lambda v: (setattr(c, "page_url", v[0]), setattr(c, "page_also", tuple(v[1:]))))
     c.links = _links(data.get("links", {}), path)
     # the gufo_* aliases are read first, so a non-empty triage_* key set too wins (an empty one never hides a
     # set alias); values are stripped, because a key copied with its trailing newline would make every request

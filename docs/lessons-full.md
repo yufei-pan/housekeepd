@@ -3689,3 +3689,15 @@ entries go last, in the same commit as the change:
   small card in a host with much memory passed for such a chip.
 - Lesson: before a rule tells two kinds apart by a ratio or a size, look whether the system names the kind. A ratio is only as
   good as the machines it was tried on.
+
+## 2026-12-27 A page has as many addresses as it answers at
+- Changed: `page_url` may be a list. The first address is what every push and link opens, as the one string was; a POST whose
+  `Origin` is any of them is the page's own. A single string means what it did. With it, the config takes a table `[links]`
+  (a label and an address each) and the status' `links` a list `more` of them: buttons in the page's header.
+- Why we had to change: the page got a second address (a name of its own beside the host's name and a port). From the one that
+  `page_url` didn't name everything could be read and every tap was refused, so a move to a new address broke the old one, or
+  each push that still linked to it.
+- Original design was wrong because: one key answered two questions, "what does a link open" (one address) and "which origins
+  are ours" (as many as the page answers at).
+- Lesson: which address to link to and which to accept are two questions: link to one, and take a list of what is accepted,
+  compared whole (scheme, host and port), where an entry that isn't an address matches nothing, not a request that has none.
