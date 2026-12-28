@@ -1114,7 +1114,8 @@ def test_cross_site_posts_are_refused(srv, headers, code):
     got, _, body = unix_request(srv.sock, "POST", "/api/events", body=EV, headers={**VPS, **headers})
     assert got == code, body
     if code == 403:
-        assert body == b'{"error": "cross-site request refused"}' and srv.engine.events == []
+        why = b"cross-site request refused" if "Sec-Fetch-Site" in headers else b"not in it"    # page_url lacks an address: says so
+        assert why in body and srv.engine.events == []
     got, _, _ = unix_request(srv.sock, "POST", "/api/run", body={"tool": "x"}, headers={**PHONE, **headers})
     assert got == (404 if code == 202 else 403)    # x is unknown to the FakeEngine
 

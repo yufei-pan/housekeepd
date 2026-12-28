@@ -398,10 +398,12 @@ class _Handler(BaseHTTPRequestHandler):
         """POSTs from another web origin are refused, and every POST must be JSON (see the module text)."""
         site = self.headers.get("Sec-Fetch-Site", "").strip().lower()
         origin = self.headers.get("Origin")
+        if site in ("cross-site", "same-site"):
+            raise _Reply(403, "cross-site request refused")
         config = self.server.config
         ours = {_origin(url) for url in (config.page_url, *config.page_also)} - {None}    # None is no address: it matches nothing
-        if site in ("cross-site", "same-site") or (origin is not None and _origin(origin) not in ours):
-            raise _Reply(403, "cross-site request refused")
+        if origin is not None and _origin(origin) not in ours:
+            raise _Reply(403, "refused: the page can act only from an address in page_url, and this one is not in it")
         if self.headers.get_content_type() != "application/json":
             raise _Reply(415, "Content-Type must be application/json")
 

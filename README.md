@@ -71,7 +71,7 @@ Then, once:
      as you;
    - `page_url`: the page's address as your phone opens it, such as `https://hub.example.ts.net:8443/`. When the page
      answers at more than one, a list of them all: pushes open the first, and the page's taps work from each and from no
-     other address (from one not listed it shows everything, and every tap is refused);
+     other address (from one not listed it shows everything, and a tap says why it is refused);
    - `ntfy_url`: your ntfy topic URL. Keep it private;
    - the `triage_*` keys, if you have a model (see Triage);
    - `links`, for buttons in the page's header to other pages of yours, or to a path of this page itself:

@@ -3700,4 +3700,5 @@ entries go last, in the same commit as the change:
 - Original design was wrong because: one key answered two questions, "what does a link open" (one address) and "which origins
   are ours" (as many as the page answers at).
 - Lesson: which address to link to and which to accept are two questions: link to one, and take a list of what is accepted,
-  compared whole (scheme, host and port), where an entry that isn't an address matches nothing, not a request that has none.
+  compared whole (scheme, host and port). An entry that is no address is taken out first: read as nothing, it would be equal
+  to an `Origin` that is nothing too (`null`).

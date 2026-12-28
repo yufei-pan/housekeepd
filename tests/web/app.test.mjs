@@ -2195,7 +2195,7 @@ test("a line's state is asked for with its history, and what is read under a fin
   const box = { className: "ch-p", parentNode: { dataset: { i: "0" } }, getBoundingClientRect: () => ({ left: 0 }), append: (...els) => added.push(...els) };
   const read = (clientX) => {
     fig.plot.on.pointermove({ target: { closest: (sel) => (sel === ".ch-p" ? box : null) }, pointerType: "touch", clientX });
-    return added.splice(0).slice(1).map((e) => (e.className === "ch-tip" ? e.textContent.replace(/ [^ ]*\d\d:\d\d$/, "") : e.className));
+    return added.splice(0).slice(1).map((e) => (e.className === "ch-tip" ? e.textContent.replace(/( yesterday)? [^ ]*\d\d:\d\d$/, "") : e.className));
   };
   assert.deepEqual([read(5), read(9999)], [["ch-dot", "1 % draining"], ["ch-dot on", "2 % filling"]]);
   listeners.pointerdown({ target: panelBody() });
@@ -5213,14 +5213,15 @@ test("on a phone two links or more fill a row of their own under the page's, and
   const phone = CSS.slice(CSS.indexOf("@media (max-width: 600px)"));
   assert.match(phone, /\n  \.links:has\(> :nth-child\(2\)\) \{ flex: 0 0 100%; \}/);
   assert.match(phone, /\n  \.links > :not\(:only-child\) \{ flex: 1 1 0; min-width: max-content; justify-content: center; \}/);
-  assert.match(phone, /\n  \.fresh \{ order: 1; flex: 0 0 100%; \}/);    // "last update 2 min ago" pushes no link off its row
+  assert.match(phone, /\n  \.fresh \{ flex: 1 1 70px; line-height: 1.25; \}/);    // "last update 2 min ago" moves nothing under it
+  assert.match(phone, /\n  \.top:has\(\.links > :only-child\) \.fresh \{ order: 1; flex: 0 0 100%; \}/);    // nor pushes one link off
   assert.match(phone, /\n  \.fresh:empty \{ display: none; \}/);
   assert.match(CSS, /\n\.top \{\n  display: flex;\n  flex-wrap: wrap;/);
   assert.match(CSS, /\n\.links \{ display: flex; flex-wrap: wrap; /);
   assert.match(CSS, /\n\.links:empty \{ display: none; \}/);    // or it would keep a gap beside Shell
 });
 
-test("the words that the status is late move the page on a phone, so what moved takes no tap for a moment", () => withQueues(async () => {
+test("the words that the status is late may move the page, and then what moved takes no tap for a moment", () => withQueues(async () => {
   const fresh = document.getElementById("fresh");
   const ages = intervals.find((i) => i.ms === 30000).fn;
   laidOut(() => (fresh.textContent ? 20 : 0));    // their row, over the whole page

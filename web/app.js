@@ -779,7 +779,7 @@ function updateAges() {
     const says = late ? `last update ${ago((Date.now() - lastAt) / 1000)}` : "";
     const draw = () => setText($("fresh"), says);
     if (!says === !$("fresh").textContent) draw();
-    else drawHeld(draw);    // on a phone they are a row of their own: the page under them moves
+    else drawHeld(draw);    // in a full header they are a row of their own: the page under them moves
     if (late) noStatus();
   }
 }
