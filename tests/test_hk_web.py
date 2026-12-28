@@ -16,6 +16,7 @@ import time
 import types
 from types import SimpleNamespace
 from unittest.mock import ANY
+import uuid
 import zoneinfo
 
 import pytest
@@ -107,6 +108,19 @@ def test_remote_control_and_zellij_links_come_through_the_status_door_unchanged(
     for _ in range(2):
         code, _, body = unix_request(srv.sock, "GET", "/api/status", headers=user(srv))
         assert code == 200 and json.loads(body)["claude"] == claude
+
+
+def test_the_headers_own_links_come_through_the_status_door_with_their_queries_whole(srv):
+    rnd = random.Random(20261227)
+    urls = ["/wall/", "https://screen.example.ts.net/stream.html?hostId=0&appId=1"]
+    for _ in range(50):    # ids as a streaming page's address carries them: a number, hex, a uuid
+        number, hexed = rnd.randrange(10**8, 10**10), "%032x" % rnd.getrandbits(128)
+        urls += ["https://screen.example.ts.net/stream.html?hostId=%d&appId=%d" % (number, number + 1),
+                 "https://screen.example.ts.net/stream.html?hostId=%s&appId=%s" % (hexed, uuid.UUID(hexed))]
+    links = {"page": PAGE, "zellij": "", "more": [{"label": "L%d" % i, "url": url} for i, url in enumerate(urls)]}
+    srv.engine.status_result = {**srv.engine.status_result, "links": links}
+    code, _, body = unix_request(srv.sock, "GET", "/api/status", headers=user(srv))
+    assert code == 200 and json.loads(body)["links"] == links
 
 
 def status_of(srv, method, path, headers=None, body=None):

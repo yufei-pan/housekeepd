@@ -114,6 +114,8 @@ code, pre { font-family: var(--mono); font-size: max(13px, 0.86em); }
 
 .top {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 12px;
   max-width: 1600px;
@@ -131,7 +133,8 @@ code, pre { font-family: var(--mono); font-size: max(13px, 0.86em); }
   text-decoration: none;
   font-weight: 500;
 }
-.links { display: contents; }    /* each link stands in the header's row as Shell does */
+.links { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; }    /* the operator's own, after Shell */
+.links:empty { display: none; }
 
 main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
 
@@ -811,7 +814,10 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   button, .finding button.action, button.tap.small, button.fix-run, .toplink { min-height: 44px; padding: 0 14px; }
   .toplink { display: inline-flex; align-items: center; white-space: nowrap;
     padding: 0 12px; }    /* 2 px less a side than a button: Tools, Safe list, Shell and one link more share a row from 360 px up */
-  .top { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }    /* what the first row can't hold goes under it, at the right */
+  .top, .links { gap: 8px; }
+  /* One link of the operator's own stands in the row of the page's; two or more fill a row under it, in equal parts. */
+  .links:has(> :nth-child(2)) { flex: 0 0 100%; }
+  .links > :not(:only-child) { flex: 1 1 0; min-width: max-content; justify-content: center; }
   .brand { display: none; }    /* three links leave it no room; the logo stays */
   .brand-icon { margin-right: auto; }
   .fresh { order: 1; flex: 0 0 100%; }    /* its words get a row of their own, or they would push the links off theirs */

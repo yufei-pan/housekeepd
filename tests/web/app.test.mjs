@@ -5209,12 +5209,15 @@ test("the header has a button for each page the config links to, kept from poll 
   assert.deepEqual(await shows({}), []);    // a daemon from before there were any
 });
 
-test("on a phone the header's links wrap to a row under the first, and none is cut or squeezed", () => {
+test("on a phone two links or more fill a row of their own under the page's, and none is cut or squeezed", () => {
   const phone = CSS.slice(CSS.indexOf("@media (max-width: 600px)"));
-  assert.match(phone, /\n  \.top \{ flex-wrap: wrap; justify-content: flex-end; gap: 8px; \}/);
+  assert.match(phone, /\n  \.links:has\(> :nth-child\(2\)\) \{ flex: 0 0 100%; \}/);
+  assert.match(phone, /\n  \.links > :not\(:only-child\) \{ flex: 1 1 0; min-width: max-content; justify-content: center; \}/);
   assert.match(phone, /\n  \.fresh \{ order: 1; flex: 0 0 100%; \}/);    // "last update 2 min ago" pushes no link off its row
   assert.match(phone, /\n  \.fresh:empty \{ display: none; \}/);
-  assert.match(CSS, /\n\.links \{ display: contents; \}/);
+  assert.match(CSS, /\n\.top \{\n  display: flex;\n  flex-wrap: wrap;/);
+  assert.match(CSS, /\n\.links \{ display: flex; flex-wrap: wrap; /);
+  assert.match(CSS, /\n\.links:empty \{ display: none; \}/);    // or it would keep a gap beside Shell
 });
 
 test("the words that the status is late move the page on a phone, so what moved takes no tap for a moment", () => withQueues(async () => {

@@ -3681,9 +3681,10 @@ each, in the status' `links.more`), the banner when the page can't tell, the ver
 Code sessions, the ask box, what needs you, the notes, the suggestions, the cards, the cases, the tools. The verdict is
 the first line read because it answers the question the page is opened with; it stood under the sessions and the ask
 box, two thirds down a phone's screen (551 of 844 px with twelve sessions). Its counts break between them, never inside
-one (`drawVerdict`). On a phone the header's name gives way to its links (what the first row can't hold stands in a row
-under it, and so do the words that the status is late), and the sessions are two a row, each chip 44 px high, one tap on
-its name's link where it has one and one on `shell`, so twelve take about 300 px (`style.css`, the phone block).
+one (`drawVerdict`). On a phone the header's name gives way to its links (two or more of the operator's own fill a row
+under the page's, in equal parts; the words that the status is late have a row too), and the sessions are two a row,
+each chip 44 px high, one tap on its name's link where it has one and one on `shell`, so twelve take about 300 px
+(`style.css`, the phone block).
 
 **The home page's rows.** A row is its dot, its text with the muted tool and age at the right end of the first line
 (`rowMeta`, a float, so a long text runs on under it: a column of its own left a phone's text 194 of 390 px all the way
