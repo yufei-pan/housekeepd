@@ -237,12 +237,9 @@ def _devices(value):
 
 
 def _page_urls(value):
-    """page_url: one address, or a list of them with the first the one everything links to."""
-    if isinstance(value, dict):
-        raise ValueError("expected an address or a list of them")
-    if isinstance(value, list):
-        return [v.strip() for v in str_list(value) if v.strip()] or [""]
-    return [str(value)]
+    """page_url: one address or several, as a list or one string (commas or spaces between them); everything links to the
+    first."""
+    return re.split(r"[\s,]+", " ".join(str_list(value)).strip(" ,"))
 
 
 # A page elsewhere, or a path of this page itself ("/wall/"; "//" starts another host's address), in web/md.js safeHref's characters.
@@ -250,7 +247,7 @@ _LINK = re.compile(r"""(?:https?://[^/\x00-\x20\x7f-\x9f\\<>"'`]|/(?!/))[^\x00-\
 
 
 def _links(value, path):
-    """[links]: ((label, address), ...) in the file's order. A bad entry gets no button and is said on stderr: a daemon never
+    """links: ((label, address), ...) in the file's order. A bad entry gets no button and is said on stderr: a daemon never
     stops over a button. The address stays out of the message: a key typed under the wrong table can be a secret."""
     if not isinstance(value, dict):
         sys.stderr.write("%s: links: expected a table of label = address: no buttons\n" % path)

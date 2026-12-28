@@ -95,6 +95,8 @@ def test_page_url_takes_a_list_whose_first_address_is_the_one_everything_links_t
     assert urls('"https://hub.example.ts.net:8443/"') == ("https://hub.example.ts.net:8443/", ())
     assert urls('["https://hk.example.ts.net/", " https://hub.example.ts.net:8443/ ", ""]') == (
         "https://hk.example.ts.net/", ("https://hub.example.ts.net:8443/",))
+    assert urls('"https://hk.example.ts.net/, https://hub.example.ts.net:8443/"') == (    # as page_devices takes it
+        "https://hk.example.ts.net/", ("https://hub.example.ts.net:8443/",))
     assert urls("[]") == ("", ()) == urls('""')
     for bad in ('["https://x/", ["https://y/"]]', '{a = "https://x/"}'):
         with pytest.raises(ValueError, match=r"hk\.toml: page_url"):
@@ -104,8 +106,8 @@ def test_page_url_takes_a_list_whose_first_address_is_the_one_everything_links_t
 def test_links_are_buttons_in_the_files_order_and_a_bad_one_never_stops_the_daemon(tmp_path, capsys):
     def links(text):
         return load_config(write(tmp_path, "hk.toml", text)).links
-    assert links('[links]\nScreen = "https://screen.example.ts.net/"\n"Films at home" = " HTTP://films.example/a?b=c#d "\n'
-                 'Atlas = "https://atlas.example/"\nWall = "/wall/"\n') == (
+    assert links('links = { Screen = "https://screen.example.ts.net/", "Films at home" = " HTTP://films.example/a?b=c#d ", '
+                 'Atlas = "https://atlas.example/", Wall = "/wall/" }\nzellij_url = "https://z/"\n') == (
         ("Screen", "https://screen.example.ts.net/"), ("Films at home", "HTTP://films.example/a?b=c#d"),
         ("Atlas", "https://atlas.example/"), ("Wall", "/wall/"))    # a path of the page itself
     assert capsys.readouterr().err == "" and load_config(None).links == ()

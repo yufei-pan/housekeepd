@@ -3676,7 +3676,7 @@ that's off shows `off` and has no Run form. `tools_off_line` is one line under t
 **The logo** is an h that is also a house, with a light at its top right (`web/icon-*.svg`). `setIcon` gives the tab and the header the light the verdict's tone has, and grey before the first status, after a failed poll and when status is late (`noStatus`): then the tab's title reads `No status · Housekeeping` and the verdict's words are muted under a grey dot too, so an old "All good" is never read as today's. A home screen icon can't change, so `web/apple-touch-icon.png` is fixed at green.
 
 **The home page, read at a glance.** Top to bottom: the header (the logo with its light; Tools, Safe list, Shell, and
-the operator's own links: `[links]` in the config, a label and an http(s) address or a path of this page (`/wall/`)
+the operator's own links: `links` in the config, a label and an http(s) address or a path of this page (`/wall/`)
 each, in the status' `links.more`), the banner when the page can't tell, the verdict, the off tools' line, the Claude
 Code sessions, the ask box, what needs you, the notes, the suggestions, the cards, the cases, the tools. The verdict is
 the first line read because it answers the question the page is opened with; it stood under the sessions and the ask

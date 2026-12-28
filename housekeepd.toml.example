@@ -23,6 +23,11 @@ page_url = ""
 # The URL you open a terminal with (zellij web); leave empty to hide the link.
 zellij_url = ""
 
+# Buttons in the page's header to other pages of yours, after Shell and in this order: a label and an http(s) address each, or a
+# path of this page itself (one slash first), such as your own page for a wall when [paths] wall is set. All on one line:
+# links = { Screen = "https://screen.example.ts.net/", Wall = "/wall/", "Films at home" = "https://films.example.ts.net/" }
+links = {}
+
 # The ntfy topic URL pushes go to (e.g. firewatcher's [notify] ntfy_url, if you run it); never paste it anywhere else.
 ntfy_url = ""
 
@@ -69,14 +74,6 @@ look_at = "07:30"
 # `password` or `token`, in any file format. A key added later counts at once; a symlink in a folder is followed. A
 # path that doesn't exist starts the daemon anyway, and the housekeepd card warns until it is there.
 secret_paths = []
-
-# Buttons in the page's header to other pages of yours, after Shell: a label and its http(s) address each, in this order.
-# A path of this page itself (one slash first) works too: your own page for a wall, say, when [paths] wall is set.
-# Like every table, it ends the keys above it: a key such as ntfy_url written under it is read as a button, not as the setting.
-[links]
-# Screen = "https://screen.example.ts.net/"
-# Wall = "/wall/"
-# "Films at home" = "https://films.example.ts.net/"
 
 # One token per client allowed to post events: the key is the client's name (here firewatcher on a VPS, through
 # tailscale serve, and firewatcher on this machine, on events_listen). Its events are the host's that the name starts

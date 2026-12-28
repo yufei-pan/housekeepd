@@ -3692,7 +3692,7 @@ entries go last, in the same commit as the change:
 
 ## 2026-12-27 A page has as many addresses as it answers at
 - Changed: `page_url` may be a list. The first address is what every push and link opens, as the one string was; a POST whose
-  `Origin` is any of them is the page's own. A single string means what it did. With it, the config takes a table `[links]`
+  `Origin` is any of them is the page's own. A single string means what it did. With it, the config takes a table `links`
   (a label and an address each) and the status' `links` a list `more` of them: buttons in the page's header.
 - Why we had to change: the page got a second address (a name of its own beside the host's name and a port). From the one that
   `page_url` didn't name everything could be read and every tap was refused, so a move to a new address broke the old one, or
