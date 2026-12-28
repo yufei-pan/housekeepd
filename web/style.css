@@ -820,7 +820,7 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   .links > :not(:only-child) { flex: 1 1 0; min-width: max-content; justify-content: center; }
   .brand { display: none; }    /* three links leave it no room; the logo stays */
   .brand-icon { margin-right: auto; }
-  .fresh { flex: 1 1 70px; line-height: 1.25; }    /* beside the logo, on two lines ("last update" is 64 px): nothing under it moves */
+  .fresh { flex: 1 1 70px; line-height: 1.25; }    /* beside the logo, on two lines ("last update" is 64 px): from 360 px up nothing moves */
   .fresh:empty { display: none; }
   .top:has(.links > :only-child) .fresh { order: 1; flex: 0 0 100%; }    /* there one link more fills the row: a row of their own */
   /* The sessions two a row, each 44 px high or more: the name on its line, the state under it, and a tap anywhere on a

@@ -95,7 +95,7 @@ def test_page_url_takes_a_list_whose_first_address_is_the_one_everything_links_t
     assert urls('"https://hub.example.ts.net:8443/"') == ("https://hub.example.ts.net:8443/", ())
     assert urls('["https://hk.example.ts.net/", " https://hub.example.ts.net:8443/ ", ""]') == (
         "https://hk.example.ts.net/", ("https://hub.example.ts.net:8443/",))
-    assert urls('"https://hk.example.ts.net/, https://hub.example.ts.net:8443/"') == (    # as page_devices takes it
+    assert urls('"\\thttps://hk.example.ts.net/, https://hub.example.ts.net:8443/ ,"') == (    # as page_devices takes it
         "https://hk.example.ts.net/", ("https://hub.example.ts.net:8443/",))
     assert urls("[]") == ("", ()) == urls('""')
     for bad in ('["https://x/", ["https://y/"]]', '{a = "https://x/"}'):

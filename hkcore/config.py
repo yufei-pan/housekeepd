@@ -239,7 +239,7 @@ def _devices(value):
 def _page_urls(value):
     """page_url: one address or several, as a list or one string (commas or spaces between them); everything links to the
     first."""
-    return re.split(r"[\s,]+", " ".join(str_list(value)).strip(" ,"))
+    return " ".join(str_list(value)).replace(",", " ").split() or [""]
 
 
 # A page elsewhere, or a path of this page itself ("/wall/"; "//" starts another host's address), in web/md.js safeHref's characters.

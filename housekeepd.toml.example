@@ -24,8 +24,8 @@ page_url = ""
 zellij_url = ""
 
 # Buttons in the page's header to other pages of yours, after Shell and in this order: a label and an http(s) address each, or a
-# path of this page itself (one slash first), such as your own page for a wall when [paths] wall is set. All on one line:
-# links = { Screen = "https://screen.example.ts.net/", Wall = "/wall/", "Films at home" = "https://films.example.ts.net/" }
+# path of this page itself (one slash first), such as your own page for a wall when [paths] wall is set. All on one line, such as
+# { Screen = "https://screen.example.ts.net/", Wall = "/wall/", "Films at home" = "https://films.example.ts.net/" }
 links = {}
 
 # The ntfy topic URL pushes go to (e.g. firewatcher's [notify] ntfy_url, if you run it); never paste it anywhere else.
