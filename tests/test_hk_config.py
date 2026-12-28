@@ -88,6 +88,24 @@ wall = "/tmp/wall"
     assert c.wall_dir == Path("/tmp/wall") and load_config(None).wall_dir is None
 
 
+def test_links_are_buttons_in_the_files_order_and_a_bad_one_never_stops_the_daemon(tmp_path, capsys):
+    def links(text):
+        return load_config(write(tmp_path, "hk.toml", text)).links
+    assert links('[links]\nScreen = "https://screen.example.ts.net/"\n"Films at home" = " HTTP://films.example/a?b=c#d "\n'
+                 'Atlas = "https://atlas.example/"\n') == (
+        ("Screen", "https://screen.example.ts.net/"), ("Films at home", "HTTP://films.example/a?b=c#d"),
+        ("Atlas", "https://atlas.example/"))
+    assert capsys.readouterr().err == "" and load_config(None).links == ()
+    bad = ['"javascript:alert(1)"', '"screen.example.ts.net"', '"/wall/"', '"https:///x"', '"https://a b/"', '"https://a/\\"x"',
+           '""', "5", '["https://a/"]', '{url = "https://a/"}']    # what safeHref in web/md.js refuses, and what is no text
+    assert links("[links]\n" + "".join("b%d = %s\n" % x for x in enumerate(bad)) + '" " = "https://a/"\nGood = "https://a/"\n') == (
+        ("Good", "https://a/"),)
+    said = capsys.readouterr().err.splitlines()
+    assert len(said) == len(bad) + 1 and "hk.toml: links.b0: " in said[0] and "gets no button" in said[0]
+    assert not any("alert" in line or "a b" in line for line in said)    # a key typed under the wrong table can be a secret
+    assert links('links = "https://a/"\n') == () and "links: expected a table" in capsys.readouterr().err
+
+
 def test_paths_tools_takes_a_list_or_one_string(tmp_path):
     c = load_config(write(tmp_path, "hk.toml", '[paths]\ntools = ["/a", "/b"]\n'))
     assert c.tools_dirs == (Path("/a"), Path("/b")) and c.lib_dirs == (Path("/a/_lib"), Path("/b/_lib"))

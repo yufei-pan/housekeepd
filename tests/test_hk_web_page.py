@@ -271,6 +271,11 @@ def test_new_tabs_never_get_the_opener():
     assert re.search(r'<a id="shell"[^>]*target="_blank" rel="noopener noreferrer"', html)
 
 
+def test_the_operators_own_links_stand_in_the_header_after_shell():
+    html = (WEB / "index.html").read_text()
+    assert re.search(r'hidden>Shell</a>\s*<span id="links" class="links"></span>\s*</header>', html)
+
+
 NODE_SPANS = r"""
 import { inline } from "%s";
 let input = "";

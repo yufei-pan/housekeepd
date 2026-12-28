@@ -71,7 +71,9 @@ Then, once:
      as you;
    - `page_url`: the page's address as your phone opens it, such as `https://hub.example.ts.net:8443/`;
    - `ntfy_url`: your ntfy topic URL. Keep it private;
-   - the `triage_*` keys, if you have a model (see Triage).
+   - the `triage_*` keys, if you have a model (see Triage);
+   - `[links]`, for buttons in the page's header to other pages of yours, one line each:
+     `Screen = "https://screen.example.ts.net/"`.
 3. `systemctl enable --now housekeepd`
 4. `tailscale serve --bg --https=8443 unix:/run/housekeepd/web.sock`
 

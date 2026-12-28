@@ -2147,7 +2147,8 @@ class Engine:
                 "tools_off_line": "Off: " + ", ".join("%s (%s)" % (o["name"], o["why"]) for o in off) if off else "",
                 "open_cases": open_cases,
                 "hosts": [{"name": h.name, "address": h.address, "aliases": list(h.aliases), "color": h.color} for h in self.hosts],
-                "links": {"page": self.config.page_url, "zellij": self.config.zellij_url},
+                "links": {"page": self.config.page_url, "zellij": self.config.zellij_url,
+                          "more": [{"label": label, "url": url} for label, url in self.config.links]},
                 "triage_name": self.cases.triage_name, "zone": str(self.zone),    # the page draws every time in it
                 "agent": agent, "scout": self.agent.scout_status(),
                 "claude": sessions.status_part(self.claude_dir, turns, {p["case"] for p in agent["prompts"]}, titles,

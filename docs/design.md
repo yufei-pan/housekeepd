@@ -3672,13 +3672,15 @@ that's off shows `off` and has no Run form. `tools_off_line` is one line under t
 
 **The logo** is an h that is also a house, with a light at its top right (`web/icon-*.svg`). `setIcon` gives the tab and the header the light the verdict's tone has, and grey before the first status, after a failed poll and when status is late (`noStatus`): then the tab's title reads `No status · Housekeeping` and the verdict's words are muted under a grey dot too, so an old "All good" is never read as today's. A home screen icon can't change, so `web/apple-touch-icon.png` is fixed at green.
 
-**The home page, read at a glance.** Top to bottom: the header (the logo with its light; Tools, Safe list, Shell), the
+**The home page, read at a glance.** Top to bottom: the header (the logo with its light; Tools, Safe list, Shell, and
+the operator's own links: `[links]` in the config, a label and an http(s) address each, in the status' `links.more`), the
 banner when the page can't tell, the verdict, the off tools' line, the Claude Code sessions, the ask box, what needs you,
 the notes, the suggestions, the cards, the cases, the tools. The verdict is the first line read because it answers the
 question the page is opened with; it stood under the sessions and the ask box, two thirds down a phone's screen (551 of
 844 px with twelve sessions). Its counts break between them, never inside one (`drawVerdict`). On a phone the header's name
-gives way to its links, and the sessions are two a row, each chip 44 px high, one tap on its name's link where it has
-one and one on `shell`, so twelve take about 300 px (`style.css`, the phone block).
+gives way to its links (what the first row can't hold stands in a row under it, and so do the words that the status is
+late), and the sessions are two a row, each chip 44 px high, one tap on its name's link where it has one and one on `shell`,
+so twelve take about 300 px (`style.css`, the phone block).
 
 **The home page's rows.** A row is its dot, its text with the muted tool and age at the right end of the first line
 (`rowMeta`, a float, so a long text runs on under it: a column of its own left a phone's text 194 of 390 px all the way

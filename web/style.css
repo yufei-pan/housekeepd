@@ -131,6 +131,7 @@ code, pre { font-family: var(--mono); font-size: max(13px, 0.86em); }
   text-decoration: none;
   font-weight: 500;
 }
+.links { display: contents; }    /* each link stands in the header's row as Shell does */
 
 main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
 
@@ -808,9 +809,13 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   textarea.notes-text, textarea.words-text, input.q-other, input.prompt-reason, input.review-reason, input.dismiss-reason { font-size: 16px; }    /* iOS zooms into a field under 16 px */
   /* Tap targets of at least 44 px on a phone. */
   button, .finding button.action, button.tap.small, button.fix-run, .toplink { min-height: 44px; padding: 0 14px; }
-  .toplink { display: inline-flex; align-items: center; white-space: nowrap; }
-  .top { gap: 8px; }
+  .toplink { display: inline-flex; align-items: center; white-space: nowrap;
+    padding: 0 12px; }    /* 2 px less a side than a button: Tools, Safe list, Shell and one link more share a row from 360 px up */
+  .top { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }    /* what the first row can't hold goes under it, at the right */
   .brand { display: none; }    /* three links leave it no room; the logo stays */
+  .brand-icon { margin-right: auto; }
+  .fresh { order: 1; flex: 0 0 100%; }    /* its words get a row of their own, or they would push the links off theirs */
+  .fresh:empty { display: none; }
   /* The sessions two a row, each 44 px high or more: the name on its line, the state under it, and a tap anywhere on a
      chip follows its name's link, where it has one. `shell` stands at the right of the name's line, a tap of its own of
      49 by 44 px; the state under it has the chip's whole width (a column of its own for `shell` wrapped it to a third

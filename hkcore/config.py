@@ -236,6 +236,24 @@ def _devices(value):
     return tuple(found)
 
 
+_WEB_ADDRESS = re.compile(r"""https?://[^/\x00-\x20\x7f-\x9f\\<>"'`][^\x00-\x20\x7f-\x9f\\<>"'`]*""", re.I)    # as web/md.js safeHref
+
+
+def _links(value, path):
+    """[links]: ((label, address), ...) in the file's order. A bad entry gets no button and is said on stderr: a daemon never
+    stops over a button. The address stays out of the message: a key typed under the wrong table can be a secret."""
+    if not isinstance(value, dict):
+        sys.stderr.write("%s: links: expected a table of label = address: no buttons\n" % path)
+        return ()
+    found = []
+    for label, url in value.items():
+        if label.strip() and isinstance(url, str) and _WEB_ADDRESS.fullmatch(url.strip()):
+            found.append((label.strip(), url.strip()))
+        else:
+            sys.stderr.write("%s: links.%s: expected a label and its http(s) address: it gets no button\n" % (path, label))
+    return tuple(found)
+
+
 def _json_fields(value):
     """A table that goes into a request as JSON, with nothing in it that JSON can't hold."""
     if not isinstance(value, dict):
@@ -364,6 +382,7 @@ class Config:
     page_devices: tuple = ()    # the tailnet addresses the page may be used from (normalized)
     page_viewers: tuple = ()    # those that may only look (web._VIEWED), such as a screen on a wall; one in both is the user's
     page_url: str = ""
+    links: tuple = ()    # ((label, address), ...): the header's buttons to other pages of the operator's
     zellij_url: str = ""
     ntfy_url: str = ""
     triage_url: str = ""    # the triage model's OpenAI-compatible API (also read as gufo_url)
@@ -502,6 +521,7 @@ def load_config(path=None):
     c = Config(timezone=_system_timezone(), path=os.path.abspath(path) if path is not None else None)
     for key in ("user_login", "page_url", "zellij_url", "ntfy_url"):
         get(key, text, lambda v, key=key: setattr(c, key, v))
+    c.links = _links(data.get("links", {}), path)
     # the gufo_* aliases are read first, so a non-empty triage_* key set too wins (an empty one never hides a
     # set alias); values are stripped, because a key copied with its trailing newline would make every request
     # fail as unreachable

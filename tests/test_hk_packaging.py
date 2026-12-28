@@ -32,7 +32,7 @@ def test_example_config_loads():
     assert c.tokens == {} and c.zellij_url == "" and c.ntfy_url == ""
     text = (HK / "housekeepd.toml.example").read_text()
     for key in ("user_login", "page_devices", "page_viewers", "page_url", "zellij_url", "ntfy_url", "digest_at", "timezone", "events_listen",
-                "[tokens]", "[paths]"):
+                "[links]", "[tokens]", "[paths]"):
         assert key in text, key
     assert "never paste it anywhere else" in text
     assert "tailscale ip -4 on each phone or laptop you browse from" in text

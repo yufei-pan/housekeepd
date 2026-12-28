@@ -185,6 +185,16 @@ function outLink(url, cls, text) {
     ? el("a", { class: cls, href, target: "_blank", rel: "noopener noreferrer" }, text) : null;
 }
 
+let linksDrawn = "[]";    // what the header's own links say: drawn anew only when that changes (a tap, focus)
+
+// The operator's own pages in the header, after Shell, in the config's order.
+function renderLinks(links) {
+  const sig = JSON.stringify(links);
+  if (sig === linksDrawn) return;
+  linksDrawn = sig;
+  $("links").replaceChildren(...links.map((l) => outLink(l.url, "toplink", String(l.label ?? ""))).filter(Boolean));
+}
+
 // One open session: its name (its Remote Control page when it has one), its state in the server's words (amber when it
 // waits for you), the subagents it has working in the server's words (never amber: they wait on no one), `shell` into
 // the zellij session it runs in, and its folder's last part, the whole path its tooltip.
@@ -765,7 +775,10 @@ function updateAges() {
   }
   if (lastStatus) {
     const late = Date.now() - lastAt > 2 * POLL_MS + 5000;
-    setText($("fresh"), late ? `last update ${ago((Date.now() - lastAt) / 1000)}` : "");
+    const says = late ? `last update ${ago((Date.now() - lastAt) / 1000)}` : "";
+    const draw = () => setText($("fresh"), says);
+    if (!says === !$("fresh").textContent) draw();
+    else drawHeld(draw);    // on a phone they are a row of their own: the page under them moves
     if (late) noStatus();
   }
 }
@@ -2960,6 +2973,7 @@ async function poll() {
       } else {
         shell.hidden = true;
       }
+      renderLinks((s.links && s.links.more) || []);
       if (place) putBack(place);
     };
     if (drawn || place) drawHeld(draw);

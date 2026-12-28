@@ -68,6 +68,12 @@ look_at = "07:30"
 # path that doesn't exist starts the daemon anyway, and the housekeepd card warns until it is there.
 secret_paths = []
 
+# Buttons in the page's header to other pages of yours, after Shell: a label and its http(s) address each, in this order.
+# Like every table, it ends the keys above it: a key such as ntfy_url written under it is read as a button, not as the setting.
+[links]
+# Screen = "https://screen.example.ts.net/"
+# "Films at home" = "https://films.example.ts.net/"
+
 # One token per client allowed to post events: the key is the client's name (here firewatcher on a VPS, through
 # tailscale serve, and firewatcher on this machine, on events_listen). Its events are the host's that the name starts
 # with, before the last `-`: a name or an alias in hosts.toml. A client named for no host speaks under its own name.

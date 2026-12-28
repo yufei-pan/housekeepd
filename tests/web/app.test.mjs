@@ -5184,6 +5184,65 @@ test("the strip shows each open session with its links, state and folder, and ho
     [["#12case 12's titleworking", "#case/12", undefined]]);    // the whole chip: a case on this page, same tab
 });
 
+test("the header has a button for each page the config links to, kept from poll to poll", async () => {
+  const poll = intervals.find((i) => i.ms === 15000).fn;
+  const box = document.getElementById("links");
+  const shows = async (links) => {
+    statuses.push({ ...status(T + 9000, []), links });
+    poll();
+    await settle();
+    return [...box.children];
+  };
+  const screen = { label: "Screen", url: "https://screen.example.ts.net/" };
+  const atlas = { label: "Atlas", url: "https://atlas.example/" };
+  const both = await shows({ zellij: "https://zellij.example/", more: [screen, atlas] });
+  assert.deepEqual(both.map((a) => [a.tagName, a.className, a.textContent, a.attrs.href, a.attrs.target, a.attrs.rel]),
+    [["A", "toplink", "Screen", screen.url, "_blank", "noopener noreferrer"],
+      ["A", "toplink", "Atlas", atlas.url, "_blank", "noopener noreferrer"]]);
+  assert.equal(document.getElementById("shell").hidden, false);
+  assert.deepEqual(await shows({ zellij: "", more: [screen, atlas] }), both);    // the same elements: a tap under way lands
+  assert.equal(document.getElementById("shell").hidden, true);    // each with or without the other
+  const some = await shows({ more: [{ label: "Bad", url: "javascript:alert(1)" }, { label: "Near", url: "/wall/" }, screen] });
+  assert.deepEqual(some.map((a) => a.textContent), ["Screen"]);
+  assert.deepEqual(await shows({}), []);    // a daemon from before there were any
+});
+
+test("on a phone the header's links wrap to a row under the first, and none is cut or squeezed", () => {
+  const phone = CSS.slice(CSS.indexOf("@media (max-width: 600px)"));
+  assert.match(phone, /\n  \.top \{ flex-wrap: wrap; justify-content: flex-end; gap: 8px; \}/);
+  assert.match(phone, /\n  \.fresh \{ order: 1; flex: 0 0 100%; \}/);    // "last update 2 min ago" pushes no link off its row
+  assert.match(phone, /\n  \.fresh:empty \{ display: none; \}/);
+  assert.match(CSS, /\n\.links \{ display: contents; \}/);
+});
+
+test("the words that the status is late move the page on a phone, so what moved takes no tap for a moment", () => withQueues(async () => {
+  const fresh = document.getElementById("fresh");
+  const ages = intervals.find((i) => i.ms === 30000).fn;
+  laidOut(() => (fresh.textContent ? 20 : 0));    // their row, over the whole page
+  await shows([note(1)]);
+  calm();
+  const now = Date.now;
+  try {
+    Date.now = () => now() + 60000;
+    ages();
+    assert.match(fresh.textContent, /^last update 1 min/);
+    assert.deepEqual(heldNotes(), still(1));
+    calm();
+    Date.now = () => now() + 120000;
+    ages();    // another minute: the row was there
+    assert.match(fresh.textContent, /^last update 2 min/);
+    assert.deepEqual(heldNotes(), free(1));
+  } finally {
+    Date.now = now;
+  }
+  await shows([note(1)]);
+  assert.equal(fresh.textContent, "");
+  assert.deepEqual(heldNotes(), still(1));    // gone again
+  calm();
+  globalThis.topOf = undefined;
+  await shows([]);
+}));
+
 test("a session with no Remote Control page keeps its name as text, with `shell` beside it", async () => {
   const strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "working", { shell: "https://hub.example/work" }),
     SESS("odd", "working", { link: "javascript:alert(1)", shell: "https://hub.example/work" })] }));
