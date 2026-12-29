@@ -1,7 +1,7 @@
 """`hk`: the command line over housekeepd's API (docs/design.md, hk and hwstat), and `hwstat`, the terminal view
 of the home page. The same program: `hwstat` is `hk dashboard` with hwstat's own options.
 
-    hk [dashboard] [--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] [--color[=auto|always|never]] [[user@]host]
+    hk [dashboard] [--watch] [-n SEC] [--no-ai] [--no-bak] [--color[=auto|always|never]] [[user@]host]
     hk status [--json]            hk list [--json]            hk history [<metric>] [--host H] [--since 24h] [--json]
     hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]
     hk cases [--open] [--json]    hk case <id> [--detail] [--json]    hk notes [HOST] [--set TEXT | --append TEXT]
@@ -51,7 +51,7 @@ DEFAULT_TOKEN = "/run/housekeepd/cli.token"
 GET_TIMEOUT_S = 15
 #   15 s: 20 times the slowest GET measured (0.74 s, a closed case of 600 KB read whole; typical reads 0.06 to 0.15 s;
 #   2026-12-24 on a host at load 117)
-DASH_ARGS = "[--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] [--color=auto|always|never] [[user@]host]"
+DASH_ARGS = "[--watch] [-n SEC] [--no-ai] [--no-bak] [--color=auto|always|never] [[user@]host]"
 RUN_USAGE = "Usage: hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]"
 READ_USAGE = "Usage: hk read <tool> [host] [--host H] [--detail [--fresh]] [--raw] [key=value | --key value ...]"
 HISTORY_USAGE = ("Usage: hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]   |   "
@@ -364,7 +364,6 @@ Options:
   --watch                 Redraw every 2 s (or -n). While housekeepd doesn't answer, the last view stays with a line
                           under it that says so.
   -n|--interval SEC       Seconds between redraws (implies --watch).
-  --no-gpu                Hide the GPUs and models card.
   --no-ai                 Hide the AI accounts card.
   --no-bak                Hide the Backups card.
   --color=auto|always|never, --no-color
@@ -403,7 +402,7 @@ def parse_dashboard(argv, prog="hk", usage_name=None):
             else:
                 interval = value if eq else a[2:].lstrip("=")
         elif low == "--no-gpu":
-            opts.hide.add("gpus")
+            pass    # it hid the GPUs' own card, until 2026-12-29: they stand in their host's now
         elif low == "--no-ai":
             opts.hide.add("ai")
         elif low == "--no-bak":

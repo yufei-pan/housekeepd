@@ -1,31 +1,26 @@
-#!/usr/bin/env python3
-"""The GPUs and models card (housekeepd tool `gpus`; Python 3.9): amdgpu hwmon readings, the card's memory, and the
-local llama-server / gufo model servers, read on each GPU host itself.
+"""The GPUs of a host and its local model server, for its card (tools/host/run; Python 3.9): amdgpu hwmon readings, how busy
+each GPU is and its memory, and what llama-server or gufo says of itself.
 
-This file is hwstat's GUEST_PY (the probe hwstat shipped over ssh) and its GPU/LLM rendering. The runner already ships
-the tool folder to the host, so there is no loader: the probe runs where the files and the localhost endpoints are.
-Only GET requests are made, to the server's own /props, /slots and /metrics on 127.0.0.1, never where a reply points.
+The runner ships the tool's folder, so this reads where the files and the localhost endpoints are. Only GET requests are
+made, to the server's own /props, /slots and /metrics on 127.0.0.1, never where a reply points.
 Any process can take a model server's name, so its command line and its replies are outside text: no file they name is
 opened (a server that wants an API key shows as that), a port is digits, a reply has a size and a time, and a value of
 another kind counts as not there. The readers take the roots they read (`sys_root`, and `proc_root`, a folder named
-`proc`) and the HTTP and lspci functions, so the tests feed them fixtures."""
+`proc`), the HTTP function and the host tool's run_cmd, so the tests feed them fixtures."""
 import glob
 import http.client
 import json
 import math
 import os
 import re
-import subprocess
-import sys
 import threading
 import time
 import urllib.error
 import urllib.request
-from collections import namedtuple
 from pathlib import Path
 
 import hktool
-from hktool import Report, bar, cell, color
+from hktool import bar, cell, color
 
 # hwstat colours these red (its `graded(..., warn, crit)` crit values: edge 92, hotspot 105, memory 100)
 TEMP_RED_C = (("edge", "edge", 92), ("hotspot", "hotspot", 105), ("mem", "memory", 100))
@@ -40,10 +35,8 @@ ASK_S = 5
 #   for all the servers, asked side by side: one that takes its three requests' whole 1 s each is still heard
 SERVERS_MAX = 8
 #   how many are asked, each on a thread of its own, the oldest processes first: a GPU host runs one or two. Eight that
-#   make all the work they can (replies of just under REPLY_MAX, a byte a chunk, "100 Continue" for ever) took a run to
-#   9.4 s at most of its 15 s, on Python 3.9 with the host loaded seven times over (2026-12-25); sixteen took 14.3 s there
-
-Finding = namedtuple("Finding", "level key text")
+#   make all the work they can (replies of just under REPLY_MAX, a byte a chunk, "100 Continue" for ever) took 9.4 s at most,
+#   on Python 3.9 with the host loaded seven times over (2026-12-25), and sixteen 14.3 s: beside the card's other reads, in 30 s
 
 
 # -- primitives (hwstat's GUEST_PY) ------------------------------------------------------------------------------
@@ -152,12 +145,9 @@ def drm_device(sys_root, dev_path):
     return None
 
 
-def lspci_line(bus):
-    try:
-        proc = subprocess.run(["lspci", "-s", bus], check=False, capture_output=True, text=True, timeout=5)
-        return next((ln for ln in proc.stdout.splitlines() if ":" in ln), "")
-    except (OSError, subprocess.SubprocessError):
-        return ""
+def lspci_line(bus, run):
+    rc, out, _ = run(["lspci", "-s", bus], 5)
+    return next((ln for ln in out.splitlines() if ":" in ln), "") if rc == 0 else ""
 
 
 def product_name(dev_path, ids):
@@ -171,10 +161,10 @@ def product_name(dev_path, ids):
     return None
 
 
-def card_name(bus, lspci=lspci_line):
+def card_name(bus, run):
     """A short SKU from lspci, e.g. 'Radeon AI PRO R9600D' or 'Radeon 780M': one of those it lists where several share a
     device number, so it is asked only for a card that product_name doesn't know."""
-    line = lspci(bus)
+    line = lspci_line(bus, run)
     desc = line.split(":", 1)[1].strip() if line else ""
     brackets = re.findall(r"\[([^\]]+)\]", desc)
     raw = (brackets[-1] if brackets else desc) or "AMD GPU"
@@ -193,8 +183,8 @@ def fan_percent(hwmon):
     return None if pwm is None or pwm_max <= pwm_min else round((pwm - pwm_min) * 100 / (pwm_max - pwm_min))
 
 
-def collect_cards(sys_root=Path("/sys"), lspci=lspci_line, ids=AMDGPU_IDS):
-    records = []
+def collect_cards(sys_root, run, ids=AMDGPU_IDS):
+    records, names = [], []
     for bus in amd_display_devices(sys_root):
         dev_path = str(Path(sys_root) / "bus/pci/devices" / bus)
         hwmon = amdgpu_hwmon(dev_path)
@@ -206,8 +196,12 @@ def collect_cards(sys_root=Path("/sys"), lspci=lspci_line, ids=AMDGPU_IDS):
         drm = drm_device(sys_root, dev_path)
         power_uw = read_int(hwmon + "/power1_average")
         sclk_hz, mclk_hz = read_int(hwmon + "/freq1_input"), read_int(hwmon + "/freq2_input")
+        # one short name for a GPU's row, its line, its findings and its metrics, "RX 7600" of "Radeon RX 7600"; a second of
+        # that name, in the bus order, is "RX 7600 #2"
+        names.append(cell(re.sub(r"^Radeon (?:AI PRO )?", "", product_name(dev_path, ids) or card_name(bus, run)), 36) or "GPU")
+        nth = names.count(names[-1])
         records.append({
-            "name": product_name(dev_path, ids) or card_name(bus, lspci),
+            "name": names[-1] + (" #%d" % nth if nth > 1 else ""),
             "bus": bus.split(":", 1)[1] if len(bus.split(":")) == 3 else bus,
             "edge": celsius(edge),
             "hotspot": celsius(hotspot),
@@ -442,47 +436,38 @@ def temp_text(value, sensor):
     return color("warn", text) if value >= red else text
 
 
-def gpu_rows(card):
-    """The card's two rows: how busy it is, with its temperature and power, and how full its memory is."""
-    temp = temp_of(card)
-    vitals = [] if temp is None else [temp_text(temp, "edge" if card.get("edge") is not None else "hotspot")]
-    if card.get("power") is not None:
-        vitals.append(color("dim", "%d W" % card["power"]))
-    busy = card.get("activity")
-    rows = [(re.sub(r"^Radeon (?:AI PRO )?", "", cell(card.get("name") or "GPU", 40)) + " busy",
-             "" if busy is None else bar(busy, kind="gpu"), "-" if busy is None else "%d%%" % busy, " · ".join(vitals))]
-    kind, used, total = mem_kind(card)
-    if used is not None:
+def rows(cards):
+    """A row of the card's table for each GPU: its name, how busy it is, its temperature and how full its memory is."""
+    out = []
+    for card in cards:
+        temp, busy, (kind, used, total) = temp_of(card), card.get("activity"), mem_kind(card)
         pct = used_pct(used, total)
-        rows.append((kind, "" if pct is None else bar(pct, kind="memory"), "-" if pct is None else "%d%%" % round(pct),
-                     color("dim", "%s of %s GiB" % (gib_text(used), gib_text(total)) if total else gib_text(used) + " GiB")))
-    return rows
+        note = [] if temp is None else [temp_text(temp, "edge" if card.get("edge") is not None else "hotspot")]
+        note += [] if pct is None else [color("dim", "%s %d%%" % (kind, round(pct)))]
+        out.append((card["name"], "" if busy is None else bar(busy, kind="gpu"), "-" if busy is None else "%d%%" % busy,
+                    " · ".join(note)))
+    return out
 
 
-def sensor_rows(cards):
-    """One row per card for the detail view: the temperatures, busy percentage, fan and clocks hwstat showed."""
+def sensor_table(cards):
+    """The detail's table: every reading of each GPU."""
     def temp(v, sensor):
         return "-" if v is None else temp_text(v, sensor)
 
-    rows = []
+    lines = ["### GPUs", "", "| GPU | Edge | Hotspot | Memory | Busy | Power | Memory used | Fan | Core / memory clock |", "|" + "---|" * 9]
     for c in cards:
-        rpm, pct = c.get("fan_rpm"), c.get("fan_pct")
+        rpm, pct, (kind, used, total) = c.get("fan_rpm"), c.get("fan_pct"), mem_kind(c)
         fan = " ".join(x for x in ("%d rpm" % rpm if rpm is not None else "", "%d%%" % pct if pct is not None else "") if x) or "-"
         gfx, mem = c.get("gfxclk"), c.get("memclk")
         clocks = "-" if gfx is None else ("%d / %d MHz" % (gfx, mem) if mem is not None else "%d MHz" % gfx)
         if gfx is not None and mem is not None and gfx <= 50 and mem <= 50:
             clocks += " (idle)"
-        rows.append((cell(c.get("name") or "GPU", 40), temp(c.get("edge"), "edge"), temp(c.get("hotspot"), "hotspot"),
-                     temp(c.get("mem"), "mem"),
-                     "-" if c.get("activity") is None else "%d%%" % c["activity"], fan, clocks))
-    return rows
-
-
-def sensor_table(cards):
-    rows = sensor_rows(cards)
-    head = ["GPU", "Edge", "Hotspot", "Memory", "Busy", "Fan", "Core / memory clock"]
-    return "\n".join(["### GPU sensors", "", "| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
-                     + ["| " + " | ".join(r) + " |" for r in rows])
+        memory = "-" if used is None else "%s%s GiB %s" % (gib_text(used), " of " + gib_text(total) if total else "", kind)
+        lines.append("| " + " | ".join((
+            c["name"], temp(c.get("edge"), "edge"), temp(c.get("hotspot"), "hotspot"), temp(c.get("mem"), "mem"),
+            "-" if c.get("activity") is None else "%d%%" % c["activity"], "-" if c.get("power") is None else "%d W" % c["power"],
+            memory, fan, clocks)) + " |")
+    return "\n".join(lines)
 
 
 def model_line(m):
@@ -504,78 +489,66 @@ def model_line(m):
     return " · ".join(parts)
 
 
+def model_lines(models, left):
+    """A line for each server that was asked, and one for the `left` that were not."""
+    return [model_line(m) for m in models] + (["LLM %d more not asked" % left] if left else [])
+
+
 # -- judging -----------------------------------------------------------------------------------------------------
 
 def key_of(bus):
     return re.sub(r"[^A-Za-z0-9._:-]+", "-", str(bus)) or "gpu"
 
 
-def judge(cards, models):
-    """warn when hwstat colours a temperature red, or when a model server runs but its HTTP API does not answer."""
+def judge(cards, models, expected):
+    """[(level, key, text)]: warn when fewer GPUs are there than `expected`, when hwstat colours a temperature red, or when a
+    model server runs but its HTTP API does not answer."""
     out = []
+    if len(cards) < expected:
+        out.append(("warn", "no-gpu", "%s AMD GPU%s with amdgpu hwmon readings found, %d expected (hosts.txt)"
+                    % (len(cards) or "no", "" if len(cards) < 2 else "s", expected)))
     for card in cards:
         for sensor, label, red in TEMP_RED_C:
             value = card.get(sensor)
             if value is not None and value >= red:
-                out.append(Finding("warn", "gpu-temp:" + key_of(card.get("bus")), "GPU %s %s is %d °C, at or above the %d °C red line"
-                                   % (cell(card.get("name") or "GPU", 40), label, round(value), red)))
+                out.append(("warn", "gpu-temp:" + key_of(card.get("bus")), "GPU %s %s is %d °C, at or above the %d °C red line"
+                            % (card["name"], label, round(value), red)))
                 break
     silent = [m for m in models if m["state"] == "silent"]
     if silent:
-        out.append(Finding("warn", "model-server", "the %s on port %s is running but its HTTP API does not answer"
-                           % (silent[0]["engine"], ", ".join(str(m["port"]) for m in silent))))
+        out.append(("warn", "model-server", "the %s on port %s is running but its HTTP API does not answer"
+                    % (silent[0]["engine"], ", ".join(str(m["port"]) for m in silent))))
     return out
 
 
+def busy_metric(card):
+    """`gpu_busy_pct.rx_6600m`: a GPU's metrics end in its name, so each has a history of its own."""
+    return "gpu_busy_pct." + _slug(card)
+
+
+def _slug(card):
+    return re.sub(r"[^a-z0-9]+", "_", card["name"].lower()).strip("_") or "gpu"
+
+
 def metrics(cards, models):
-    """(name, value) pairs for the first card and the first model server that answers."""
+    """[(metric, value, the name of its chart in the detail)] of each GPU and of the first model server that answers; "" for one
+    with no chart there: how busy a GPU is is a line of the card's graph."""
     out = []
-    if cards:
-        card = cards[0]
-        kind, used, total = mem_kind(card)
-        pct = used_pct(used, total)
-        out += [("gpu_temp_c", temp_of(card)), ("gpu_power_w", card.get("power")),
-                ("gtt_used_pct" if kind == "GTT" else "vram_used_pct", pct)]
+    for card in cards:
+        name, slug, (kind, used, total) = card["name"], _slug(card), mem_kind(card)
+        out += [(busy_metric(card), card.get("activity"), ""), ("gpu_temp_c." + slug, temp_of(card), name + " temperature"),
+                ("gpu_power_w." + slug, card.get("power"), name + " power"),
+                ("gpu_mem_used_pct." + slug, used_pct(used, total), "%s %s used" % (name, kind))]
     live = next((m for m in models if m["state"] == "ok"), None)
     if live:
-        out += [("gen_tps", live.get("tg_tps")), ("prompt_tps", live.get("pp_tps")), ("slots_busy", live.get("slots_busy"))]
-    return [(n, v) for n, v in out if v is not None]
+        out += [("gen_tps", live.get("tg_tps"), "Tokens a second"), ("prompt_tps", live.get("pp_tps"), ""),
+                ("slots_busy", live.get("slots_busy"), "")]
+    return [m for m in out if m[1] is not None]
 
 
-# The detail's charts, of those of `metrics` that this run has, and what a person reads for each.
-CHARTS = {"gpu_temp_c": "Temperature", "gpu_power_w": "Power", "gtt_used_pct": "GTT used", "vram_used_pct": "VRAM used",
-          "gen_tps": "Tokens a second"}
-
-
-# -- main --------------------------------------------------------------------------------------------------------
-
-def main(argv=None, sys_root=Path("/sys"), proc_root=Path("/proc"), lspci=lspci_line, get=http_get, out=None,
-         ids=AMDGPU_IDS):
-    cards = collect_cards(sys_root, lspci, ids)
-    servers = find_servers(proc_root)
-    models = collect_models(servers[:SERVERS_MAX], get)
-    report = Report()
-    rows = [r for c in cards for r in gpu_rows(c)]
-    report.md("\n".join("| %s |" % " | ".join(r) for r in rows) or "GPU none found")
-    lines = [model_line(m) for m in models] or ["LLM no model server"]
-    if len(servers) > SERVERS_MAX:
-        lines.append("LLM %d more not asked" % (len(servers) - SERVERS_MAX))
-    report.md("\n".join(lines))
-    if hktool.detail(argv or []):
-        drawn = [name for name, _ in metrics(cards, models) if name in CHARTS]
-        if drawn:
-            report.chart({"metrics": ["gpus." + n for n in drawn], "names": [CHARTS[n] for n in drawn], "since": "24h"})
-        if cards:
-            report.md(sensor_table(cards))
-    if not cards:
-        report.status("warn", "no AMD GPU with amdgpu hwmon readings found", "no-gpu")
-    for f in judge(cards, models):
-        report.status(f.level, f.text, f.key)
-    for name, value in metrics(cards, models):
-        report.metric(name, round(value, 2))
-    report.emit(out)
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+def collect(root, run, expected=0, get=http_get):
+    """(the GPUs, the model servers that were asked, how many more there are). A server is looked for only where a GPU is, or
+    is expected: elsewhere a process of its name is most likely something else."""
+    cards = collect_cards(Path(root) / "sys", run)
+    servers = find_servers(Path(root) / "proc") if cards or expected else []
+    return cards, collect_models(servers[:SERVERS_MAX], get), max(0, len(servers) - SERVERS_MAX)

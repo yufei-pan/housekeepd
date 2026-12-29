@@ -1,5 +1,5 @@
 title = "{host}"
-description = "One card per server: CPU, memory, disks and NVMe/SSD health, network, top processes, failed units, core services and tailscaled."
+description = "One card per server: CPU, memory, GPUs, disks and NVMe/SSD health, network, a local model server (llama-server and the like), top processes, failed units, core services and tailscaled."
 card = "per-host"
 order = 100
 every = "60s"    # a card a minute: the host's vitals change by the minute

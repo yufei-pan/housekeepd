@@ -3703,3 +3703,22 @@ entries go last, in the same commit as the change:
 - Lesson: which address to link to and which to accept are two questions: link to one, and take a list of what is accepted,
   compared whole (scheme, host and port). An entry that is no address is taken out first: read as nothing, it would be equal
   to an `Origin` that is nothing too (`null`).
+
+## 2026-12-29 A part of a machine is read with the machine, and named in its metrics
+- Changed: the tool `gpus` and its card are gone. The host card reads the GPUs and a local model server (`tools/host/gpus.py`):
+  a row for each GPU under the memory's, the server's line last. Its metrics are the host tool's, one of each for every GPU, by
+  its name: `gpus.gpu_temp_c` is `host.gpu_temp_c.rx_6600m`, `gpus.gpu_power_w` `host.gpu_power_w.<gpu>`, `gpus.vram_used_pct`
+  and `gpus.gtt_used_pct` `host.gpu_mem_used_pct.<gpu>`, `gpus.gen_tps`, `prompt_tps` and `slots_busy` the same under `host.`;
+  `host.gpu_busy_pct.<gpu>` is new. The findings keep their keys (`gpu-temp:<bus>`, `model-server`, `no-gpu`) under the tool
+  `host`. `hosts.txt` takes a line `<host> gpus <number>`: so many must be there, and fewer is `no-gpu`; with no such line
+  nothing is expected, where the old tool warned on any host it ran on. A model server is looked for only where a GPU is, or
+  must be. A site's own `gpus/tool.toml` names a tool with no `run` now ("no run program"): delete it. `--no-gpu` is taken and
+  does nothing. The stored series keep their old names: nothing renames them.
+- Why we had to change: the user wanted a machine's CPU, memory and GPUs at a glance, in one graph. The GPU stood on another
+  card than the machine it is in, and how busy it was, the number one looks for, was drawn as a bar and never stored.
+- Original design was wrong because: the card was made of what an old script printed about GPUs, for the one host that had one. So
+  its metrics named no GPU, and those of a second one were dropped without a word; and "there must be a GPU here" was said by
+  where the tool ran, which a tool that runs everywhere can't say.
+- Lesson: a reading belongs to the thing it is of: make the card, and the tool's scope, the thing that people think in (a
+  machine), not the program that reads it. A metric of something a machine can have two of ends in which one it is, from the
+  first day. What must be there is said in data, not by where a check happens to run.

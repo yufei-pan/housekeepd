@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""One card per server (housekeepd tool `host`): CPU, memory, disks, NVMe/SSD health, network, top
-processes, failed units, core services and tailscaled. Python 3.9, so it runs on older hosts too.
+"""One card per server (housekeepd tool `host`): CPU, memory, GPUs and a local model server (gpus.py beside it), disks,
+NVMe/SSD health, network, top processes, failed units, core services and tailscaled. Python 3.9, so it runs on older hosts too.
 
 Ported from the old hwstat script's readers. Every reader takes its inputs as text or a root Path and
 main() wires the real paths and commands, so the tests feed it fixtures. Process names, mount points,
@@ -22,6 +22,7 @@ import sys
 import threading
 import time
 
+import gpus
 import hktool
 from hktool import Report, bar, cell, color, fmt_age, fmt_bytes, mask_cmdline, run_cmd
 
@@ -72,11 +73,12 @@ SWAP_PCT = 50    # 50% of swap: no host reached it but one, for 3 h on 2026-11-0
 # (2026-11-02 to 11-14, swap sizes read 2026-11-14)
 DIMM_TEMP_C = 50    # 4.6% on a host with DIMM sensors (its p95 49.5 °C)
 TOP_N = 30    # processes per detail table
+CHARTS_MAX = 8    # drawings in the detail's second block, as many as a client draws (web/chart.js MAX_METRICS): two GPUs' and the CPU's
 # A disk health read's own timeout. At 8 s (smartctl) and 10 s (nvme) they made runs on a big host
 # "incomplete" in a week, most of them on two days of CPU saturation, the whole runs taking 11.7 to 27.2 s. 20 s, with run_cmd's 4 s to
 # end a late one, keeps the read inside the tool's 30 s only because every disk has a thread of its own: each read
 # waits on its own disk, so a host with many disks (3 waves of 8 would be 3 x 24 s) takes as long as one read,
-# after a sampling half-second.
+# after a sampling half-second (the GPUs and a model server are read beside them, and take 5 s at most: gpus.ASK_S).
 # It bounds each mount's fill read too (`ask_fill`, a child per mount, all side by side and beside the disk health
 # reads), in the same budget: 0.5 + 20 + 4 = 24.5 s inside the 30 s. Measured (2026-11-23): the worst healthy statvfs on
 # the fleet took 11 ms (14,400 reads over 48 filesystems, FUSE pools included), and in a week no whole run of the host
@@ -169,7 +171,7 @@ def read_int(path):
 
 
 def parse_hosts(text):
-    """{host: {"purpose": str, "core": [unit], "container": [name]}} from hosts.txt text."""
+    """{host: {"purpose": str, "core": [unit], "container": [name], "gpus": how many GPUs there must be}} from hosts.txt text."""
     out = {}
     for line in text.splitlines():
         line = line.strip()
@@ -179,11 +181,13 @@ def parse_hosts(text):
         if len(parts) < 3:
             continue
         name, kind, rest = parts[0].lower(), parts[1].lower(), parts[2:]
-        entry = out.setdefault(name, {"purpose": "", "core": [], "container": []})
+        entry = out.setdefault(name, {"purpose": "", "core": [], "container": [], "gpus": 0})
         if kind == "purpose":
             entry["purpose"] = " ".join(rest)
         elif kind in ("core", "container"):
             entry[kind] += rest
+        elif kind == "gpus" and rest[0].isdecimal():
+            entry["gpus"] = int(rest[0])
     return out
 
 
@@ -1605,11 +1609,16 @@ def ssd_summary(health):
 
 def render(report, d, detail):
     """Add the card lines (and with detail the purpose and the tables) to the report. d is the dict main() collects.
-    The card opens with its bars: CPU, memory, each of the fullest disks (`fullest`). Under them what else there is of the
-    CPU and the memory, then the disks' health and the network; vitals past their lines are amber, disks as their
-    findings."""
+    The card opens with a day of CPU, memory and each GPU as the lines of one graph, and its bars in the same colours: those,
+    then each of the fullest disks (`fullest`). Under them what else there is of the CPU and the memory, then the disks'
+    health and the network, and last what a model server says; vitals past their lines are amber, disks as their findings."""
     if detail and d["purpose"]:
         report.md(clean_purpose(d["purpose"]))
+    cards, models, left = d["gpus"]
+    lines = [("cpu_pct", "CPU", "cpu")] + [("mem_used_pct", "Memory", "memory")] * (d.get("mem_pct") is not None)
+    lines += [(gpus.busy_metric(c), c["name"], "gpu") for c in cards if c["activity"] is not None]
+    report.chart({"metrics": ["host." + m for m, _, _ in lines], "names": [n for _, n, _ in lines],
+                  "kinds": [k for _, _, k in lines], "since": "24h"})
     temp = d.get("cpu_temp")
     rows = [("CPU", bar(d["cpu_pct"], kind="cpu"), amber("%d%%" % round(d["cpu_pct"]), d["cpu_pct"], CPU_PCT),
              "" if temp is None else amber("%d °C" % round(temp), temp, CPU_TEMP_C))]
@@ -1617,6 +1626,7 @@ def render(report, d, detail):
         free = "" if d.get("mem_avail") is None else color("dim", size(d["mem_avail"]) + " free")
         rows.append(("Memory", bar(d["mem_pct"], kind="memory"),
                      amber("%d%%" % round(d["mem_pct"]), d.get("mem_pressure"), MEM_PRESSURE_FULL, above=True), free))
+    rows += gpus.rows(cards)
     rows += [(cell(m, 30), bar(u / t * 100, kind="disk"), graded("%d%%" % int(u / t * 100), u / t * 100, (WARN_PCT, FAIL_PCT)),
               color("dim", size(t - u) + " free")) for m, u, t in fullest(d["usage"], d.get("sizes") or {}, d.get("pooled") or ())]
     report.md("\n".join("| %s |" % " | ".join(r) for r in rows))
@@ -1649,6 +1659,8 @@ def render(report, d, detail):
         disks.append("net ↓%s ↑%s" % (rate(d["net_rx"]), rate(d["net_tx"])))
     lines.append(" · ".join(disks))
     report.md("\n".join(lines))
+    if models:
+        report.md("\n".join(gpus.model_lines(models, left)))
     if detail:
         render_detail(report, d)
 
@@ -1687,11 +1699,16 @@ def cpu_memory_rows(d):
 
 
 def render_detail(report, d):
-    charts = [("cpu_pct", "CPU"), ("mem_used_pct", "Memory")] + [("cpu_temp_c", "CPU temperature")] * (d.get("cpu_temp") is not None)
-    report.chart({"metrics": ["host." + m for m, _ in charts], "names": [n for _, n in charts], "since": "24h"})
+    cards, models, _ = d["gpus"]
+    charts = [("cpu_temp_c", d.get("cpu_temp"), "CPU temperature")] + gpus.metrics(cards, models)
+    charts = [(m, name) for m, value, name in charts if value is not None and name][:CHARTS_MAX]
+    if charts:
+        report.chart({"metrics": ["host." + m for m, _ in charts], "names": [n for _, n in charts], "since": "24h"})
     rows = cpu_memory_rows(d)
     if rows:
         report.md("### CPU and memory\n\n" + table(["Item", "Value"], rows))
+    if cards:
+        report.md(gpus.sensor_table(cards))
     usage = d["usage"]
     if usage:
         rows = [(cell(m, 60), cell(d["fstypes"].get(m, ""), 20), size(d["sizes"].get(m, t)), size(u), size(t - u), "%d%%" % int(u / t * 100),
@@ -1747,9 +1764,10 @@ def link_speed(root, name):
 
 
 def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs=None, hosts_path=None, globs=None,
-         stat=None):
+         stat=None, get=gpus.http_get):
     """globs: the off-limits globs; None reads off-limits.txt (hktool.off_limits), and the run fails without it.
-    statvfs and stat stand in for the fill read and os.stat of a mount point (real_statvfs, real_stat)."""
+    statvfs and stat stand in for the fill read and os.stat of a mount point (real_statvfs, real_stat), and get for a GET
+    to a model server."""
     argv = list(sys.argv[1:] if argv is None else argv)
     root = Path(root)
     if globs is None:
@@ -1760,7 +1778,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
             return 1
     detail = hktool.detail(argv)
     name = hktool.host()
-    entry = load_hosts(hosts_path).get(name.lower(), {"purpose": "", "core": [], "container": []})
+    entry = load_hosts(hosts_path).get(name.lower(), {"purpose": "", "core": [], "container": [], "gpus": 0})
     core, containers = entry["core"], entry["container"]
     stat = stat or real_stat(root)
     mounts = read_mounts(read_text(root / "proc/self/mountinfo") or "")
@@ -1781,12 +1799,13 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
 
     ssds, hdds = list_sd_disks(root)
     statvfs = statvfs or real_statvfs(root, run, mounts)    # after the window: it reads the process table
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=7) as pool:
         f_sensors = pool.submit(run, ["sensors", "-j"], 10)
         f_nvme = pool.submit(collect_nvme, root, run)
         f_ssd = pool.submit(collect_ssd_health, ssds, run)
         f_units = pool.submit(collect_units, core, run)
         f_cont = pool.submit(collect_containers, containers, run)
+        f_gpus = pool.submit(gpus.collect, root, run, entry["gpus"], get)
         sizes, inodes, unread, unasked = {}, {}, {}, []
         f_disks = pool.submit(collect_disks, mounts, statvfs, globs, sizes, inodes, unread, unasked)
         rc, sensors_text, _ = f_sensors.result()
@@ -1797,6 +1816,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
             failed = None     # judged either: a core one would read as a warn and "resolve" its fail
         cont = f_cont.result()
         usage = f_disks.result()
+        found = f_gpus.result()
 
     sens = parse_sensors(sensors_text if rc == 0 else "", root)
     by_cpu, by_mem = top_procs(p1, p2, dt, n=None)
@@ -1825,6 +1845,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
         "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,
         "cmdlines": {pid: hktool.read_cmdline(pid, root) for _, pid, _ in top_cpu + top_mem} if detail else {},
+        "gpus": found,    # (the GPUs, the model servers, how many more servers there are)
         "failed": failed,    # None when systemctl did not answer
         "docker_silent": sorted(n for n, v in cont.items() if v is None),
     }
@@ -1844,6 +1865,9 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
               judge_units(failed or {}, states or {}, core, cont)):
         judged.extend(j)
     apply(report, judged)
+    cards, models, _ = found
+    for level, key, text in gpus.judge(cards, models, entry["gpus"]):
+        report.status(level, text, key)
     for mount, u in sorted(unread.items()):    # its fill, inodes (and an XFS's stop) are not known: not gone
         for key in u.keys:
             report.unknown(key, u.words.unknown)
@@ -1868,7 +1892,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
                           ("mem_used_pct", mem_pct), ("mem_avail_bytes", mem_avail if mem_total else None),
                           ("swap_used_bytes", swap_used if mem_total else None), ("dimm_temp_c", d["dimm_temp"]),
                           ("mem_pressure", d["mem_pressure"]), ("cpu_pressure", d["cpu_pressure"]),
-                          ("net_rx_bps", net_rx), ("net_tx_bps", net_tx)):
+                          ("net_rx_bps", net_rx), ("net_tx_bps", net_tx), *((m, v) for m, v, _ in gpus.metrics(cards, models))):
         if value is not None:
             report.metric(metric, round(value, 2))
     for mount, (used, total) in sorted(usage.items()):

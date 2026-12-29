@@ -1,8 +1,9 @@
-"""The GPUs and models card (housekeepd/tools/gpus/run): hwstat's GUEST_PY probe and its GPU/LLM lines, read from a fake
-/sys and /proc and stubbed localhost endpoints (nothing is probed for real; only GET requests are ever made)."""
+"""The GPUs and the model server on a host's card (tools/host/gpus.py, run by tools/host/run): read from a fake /sys and /proc
+and stubbed localhost endpoints (nothing is probed for real; only GET requests are ever made)."""
 import io
 import json
 import os
+import re
 import subprocess
 import textwrap
 import threading
@@ -13,7 +14,8 @@ import pytest
 from hk_testlib import HK, load_run, py39
 from hkcore import blocks
 
-gpus = load_run("gpus")
+host = load_run("host")
+gpus = host.gpus
 GIB = 1024 ** 3
 LSPCI = "03:00.0 Display controller: Advanced Micro Devices, Inc. [AMD/ATI] Navi 48 [Radeon AI PRO R9600D]"
 APU = "c5:00.0 Display controller: Advanced Micro Devices, Inc. [AMD/ATI] Phoenix1 [Radeon 780M Graphics]"
@@ -25,7 +27,7 @@ def put(path, text):
 
 
 def make_sys(tmp_path, bus="0000:03:00.0", edge=54000, hot=61000, mem=70000, power_uw=120_000_000,
-             vram_used=int(21.3 * GIB), vram_total=32 * GIB, gtt_used=1 * GIB, gtt_total=16 * GIB, busy=12, extra=None):
+             vram_used=int(21.3 * GIB), vram_total=32 * GIB, gtt_used=1 * GIB, gtt_total=16 * GIB, busy=12, extra=None, card=1):
     root = tmp_path / "sys"
     dev = root / "bus/pci/devices" / bus
     put(dev / "vendor", "0x1002\n")
@@ -38,10 +40,11 @@ def make_sys(tmp_path, bus="0000:03:00.0", edge=54000, hot=61000, mem=70000, pow
         put(dev / "hwmon/hwmon3" / name, "%s\n" % value)
     for name, value in (("gpu_busy_percent", busy), ("mem_info_vram_used", vram_used), ("mem_info_vram_total", vram_total),
                         ("mem_info_gtt_used", gtt_used), ("mem_info_gtt_total", gtt_total)):
-        put(dev / name, "%s\n" % value)
-    card = root / "class/drm/card1"
-    card.mkdir(parents=True)
-    (card / "device").symlink_to(dev)
+        if value is not None:
+            put(dev / name, "%s\n" % value)
+    drm = root / "class/drm" / ("card%d" % card)
+    drm.mkdir(parents=True)
+    (drm / "device").symlink_to(dev)
     return root
 
 
@@ -52,7 +55,7 @@ def make_proc(tmp_path, *procs):
     for pid, comm, argv in procs:
         put(root / str(pid) / "comm", comm + "\n")
         (root / str(pid) / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
-    (root / "meminfo").write_text("MemTotal: 1 kB\n")
+    (root / "meminfo").write_text("MemTotal: 1000 kB\nMemAvailable: 750 kB\n")
     return root
 
 
@@ -88,42 +91,109 @@ class Net:
         return 200, v if isinstance(v, str) else json.dumps(v)
 
 
-def run_main(tmp_path, sys_root, proc_root, net=None, lspci_line=LSPCI, argv=()):
-    net = net or Net()
+def run_main(root, net=None, lspci_line=LSPCI, argv=(), expected=None):
+    """The host card of a machine that is `root`'s sys and proc and nothing more; `expected`: its `gpus` line in hosts.txt."""
+    (root / "hosts.txt").write_text("vm1 purpose x\n" + ("" if expected is None else "vm1 gpus %s\n" % expected))
     out = io.StringIO()
-    assert gpus.main(list(argv), sys_root=sys_root, proc_root=proc_root, lspci=lambda bus: lspci_line,
-                     get=net.get, out=out) == 0
+    host.main(list(argv), root=root, run=lambda argv, timeout=10: (0, lspci_line + "\n" if argv[0] == "lspci" else "", ""),
+              get=(net or Net()).get, out=out, interval=0, globs=[], hosts_path=root / "hosts.txt")
     return out.getvalue(), blocks.parse(out.getvalue())
+
+
+@pytest.fixture(autouse=True)
+def test_the_host_is_vm1(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "vm1")
 
 
 def finding_keys(text):
     return sorted((s.level, s.key) for s in blocks.parse(text).findings)
 
 
-def test_vm1_card_and_model_lines_from_a_guest_fixture(tmp_path):
-    sys_root = make_sys(tmp_path)
-    proc = make_proc(tmp_path, (4242, ".gufo-wrapped", GUFO))
+GRAPH = {"metrics": ["host.cpu_pct", "host.mem_used_pct"], "names": ["CPU", "Memory"], "kinds": ["cpu", "memory"], "since": "24h"}
+
+
+def graph(*gpus_of):
+    """The card's graph with a line for each GPU, `(the end of its metric, its name)`."""
+    return {**GRAPH, "metrics": GRAPH["metrics"] + ["host.gpu_busy_pct." + m for m, _ in gpus_of],
+            "names": GRAPH["names"] + [n for _, n in gpus_of], "kinds": GRAPH["kinds"] + ["gpu"] * len(gpus_of)}
+
+
+def rows_of(text):
+    return text.split("```")[2].strip().split("\n\n")[0].splitlines()
+
+
+def test_the_card_has_a_gpus_line_and_row_under_the_memorys_and_the_model_server_last(tmp_path):
+    make_sys(tmp_path)
+    make_proc(tmp_path, (4242, ".gufo-wrapped", GUFO))
+    disk = tmp_path / "proc/self/mountinfo"    # a disk's row comes after the GPU's
+    put(disk, "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n")
     net = Net(props={"total_slots": 4, "default_generation_settings": {"n_ctx": 131072}}, slots=SLOTS, metrics=METRICS)
-    text, parsed = run_main(tmp_path, sys_root, proc, net)
-    assert text.startswith("| R9600D busy | {{bar:12 gpu}} | 12% | 54 °C · {{dim:120 W}} |\n"
-                           "| VRAM | {{bar:66.6 memory}} | 67% | {{dim:21.3 of 32.0 GiB}} |\n\nLLM ")
-    assert "LLM Testmodel-9B-Test Q4Mix · gufo · 1/4 slots busy · ctx 5.1k/131k · 25 t/s · pp 800 t/s · mtp 70%" in text
+    text, parsed = run_main(tmp_path, net)
+    assert parsed.charts == [graph(("r9600d", "R9600D"))] and text.startswith("```chart\n")
+    assert rows_of(text)[1:3] == ["| Memory | {{bar:25 memory}} | 25% | {{dim:750 KiB free}} |",
+                                  "| R9600D | {{bar:12 gpu}} | 12% | 54 °C · {{dim:VRAM 67%}} |"]
+    words = [part.strip() for part in text.split("```")[2].strip().split("\n\n")]
+    assert words[-1] == "LLM Testmodel-9B-Test Q4Mix · gufo · 1/4 slots busy · ctx 5.1k/131k · 25 t/s · pp 800 t/s · mtp 70%"
     assert finding_keys(text) == []
     m = dict(parsed.metrics)
-    assert m["gpu_temp_c"] == 54 and m["gpu_power_w"] == 120 and m["gen_tps"] == 25 and m["prompt_tps"] == 800
-    assert m["slots_busy"] == 1 and round(m["vram_used_pct"], 1) == 66.6 and "gtt_used_pct" not in m
+    assert (m["gpu_busy_pct.r9600d"], m["gpu_temp_c.r9600d"], m["gpu_power_w.r9600d"]) == (12, 54, 120)
+    assert round(m["gpu_mem_used_pct.r9600d"], 1) == 66.6 and (m["gen_tps"], m["prompt_tps"], m["slots_busy"]) == (25, 800, 1)
     assert net.calls == ["http://127.0.0.1:8888/props", "http://127.0.0.1:8888/slots", "http://127.0.0.1:8888/metrics"]
 
 
-def test_gpu1_prefers_gtt_over_the_carved_vram(tmp_path):
-    sys_root = make_sys(tmp_path, bus="0000:c5:00.0", vram_used=int(0.5 * GIB), vram_total=int(0.5 * GIB),
-                        gtt_used=int(54.2 * GIB), gtt_total=96 * GIB, power_uw=40_000_000, edge=48000, hot=None)
-    proc = make_proc(tmp_path, (7, ".gufo-wrapped", GUFO))
-    text, parsed = run_main(tmp_path, sys_root, proc, Net(props={}, slots=[], metrics=""), lspci_line=APU)
-    assert ("| 780M busy | {{bar:12 gpu}} | 12% | 48 °C · {{dim:40 W}} |\n"
-            "| GTT | {{bar:56.5 memory}} | 56% | {{dim:54.2 of 96.0 GiB}} |\n") in text
+def test_a_card_with_no_gpu_says_nothing_of_one_and_looks_for_no_model_server(tmp_path):
+    """A process with a model server's name on such a host is most likely something else (a test's stand-in, another program)."""
+    make_proc(tmp_path, (9, "llama-server", ("llama-server", "--port", "8080")))
+    net = Net()
+    text, parsed = run_main(tmp_path, net, argv=["--detail"])
+    assert parsed.charts == [GRAPH] and [r.split(" | ")[0] for r in rows_of(text)] == ["| CPU", "| Memory"]
+    assert not re.search("GPU|LLM|gpu_", text.replace("no GPU", "")) and finding_keys(text) == [] and net.calls == []
+
+
+def test_two_gpus_have_a_line_a_row_and_metrics_each(tmp_path):
+    make_sys(tmp_path, busy=40)
+    make_sys(tmp_path, bus="0000:c5:00.0", busy=7, gtt_used=GIB, gtt_total=96 * GIB, vram_used=0, vram_total=GIB, card=2)
+    make_proc(tmp_path)
+    ids = {"03:00.0": LSPCI, "c5:00.0": APU}
+
+    def of(**lines):
+        out = io.StringIO()
+        host.main(["--detail"], root=tmp_path, run=lambda argv, timeout=10: (0, {**ids, **lines}.get(argv[-1][5:], "") + "\n", "") if argv[0] == "lspci"
+                  else (0, "", ""), get=Net().get, out=out, interval=0, globs=[], hosts_path=tmp_path / "none.txt")
+        return out.getvalue(), blocks.parse(out.getvalue())
+    text, parsed = of()
+    assert parsed.charts[0] == graph(("r9600d", "R9600D"), ("780m", "780M"))
+    assert rows_of(text)[2:] == ["| R9600D | {{bar:40 gpu}} | 40% | 54 °C · {{dim:VRAM 67%}} |", "| 780M | {{bar:7 gpu}} | 7% | 54 °C · {{dim:GTT 1%}} |"]
     m = dict(parsed.metrics)
-    assert "vram_used_pct" not in m and round(m["gtt_used_pct"], 1) == 56.5
+    assert (m["gpu_busy_pct.r9600d"], m["gpu_busy_pct.780m"]) == (40, 7)
+    # two of one name: the bus order says which is the second, in every word and every metric
+    text, parsed = of(**{"c5:00.0": LSPCI})
+    assert parsed.charts[0] == graph(("r9600d", "R9600D"), ("r9600d_2", "R9600D #2"))
+    assert [r.split(" | ")[0] for r in rows_of(text)[2:]] == ["| R9600D", "| R9600D #2"]
+    assert parsed.charts[1]["names"] == ["R9600D temperature", "R9600D power", "R9600D VRAM used", "R9600D #2 temperature", "R9600D #2 power",
+                                         "R9600D #2 GTT used"]
+    ends = {name.partition(".")[2] for name in parsed.metrics if name.startswith("gpu_")}
+    assert ends == {"r9600d", "r9600d_2"} and "| R9600D #2 | 54 °C |" in text
+
+
+@pytest.mark.parametrize("expected, found, said", [(None, 0, None), (1, 1, None), (0, 0, None), ("some", 0, None),
+                                                   (1, 0, "no AMD GPU with amdgpu hwmon readings found, 1 expected (hosts.txt)"),
+                                                   (2, 1, "1 AMD GPU with amdgpu hwmon readings found, 2 expected (hosts.txt)")])
+def test_fewer_gpus_than_hosts_txt_expects_is_a_warn(tmp_path, expected, found, said):
+    if found:
+        make_sys(tmp_path)
+    make_proc(tmp_path)
+    parsed = run_main(tmp_path, expected=expected)[1]
+    assert [(f.level, f.key, f.text) for f in parsed.findings] == ([("warn", "no-gpu", said)] if said else [])
+
+
+def test_gpu1_prefers_gtt_over_the_carved_vram(tmp_path):
+    make_sys(tmp_path, bus="0000:c5:00.0", vram_used=int(0.5 * GIB), vram_total=int(0.5 * GIB),
+             gtt_used=int(54.2 * GIB), gtt_total=96 * GIB, power_uw=40_000_000, edge=48000, hot=None)
+    make_proc(tmp_path, (7, ".gufo-wrapped", GUFO))
+    text, parsed = run_main(tmp_path, Net(props={}, slots=[], metrics=""), lspci_line=APU)
+    assert "| 780M | {{bar:12 gpu}} | 12% | 48 °C · {{dim:GTT 56%}} |\n" in text
+    assert round(dict(parsed.metrics)["gpu_mem_used_pct.780m"], 1) == 56.5
     assert "LLM Testmodel-9B-Test Q4Mix · gufo · 0/4 slots busy · ctx 0/131k" in text    # slots from --sessions, ctx from --context
 
 
@@ -136,9 +206,10 @@ def test_a_card_with_memory_chips_of_its_own_shows_those_however_much_of_the_hos
         sys_root = make_sys(sub, vram_used=GIB, vram_total=8 * GIB, gtt_used=0, gtt_total=40 * GIB)
         if vendor is not None:
             put(sys_root / "bus/pci/devices/0000:03:00.0/mem_info_vram_vendor", vendor + "\n")
-        text, parsed = run_main(sub, sys_root, make_proc(sub))
-        assert text.split("\n")[1].startswith("| %s | " % kind), vendor
-        assert ("vram_used_pct" if kind == "VRAM" else "gtt_used_pct") in dict(parsed.metrics)
+        make_proc(sub)
+        text, parsed = run_main(sub)
+        assert rows_of(text)[2].endswith("{{dim:%s}} |" % {"VRAM": "VRAM 12%", "GTT": "GTT 0%"}[kind]), vendor
+        assert dict(parsed.metrics)["gpu_mem_used_pct.r9600d"] == {"VRAM": 12.5, "GTT": 0}[kind]
 
 
 def test_a_card_is_named_by_its_own_device_and_revision_and_by_lspci_where_the_list_has_none(tmp_path):
@@ -151,7 +222,7 @@ def test_a_card_is_named_by_its_own_device_and_revision_and_by_lspci_where_the_l
     def name(device, revision, lspci=line):
         put(sys_root / "bus/pci/devices/0000:03:00.0/device", device + "\n")
         put(sys_root / "bus/pci/devices/0000:03:00.0/revision", revision + "\n")
-        return gpus.gpu_rows(gpus.collect_cards(sys_root, lambda bus: lspci, str(ids))[0])[0][0].replace(" busy", "")
+        return gpus.collect_cards(sys_root, lambda argv, timeout: (0, lspci + "\n", ""), str(ids))[0]["name"]
     assert [name("0x73ff", "0xc3"), name("0x1900", "0xc4"), name("0x73ff", "0xc7")] == ["RX 6600M", "780M", "RX 6600"]
     ids.unlink()
     assert name("0x73ff", "0xc3") == "RX 6600"
@@ -159,53 +230,47 @@ def test_a_card_is_named_by_its_own_device_and_revision_and_by_lspci_where_the_l
         assert name("0x73ff", "0xc3", "03:00.0 Display controller: AMD [AMD/ATI] Navi 32 [%s] (rev 00)" % sku) == sku.replace("Radeon ", "")
 
 
-def test_a_card_that_says_little_has_rows_with_no_bar(tmp_path):
-    card = {"name": "a|b {{bar:5}}", "activity": None, "vram_used": GIB, "vram_total": None}
-    rows = gpus.gpu_rows(card)
-    assert [r[1:] for r in rows] == [("", "-", ""), ("", "-", "{{dim:1.0 GiB}}")] and "{{" not in rows[0][0] and "|" not in rows[0][0].replace("\\|", "")
-    assert len(gpus.gpu_rows({"name": None})) == 1
+def test_a_card_that_says_little_has_a_row_with_no_bar_and_no_line(tmp_path):
+    assert gpus.rows([{"name": "GPU", "activity": None, "vram_used": GIB, "vram_total": None}]) == [("GPU", "", "-", "")]
+    make_sys(tmp_path, busy=None, power_uw=None)
+    make_proc(tmp_path)
+    text, parsed = run_main(tmp_path, lspci_line="03:00.0 VGA: AMD [a|b {{bar:5}}]")
+    assert rows_of(text)[2] == "| a\\|b { {bar:5} } |  | - | 54 °C · {{dim:VRAM 67%}} |"    # a name is text
+    assert parsed.charts == [GRAPH] and not [m for m in parsed.metrics if m.startswith(("gpu_busy", "gpu_power"))]
 
 
-def test_detail_view_has_the_sensors_hwstat_showed(tmp_path):
-    """Found in the live check: hwstat's GPU line had the hotspot and memory temperatures, the fan and the clocks."""
-    sys_root = make_sys(tmp_path, extra={"fan1_input": 890, "pwm1": 38, "pwm1_min": 0, "pwm1_max": 255,
-                                         "freq1_input": 41_000_000, "freq2_input": 96_000_000})
-    proc = make_proc(tmp_path)
-    out = io.StringIO()
-    assert gpus.main(["--detail"], sys_root=sys_root, proc_root=proc, lspci=lambda bus: LSPCI, get=Net().get, out=out) == 0
-    text = out.getvalue()
-    assert "| GPU | Edge | Hotspot | Memory | Busy | Fan | Core / memory clock |" in text
-    assert "| Radeon AI PRO R9600D | 54 °C | 61 °C | 70 °C | 12% | 890 rpm 15% | 41 / 96 MHz |" in text
-    assert "GPU sensors" not in run_main(tmp_path, sys_root, proc)[0]    # the card's own view stays short
-    charts = {"metrics": ["gpus.gpu_temp_c", "gpus.gpu_power_w", "gpus.vram_used_pct"], "names": ["Temperature", "Power", "VRAM used"], "since": "24h"}
-    assert blocks.parse(text).charts == [charts] and "```chart" not in run_main(tmp_path, sys_root, proc)[0]
-    (sys_root.parent / "served").mkdir()    # and a model server's speed, of what this run stores
-    out = io.StringIO()
-    gpus.main(["--detail"], sys_root=sys_root, proc_root=make_proc(sys_root.parent / "served", (4242, ".gufo-wrapped", GUFO)), lspci=lambda bus: LSPCI,
-              get=Net(props={}, slots=SLOTS, metrics=METRICS).get, out=out)
-    drawn = blocks.parse(out.getvalue())
-    assert drawn.charts == [{**charts, "metrics": charts["metrics"] + ["gpus.gen_tps"], "names": charts["names"] + ["Tokens a second"]}]
-    assert {m.partition(".")[2] for m in drawn.charts[0]["metrics"]} <= set(drawn.metrics)
-    out = io.StringIO()
-    gpus.main(["--detail"], sys_root=tmp_path / "none", proc_root=proc, lspci=lambda bus: LSPCI, get=Net().get, out=out)
-    assert "```chart" not in out.getvalue()    # nothing measured
+def test_detail_view_has_the_graph_the_other_charts_and_every_sensor(tmp_path):
+    make_sys(tmp_path, extra={"fan1_input": 890, "pwm1": 38, "pwm1_min": 0, "pwm1_max": 255,
+                              "freq1_input": 41_000_000, "freq2_input": 96_000_000})
+    make_proc(tmp_path)
+    text, parsed = run_main(tmp_path, argv=["--detail"])
+    assert "| GPU | Edge | Hotspot | Memory | Busy | Power | Memory used | Fan | Core / memory clock |" in text
+    assert "| R9600D | 54 °C | 61 °C | 70 °C | 12% | 120 W | 21.3 of 32.0 GiB VRAM | 890 rpm 15% | 41 / 96 MHz |" in text
+    others = {"metrics": ["host.gpu_temp_c.r9600d", "host.gpu_power_w.r9600d", "host.gpu_mem_used_pct.r9600d"],
+              "names": ["R9600D temperature", "R9600D power", "R9600D VRAM used"], "since": "24h"}
+    assert parsed.charts == [graph(("r9600d", "R9600D")), others]
+    card = run_main(tmp_path)
+    assert "### GPUs" not in card[0] and card[1].charts == parsed.charts[:1]    # the card's own view stays short
+    make_proc(tmp_path, (4242, ".gufo-wrapped", GUFO))    # and a model server's speed, of what this run stores
+    drawn = run_main(tmp_path, Net(props={}, slots=SLOTS, metrics=METRICS), argv=["--detail"])[1]
+    assert drawn.charts[1] == {**others, "metrics": others["metrics"] + ["host.gen_tps"], "names": others["names"] + ["Tokens a second"]}
+    assert {m.partition(".")[2] for c in drawn.charts for m in c["metrics"]} <= set(dict(drawn.metrics))
 
 
 def test_detail_sensors_survive_a_card_that_reports_little(tmp_path):
-    sys_root = make_sys(tmp_path, hot=None, mem=None, busy=7, extra={"freq1_input": 600_000_000, "fan1_input": 1200})
-    out = io.StringIO()
-    gpus.main(["--detail"], sys_root=sys_root, proc_root=make_proc(tmp_path), lspci=lambda bus: APU, get=Net().get, out=out)
-    assert "| Radeon 780M | 54 °C | - | - | 7% | 1200 rpm | 600 MHz |" in out.getvalue()
-    idle = make_sys(tmp_path / "idle", extra={"freq1_input": 41_000_000, "freq2_input": 45_000_000})
-    out = io.StringIO()
-    gpus.main(["--detail"], sys_root=idle, proc_root=make_proc(tmp_path), lspci=lambda bus: LSPCI, get=Net().get, out=out)
-    assert "| 41 / 45 MHz (idle) |" in out.getvalue()
+    make_sys(tmp_path, hot=None, mem=None, busy=7, vram_total=None, gtt_used=None, extra={"freq1_input": 600_000_000, "fan1_input": 1200})
+    make_proc(tmp_path)
+    text = run_main(tmp_path, lspci_line=APU, argv=["--detail"])[0]
+    assert "| 780M | 54 °C | - | - | 7% | 120 W | 21.3 GiB VRAM | 1200 rpm | 600 MHz |" in text
+    make_sys(tmp_path / "idle", extra={"freq1_input": 41_000_000, "freq2_input": 45_000_000})
+    make_proc(tmp_path / "idle")
+    assert "| 41 / 45 MHz (idle) |" in run_main(tmp_path / "idle", argv=["--detail"])[0]
 
 
 def test_model_server_not_answering_is_warn(tmp_path):
-    sys_root = make_sys(tmp_path)
-    proc = make_proc(tmp_path, (9, "llama-server", ("/usr/bin/llama-server", "--port", "8080", "-m", "/m/x-Q4_K_M.gguf")))
-    text, parsed = run_main(tmp_path, sys_root, proc, Net())    # every endpoint answers nothing
+    make_sys(tmp_path)
+    make_proc(tmp_path, (9, "llama-server", ("/usr/bin/llama-server", "--port", "8080", "-m", "/m/x-Q4_K_M.gguf")))
+    text, parsed = run_main(tmp_path, Net())    # every endpoint answers nothing
     assert finding_keys(text) == [("warn", "model-server")]
     assert "the llama.cpp on port 8080 is running but its HTTP API does not answer" in text
     assert "LLM x Q4_K_M · llama.cpp · {{warn:not answering}}" in text
@@ -213,25 +278,25 @@ def test_model_server_not_answering_is_warn(tmp_path):
 
 
 def test_http_error_statuses_are_answers_not_silence(tmp_path):
-    proc = make_proc(tmp_path, (9, "llama-server", ("/usr/bin/llama-server", "--port", "8080", "--api-key", "SECRET-KEY", "-m", "/m/x-Q4_K_M.gguf")))
-    sys_root = make_sys(tmp_path)
-    text, parsed = run_main(tmp_path, sys_root, proc, Net(props=503, slots=503, metrics=503))    # loading a model
+    make_proc(tmp_path, (9, "llama-server", ("/usr/bin/llama-server", "--port", "8080", "--api-key", "SECRET-KEY", "-m", "/m/x-Q4_K_M.gguf")))
+    make_sys(tmp_path)
+    text, parsed = run_main(tmp_path, Net(props=503, slots=503, metrics=503))    # loading a model
     assert "LLM x Q4_K_M · llama.cpp · loading" in text and finding_keys(text) == []
-    text, parsed = run_main(tmp_path, sys_root, proc, Net(props=401, slots=403, metrics=401))    # a key is asked for
+    text, parsed = run_main(tmp_path, Net(props=401, slots=403, metrics=401))    # a key is asked for
     assert "LLM x Q4_K_M · llama.cpp · wants an API key" in text and finding_keys(text) == []
     assert "SECRET-KEY" not in text and "gen_tps" not in dict(parsed.metrics)
-    text, _ = run_main(tmp_path, sys_root, proc, Net(props=None, slots=503, metrics=503))    # mixed: still there
+    text, _ = run_main(tmp_path, Net(props=None, slots=503, metrics=503))    # mixed: still there
     assert finding_keys(text) == [] and "loading" in text
-    text, _ = run_main(tmp_path, sys_root, proc, Net(props=404, slots=404, metrics=404))
+    text, _ = run_main(tmp_path, Net(props=404, slots=404, metrics=404))
     assert finding_keys(text) == [] and "unexpected HTTP answer" in text
     # M6: no usable 2xx data and any 401/403 is a key asked for, whatever else answered
     for net in (Net(props=401, slots=None, metrics=503), Net(props=401, slots=404, metrics=401),
                 Net(props="<html>not json</html>", slots=401, metrics=401)):
-        text, _ = run_main(tmp_path, sys_root, proc, net)
+        text, _ = run_main(tmp_path, net)
         assert finding_keys(text) == [] and "wants an API key" in text, net.values
-    text, _ = run_main(tmp_path, sys_root, proc, Net(props={"model_alias": "x"}, slots=401, metrics=401))
+    text, _ = run_main(tmp_path, Net(props={"model_alias": "x"}, slots=401, metrics=401))
     assert "wants an API key" not in text    # /props answered: there is something to show
-    text, _ = run_main(tmp_path, sys_root, proc, Net())    # a refused port or a timeout: the real warn
+    text, _ = run_main(tmp_path, Net())    # a refused port or a timeout: the real warn
     assert finding_keys(text) == [("warn", "model-server")]
 
 
@@ -279,13 +344,16 @@ def test_a_process_that_merely_names_llama_server_is_not_a_server(tmp_path):
     assert [m["port"] for m in models] == [8082]
     sub = tmp_path / "only"
     sub.mkdir()
-    text, _ = run_main(sub, make_sys(sub), make_proc(sub, (1, "journalctl", ("journalctl", "-fu", "llama-server"))))
-    assert "LLM no model server" in text and finding_keys(text) == []
+    make_sys(sub)
+    make_proc(sub, (1, "journalctl", ("journalctl", "-fu", "llama-server")))
+    text, _ = run_main(sub)
+    assert "LLM" not in text and finding_keys(text) == []
 
 
 def test_one_endpoint_answering_is_enough(tmp_path):
-    proc = make_proc(tmp_path, (9, "llama-server", ("llama-server", "--port", "8080", "--parallel", "2")))
-    text, _ = run_main(tmp_path, make_sys(tmp_path), proc, Net(props=None, slots=None, metrics="llamacpp:prompt_tokens_total 1\n"))
+    make_sys(tmp_path)
+    make_proc(tmp_path, (9, "llama-server", ("llama-server", "--port", "8080", "--parallel", "2")))
+    text, _ = run_main(tmp_path, Net(props=None, slots=None, metrics="llamacpp:prompt_tokens_total 1\n"))
     assert finding_keys(text) == [] and "0/2 slots busy" in text
 
 
@@ -294,26 +362,19 @@ def test_red_temperatures_are_warns_per_card(tmp_path):
                         ({"mem": 100000}, True)):
         sub = tmp_path / ("c%s" % list(fields.items())[0][1])
         sub.mkdir()
-        text, _ = run_main(sub, make_sys(sub, **{"edge": 50000, "hot": 60000, "mem": 70000, **fields}), make_proc(sub))
+        make_sys(sub, **{"edge": 50000, "hot": 60000, "mem": 70000, **fields})
+        make_proc(sub)
+        text, _ = run_main(sub)
         assert finding_keys(text) == ([("warn", "gpu-temp:03:00.0")] if hit else []), fields
-    assert "| R9600D busy |" in text
-
-
-def test_no_model_server_is_not_a_finding_and_no_gpu_is(tmp_path):
-    text, parsed = run_main(tmp_path, make_sys(tmp_path), make_proc(tmp_path))
-    assert "LLM no model server" in text and finding_keys(text) == []
-    assert {"gpu_temp_c", "gpu_power_w", "vram_used_pct"} <= dict(parsed.metrics).keys()
-    empty = tmp_path / "e"
-    empty.mkdir()
-    text, _ = run_main(empty, empty / "nosys", make_proc(empty))
-    assert "GPU none found" in text and finding_keys(text) == [("warn", "no-gpu")]
+    assert "GPU R9600D memory is 100 °C, at or above the 100 °C red line" in text
 
 
 def test_two_servers_on_one_port_are_one(tmp_path):
-    proc = make_proc(tmp_path, (1, "llama-server", ("llama-server", "--port=8081")),
+    make_sys(tmp_path)
+    make_proc(tmp_path, (1, "llama-server", ("llama-server", "--port=8081")),
                      (2, "llama-server", ("llama-server", "--port", "08081")))
     net = Net(props={"total_slots": 1}, slots=[], metrics="")
-    text, _ = run_main(tmp_path, make_sys(tmp_path), proc, net)
+    text, _ = run_main(tmp_path, net)
     assert text.count("LLM ") == 1 and len(net.calls) == 3
 
 
@@ -321,10 +382,11 @@ def test_no_file_a_command_line_names_is_opened(tmp_path, monkeypatch):
     keyfile = tmp_path / "key"
     keyfile.write_text("file-key\n")
     argv = ("llama-server", "--api-key-file", str(keyfile), "-m", str(keyfile))    # no --api-key beside it
-    sys_root, proc = make_sys(tmp_path), make_proc(tmp_path, (1, "llama-server", argv))
+    make_sys(tmp_path)
+    make_proc(tmp_path, (1, "llama-server", argv))
     opened, real = [], open
     monkeypatch.setattr("builtins.open", lambda path, *a, **k: opened.append(str(path)) or real(path, *a, **k))
-    text, _ = run_main(tmp_path, sys_root, proc, Net(props=401, slots=401, metrics=401))
+    text, _ = run_main(tmp_path, Net(props=401, slots=401, metrics=401))
     assert "wants an API key" in text and finding_keys(text) == []
     assert any("cmdline" in p for p in opened) and str(keyfile) not in opened
     assert "file-key" not in text
@@ -332,11 +394,12 @@ def test_no_file_a_command_line_names_is_opened(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("port", ["", "80 [x] y", "0", "65536", "123456", "-1", "\u0668\u0660", "\u00b2", "8080@example.net"])
 def test_a_port_that_is_none_is_no_server(tmp_path, port):
-    proc = make_proc(tmp_path, (1, "llama-server", ("llama-server", "--port=" + port)))
+    make_sys(tmp_path)
+    make_proc(tmp_path, (1, "llama-server", ("llama-server", "--port=" + port)))
     net = Net()
-    text, _ = run_main(tmp_path, make_sys(tmp_path), proc, net)
+    text, _ = run_main(tmp_path, net)
     assert net.calls == ([] if port else ["http://127.0.0.1:8080/" + p for p in ("props", "slots", "metrics")])    # none named
-    assert finding_keys(text) == ([] if port else [("warn", "model-server")]) and ("LLM no model server" in text) == bool(port)
+    assert finding_keys(text) == ([] if port else [("warn", "model-server")]) and ("LLM" in text) != bool(port)
 
 
 ODD = [None, True, -1, 0.5, "many", "9" * 5000, [], [1], {}, {"n_ctx": "x"}, "1e999", 1 << 70, "Infinity"]
@@ -351,46 +414,50 @@ def test_a_reply_of_odd_values_shows_what_it_can(tmp_path, odd):
         {"is_processing": odd, "n_prompt_tokens": odd, "next_token": odd}, {"next_token": [odd]}, {"next_token": {"n_decoded": odd}}, odd],
         metrics="llamacpp:prompt_tokens_total %s\nllamacpp:prompt_seconds_total 1e-300\nx y\n" % json.dumps(odd))]
     nets += [Net(props=odd if isinstance(odd, (list, dict)) else [odd], slots=odd if isinstance(odd, list) else {"a": odd}, metrics="")]
-    sys_root, proc = make_sys(tmp_path), make_proc(tmp_path, (1, "llama-server", ("llama-server", "-c", str(odd))))
+    make_sys(tmp_path)
+    make_proc(tmp_path, (1, "llama-server", ("llama-server", "-c", str(odd))))
     for net in nets:
-        text, parsed = run_main(tmp_path, sys_root, proc, net)
-        assert "| R9600D busy |" in text and text.count("LLM ") == 1 and parsed.bad_lines == [], net.values
+        text, parsed = run_main(tmp_path, net)
+        assert "| R9600D |" in text and text.count("LLM ") == 1 and parsed.bad_lines == [], net.values
         assert finding_keys(text) == [], net.values
 
 
 @pytest.mark.parametrize("body", ["[" * 200000, "Infinity", '{"total_slots": 1e999}', '{"total_slots": %s}' % ("9" * 5000)],
                          ids=["nested", "infinity", "too large", "too long"])
 def test_json_no_reader_takes_is_an_answer_not_read(tmp_path, body):
-    proc = make_proc(tmp_path, (1, "llama-server", ("llama-server",)))
-    text, _ = run_main(tmp_path, make_sys(tmp_path), proc, Net(props=body, slots=body, metrics=body))
-    assert "| R9600D busy |" in text and text.count("LLM ") == 1 and finding_keys(text) == []
+    make_sys(tmp_path)
+    make_proc(tmp_path, (1, "llama-server", ("llama-server",)))
+    text, _ = run_main(tmp_path, Net(props=body, slots=body, metrics=body))
+    assert "| R9600D |" in text and text.count("LLM ") == 1 and finding_keys(text) == []
 
 
 def test_a_server_that_never_ends_its_reply_takes_no_other_servers_time(tmp_path, monkeypatch):
     monkeypatch.setattr(gpus, "ASK_S", 0.5)
-    proc = make_proc(tmp_path, (1, "llama-server", ("llama-server", "--port", "9001")),
-                     (2, "llama-server", ("llama-server", "--port", "9002", "-m", "/m/x-Q4_K_M.gguf")))
+    make_sys(tmp_path)
+    make_proc(tmp_path, (1, "llama-server", ("llama-server", "--port", "9001")),
+              (2, "llama-server", ("llama-server", "--port", "9002", "-m", "/m/x-Q4_K_M.gguf")))
     net, held = Net(props={"total_slots": 2}, slots=[], metrics=METRICS), threading.Event()
 
     def get(url, timeout=1.0):
         if ":9001/" in url:
             held.wait(30)
-        return net.get(url)
-    out, t0 = io.StringIO(), time.monotonic()
+        return asked(url)
+    net.get, asked, t0 = get, net.get, time.monotonic()
     try:
-        assert gpus.main([], sys_root=make_sys(tmp_path), proc_root=proc, lspci=lambda bus: LSPCI, get=get, out=out) == 0
+        text = run_main(tmp_path, net)[0]
         assert time.monotonic() - t0 < 20    # it left the held one behind (held for 30 s)
     finally:
         held.set()
-    assert "LLM x Q4_K_M · llama.cpp · 0/2 slots busy" in out.getvalue()
-    assert "the llama.cpp on port 9001 is running but its HTTP API does not answer" in out.getvalue()
+    assert "LLM x Q4_K_M · llama.cpp · 0/2 slots busy" in text
+    assert "the llama.cpp on port 9001 is running but its HTTP API does not answer" in text
 
 
 def test_only_so_many_servers_are_asked_the_oldest_first(tmp_path):
     n = gpus.SERVERS_MAX
-    proc = make_proc(tmp_path, *((pid, "llama-server", ("llama-server", "--port", str(9000 + pid))) for pid in range(1, n + 4)))
+    make_sys(tmp_path)
+    make_proc(tmp_path, *((pid, "llama-server", ("llama-server", "--port", str(9000 + pid))) for pid in range(1, n + 4)))
     net = Net(props={}, slots=[], metrics="")
-    text, _ = run_main(tmp_path, make_sys(tmp_path), proc, net)
+    text, _ = run_main(tmp_path, net)
     assert {int(u.split(":")[2].split("/")[0]) for u in net.calls} == set(range(9001, 9001 + n))
     assert "LLM 3 more not asked" in text and text.count("LLM ") == n + 1
 
@@ -398,16 +465,18 @@ def test_only_so_many_servers_are_asked_the_oldest_first(tmp_path):
 def test_how_much_a_run_takes_in(tmp_path, monkeypatch):
     """The numbers the card's time limit was measured with, and each reply's metrics read once."""
     assert (gpus.REPLY_MAX, gpus.SERVERS_MAX, gpus.ASK_S) == (256 * 1024, 8, 5)
-    proc = make_proc(tmp_path, *((pid, "llama-server", ("llama-server", "--port", str(9000 + pid))) for pid in (1, 2)))
+    make_sys(tmp_path)
+    make_proc(tmp_path, *((pid, "llama-server", ("llama-server", "--port", str(9000 + pid))) for pid in (1, 2)))
     calls, real = [], gpus.parse_metrics
     monkeypatch.setattr(gpus, "parse_metrics", lambda text: calls.append(text) or real(text))
-    text, _ = run_main(tmp_path, make_sys(tmp_path), proc, Net(props=404, slots=404, metrics=METRICS))
+    text, _ = run_main(tmp_path, Net(props=404, slots=404, metrics=METRICS))
     assert len(calls) == 2 and text.count("0/1 slots busy") == 2    # /metrics alone is something to show
 
 
 def test_model_names_are_one_line_of_text(tmp_path):
-    proc = make_proc(tmp_path, (1, "llama-server", ("llama-server", "--port", "8080", "--alias", "bad`\n```status\nfail [x] boom")))
-    text, parsed = run_main(tmp_path, make_sys(tmp_path), proc, Net(props={"model_alias": "bad`\n```status\nfail [x] boom"}, slots=[], metrics=""))
+    make_sys(tmp_path)
+    make_proc(tmp_path, (1, "llama-server", ("llama-server", "--port", "8080", "--alias", "bad`\n```status\nfail [x] boom")))
+    text, parsed = run_main(tmp_path, Net(props={"model_alias": "bad`\n```status\nfail [x] boom"}, slots=[], metrics=""))
     assert [s.key for s in parsed.findings] == []
     assert len([ln for ln in text.splitlines() if ln.startswith("LLM ")]) == 1
 
@@ -416,33 +485,35 @@ def test_only_the_start_of_a_command_line_is_read(tmp_path):
     """A process chooses how long its command line is; what every card reads of one is its first 64 KiB."""
     argv = ("llama-server", "--port", "9100", "--alias", "x" * 70000, "--port", "9200")
     net = Net(props={}, slots=[], metrics="")
-    run_main(tmp_path, make_sys(tmp_path), make_proc(tmp_path, (1, "llama-server", argv)), net)
+    make_sys(tmp_path)
+    make_proc(tmp_path, (1, "llama-server", argv))
+    run_main(tmp_path, net)
     assert {u.split(":")[2].split("/")[0] for u in net.calls} == {"9100"}
 
 
 def test_a_closed_or_unreadable_proc_is_an_empty_answer(tmp_path):
     assert gpus.find_servers(tmp_path / "missing") == [] and gpus.collect_models([]) == []
-    assert gpus.collect_cards(tmp_path / "missing") == []
+    assert gpus.collect_cards(tmp_path / "missing", None) == []
 
 
-def test_gpus_on_python_39(tmp_path):
+def test_a_card_with_a_gpu_on_python_39(tmp_path):
     py = py39()
     if py is None:
         pytest.skip("no Python 3.9 (uv python find 3.9)")
-    sys_root = make_sys(tmp_path)
-    proc = make_proc(tmp_path, (1, "llama-server", ("llama-server", "--port", "1", "--parallel", "2")))
+    make_sys(tmp_path)
+    make_proc(tmp_path, (1, "llama-server", ("llama-server", "--port", "1", "--parallel", "2")))
     shim = textwrap.dedent('''
         import sys
         sys.path.insert(0, %(lib)r)
         sys.path.insert(0, %(tests)r)
         from hk_testlib import load_run
-        from pathlib import Path
-        mod = load_run("gpus")
-        sys.exit(mod.main([], sys_root=Path(%(sys)r), proc_root=Path(%(proc)r), lspci=lambda b: %(lspci)r))
-    ''') % {"lib": str(HK / "tools" / "_lib"), "tests": str(HK / "tests"), "sys": str(sys_root), "proc": str(proc), "lspci": LSPCI}
+        mod = load_run("host")
+        run = lambda argv, timeout=10: (0, %(lspci)r if argv[0] == "lspci" else "", "")
+        mod.main([], root=%(root)r, run=run, interval=0, globs=[])
+    ''') % {"lib": str(HK / "tools" / "_lib"), "tests": str(HK / "tests"), "root": str(tmp_path), "lspci": LSPCI + "\n"}
     r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=dict(os.environ, HK_HOST="vm1"), timeout=60)
     assert r.returncode == 0, r.stderr
-    assert "| R9600D busy | {{bar:12 gpu}} | 12% | 54 °C · {{dim:120 W}} |" in r.stdout and "warn [model-server]" in r.stdout
+    assert "| R9600D | {{bar:12 gpu}} | 12% | 54 °C · {{dim:VRAM 67%}} |" in r.stdout and "warn [model-server]" in r.stdout
 
 
 def test_temperatures_are_amber_at_the_red_line_and_slots_stay_plain(tmp_path):
@@ -450,7 +521,9 @@ def test_temperatures_are_amber_at_the_red_line_and_slots_stay_plain(tmp_path):
     assert gpus.temp_text(104, "hotspot") == "104 °C" and gpus.temp_text(105, "hotspot") == "{{warn:105 °C}}"
     sub = tmp_path / "hot"
     sub.mkdir()
-    text, _ = run_main(sub, make_sys(sub, edge=92000, hot=100000, mem=70000), make_proc(sub), argv=["--detail"])
-    assert "| R9600D busy | {{bar:12 gpu}} | 12% | {{warn:92 °C}} ·" in text and "| {{warn:92 °C}} | 100 °C | 70 °C |" in text
+    make_sys(sub, edge=92000, hot=100000, mem=70000)
+    make_proc(sub)
+    text, _ = run_main(sub, argv=["--detail"])
+    assert "| R9600D | {{bar:12 gpu}} | 12% | {{warn:92 °C}} ·" in text and "| {{warn:92 °C}} | 100 °C | 70 °C |" in text
     assert "· 2/2 slots busy" in gpus.model_line({"name": "m", "engine": "e", "state": "ok", "slots_total": 2,
                                                  "slots_busy": 2})    # busy is no finding

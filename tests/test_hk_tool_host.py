@@ -38,6 +38,11 @@ def test_hosts_txt(monkeypatch):
     monkeypatch.setattr(host, "load_hosts", lambda path=None: load(path or HOSTS_TXT))
 
 
+def drawn(text):
+    """The card's rows and lines: what stands between its graph and the blocks of its findings and its metrics."""
+    return text.split("```")[2].strip()
+
+
 def keys(judged):
     return [(f.level, f.key) for f in judged.findings]
 
@@ -75,13 +80,15 @@ def test_hosts_txt_parses_for_all_seven():
     assert hosts["hub"]["core"][0] == "pveproxy.service" and "smbd.service" in hosts["hub"]["core"]
     assert hosts["web1"]["container"] == ["web-app"]
     assert hosts["gpu1"]["core"] == ["llm.service", "sshd.service"]
+    assert {name for name in HOSTS if hosts[name]["gpus"]} == {"gpu1"} and hosts["gpu1"]["gpus"] == 1
     assert hosts["vps"]["core"][-1] == "hk-watchdog.timer"    # vps watches hub
     assert hosts["router"]["purpose"].startswith("Router and firewall")
 
 
 def test_hosts_txt_is_tolerant():
-    text = "# comment\n\nHUB  Purpose   a b  c\nhub CORE x.service  y.service\nhub core z.service\nbad\nhub colour red\n"
+    text = "# comment\n\nHUB  Purpose   a b  c\nhub CORE x.service  y.service\nhub core z.service\nbad\nhub colour red\nhub GPUs 2\nvps gpus many\n"
     h = host.parse_hosts(text)
+    assert (h["hub"]["gpus"], h["vps"]["gpus"]) == (2, 0)
     assert h["hub"]["purpose"] == "a b c" and h["hub"]["core"] == ["x.service", "y.service", "z.service"]
 
 
@@ -669,7 +676,7 @@ def test_a_stopped_filesystem_shows_on_the_card_and_in_the_run(tmp_path, monkeyp
     text = out.getvalue()
     assert rc == 0
     assert ("disks {{fail:/srv/btrfs read-only}}, {{fail:/srv/ext4 read-only}}, {{fail:/srv/ext4-sd shut down}}"
-            in text.split("```")[0])    # stopped ones first, three at most; the fill ones are in their findings
+            in drawn(text))    # stopped ones first, three at most; the fill ones are in their findings
     status = parse_output(text)["status"][0].splitlines()
     assert [l.split("]")[0] for l in status if "[readonly:" in l or "[unread:" in l] == [
         "fail [readonly:/srv/btrfs", "fail [readonly:/srv/ext4", "fail [readonly:/srv/ext4-sd", "fail [readonly:/srv/f2fs",
@@ -975,7 +982,7 @@ def test_an_ext4_that_has_recorded_errors_is_a_warn_naming_its_count(tmp_path, m
     assert [l for l in status if "fserrors:" in l] == [
         "warn [fserrors:/srv/ext4] /srv/ext4 (ext4 on /dev/loop13) has recorded %s since its last check (fsck), so it "
         "needs a fsck. See the kernel log (journalctl -k)" % words]
-    assert "disks {{warn:/srv/ext4 %s}}" % words in text.split("```")[0]
+    assert "disks {{warn:/srv/ext4 %s}}" % words in drawn(text)
     assert "disk_pct.srv_ext4" in text    # still measured
 
 
@@ -1024,7 +1031,7 @@ def test_a_stopped_filesystem_with_recorded_errors_gets_both_findings(tmp_path, 
         "fail [readonly:/srv/ext4-io", "fail [readonly:/srv/ext4-ro", "fail [readonly:/srv/ext4-sd",
         "warn [fserrors:/srv/ext4-io", "warn [fserrors:/srv/ext4-ro"]
     assert ("disks {{fail:/srv/ext4-io read-only}}, {{fail:/srv/ext4-ro read-only}}, {{fail:/srv/ext4-sd shut down}}"
-            in text.split("```")[0])    # red first: the amber errors come after the three stops
+            in drawn(text))    # red first: the amber errors come after the three stops
 
 
 def test_through_the_engine_neither_finding_closes_the_other(tmp_path, monkeypatch):
@@ -1097,7 +1104,7 @@ def test_a_read_only_ext4_has_its_count_read_and_named_on_the_disks_line(tmp_pat
     assert [l for l in status if "fserrors:" in l] == [
         "warn [fserrors:/srv/rodata] /srv/rodata (ext4 on /dev/mmcblk0p2) has recorded 2 errors since its last check "
         "(fsck), so it needs a fsck. See the kernel log (journalctl -k)"]
-    assert "disks {{warn:/srv/rodata 2 errors}}" in text.split("```")[0] and "disks {{ok" not in text
+    assert "disks {{warn:/srv/rodata 2 errors}}" in drawn(text) and "disks {{ok" not in text
     assert "disk_pct.srv_rodata" not in text    # named, not measured
 
 
@@ -1137,7 +1144,7 @@ def test_a_writable_filesystem_keeps_its_disks_name_beside_a_read_only_bind(tmp_
     rc, text, status = card_run(root, monkeypatch, lines)
     assert rc == 0
     assert [l.split("]")[0] for l in status if "fserrors:" in l] == ["warn [fserrors:/srv/ext4"]
-    assert "disks {{warn:/srv/ext4 1 error}}" in text.split("```")[0]
+    assert "disks {{warn:/srv/ext4 1 error}}" in drawn(text)
 
 
 def test_an_off_limits_filesystem_keeps_its_name_beside_a_read_only_mount_at_an_ordinary_path(tmp_path, monkeypatch):
@@ -1153,7 +1160,7 @@ def test_an_off_limits_filesystem_keeps_its_name_beside_a_read_only_mount_at_an_
     rc, text, status = card_run(root, monkeypatch, lines)
     assert rc == 0
     assert [l.split("]")[0] for l in status if "fserrors:" in l] == ["warn [fserrors:/srv/pool"]
-    assert "disks {{warn:/srv/pool 1 error}}" in text.split("```")[0]
+    assert "disks {{warn:/srv/pool 1 error}}" in drawn(text)
 
 
 UNREADABLE = ["no folder", "no file", "a folder", "empty", "not a number", "negative", "hex", "underscore", "unicode digit",
@@ -1262,7 +1269,7 @@ def test_an_ext3_has_its_count_read_as_an_ext4_has(tmp_path, monkeypatch):
     assert [l for l in status if "fserrors:" in l] == [
         "warn [fserrors:/srv/ext4] /srv/ext4 (ext3 on /dev/loop13) has recorded 2 errors since its last check (fsck), so "
         "it needs a fsck. See the kernel log (journalctl -k)"]
-    assert "disks {{warn:/srv/ext4 2 errors}}" in text.split("```")[0]
+    assert "disks {{warn:/srv/ext4 2 errors}}" in drawn(text)
     assert host.fs_errors(host.read_mounts(ext3), GLOBS, tmp_path / "no-sysfs") == ({}, ["/srv/ext4"])
 
 
@@ -1523,7 +1530,7 @@ def test_a_mount_that_does_not_answer_keeps_the_card_running_and_names_it(tmp_pa
     assert ["unknown [disk:/srv/fuse] /srv/fuse did not answer",
             "unknown [inodes:/srv/fuse] /srv/fuse did not answer"] == [l for l in status if l.startswith("unknown")]
     assert "fail [disk:/] / at 98% (20 B free)" in status and "fail [disk:/data] /data at 98% (20 B free)" in status
-    assert strip_spans(text.split("```")[0]).split("\n\n")[1].split("\n")[-1].startswith("disks /srv/fuse no answer, /data 98%, / 98%")
+    assert strip_spans(drawn(text)).split("\n\n")[1].split("\n")[-1].startswith("disks /srv/fuse no answer, /data 98%, / 98%")
     assert "{{fail:/srv/fuse no answer}}" in text
     assert sorted(asked) == sorted([str(root), str(root / "data"), hung])    # each asked once
     metrics = dict(l.split() for l in parse_output(text)["metrics"][0].splitlines())
@@ -2791,8 +2798,11 @@ def test_main_local_fixture(tmp_path, monkeypatch):
     rc = host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out)
     assert rc == 0
     text = out.getvalue()
-    bars, card = (part.split("\n") for part in text.split("```")[0].split("\n\n")[:2])
-    assert bars[0] == "| CPU | {{bar:0 cpu}} | 0% | 54 °C |"    # what fills up first, each kind its own word for its colour
+    graph = parse(text).charts    # first, then what fills up, each kind its own word for its colour: the lines and the bars have the same
+    assert text.startswith("```chart\n") and graph == [{"metrics": ["host.cpu_pct", "host.mem_used_pct"], "names": ["CPU", "Memory"],
+                                                        "kinds": ["cpu", "memory"], "since": "24h"}]
+    bars, card = (part.split("\n") for part in drawn(text).split("\n\n")[:2])
+    assert bars[0] == "| CPU | {{bar:0 cpu}} | 0% | 54 °C |"
     assert bars[1] == "| Memory | {{bar:42.8 memory}} | 43% | {{dim:143 GiB free}} |" and len(bars) == 4 and "disk}}" in bars[2]
     card = [strip_spans(line) for line in card]
     assert len(card) == 3 and card[:2] == ["CPU 3.1 GHz · load 1.50 1.00 0.50", "Memory 250 GiB · swap 0 B · DIMM 48 °C"]
@@ -2824,11 +2834,11 @@ def test_main_detail_has_the_tables(tmp_path, monkeypatch):
     out = io.StringIO()
     host.main(["--detail"], root=root, run=fake_run(RUN_TABLE), interval=0, out=out)
     text = out.getvalue()
-    assert parse(text).charts == [{"metrics": ["host.cpu_pct", "host.mem_used_pct", "host.cpu_temp_c"],
-                                   "names": ["CPU", "Memory", "CPU temperature"], "since": "24h"}]
+    graph = {"metrics": ["host.cpu_pct", "host.mem_used_pct"], "names": ["CPU", "Memory"], "kinds": ["cpu", "memory"], "since": "24h"}
+    assert parse(text).charts == [graph, {"metrics": ["host.cpu_temp_c"], "names": ["CPU temperature"], "since": "24h"}]
     out = io.StringIO()    # a guest: no CPU temperature to read
     host.main(["--detail"], root=root, run=fake_run({**RUN_TABLE, ("sensors", "-j"): (0, "{}", "")}), interval=0, out=out)
-    assert parse(out.getvalue()).charts[0]["names"] == ["CPU", "Memory"]
+    assert parse(out.getvalue()).charts == [graph]
     for word in ("Filesystems", "NVMe", "SATA/SAS SSD", "HDDs: watched by smartd", "Interfaces", "Top processes", "Failed units"):
         assert word in text, word
     assert "| eth0 |" in text and "veth9" not in text and "| lo |" not in text
@@ -3081,7 +3091,7 @@ def test_main_survives_an_empty_root(tmp_path, monkeypatch):
     monkeypatch.setenv("HK_HOST", "kvm")
     out = io.StringIO()
     assert host.main([], root=tmp_path, run=fake_run(), interval=0, out=out) == 3    # no systemctl: incomplete
-    assert out.getvalue().startswith("| CPU | {{bar:0 cpu}} | 0% |  |\n\ndisks ")    # no memory known, nothing else of the CPU
+    assert drawn(out.getvalue()).startswith("| CPU | {{bar:0 cpu}} | 0% |  |\n\ndisks ")    # no memory known, nothing else of the CPU
     out = io.StringIO()
     host.main(["--detail"], root=tmp_path, run=fake_run(), interval=0, out=out)
     assert out.getvalue().startswith("KVM")    # the purpose line is in --detail
@@ -3262,7 +3272,7 @@ def test_the_card_colours_values_past_hwstat_limits():
     base = {"purpose": "", "cpu_pct": 10.0, "mhz": None, "cpu_temp": 50.0, "cpu_w": None, "core_w": None,
             "load": [1.0, 1.0, 1.0], "cpu_facts": {"threads": 4}, "mem_pct": 50.0, "mem_total": 2 ** 30,
             "swap_used": 0, "swap_total": 2 ** 30, "dimm_temp": 40.0, "usage": {"/": (1, 10)}, "inodes": {}, "nvme": [], "ssd": {},
-            "net_rx": 0, "net_tx": 0, "top_cpu": [], "top_mem": []}
+            "net_rx": 0, "net_tx": 0, "top_cpu": [], "top_mem": [], "gpus": ([], [], 0)}
 
     def card(**kw):
         r = host.Report()

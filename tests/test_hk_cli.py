@@ -116,7 +116,7 @@ def test_hwstat_old_options_still_parse():
                  ["--interval=3"], ["--color=ALWAYS"], ["--watch", "-n", "5", "--no-ai", "gpu1"]):
         assert cli.parse_dashboard(argv, prog="hwstat") is not None, argv
     o = cli.parse_dashboard(["--no-gpu", "--no-ai", "--no-bak", "-n", "3", "ops@gpu1", "--no-color"], prog="hwstat")
-    assert (o.hide, o.interval, o.host, o.color) == ({"gpus", "ai", "backups"}, 3.0, "ops@gpu1", "never")
+    assert (o.hide, o.interval, o.host, o.color) == ({"ai", "backups"}, 3.0, "ops@gpu1", "never")
     assert cli.parse_dashboard(["--watch"], prog="hwstat").interval == 2.0
     assert cli.parse_dashboard([], prog="hwstat").interval is None
     assert cli.parse_dashboard(["--color"], prog="hwstat").color == "always"
@@ -137,7 +137,7 @@ def test_hwstat_errors_keep_their_wording(srv, argv, message):
     code, out, err = run_hk(argv, srv, prog="hwstat")
     lines = err.splitlines()
     assert code == 2 and out == ""
-    assert lines[-1] == ("Usage: hwstat [--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] "
+    assert lines[-1] == ("Usage: hwstat [--watch] [-n SEC] [--no-ai] [--no-bak] "
                          "[--color=auto|always|never] [[user@]host]")
     assert (lines[0] == message) if message else len(lines) == 1
     assert srv.engine.calls == []    # nothing was asked of the daemon
@@ -177,7 +177,7 @@ def test_dashboard_host_filter_and_hide_flags(srv):
     assert code == 0 and "gpu1: daily update failed" in out and "hub" not in out.replace("Host · hub", "X").split("Host")[0]
     assert "smbd" not in out and "AI accounts" not in out and "Host · gpu1" in out and "Host · hub" not in out
     out = run_hk(["--no-gpu", "--no-ai", "--no-bak"], srv, prog="hwstat", env=env)[1]
-    assert "GPUs and models" not in out and "AI accounts" not in out and "Backups" not in out and "Power" in out
+    assert "AI accounts" not in out and "Backups" not in out and "Power" in out
     assert "AI accounts" in run_hk([], srv, env=env)[1]
     for prog, argv in (("hk", ["dashboard", "nosuchhost"]), ("hwstat", ["nosuchhost"])):
         code, out, err = run_hk(argv, srv, prog=prog, env=env)

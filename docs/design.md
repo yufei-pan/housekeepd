@@ -230,12 +230,21 @@ rises then. A stopped filesystem with recorded errors gets both findings, neithe
 stopped, this one that it has errors. A count that can't be read (no file under that name, an unreadable one, text that
 is not a decimal number) is `unknown [fserrors:<mount>]`, which holds an open finding and opens none.
 
-**The card's bars.** The host card opens with what fills up, a row each: the CPU with its temperature, the memory and each of
-the three fullest disks with what is free (name, bar, percent in its colour). Under them stand the lines of what else there is
-of the CPU and the memory, the disks' health and the network. The GPU card has two rows for each GPU: how busy it is, with its
-temperature and power, and how full its memory is. That is VRAM on a card with memory chips of its own, which the driver names
+**The card's bars.** The host card opens with what is in use, a row each: the CPU with its temperature, the memory with what is
+free, each GPU, and each of the three fullest disks with what is free (name, bar, percent in its colour). Under them stand the
+lines of what else there is of the CPU and the memory, the disks' health and the network.
+
+**The GPUs** (`tools/host/gpus.py`, read beside the disks' health, so the card takes no longer for them). An AMD GPU with amdgpu's
+hwmon readings has a row under the memory's: its short name, how busy it is, its temperature and how full its memory is
+(`RX 6600M`, `51 °C · VRAM 11%`). That is VRAM on a card with memory chips of its own, which the driver names
 the maker of (`mem_info_vram_vendor`), however much of the host's memory it may map; an APU's is what it maps of the host's
-(GTT) when that is the larger part.
+(GTT) when that is the larger part. Its watts, clocks, fan and every temperature are in the detail's table. The name is one
+everywhere, in the row, a finding and the metrics, which end in it: `gpu_busy_pct.rx_6600m`, `gpu_temp_c.`, `gpu_power_w.`,
+`gpu_mem_used_pct.`; a second GPU of that name, in the order of the bus, is `RX 6600M #2` and `rx_6600m_2`. A temperature at the
+driver's red line is the warn `gpu-temp:<bus>`. A host with no such GPU shows nothing of all this; `web1 gpus 1` in `hosts.txt`
+says how many must be there, and fewer is the warn `no-gpu`. Where a GPU is, or must be, the card also asks the model servers
+that run there (llama-server and the like) for their speed and slots, a line each, last on the card; one that runs and doesn't answer is
+the warn `model-server`. On a host with no GPU none is looked for: any process can have such a name.
 
 **The fullest disks** (`fullest`). A pool's own disks have no row where the pool is measured itself: their
 fill is its fill, and a mergerfs pool says which they are in its daemon's command line (`pool_members`: the branches, paths or
@@ -1674,12 +1683,11 @@ error.
   2026-12-26, "Both (Recommended)": with seven hosts the three cards of checks were 1,681 of the 4,815 px of a phone's
   cards, most of it lines that say the same). A host is in it when its section is
   green (no finding shown, not grey) and its tool said `quiet` in that run (`Engine._folded`). Green alone is not enough: a
-  GPU's temperature is green and is what its card is for, and a host that no feed covers is green too, where "ok" would
+  temperature is green and is what its card is for, and a host that no feed covers is green too, where "ok" would
   claim a look nobody took. So `updates` says it when every part ended well at a known time and nothing waits, `security`
   when every listener and target is expected by a list someone read and each was looked at, `cve` when it could ask about
   all that it asks about there, its summary counts nothing that it could not tell (the user's pick of 2026-12-08 keeps
-  that count on the card) and nothing is known exploited (an Expected one is still one to read about), and `gpus`
-  never. Never folded: a host with no run yet, one whose last run couldn't tell (exit 3, cut at the cap), and one whose
+  that count on the card) and nothing is known exploited (an Expected one is still one to read about). Never folded: a host with no run yet, one whose last run couldn't tell (exit 3, cut at the cap), and one whose
   last good run is over two periods and a run old. The sections stay whole in the status, so a host's own dashboard, a
   finding's link, `hk tui` and the detail read them there, and a client that doesn't know `folded` draws them all.
 
@@ -3182,10 +3190,10 @@ a transcript), as claude-scrub does.
   poll and every case view before (measured 2026-11-07 with 40 made-up secrets, five runs), 2 to 3 ms after.
 - **The local model.** It is sent only what the triage door redacts (`Triage._redacted`: every message as sent, title,
   evidence, notes and tool output). Of what it chooses, only a belt tool's arguments leave the host (audited
-  2026-11-07, every core tool): the belt is the read-only card tools whose `triage` isn't false (`gpus`, `guests`,
+  2026-11-07, every core tool): the belt is the read-only card tools whose `triage` isn't false (`guests`,
   `host`, `housekeepd`, `security`, `updates`) plus `journal` and `unit-status`. Their arguments (`journal`'s `unit`,
   `since`, `grep`, `lines`; `unit-status`'s `unit`; the host, a configured one) go on an ssh command line to a watched
-  host, never to the internet. `gpus` asks only the model servers on the host's own loopback, with no argument, no key
+  host, never to the internet. `host` asks only the model servers on the host's own loopback, with no argument, no key
   (one that wants a key shows as `wants an API key`) and no redirect followed. `cve`,
   the one core tool that goes online (OSV), is off the belt (`triage = false`) and takes no model argument; `inventory`
   is off it too. A fix the model proposes runs only on a person's tap, on the case's own host. The model's run arguments

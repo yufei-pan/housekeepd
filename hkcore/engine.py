@@ -2186,7 +2186,7 @@ class Engine:
         """The hosts whose sections the clients draw as one line at the card's end (`web1, vps: ok`, as old as the oldest of
         them), in the fleet's order: those with nothing to read. That takes two words: the page's, that no finding is shown
         and the section isn't grey, and the tool's own (`Parsed.quiet`), as green alone says only that nothing is wrong: a
-        GPU's temperature is green, and so is a host no feed covers. Nor is one here whose last run couldn't tell
+        temperature is green, and so is a host no feed covers. Nor is one here whose last run couldn't tell
         (`_unsure`), or came too long ago. The sections themselves stay whole in the status: a host's own dashboard, its
         findings' links and its detail read them there. A card of one host has none."""
         if tool.error or len(sections) < 2:

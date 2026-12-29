@@ -38,8 +38,11 @@ def py39():
 
 
 def load_run(tool, root=None):
-    """Import <root>/<tool>/run as a module (the file has no .py suffix); root defaults to housekeepd/tools."""
+    """Import <root>/<tool>/run as a module (the file has no .py suffix); root defaults to housekeepd/tools. A module beside it
+    is found, as in a run."""
     path = str(Path(root or HK / "tools") / tool / "run")
+    if str(Path(path).parent) not in sys.path:
+        sys.path.append(str(Path(path).parent))
     loader = importlib.machinery.SourceFileLoader("hk_tool_" + tool.replace("-", "_"), path)
     spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)

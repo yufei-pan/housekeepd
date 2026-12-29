@@ -91,10 +91,9 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 
 | Tool | What it does |
 |---|---|
-| `host` | one card per host: CPU, memory, disks (space, inodes, a filesystem the kernel stopped though it is mounted read-write, read from its mount options, an f2fs's checkpoint error flag or an XFS's `stat()` answering EIO, `readonly:`; `fserrors:`, an ext4 that has recorded errors since its last check, a warn that it needs a fsck, read from `/sys/fs/ext4/<name>/errors_count` (`<name>` the kernel's name for the device) for every ext4 and ext3 in the mount table, an off-limits or read-only one's too, and, where a `readonly:` holds for the same filesystem too, shown beside it; and `unread:`, a mount the card measures but could not read (one whose fill read gets no answer in 20 s, as a FUSE mount whose daemon stopped answering does, a FUSE mount whose connection is gone, any one that answers an error, or one that answers 0 bytes used and 0 available, as a mergerfs pool none of whose branches answers does; its fill findings stay as they were, and so does its `disk-trend` finding); the card never calls `stat()` or `statvfs()` on the network and virtual types it skips, a read-only mount, another user's (or group's) FUSE mount made without `allow_other` (with the fuse module's `allow_sys_admin_access` off, its default, the kernel would answer the card's read of it with zeros; with it set, the card still leaves the mount out) or an off-limits path), NVMe and SSD health, network, top processes, failed units, core services |
+| `host` | one card per host: CPU, memory, each AMD GPU (how busy, temperature, power, memory) with a local llama-server style model server, disks (space, inodes, a filesystem the kernel stopped though it is mounted read-write, read from its mount options, an f2fs's checkpoint error flag or an XFS's `stat()` answering EIO, `readonly:`; `fserrors:`, an ext4 that has recorded errors since its last check, a warn that it needs a fsck, read from `/sys/fs/ext4/<name>/errors_count` (`<name>` the kernel's name for the device) for every ext4 and ext3 in the mount table, an off-limits or read-only one's too, and, where a `readonly:` holds for the same filesystem too, shown beside it; and `unread:`, a mount the card measures but could not read (one whose fill read gets no answer in 20 s, as a FUSE mount whose daemon stopped answering does, a FUSE mount whose connection is gone, any one that answers an error, or one that answers 0 bytes used and 0 available, as a mergerfs pool none of whose branches answers does; its fill findings stay as they were, and so does its `disk-trend` finding); the card never calls `stat()` or `statvfs()` on the network and virtual types it skips, a read-only mount, another user's (or group's) FUSE mount made without `allow_other` (with the fuse module's `allow_sys_admin_access` off, its default, the kernel would answer the card's read of it with zeros; with it set, the card still leaves the mount out) or an off-limits path), NVMe and SSD health, network, top processes, failed units, core services |
 | `updates` | each host's daily update: when it last ran, whether it worked, which step failed, a pending reboot (its note has a Reboot button), and the notes its last run printed (see The update run's notes) |
 | `security` | listening sockets reachable beyond loopback and the tailnet, or published by a tunnel, checked against each host's expected list |
-| `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
 | `guests` | Proxmox VMs and containers on a host |
 | `inventory` | what is on each host, every 6 hours: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes; housekeepd keeps the rows as the host's history (`hk inventory`), and it has no card |
 | `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record (no feed covers a pacman host's packages, so its card says they are not asked; the running kernel of a pacman host is judged by the known-exploited list's kernel entries, and that of a RHEL-family host by Red Hat's record of each for its main product, which Rocky and Alma follow, an entry Red Hat doesn't judge for its release counted as not judged; a RHEL host on extended support may see a kernel flaw it already fixed shown as open, naming the main release's newer build or, where the main product says the flaw stands, no build ("no fix yet" with Red Hat's word, or "no fix" for Will not fix and Out of support scope), until it runs the main release's fix, once Red Hat lists one there); pushes only what is known to be exploited and runs (a flaw nobody is known to exploit comes with the nightly update, and the scout reads for the rare one that can't wait); its card is one summary line (counting what it could not tell), the findings, each saying how the watch knows that its thing is live (`seen in rsync`), and two lines where they apply (a source that didn't answer; a known-exploited push Debian rates unimportant), and its detail names the rest |
@@ -154,8 +153,9 @@ installed, joined by "or". How that reads in the shapes that are not plain:
   card shows everything else and `pending reboot not read: the host's kernel files gave no answer`, and an open reboot
   note stays.
 
-Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
-`security/expected/<host>.txt` (the listeners you expect, a line each: `tcp`, `udp` or `sctp`, the port, the process;
+Some tools read site data from their folder: `host/hosts.txt` (a host, a word and its values a line: `web1 purpose ...`,
+`web1 core app.service`, the units it must run, `web1 container web-app`, and `web1 gpus 1`, how many GPUs must be there: fewer
+is a warn) and `security/expected/<host>.txt` (the listeners you expect, a line each: `tcp`, `udp` or `sctp`, the port, the process;
 `<host>` is the host's name up to its first dot, in lower case). An SCTP listener shows as `*`, whatever it is bound
 to: `ss` prints only one of the addresses it holds. Without them the tools still run: `security` notes
 that the host has no list, and the host card shows no purpose or core units. You add them through the site layer. A
@@ -256,7 +256,7 @@ folders in `housekeepd.toml`:
 - Later folders win **file by file**. A file in a same-named tool folder replaces the public file of that name,
   and extra files are added. A site `security/expected/hub.txt` is added to the public `security` tool; a site
   `run` replaces the public `run`.
-- `tool.toml` merges **key by key**. A site `gpus/tool.toml` holding only `host = "gpu1"` points the public tool at that
+- `tool.toml` merges **key by key**. A site `guests/tool.toml` holding only `host = "vm1"` points the public tool at that
   host and keeps everything else.
 - `[params]` merges **param by param**: a param the site writes replaces the public one of that name whole (its type,
   default and description together), and the others stay. A site can't take a public param away.
@@ -932,7 +932,7 @@ marked seeded and not reviewed.
 
 ## hk and hwstat
 
-    hk                       the dashboard (also --watch, --no-gpu, --no-ai, --no-bak, [user@]host)
+    hk                       the dashboard (also --watch, --no-ai, --no-bak, [user@]host)
     hk status                the open findings (exit 1 when something needs you)
     hk list                  the tools and their arguments (also: hk tools); says "(agent)", "page only" and "off: why"
                              (--json has layer, page_only and off)
