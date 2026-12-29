@@ -938,12 +938,17 @@ function fillChart(fig, plot, ranged) {
   plot.style.minHeight = `${ofDays(spec) ? (hosts + metrics.length) * DAY_PX : Array.isArray(spec.kinds) ? LINES_PX
     : metrics.length * CHART_PX + states.filter(Boolean).length * KEY_PX}px`;
   if (c.ranged) {
+    // one window for the panel: a tap on any row sets every chart in it that has one, so that no row says another one
     plot.addEventListener("click", (e) => {
       const b = e.target.closest(".range");
-      if (!b || b.dataset.since === c.since) return;
-      c.since = b.dataset.since;
-      drawChart(c);    // the row says it at once; the old drawing stays until the new one is there
-      loadChart(c);
+      if (!b) return;
+      for (const other of $("panel-body").querySelectorAll("figure.chart[data-spec]")) {
+        const o = charts.get(other.querySelector(".plot"));
+        if (!o || !o.ranged || o.since === b.dataset.since) continue;
+        o.since = b.dataset.since;
+        drawChart(o);    // the row says it at once; the old drawing stays until the new one is there
+        loadChart(o);
+      }
     });
   }
   loadChart(c);

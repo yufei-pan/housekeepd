@@ -2436,6 +2436,24 @@ test("a finger reads the drawing it is on, where it is on it, one reading at a t
     document.activeElement = null;
   }));
 
+test("a tap on one row of ranges sets every chart of the panel that has one, and their rows", () => withCharts(async ({ asked, at }) => {
+  gets.keptAnswer = { ...KEPT, output: CHART({ metric: "row.one" }) + CHART({ metrics: ["row.two", "row.three"] })
+    + CHART({ metric: "row.dated", from: "2026-11-01" }) };
+  await openCve(true);
+  await settle();
+  const [first, second, dated] = at(panelBody());
+  const pressed = () => [first, second].map((f) => f.plot.html.match(/data-since="(\w+)" aria-pressed="true"/)[1]);
+  asked.length = 0;
+  tapRange(second, "7d");
+  await settle();
+  assert.deepEqual([pressed(), asked.map((q) => [q.metric, q.since]).sort()],
+    [["7d", "7d"], [["row.one", "7d"], ["row.three", "7d"], ["row.two", "7d"]]]);
+  assert.ok(!dated.plot.html.includes("ranges"));    // one with dates of its own has no row, and isn't asked again
+  tapRange(first, "24h");
+  await settle();
+  assert.deepEqual([pressed(), asked.length], [["24h", "24h"], 3]);    // asked for less than a minute ago
+}));
+
 test("of two ranges tapped, the last one is what is drawn, whichever answers last", () => {
   let release;
   const month = new Promise((r) => { release = r; });

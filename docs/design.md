@@ -3597,8 +3597,8 @@ place and again when that changes, so no text is scaled with it. Its axis is the
 before it is over), its line breaks at a hole, and around it stands what each slice ranges over, where that shows. The mouse,
 or a finger that taps or goes sideways, reads the nearest moment; a finger that goes up or down scrolls, and on a card a tap
 opens the card. A card's detail has a row over a block's charts, 24 h, 7 days, 30 days and 1 year, where the block counts back
-one of those: so the names in such a block say no time. The choice is that drawing's own and is kept nowhere. A card, a tool's
-run and a timeline have no row.
+one of those: so the names in such a block say no time. A tap on one row sets every chart of the panel that has one, and the
+choice is kept nowhere. A card, a tool's run and a timeline have no row.
 
 A line with a `state` is green where it was on, blue as any other line where it was off, and grey where that isn't known, its
 wash, its band and the last value's dot with it (`--ink`, by the class that `chart.js` gives each part: none, `on` or
