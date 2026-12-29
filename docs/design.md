@@ -3622,7 +3622,7 @@ and 100 included, and has no heading, no band around a line and no dot at its en
 numbers. Memory, which moves slowly, has a light wash under it and stands behind the others. Two lines of one colour (a machine
 with two GPUs; words that are no kind, which are drawn blue, as the CPU is) are a whole and a dashed one, and only then a key
 under the drawing says which is which; both go by the metrics' places in the block, so a line keeps its dashes when another is
-missing. All lines share one window, the longest of theirs, so one that began an hour ago stands at the end. A metric with no
+missing. The block's `title` stands over the drawing, also where it is all that names its one line. All lines share one window, the longest of theirs, so one that began an hour ago stands at the end. A metric with no
 history yet has no line, and one whose request failed is named under the drawing with why, as a chart of its own would say it;
 where none has a line the block says "no data" once. The mouse or a finger reads all of them at one moment: the time, and each name
 with its value; a line in a hole then is left out. For a screen reader the drawing says of each line what stands over a drawing

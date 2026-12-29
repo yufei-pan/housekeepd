@@ -309,6 +309,15 @@ def test_a_graph_whose_lines_all_began_inside_its_window_says_since_when():
     assert [_machine([young(31), young(11)], w)[0].endswith("since 11:30") for w in (80, 30, 29, 28)] == [True, True, True, False]
 
 
+def test_a_graph_of_one_unnamed_metric_goes_by_the_blocks_title():
+    five = history_answer([5] * 60, "x.y_pct")
+    draw = lambda **spec: render_stream("```chart\n%s\n```\n" % json.dumps({"title": "Tank", "metrics": ["x.y_pct"], **spec}), 80, False,
+                                        lambda metric, spec: five).splitlines()
+    assert [l.split("  ")[0] for l in draw(kinds=["cpu"])] == ["Tank"]    # its line is named by it
+    assert [l.split("  ")[0] for l in draw(kinds=["cpu"], names=["Level"])] == ["Tank", "Level"]
+    assert [l.split("  ")[0] for l in draw()] == ["Tank 5 %"]
+
+
 def test_a_charts_bars_stand_on_its_scale_and_a_hole_is_blank():
     bars = lambda values, metric="power.soc_pct", **how: term.over_time(history_answer(values, metric, **how), 24)
     assert set(bars([74, 75, 76] * 20)) == {"▆"}    # percents stand on 0 to 100: a day of 74 to 76 is no swing

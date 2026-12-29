@@ -474,9 +474,12 @@ export function renderChart(spec, data, { width = 346, now = Date.now() / 1000, 
   const { own: named, more: left } = own ? {} : chartMetrics(spec);
   const title = typeof spec.title === "string" ? spec.title : "";
   // one chart that isn't named goes by the block's title
-  if (title && items.length === 1 && !named) items[0].name = title;
+  const alone = Boolean(title) && items.length === 1 && !named;
+  if (alone) items[0].name = title;
+  // where it is a drawing of its own, its heading says so; a line of the one drawing has none, so the title stands over it
+  const headed = alone && (own || !Array.isArray(spec.kinds) || Boolean(items[0].rows && items[0].unit !== "%"));
   const more = own ? Math.max(0, Object.keys(spec.series).length - MAX_METRICS) : left;
-  return (title && (items.length !== 1 || named) ? `<p class="ch-t">${esc(title)}</p>` : "") +
+  return (title && !headed ? `<p class="ch-t">${esc(title)}</p>` : "") +
     (range ? `<div class="ranges" role="group" aria-label="How far back">${RANGES.map(([since, label]) =>
       `<button type="button" class="range" data-since="${since}" aria-pressed="${since === range}">${label}</button>`).join("")}</div>` : "") +
     drawings(spec, items, width, now, said) +

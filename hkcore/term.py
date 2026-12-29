@@ -635,8 +635,9 @@ def _chart(out, spec, width, history, wrap_to, hues=None):
             except Exception:    # a chart that cannot be drawn is "(no data)", never a failed run
                 data = None
             series.append((name or metric, {"data": data, "state": state}))
-    alone = len(series) == 1 and not own
-    if title and not alone:
+    if title and len(series) == 1 and not own:    # one chart that isn't named goes by the block's title
+        series = [(title, series[0][1])]
+    elif title:
         _emit(out, title, "bold", wrap_to, "clip")
     back = "" if isinstance(spec.get("series"), dict) or spec.get("from") or spec.get("to") else (
         spec["since"] if isinstance(spec.get("since"), str) and spec["since"] else "24h")
@@ -654,8 +655,7 @@ def _chart(out, spec, width, history, wrap_to, hues=None):
     if len(series) > 1 and back:
         _emit(out, "last " + back, "dim", wrap_to, "clip")
     for name, values in series:
-        label = title if title and alone else name
-        _emit(out, _chart_line(label, wrap_to or width, **values), None, wrap_to, "clip", ready=True)
+        _emit(out, _chart_line(name, wrap_to or width, **values), None, wrap_to, "clip", ready=True)
     if more:
         _emit(out, "… %d more not shown" % more, "dim", wrap_to, "clip")
 

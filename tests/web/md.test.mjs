@@ -507,6 +507,19 @@ test("a metric with no history has no line, one that is no percentage a drawing 
   assert.equal(renderChart({ series: { a: [1, 2] }, kinds }, null, {}), renderChart({ series: { a: [1, 2] } }, null, {}));
 });
 
+test("a drawing of one unnamed line has the block's title over it, and it stands once", () => {
+  const five = answer(every(20, () => 5));
+  const spec = { title: "Tank", metrics: ["a_pct"], kinds: ["cpu"] };
+  const titles = (markup) => [...markup.matchAll(/<p class="ch-t">([^<]*)<\/p>/g)].map((m) => m[1]);
+  for (const data of [five, answer([]), { error: "could not load" }]) {
+    assert.deepEqual(titles(renderChart(spec, [data], { now: NOON })), ["Tank"]);
+  }
+  assert.equal(texts(renderChart(spec, [five], { now: NOON })), "Tank");
+  // one that is no percentage is a drawing of its own, under its own heading
+  const volts = renderChart(spec, [answer(every(20, () => 60), { unit: "°C", scale: [50, 60, 70] })], { now: NOON });
+  assert.deepEqual([titles(volts), texts(volts)], [[], "Tank 60 °C no change"]);
+});
+
 test("a finger reads every line of a drawing at one moment, and none in its hole", () => inZone(() => {
   const at = (px, data, spec = MACHINE) => readChart(spec, data, "lines", px, { width: 332, now: NOON });
   const data = [10, 20, 30, 40].map((v) => answer(every(145, (i) => v + (i > 100 ? 5 : 0))));
