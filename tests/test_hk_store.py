@@ -36,7 +36,10 @@ def test_samples_roundtrip_with_host_column(store):
     store.add_samples("host", "router", {"cpu_pct": 5}, 1000)
     store.add_samples("host", "vps", {"cpu_pct": 9}, 1000)
     assert store.history("host.cpu_pct", "router", 0, 2000) == [(1000, 5, 5, 5, 1)]
-    assert store.metric_hosts("host.cpu_pct") == ["router", "vps"]
+    store._write("INSERT INTO rollup VALUES ('host.cpu_pct', 'old', 1, 1, 1, 1, 1)")
+    store._write("INSERT INTO rollup VALUES ('host.cpu_pct', 'vps', 1, 1, 1, 1, 1)")
+    store.add_samples("host", "aaa", {"cpu_pct2": 9}, 1000)
+    assert store.metric_hosts("host.cpu_pct") == ["old", "router", "vps"] and store.metric_hosts("host.cpu") == []
 
 
 def test_sample_ts_is_rounded_and_a_repeat_replaces(store):

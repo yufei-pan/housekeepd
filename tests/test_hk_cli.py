@@ -489,6 +489,25 @@ def test_a_charts_since_that_is_no_text_is_none_as_on_the_page():
     assert asked == ["/api/history?metric=m&points=40&host=hub"] * 3 + ["/api/history?metric=m&points=40&since=7d"]
 
 
+def test_a_view_drawn_again_and_again_asks_for_a_charts_history_once_a_minute(monkeypatch):
+    from hkcore import cli
+    asked, now, answers = [], [1000.0], [{"n": 1}, None, {"n": 2}]
+    monkeypatch.setattr(cli.time, "monotonic", lambda: now[0])
+
+    class Client:
+        def get_json(self, url):
+            asked.append(url)
+            if answers[len(asked) - 1] is None:
+                raise cli.Fail(3, "housekeepd is not answering")
+            return answers[len(asked) - 1]
+
+    history, spec = cli.history_values(Client()), {"host": "hub", "since": "24h"}
+    assert [history("m", spec), history("m", dict(spec))] == [{"n": 1}] * 2 and len(asked) == 1
+    now[0] += cli.HISTORY_S
+    assert history("m", spec) is None    # no answer is not kept: it is asked again at the next drawing
+    assert history("m", spec) == {"n": 2} and len(asked) == 3
+
+
 def test_a_charts_state_is_asked_for_with_its_history():
     from hkcore import cli, term
     asked = []

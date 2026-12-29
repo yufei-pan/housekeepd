@@ -551,9 +551,16 @@ def term_rows():
     return shutil.get_terminal_size(fallback=(80, 24)).lines
 
 
+HISTORY_S = 60    # how long an answer of the history stands in a view that is drawn again and again, as on the page (app.js
+#   CHART_CACHE_MS): a card's metrics come once a minute, and the graphs of eight machines are about 19 requests a drawing
+
+
 def history_values(client):
     """The `history` callback of term: GET /api/history's answer for a chart's metric, in as many slices as a line has bars
-    (None when the daemon has none). With no metric: GET /api/days' answer for the whole of a chart of days."""
+    (None when the daemon has none), asked for once in HISTORY_S. With no metric: GET /api/days' answer for the whole of a chart
+    of days."""
+    kept = {}    # address -> (when it was asked, the answer)
+
     def fetch(metric, spec):
         if metric is None:
             route, q, keys = "days", [("days", spec["days"])], ("host", "to")
@@ -565,10 +572,14 @@ def history_values(client):
         for key in keys:
             if spec.get(key) and (key != "since" or isinstance(spec[key], str)):    # as the page: one that is no text is none
                 q.append((key, str(spec[key])))
-        try:
-            return client.get_json("/api/%s?%s" % (route, urlencode(q)))
-        except Fail:
-            return None
+        path = "/api/%s?%s" % (route, urlencode(q))
+        at, said = kept.get(path, (0.0, None))
+        if said is None or time.monotonic() - at >= HISTORY_S:
+            try:
+                kept[path] = at, said = time.monotonic(), client.get_json(path)
+            except Fail:
+                return None
+        return said
     return fetch
 
 
@@ -593,7 +604,7 @@ def say(text, file=None):
 
 # -- commands ---------------------------------------------------------------------------------------
 
-def frame(client, opts, rows=None):
+def frame(client, opts, history, rows=None):
     status = client.get_json("/api/status")
     if opts.host is not None and term.resolve_host(status, opts.host) is None:
         known = ", ".join(h["name"] for h in status.get("hosts") or [])
@@ -601,7 +612,7 @@ def frame(client, opts, rows=None):
                        else "unknown host: %s (known: %s)") % (opts.host, known))
     know_tools(client)
     return term.render_dashboard(status, term_width(), want_color(opts.color), host=opts.host, hide=opts.hide,
-                                 history=history_values(client), rows=rows)
+                                 history=history, rows=rows)
 
 
 # A refreshing view hides the cursor and turns autowrap off. A line the terminal draws wider than computed (the width of
@@ -639,8 +650,9 @@ def cmd_dashboard(client, opts, usage_name):
     if opts.help:
         say(DASH_HELP % dash_usage(usage_name) + "\n")
         return 0
+    history = history_values(client)    # one for every frame: it keeps its answers for a minute
     if opts.interval is None:
-        say(frame(client, opts))
+        say(frame(client, opts, history))
         return 0
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     tty = sys.stdout.isatty()
@@ -653,7 +665,7 @@ def cmd_dashboard(client, opts, usage_name):
         while True:
             started = time.monotonic()
             try:
-                text = last = frame(client, opts, term_rows())    # read each frame: a resized window refits
+                text = last = frame(client, opts, history, term_rows())    # read each frame: a resized window refits
             except Fail as e:
                 if not last or e.code == 2:
                     raise

@@ -249,9 +249,15 @@ class Store:
                            "SELECT min(ts) FROM samples WHERE metric=? AND host=?)", (metric, host, metric, host))[0][0]
 
     def metric_hosts(self, metric: str) -> list:
-        rows = self._query("SELECT host FROM samples WHERE metric=? UNION SELECT host FROM rollup WHERE metric=? "
-                           "ORDER BY host", (metric, metric))
-        return [r[0] for r in rows]
+        # by jumps on the primary key, a read for each host: every request for a chart asks, and reading all of a metric's rows
+        # for it took 13 of the 18 ms that one took (measured 2026-12-29, 8 hosts)
+        found = set()
+        for table in ("samples", "rollup"):
+            host = ""
+            while host is not None:
+                found.add(host)
+                host = self._query("SELECT min(host) FROM %s WHERE metric=? AND host>?" % table, (metric, host))[0][0]
+        return sorted(found - {""})
 
     def metric_names(self, host: str | None, prefix: str = "", since: float = None) -> dict:
         """{metric: the hosts that have it}, both sorted: the metrics of `host` (None: of every host) whose names start with
