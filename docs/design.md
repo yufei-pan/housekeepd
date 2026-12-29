@@ -241,7 +241,8 @@ hwmon readings has a row under the memory's: its short name, how busy it is, its
 the maker of (`mem_info_vram_vendor`), however much of the host's memory it may map; an APU's is what it maps of the host's
 (GTT) when that is the larger part. Its watts, clocks, fan and every temperature are in the detail's table. The name is one
 everywhere, in the row, a finding and the metrics, which end in it: `gpu_busy_pct.rx_6600m`, `gpu_temp_c.`, `gpu_power_w.`,
-`gpu_mem_used_pct.`; a second GPU of that name, in the order of the bus, is `RX 6600M #2` and `rx_6600m_2`. A temperature at the
+`gpu_mem_used_pct.`; a second GPU of that name, in the order of the bus, is `RX 6600M #2` and `rx_6600m_2`, also while the
+first one gives no reading, so that it does not take the first one's history. A temperature at the
 driver's red line is the warn `gpu-temp:<bus>`. A host with no such GPU shows nothing of all this; `web1 gpus 1` in `hosts.txt`
 says how many must be there, and fewer is the warn `no-gpu`. Where a GPU is, or `hosts.txt` has a `gpus` line (of any number:
 `gpus 0` expects none), the card also asks the model servers that run there (llama-server and the like) for their speed and

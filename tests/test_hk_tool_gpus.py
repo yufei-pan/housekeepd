@@ -238,6 +238,18 @@ def test_two_gpus_have_a_line_a_row_and_metrics_each(tmp_path):
     assert ends == {"r9600d", "r9600d_2"} and "| R9600D #2 | 54 °C |" in text
 
 
+def test_the_second_of_one_name_keeps_it_while_the_first_gives_no_reading(tmp_path):
+    first = make_sys(tmp_path)
+    make_sys(tmp_path, bus="0000:43:00.0", card=2)
+    make_proc(tmp_path)
+    for name in ("temp1_input", "temp2_input"):
+        (first / "bus/pci/devices/0000:03:00.0/hwmon/hwmon3" / name).unlink()
+    text, parsed = run_main(tmp_path, expected=2)
+    assert [r.split(" | ")[0] for r in rows_of(text)[2:]] == ["| R9600D #2"]
+    assert parsed.charts == [graph(("r9600d_2", "R9600D #2"))] and "gpu_temp_c.r9600d_2" in dict(parsed.metrics)
+    assert finding_keys(text) == [("warn", "no-gpu")]
+
+
 @pytest.mark.parametrize("expected, found, said", [(None, 0, None), (1, 1, None), (0, 0, None), ("some", 0, None),
                                                    (1, 0, "no AMD GPU with amdgpu hwmon readings found, 1 expected (hosts.txt)"),
                                                    (2, 1, "1 AMD GPU with amdgpu hwmon readings found, 2 expected (hosts.txt)")])

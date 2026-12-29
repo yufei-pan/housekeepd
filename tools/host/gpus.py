@@ -193,6 +193,14 @@ def collect_cards(sys_root, run, ids=AMDGPU_IDS):
     records, names = [], []
     for bus in amd_display_devices(sys_root):
         dev_path = str(Path(sys_root) / "bus/pci/devices" / bus)
+        # one short name for a GPU's row, its line, its findings and its metrics, "RX 7600" of "Radeon RX 7600"; a second of
+        # that name, in the bus order, is "RX 7600 #2". Counted before one with no readings is left out, so that the second
+        # doesn't take the first's name, and its history, while the first is quiet
+        names.append(cell(re.sub(r"^Radeon (?:AI PRO )?", "", product_name(dev_path, ids) or card_name(bus, run)), 36) or "GPU")
+        #   36: no GPU's name reaches it, and every metric then stays under the 64 characters at which Report.metric cuts a
+        #   name (`gpu_mem_used_pct.`, 17, the 36, and `_2`)
+        nth = names.count(names[-1])
+        name = names[-1] + (" #%d" % nth if nth > 1 else "")
         hwmon = amdgpu_hwmon(dev_path)
         if not hwmon:
             continue
@@ -202,12 +210,8 @@ def collect_cards(sys_root, run, ids=AMDGPU_IDS):
         drm = drm_device(sys_root, dev_path)
         power_uw = read_int(hwmon + "/power1_average")
         sclk_hz, mclk_hz = read_int(hwmon + "/freq1_input"), read_int(hwmon + "/freq2_input")
-        # one short name for a GPU's row, its line, its findings and its metrics, "RX 7600" of "Radeon RX 7600"; a second of
-        # that name, in the bus order, is "RX 7600 #2"
-        names.append(cell(re.sub(r"^Radeon (?:AI PRO )?", "", product_name(dev_path, ids) or card_name(bus, run)), 36) or "GPU")
-        nth = names.count(names[-1])
         records.append({
-            "name": names[-1] + (" #%d" % nth if nth > 1 else ""),
+            "name": name,
             "bus": bus.split(":", 1)[1] if len(bus.split(":")) == 3 else bus,
             "edge": celsius(edge),
             "hotspot": celsius(hotspot),
