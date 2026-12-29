@@ -78,7 +78,7 @@ CHARTS_MAX = 8    # drawings in the detail's second block, as many as a client d
 # "incomplete" in a week, most of them on two days of CPU saturation, the whole runs taking 11.7 to 27.2 s. 20 s, with run_cmd's 4 s to
 # end a late one, keeps the read inside the tool's 30 s only because every disk has a thread of its own: each read
 # waits on its own disk, so a host with many disks (3 waves of 8 would be 3 x 24 s) takes as long as one read,
-# after a sampling half-second (the GPUs and a model server are read beside them, and take 5 s at most: gpus.ASK_S).
+# after a sampling half-second (the GPUs and a model server are read beside them by a child, ended after gpus.CHILD_S).
 # It bounds each mount's fill read too (`ask_fill`, a child per mount, all side by side and beside the disk health
 # reads), in the same budget: 0.5 + 20 + 4 = 24.5 s inside the 30 s. Measured (2026-11-23): the worst healthy statvfs on
 # the fleet took 11 ms (14,400 reads over 48 filesystems, FUSE pools included), and in a week no whole run of the host
@@ -171,7 +171,8 @@ def read_int(path):
 
 
 def parse_hosts(text):
-    """{host: {"purpose": str, "core": [unit], "container": [name], "gpus": how many GPUs there must be}} from hosts.txt text."""
+    """{host: {"purpose": str, "core": [unit], "container": [name], "gpus": how many GPUs there must be, None for no `gpus`
+    line}} from hosts.txt text."""
     out = {}
     for line in text.splitlines():
         line = line.strip()
@@ -181,7 +182,7 @@ def parse_hosts(text):
         if len(parts) < 3:
             continue
         name, kind, rest = parts[0].lower(), parts[1].lower(), parts[2:]
-        entry = out.setdefault(name, {"purpose": "", "core": [], "container": [], "gpus": 0})
+        entry = out.setdefault(name, {"purpose": "", "core": [], "container": [], "gpus": None})
         if kind == "purpose":
             entry["purpose"] = " ".join(rest)
         elif kind in ("core", "container"):
@@ -1614,7 +1615,7 @@ def render(report, d, detail):
     health and the network, and last what a model server says; vitals past their lines are amber, disks as their findings."""
     if detail and d["purpose"]:
         report.md(clean_purpose(d["purpose"]))
-    cards, models, left = d["gpus"]
+    cards, models, left = d["gpus"] or ([], [], 0)
     lines = [("cpu_pct", "CPU", "cpu")] + [("mem_used_pct", "Memory", "memory")] * (d.get("mem_pct") is not None)
     lines += [(gpus.busy_metric(c), c["name"], "gpu") for c in cards if c["activity"] is not None]
     report.chart({"metrics": ["host." + m for m, _, _ in lines], "names": [n for _, n, _ in lines],
@@ -1661,6 +1662,8 @@ def render(report, d, detail):
     report.md("\n".join(lines))
     if models:
         report.md("\n".join(gpus.model_lines(models, left)))
+    if d["gpus"] is None:
+        report.md("GPUs: no answer")
     if detail:
         render_detail(report, d)
 
@@ -1699,7 +1702,7 @@ def cpu_memory_rows(d):
 
 
 def render_detail(report, d):
-    cards, models, _ = d["gpus"]
+    cards, models, _ = d["gpus"] or ([], [], 0)
     charts = [("cpu_temp_c", d.get("cpu_temp"), "CPU temperature")] + gpus.metrics(cards, models)
     charts = [(m, name) for m, value, name in charts if value is not None and name][:CHARTS_MAX]
     if charts:
@@ -1764,10 +1767,9 @@ def link_speed(root, name):
 
 
 def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs=None, hosts_path=None, globs=None,
-         stat=None, get=gpus.http_get):
+         stat=None):
     """globs: the off-limits globs; None reads off-limits.txt (hktool.off_limits), and the run fails without it.
-    statvfs and stat stand in for the fill read and os.stat of a mount point (real_statvfs, real_stat), and get for a GET
-    to a model server."""
+    statvfs and stat stand in for the fill read and os.stat of a mount point (real_statvfs, real_stat)."""
     argv = list(sys.argv[1:] if argv is None else argv)
     root = Path(root)
     if globs is None:
@@ -1778,7 +1780,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
             return 1
     detail = hktool.detail(argv)
     name = hktool.host()
-    entry = load_hosts(hosts_path).get(name.lower(), {"purpose": "", "core": [], "container": [], "gpus": 0})
+    entry = load_hosts(hosts_path).get(name.lower(), {"purpose": "", "core": [], "container": [], "gpus": None})
     core, containers = entry["core"], entry["container"]
     stat = stat or real_stat(root)
     mounts = read_mounts(read_text(root / "proc/self/mountinfo") or "")
@@ -1805,7 +1807,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         f_ssd = pool.submit(collect_ssd_health, ssds, run)
         f_units = pool.submit(collect_units, core, run)
         f_cont = pool.submit(collect_containers, containers, run)
-        f_gpus = pool.submit(gpus.collect, root, run, entry["gpus"], get)
+        f_gpus = pool.submit(gpus.read_gpus, run, root, entry["gpus"] is not None)
         sizes, inodes, unread, unasked = {}, {}, {}, []
         f_disks = pool.submit(collect_disks, mounts, statvfs, globs, sizes, inodes, unread, unasked)
         rc, sensors_text, _ = f_sensors.result()
@@ -1845,7 +1847,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
         "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,
         "cmdlines": {pid: hktool.read_cmdline(pid, root) for _, pid, _ in top_cpu + top_mem} if detail else {},
-        "gpus": found,    # (the GPUs, the model servers, how many more servers there are)
+        "gpus": found,    # (the GPUs, the model servers, how many more servers there are); None when no answer came
         "failed": failed,    # None when systemctl did not answer
         "docker_silent": sorted(n for n, v in cont.items() if v is None),
     }
@@ -1854,7 +1856,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     # does a mount the tool could not ask (no child started, or an answer it could not read), but not one that did not
     # answer: that lasts until someone acts, so it is a finding of its own and holds only its own keys (the `unknown`
     # lines below)
-    silent = (failed is None or states is None or bool(d["docker_silent"]) or bool(unasked)
+    silent = (failed is None or states is None or bool(d["docker_silent"]) or bool(unasked) or found is None
               or any(dev.get("timed_out") for dev in nvme_devs) or "timeout" in ssd.values())
 
     report = Report()
@@ -1865,9 +1867,10 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
               judge_units(failed or {}, states or {}, core, cont)):
         judged.extend(j)
     apply(report, judged)
-    cards, models, _ = found
-    for level, key, text in gpus.judge(cards, models, entry["gpus"]):
-        report.status(level, text, key)
+    cards, models, _ = found or ([], [], 0)
+    if found is not None:    # no answer is no sign of a GPU that is gone: exit 3 holds what is open
+        for level, key, text in gpus.judge(cards, models, entry["gpus"] or 0):
+            report.status(level, text, key)
     for mount, u in sorted(unread.items()):    # its fill, inodes (and an XFS's stop) are not known: not gone
         for key in u.keys:
             report.unknown(key, u.words.unknown)

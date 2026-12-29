@@ -235,7 +235,7 @@ every GPU (*Several lines in one drawing*), and under it, in the same colours, w
 free, each GPU, and each of the three fullest disks with what is free (name, bar, percent in its colour). Under them stand the
 lines of what else there is of the CPU and the memory, the disks' health and the network.
 
-**The GPUs** (`tools/host/gpus.py`, read beside the disks' health, so the card takes no longer for them). An AMD GPU with amdgpu's
+**The GPUs** (`tools/host/gpus.py`). An AMD GPU with amdgpu's
 hwmon readings has a row under the memory's: its short name, how busy it is, its temperature and how full its memory is
 (`RX 6600M`, `51 °C · VRAM 11%`). That is VRAM on a card with memory chips of its own, which the driver names
 the maker of (`mem_info_vram_vendor`), however much of the host's memory it may map; an APU's is what it maps of the host's
@@ -243,9 +243,16 @@ the maker of (`mem_info_vram_vendor`), however much of the host's memory it may 
 everywhere, in the row, a finding and the metrics, which end in it: `gpu_busy_pct.rx_6600m`, `gpu_temp_c.`, `gpu_power_w.`,
 `gpu_mem_used_pct.`; a second GPU of that name, in the order of the bus, is `RX 6600M #2` and `rx_6600m_2`. A temperature at the
 driver's red line is the warn `gpu-temp:<bus>`. A host with no such GPU shows nothing of all this; `web1 gpus 1` in `hosts.txt`
-says how many must be there, and fewer is the warn `no-gpu`. Where a GPU is, or must be, the card also asks the model servers
-that run there (llama-server and the like) for their speed and slots, a line each, last on the card; one that runs and doesn't answer is
-the warn `model-server`. On a host with no GPU none is looked for: any process can have such a name.
+says how many must be there, and fewer is the warn `no-gpu`. Where a GPU is, or `hosts.txt` has a `gpus` line (of any number:
+`gpus 0` expects none), the card also asks the model servers that run there (llama-server and the like) for their speed and
+slots, a line each, last on the card; one that runs and doesn't answer is the warn `model-server`. On a host with neither none
+is looked for: any process can have such a name.
+
+All of that is read by a child of the card's own (`gpus.read_gpus`), beside the disks' health, as a mount's fill is, and ended
+after 15 s (`gpus.CHILD_S`): a driver can hang, and a thread of the card waiting in such a read can't be ended, so it would
+hold the whole card back. With no answer the card stands without its GPU rows and lines, says `GPUs: no answer`, and the run is
+incomplete (exit 3): an open finding of theirs holds, and none says that a GPU is gone. A host with no AMD GPU (which the
+kernel answers from memory) and no `gpus` line starts no child.
 
 **The fullest disks** (`fullest`). A pool's own disks have no row where the pool is measured itself: their
 fill is its fill, and a mergerfs pool says which they are in its daemon's command line (`pool_members`: the branches, paths or

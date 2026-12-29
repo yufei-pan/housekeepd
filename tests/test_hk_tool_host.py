@@ -88,7 +88,7 @@ def test_hosts_txt_parses_for_all_seven():
 def test_hosts_txt_is_tolerant():
     text = "# comment\n\nHUB  Purpose   a b  c\nhub CORE x.service  y.service\nhub core z.service\nbad\nhub colour red\nhub GPUs 2\nvps gpus many\n"
     h = host.parse_hosts(text)
-    assert (h["hub"]["gpus"], h["vps"]["gpus"]) == (2, 0)
+    assert (h["hub"]["gpus"], h["vps"]["gpus"]) == (2, None)
     assert h["hub"]["purpose"] == "a b c" and h["hub"]["core"] == ["x.service", "y.service", "z.service"]
 
 

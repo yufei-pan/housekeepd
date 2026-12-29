@@ -1,7 +1,9 @@
 """The GPUs of a host and its local model server, for its card (tools/host/run; Python 3.9): amdgpu hwmon readings, how busy
 each GPU is and its memory, and what llama-server or gufo says of itself.
 
-The runner ships the tool's folder, so this reads where the files and the localhost endpoints are. Only GET requests are
+The host tool runs this file as a child of its own (`read_gpus`), which prints what it found as one line of JSON, and
+imports it for the rest: the rows, the findings and the metrics. The runner ships the tool's folder, so this reads where the
+files and the localhost endpoints are. Only GET requests are
 made, to the server's own /props, /slots and /metrics on 127.0.0.1, never where a reply points.
 Any process can take a model server's name, so its command line and its replies are outside text: no file they name is
 opened (a server that wants an API key shows as that), a port is digits, a reply has a size and a time, and a value of
@@ -13,6 +15,7 @@ import json
 import math
 import os
 import re
+import sys
 import threading
 import time
 import urllib.error
@@ -28,6 +31,9 @@ TEMP_RED_C = (("edge", "edge", 92), ("hotspot", "hotspot", 105), ("mem", "memory
 GUFO_NAMES = ("gufo", ".gufo-wrapped")
 GUFO_NON_TEXT = ("tts", "asr", "image", "video")
 GIB = 1024.0 ** 3
+CHILD_S = 15
+#   the child that reads all this: the old tool `gpus`'s own limit (p99 0.42 s; its timeouts all fell while the host's memory
+#   was 96 to 99.9% used, 2026-11-07). 0.5 s of the card's sample, these, and run_cmd's 4 s to end a late one fit in its 30 s
 AMDGPU_IDS = "/usr/share/libdrm/amdgpu.ids"    # comes with Mesa: what each device and revision is sold as
 REPLY_MAX = 1 << 18
 #   bytes of one reply: 14 times the largest real one, a model server's /metrics of 18 KB
@@ -36,7 +42,7 @@ ASK_S = 5
 SERVERS_MAX = 8
 #   how many are asked, each on a thread of its own, the oldest processes first: a GPU host runs one or two. Eight that
 #   make all the work they can (replies of just under REPLY_MAX, a byte a chunk, "100 Continue" for ever) took 9.4 s at most,
-#   on Python 3.9 with the host loaded seven times over (2026-12-25), and sixteen 14.3 s: beside the card's other reads, in 30 s
+#   on Python 3.9 with the host loaded seven times over (2026-12-25), and sixteen 14.3 s: inside CHILD_S
 
 
 # -- primitives (hwstat's GUEST_PY) ------------------------------------------------------------------------------
@@ -546,9 +552,36 @@ def metrics(cards, models):
     return [m for m in out if m[1] is not None]
 
 
-def collect(root, run, expected=0, get=http_get):
+def collect(root, run, listed=False, get=http_get):
     """(the GPUs, the model servers that were asked, how many more there are). A server is looked for only where a GPU is, or
-    is expected: elsewhere a process of its name is most likely something else."""
+    hosts.txt has a `gpus` line (`listed`): elsewhere a process of its name is most likely something else."""
     cards = collect_cards(Path(root) / "sys", run)
-    servers = find_servers(Path(root) / "proc") if cards or expected else []
+    servers = find_servers(Path(root) / "proc") if cards or listed else []
     return cards, collect_models(servers[:SERVERS_MAX], get), max(0, len(servers) - SERVERS_MAX)
+
+
+def answer(argv, run=hktool.run_cmd, get=http_get):
+    """What the child prints for argv (the root, "1" where hosts.txt has a `gpus` line): `collect` as one line of JSON."""
+    root, listed = argv
+    return json.dumps(collect(root, run, listed == "1", get))
+
+
+def read_gpus(run, root, listed):
+    """`collect`'s answer for the host under `root`, from a child (this file, `answer`) that `run` ends after CHILD_S, as a
+    mount's fill is read: a driver that hangs, as one that resets its GPU can, must cost the card its GPUs and no more, and
+    a thread in such a read can't be ended. None when no answer came: a late or failed child, or one that printed something
+    else. No child where there is no AMD GPU (which the kernel answers from memory) and no `gpus` line."""
+    if not listed and not amd_display_devices(Path(root) / "sys"):
+        return [], [], 0
+    rc, out, _ = run([sys.executable, __file__, str(root), "1" if listed else "0"], CHILD_S)
+    if rc != 0:
+        return None
+    try:
+        cards, models, left = json.loads(out)
+    except (TypeError, ValueError):
+        return None
+    return cards, models, left
+
+
+if __name__ == "__main__":
+    print(answer(sys.argv[1:]))

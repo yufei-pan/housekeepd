@@ -5,6 +5,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import textwrap
 import threading
 import time
@@ -12,7 +13,8 @@ import time
 import pytest
 
 from hk_testlib import HK, load_run, py39
-from hkcore import blocks
+from hkcore import blocks, runner
+from hkcore.toolspec import load_tools, overlay_files, tool_files
 
 host = load_run("host")
 gpus = host.gpus
@@ -91,13 +93,33 @@ class Net:
         return 200, v if isinstance(v, str) else json.dumps(v)
 
 
-def run_main(root, net=None, lspci_line=LSPCI, argv=(), expected=None):
-    """The host card of a machine that is `root`'s sys and proc and nothing more; `expected`: its `gpus` line in hosts.txt."""
+def is_gpu_child(argv):
+    """The GPU read's own child (gpus.read_gpus)."""
+    return argv[1:2] == [gpus.__file__]
+
+
+def answering(run, get):
+    """`run` with the GPU child answering in this process, from the same stand-ins: `run` for lspci, `get` for a GET."""
+    def stand_in(argv, timeout=10):
+        if is_gpu_child(argv):
+            return 0, gpus.answer(argv[2:], run, get) + "\n", ""
+        return run(argv, timeout)
+    return stand_in
+
+
+def host_card(root, run, argv=(), expected=None):
+    """The host card of a machine that is `root`'s sys and proc and nothing more, its commands `run`'s; `expected`: its
+    `gpus` line in hosts.txt. The exit code and what it printed."""
     (root / "hosts.txt").write_text("vm1 purpose x\n" + ("" if expected is None else "vm1 gpus %s\n" % expected))
     out = io.StringIO()
-    host.main(list(argv), root=root, run=lambda argv, timeout=10: (0, lspci_line + "\n" if argv[0] == "lspci" else "", ""),
-              get=(net or Net()).get, out=out, interval=0, globs=[], hosts_path=root / "hosts.txt")
-    return out.getvalue(), blocks.parse(out.getvalue())
+    rc = host.main(list(argv), root=root, run=run, out=out, interval=0, globs=[], hosts_path=root / "hosts.txt")
+    return rc, out.getvalue()
+
+
+def run_main(root, net=None, lspci_line=LSPCI, argv=(), expected=None):
+    lspci = lambda argv, timeout=10: (0, lspci_line + "\n" if argv[0] == "lspci" else "", "")
+    text = host_card(root, answering(lspci, (net or Net()).get), argv, expected)[1]
+    return text, blocks.parse(text)
 
 
 @pytest.fixture(autouse=True)
@@ -144,10 +166,51 @@ def test_the_card_has_a_gpus_line_and_row_under_the_memorys_and_the_model_server
 def test_a_card_with_no_gpu_says_nothing_of_one_and_looks_for_no_model_server(tmp_path):
     """A process with a model server's name on such a host is most likely something else (a test's stand-in, another program)."""
     make_proc(tmp_path, (9, "llama-server", ("llama-server", "--port", "8080")))
-    net = Net()
-    text, parsed = run_main(tmp_path, net, argv=["--detail"])
-    assert parsed.charts == [GRAPH] and [r.split(" | ")[0] for r in rows_of(text)] == ["| CPU", "| Memory"]
+    net = Net(props={}, slots=[], metrics="")
+    asked = []
+    lspci = lambda argv, timeout=10: asked.append(argv) or (0, "", "")
+    rc, text = host_card(tmp_path, answering(lspci, net.get), argv=["--detail"])
+    parsed = blocks.parse(text)
+    assert rc == 0 and parsed.charts == [GRAPH] and [r.split(" | ")[0] for r in rows_of(text)] == ["| CPU", "| Memory"]
     assert not re.search("GPU|LLM|gpu_", text.replace("no GPU", "")) and finding_keys(text) == [] and net.calls == []
+    assert not [a for a in asked if is_gpu_child(a)]    # and runs no child for one
+    # a `gpus` line of 0 expects no GPU and says to look here for a model server
+    text = run_main(tmp_path, net, expected=0)[0]
+    assert "LLM model · llama.cpp · 0/1 slots busy" in text and len(net.calls) == 3 and finding_keys(text) == []
+    assert "GPUs: no answer" not in text and len(rows_of(text)) == 2
+
+
+@pytest.mark.parametrize("answer", [(0, "nonsense\n", ""), (0, "", ""), (0, "5\n", ""), (0, "[[], []]\n", ""),
+                                    (1, "", "Traceback ..."), (124, "", ""), (126, "", "no memory")])
+def test_a_gpu_child_with_no_answer_costs_the_card_its_gpus_alone(tmp_path, answer):
+    """No answer is no sign that the GPUs are gone: no `no-gpu`, and the run is incomplete, so that open findings hold."""
+    make_sys(tmp_path)
+    make_proc(tmp_path, (1, "llama-server", ("llama-server",)))
+    run = lambda argv, timeout=10: answer if is_gpu_child(argv) else (0, "", "")
+    for argv in ((), ("--detail",)):
+        rc, text = host_card(tmp_path, run, argv, expected=2)
+        parsed = blocks.parse(text)
+        assert rc == 3 and "GPUs: no answer" in text and finding_keys(text) == [], text
+        assert parsed.charts[0] == GRAPH and [r.split(" | ")[0] for r in rows_of(text)] == ["| CPU", "| Memory"]
+        assert "LLM" not in text and "### GPUs" not in text and not [m for m in parsed.metrics if m.startswith("gpu_")]
+    assert host_card(tmp_path, answering(lambda argv, timeout=10: (0, "", ""), Net().get))[0] == 0    # it is the child
+
+
+def test_a_gpu_read_that_never_answers_ends_with_its_child(tmp_path, monkeypatch):
+    """A GPU's sensor that never answers, a FIFO that nothing writes: the real child is ended after CHILD_S, and the card
+    stands."""
+    make_sys(tmp_path)
+    make_proc(tmp_path)
+    sensor = tmp_path / "sys/bus/pci/devices/0000:03:00.0/hwmon/hwmon3/temp1_input"
+    sensor.unlink()
+    os.mkfifo(str(sensor))    # an open for reading waits for a writer
+    monkeypatch.setattr(gpus, "CHILD_S", 2)
+    monkeypatch.setenv("PYTHONPATH", str(HK / "tools" / "_lib"))
+    run = lambda argv, timeout=10: host.run_cmd(argv, timeout) if is_gpu_child(argv) else (0, "", "")
+    started = time.monotonic()
+    rc, text = host_card(tmp_path, run)
+    assert time.monotonic() - started < 20
+    assert rc == 3 and "GPUs: no answer" in text and "| CPU |" in text and finding_keys(text) == []
 
 
 def test_two_gpus_have_a_line_a_row_and_metrics_each(tmp_path):
@@ -157,10 +220,9 @@ def test_two_gpus_have_a_line_a_row_and_metrics_each(tmp_path):
     ids = {"03:00.0": LSPCI, "c5:00.0": APU}
 
     def of(**lines):
-        out = io.StringIO()
-        host.main(["--detail"], root=tmp_path, run=lambda argv, timeout=10: (0, {**ids, **lines}.get(argv[-1][5:], "") + "\n", "") if argv[0] == "lspci"
-                  else (0, "", ""), get=Net().get, out=out, interval=0, globs=[], hosts_path=tmp_path / "none.txt")
-        return out.getvalue(), blocks.parse(out.getvalue())
+        lspci = lambda argv, timeout=10: (0, {**ids, **lines}.get(argv[-1][5:], "") + "\n", "") if argv[0] == "lspci" else (0, "", "")
+        text = host_card(tmp_path, answering(lspci, Net().get), argv=["--detail"])[1]
+        return text, blocks.parse(text)
     text, parsed = of()
     assert parsed.charts[0] == graph(("r9600d", "R9600D"), ("780m", "780M"))
     assert rows_of(text)[2:] == ["| R9600D | {{bar:40 gpu}} | 40% | 54 °C · {{dim:VRAM 67%}} |", "| 780M | {{bar:7 gpu}} | 7% | 54 °C · {{dim:GTT 1%}} |"]
@@ -464,7 +526,7 @@ def test_only_so_many_servers_are_asked_the_oldest_first(tmp_path):
 
 def test_how_much_a_run_takes_in(tmp_path, monkeypatch):
     """The numbers the card's time limit was measured with, and each reply's metrics read once."""
-    assert (gpus.REPLY_MAX, gpus.SERVERS_MAX, gpus.ASK_S) == (256 * 1024, 8, 5)
+    assert (gpus.REPLY_MAX, gpus.SERVERS_MAX, gpus.ASK_S, gpus.CHILD_S) == (256 * 1024, 8, 5, 15)
     make_sys(tmp_path)
     make_proc(tmp_path, *((pid, "llama-server", ("llama-server", "--port", str(9000 + pid))) for pid in (1, 2)))
     calls, real = [], gpus.parse_metrics
@@ -497,23 +559,47 @@ def test_a_closed_or_unreadable_proc_is_an_empty_answer(tmp_path):
 
 
 def test_a_card_with_a_gpu_on_python_39(tmp_path):
+    """The card and its GPU child on 3.9: the child is real, with a stand-in lspci on its PATH."""
     py = py39()
     if py is None:
         pytest.skip("no Python 3.9 (uv python find 3.9)")
     make_sys(tmp_path)
     make_proc(tmp_path, (1, "llama-server", ("llama-server", "--port", "1", "--parallel", "2")))
+    lspci = tmp_path / "bin" / "lspci"
+    put(lspci, "#!/bin/sh\necho '%s'\n" % LSPCI)
+    lspci.chmod(0o755)
     shim = textwrap.dedent('''
         import sys
         sys.path.insert(0, %(lib)r)
         sys.path.insert(0, %(tests)r)
         from hk_testlib import load_run
         mod = load_run("host")
-        run = lambda argv, timeout=10: (0, %(lspci)r if argv[0] == "lspci" else "", "")
+        run = lambda argv, timeout=10: mod.run_cmd(argv, timeout) if argv[1:2] == [mod.gpus.__file__] else (0, "", "")
         mod.main([], root=%(root)r, run=run, interval=0, globs=[])
-    ''') % {"lib": str(HK / "tools" / "_lib"), "tests": str(HK / "tests"), "root": str(tmp_path), "lspci": LSPCI + "\n"}
-    r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=dict(os.environ, HK_HOST="vm1"), timeout=60)
+    ''') % {"lib": str(HK / "tools" / "_lib"), "tests": str(HK / "tests"), "root": str(tmp_path)}
+    env = dict(os.environ, HK_HOST="vm1", PYTHONPATH=str(HK / "tools" / "_lib"), PATH="%s:%s" % (lspci.parent, os.environ["PATH"]))
+    r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=env, timeout=60)
     assert r.returncode == 0, r.stderr
     assert "| R9600D | {{bar:12 gpu}} | 12% | 54 °C · {{dim:VRAM 67%}} |" in r.stdout and "warn [model-server]" in r.stdout
+
+
+def test_the_gpu_child_runs_from_the_shipped_tar_on_python_39(tmp_path):
+    """As the runner ships and starts it: the tool's files in a temp folder, its child finding hktool beside itself. The
+    card reads this machine; its `gpus` line makes it ask the child whatever GPUs the machine has."""
+    py = py39()
+    if py is None:
+        pytest.skip("no Python 3.9 (uv python find 3.9)")
+    put(tmp_path / "hosts.txt", "vm1 gpus 1\n")
+    put(tmp_path / "bin" / ".keep", "")
+    (tmp_path / "bin" / "python3").symlink_to(py)    # what the tool's first line finds
+    tool = load_tools(HK / "tools", ["vm1"], local="vm1")["host"]
+    tar = runner.bundle({**tool_files(tool), "hosts.txt": tmp_path / "hosts.txt"}, overlay_files([HK / "tools" / "_lib"]), [], "vm1")
+    argv = [py, "-I", "-c", runner.WRAPPER, "30", "vm1", "host", "0", "0", str(runner.READ_DATA_MAX)]
+    env = dict(os.environ, PATH="%s:%s" % (tmp_path / "bin", os.environ["PATH"]))
+    env.pop("PYTHONPATH", None)
+    r = subprocess.run(argv, input=tar, capture_output=True, env=env, timeout=90)
+    out = r.stdout.decode("utf-8", "replace")
+    assert r.returncode in (0, 3) and "```chart" in out and "GPUs: no answer" not in out, (r.returncode, out, r.stderr)
 
 
 def test_temperatures_are_amber_at_the_red_line_and_slots_stay_plain(tmp_path):
