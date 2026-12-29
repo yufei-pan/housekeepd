@@ -583,6 +583,9 @@ def _days(out, spec, width, history, wrap_to, hues=None):
         _emit(out, "\u00a0 ".join("%s %s" % (DAY_SIGNS[d][0], said["words"][d]) for d in there), "dim", wrap_to)
 
 
+GRAPH_ROW = ""    # the style of a row of _chart_lines: painted as none, and what a cut box gives up first (render_dashboard)
+
+
 def _chart_lines(out, lines, room, window, wrap_to):
     """Several lines of one drawing, [(name, kind, an answer of GET /api/history)]: a row for each, its name and its bars from 0
     to 100 in its kind's colour, over one window, which the first row says (`24 h`) where the bars have an hour a column beside
@@ -598,7 +601,7 @@ def _chart_lines(out, lines, room, window, wrap_to):
         points = [[p[0]] + [None if v is None else min(100, max(0, v)) for v in p[1:4]] for p in data["points"]]
         row = "%s%s  %s" % (name, " " * (wide - vwidth(name)), over_time({**of, "points": points}, cols))
         hue = BAR_HUES.get(str(kind).lower())
-        _emit(out, (_marked(hue, row) if hue else row) + _marked("dim", window), None, wrap_to, "clip", ready=True)
+        _emit(out, (_marked(hue, row) if hue else row) + _marked("dim", window), GRAPH_ROW, wrap_to, "clip", ready=True)
         window = ""
 
 
@@ -1315,7 +1318,7 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
     the status does not know. `rows` (the watch view) fits the frame to that many terminal rows: at most rows - 1
     lines, as a frame of `rows` lines scrolls the screen by one through the newline after its last line. The head
     gives way to the cards (see _head) but keeps half the rows, less its notes; the tallest boxes are cut first, each
-    keeping its header lines and ending with a line saying how many lines it hides; a frame still too tall (a tiny
+    keeping its header lines and ending with a line saying how many lines it hides (a graph's rows are hidden first); a frame still too tall (a tiny
     terminal) loses its bottom, its last line saying how many lines are cut."""
     width = max(MIN_WIDTH, width)
     name = None
@@ -1359,7 +1362,9 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
         if height > most:
             keep = most - 3    # the top border, the "more" line and the bottom border take the other three
             more = "… %d more lines: %s" % (len(body) - keep, MORE_HINT)
-            body = body[:keep] + [(more, "dim")]
+            # a graph's rows say no number, and the rows under it do: they go first, its last first
+            gives = set([i for i, line in enumerate(body) if line[1] == GRAPH_ROW][-(len(body) - keep):])
+            body = [line for i, line in enumerate(body) if i not in gives][:keep] + [(more, "dim")]
         drawn.append(_box(title, dot, edge, age, body, box_w, color))
     boxes = drawn
     stacks = [[] for _ in range(columns)]

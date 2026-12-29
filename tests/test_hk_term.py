@@ -1844,6 +1844,29 @@ def test_a_cut_box_keeps_its_header_lines_and_a_line_more():
         assert hidden + 2 == len(_box_of(whole, 80, name)) - 2    # the whole box's body: 2 shown and the count
 
 
+def test_a_box_that_must_be_cut_gives_up_its_graphs_rows_first():
+    """A graph's rows say no number, and the rows under it do: they are what a watch view keeps."""
+    st = host_status()
+    graph = {"metrics": ["host.cpu_pct", "host.mem_used_pct", "host.gpu_busy_pct.a"], "names": ["CPU", "Memory", "780M"],
+             "kinds": ["cpu", "memory", "gpu"], "since": "24h"}
+    st["cards"] = [_card("Machine", [("hub", "```chart\n%s\n```\n%s" % (json.dumps(graph), "\n".join("- item %d" % i for i in range(6))))])]
+
+    def box(rows=None):
+        out = render_dashboard(st, 80, False, history=lambda metric, spec: history_answer([50] * 60, "x.y_pct"), rows=rows)
+        return [l[2:-2].rstrip() for l in _box_of([ANSI.sub("", l) for l in out.splitlines()], 80, "Machine")[1:-1]]
+
+    whole, seen = box(), set()
+    assert [l.split()[0] for l in whole[:3]] == ["CPU", "Memory", "780M"] and len(whole) == 9
+    for rows in range(40, 12, -1):
+        shown = box(rows)
+        if shown != whole:
+            hidden = int(re.match(r"… (\d+) more lines", shown[-1]).group(1))
+            # the graph's last row first, and only once the graph is gone a line from the bottom
+            assert shown[:-1] == (whole[:max(0, 3 - hidden)] + whole[3:])[:len(whole) - hidden], (rows, shown)
+            seen.add(hidden)
+    assert {2, 3} <= seen and max(seen) > 3, seen
+
+
 def test_the_hosts_with_nothing_to_read_share_a_boxs_last_line_and_a_hosts_own_dashboard_shows_its_section():
     """`folded` is the server's list; its line stands last, as old as the oldest of its hosts. Without the key (a daemon
     from before it was sent) every host keeps its section."""

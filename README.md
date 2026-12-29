@@ -1010,7 +1010,8 @@ to the cards. Then the head gives way while it has more than half the rows: the 
 cut to `+N more cases`. Where dropping those buttons makes room for the notes too, the notes stay whole. The verdict, the
 Claude line (see Claude Code), the findings, the prompts and the suggestions line are never cut that way, so the head can
 be longer. The tallest boxes are cut first, each keeping at least its header lines
-and one more, and ending `… N more lines: run without -n`. A terminal too short for the verdict and the findings shows their top and a last line saying how
+and one more, and ending `… N more lines: run without -n`; a box with a graph gives up the graph's rows first, as the numbers
+are in the rows under it. A terminal too short for the verdict and the findings shows their top and a last line saying how
 many lines are cut. The same note on several cases is one entry naming them all, wrapped onto more lines when it is
 long. `hk` talks to the daemon over its root-only socket, so it runs as root on the hub. Most commands take `--json`.
 

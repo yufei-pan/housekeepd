@@ -4028,7 +4028,7 @@ then the range, then since when, then the bars again, down to 8. A block of seve
 as many rows side by side as fit, over a line that says what the signs mean (`term._days`). A block with `kinds` is a row for each
 of its lines, its name and its bars in its kind's colour from 0 to 100, all over one window (`term._chart_lines`): no numbers,
 since the rows under it say them, and the window (`24 h`) stands behind the first row where the bars keep an hour a column beside
-it. A history chart asks for at most 8 metrics, in
+it. In a box that `--watch` has to cut, they are the first rows to go, the graph's last first (`render_dashboard`). A history chart asks for at most 8 metrics, in
 the terminal as on the page, and says how many it left out: each is a request to the daemon (`term.MAX_METRICS`,
 `web/chart.js`). A dashboard of eight hosts with a graph each asks about 20 times, 0.1 s in all (measured 2026-12-29), and a view
 that is drawn again and again (`--watch`, `hk tui`) asks for each once a minute, as the page does (`cli.HISTORY_S`): at a frame
