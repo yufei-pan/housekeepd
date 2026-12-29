@@ -99,10 +99,13 @@ def is_gpu_child(argv):
     return argv[1:2] == [gpus.__file__]
 
 
-def answering(run, get):
-    """`run` with the GPU child answering in this process, from the same stand-ins: `run` for lspci, `get` for a GET."""
+def answering(run, get, children=None):
+    """`run` with the GPU child answering in this process, from the same stand-ins: `run` for lspci, `get` for a GET. `children`: a
+    list that gets each child's argv."""
     def stand_in(argv, timeout=10):
         if is_gpu_child(argv):
+            if children is not None:
+                children.append(argv)
             return 0, gpus.answer(argv[2:], run, get) + "\n", ""
         return run(argv, timeout)
     return stand_in
@@ -168,13 +171,12 @@ def test_a_card_with_no_gpu_says_nothing_of_one_and_looks_for_no_model_server(tm
     """A process with a model server's name on such a host is most likely something else (a test's stand-in, another program)."""
     make_proc(tmp_path, (9, "llama-server", ("llama-server", "--port", "8080")))
     net = Net(props={}, slots=[], metrics="")
-    asked = []
-    lspci = lambda argv, timeout=10: asked.append(argv) or (0, "", "")
-    rc, text = host_card(tmp_path, answering(lspci, net.get), argv=["--detail"])
+    children = []
+    rc, text = host_card(tmp_path, answering(lambda argv, timeout=10: (0, "", ""), net.get, children), argv=["--detail"])
     parsed = blocks.parse(text)
     assert rc == 0 and parsed.charts == [GRAPH] and [r.split(" | ")[0] for r in rows_of(text)] == ["| CPU", "| Memory"]
     assert not re.search("GPU|LLM|gpu_", text.replace("no GPU", "")) and finding_keys(text) == [] and net.calls == []
-    assert not [a for a in asked if is_gpu_child(a)]    # and runs no child for one
+    assert children == []    # and runs none for one
     # a `gpus` line of 0 expects no GPU and says to look here for a model server
     text = run_main(tmp_path, net, expected=0)[0]
     assert "LLM model · llama.cpp · 0/1 slots busy" in text and len(net.calls) == 3 and finding_keys(text) == []
@@ -186,14 +188,14 @@ def test_an_amd_device_that_a_vm_holds_is_no_gpu_of_this_host(tmp_path):
     vm = make_sys(tmp_path) / "bus/pci/devices/0000:03:00.0"
     shutil.rmtree(vm / "hwmon")
     make_proc(tmp_path)
-    asked = []
-    lspci = lambda argv, timeout=10: asked.append(argv) or (0, LSPCI + "\n", "")
-    rc, text = host_card(tmp_path, answering(lspci, Net().get))
+    asked, children = [], []
+    lspci = lambda argv, timeout=10: asked.append(argv[0]) or (0, LSPCI + "\n", "")
+    rc, text = host_card(tmp_path, answering(lspci, Net().get, children))
     assert rc == 0 and blocks.parse(text).charts == [GRAPH] and finding_keys(text) == []
-    assert not [a for a in asked if is_gpu_child(a) or a[0] == "lspci"]
+    assert children == [] and "lspci" not in asked
     make_sys(tmp_path, bus="0000:43:00.0", card=2)    # a GPU of the same name beside it
-    text = host_card(tmp_path, answering(lspci, Net().get))[1]
-    assert [r.split(" | ")[0] for r in rows_of(text)[2:]] == ["| R9600D"]
+    text = host_card(tmp_path, answering(lspci, Net().get, children))[1]
+    assert [r.split(" | ")[0] for r in rows_of(text)[2:]] == ["| R9600D"] and len(children) == 1
 
 
 def unread(text):
@@ -443,12 +445,18 @@ def test_http_get_treats_a_status_as_an_answer_and_a_refusal_as_silence():
     assert gpus.http_get(base + "/ok", timeout=0.5) == (None, "")    # refused
 
 
-def test_a_process_that_merely_names_llama_server_is_not_a_server(tmp_path):
+def test_a_process_that_merely_names_llama_server_is_not_a_server(tmp_path, monkeypatch):
+    """And its command line isn't read: such a read can wait behind a container that is at its memory's limit."""
     proc = make_proc(tmp_path, (1, "journalctl", ("journalctl", "-fu", "llama-server")),
                      (2, "watch", ("watch", "pidof", "llama-server")), (3, "tail", ("/usr/bin/tail", "-f", "/var/log/llama-server")),
-                     (4, "bash", ("/opt/bin/llama-server", "--port", "8082")))    # argv[0] is the server's name: counts
+                     (4, "main", ("server", "--port", "8082")), (5, "bash", ("/opt/bin/llama-server", "--port", "8083")))
+    for pid, exe in ((1, "/usr/bin/journalctl"), (4, "/opt/bin/llama-server"), (5, "/usr/bin/bash")):
+        (proc / str(pid) / "exe").symlink_to(exe)    # 4 runs the server's program under another name: counts; 5 only says so
+    read = []
+    real = gpus.hktool.read_cmdline
+    monkeypatch.setattr(gpus.hktool, "read_cmdline", lambda pid, *a: read.append(pid) or real(pid, *a))
     models = gpus.collect_models(gpus.find_servers(proc), Net(props={}, slots=[], metrics="").get)
-    assert [m["port"] for m in models] == [8082]
+    assert [m["port"] for m in models] == [8082] and read == ["4"]
     sub = tmp_path / "only"
     sub.mkdir()
     make_sys(sub)

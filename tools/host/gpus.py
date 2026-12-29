@@ -28,7 +28,7 @@ from hktool import bar, cell, color
 # hwstat colours these red (its `graded(..., warn, crit)` crit values: edge 92, hotspot 105, memory 100)
 TEMP_RED_C = (("edge", "edge", 92), ("hotspot", "hotspot", 105), ("mem", "memory", 100))
 #   hwstat's red lines; measured, one host's edge reached 92 once (warns of about 3 min each): whether that is an alarm for that GPU is not settled
-GUFO_NAMES = ("gufo", ".gufo-wrapped")
+SERVER_NAMES = ("llama-server", "gufo", ".gufo-wrapped")
 GUFO_NON_TEXT = ("tts", "asr", "image", "video")
 GIB = 1024.0 ** 3
 CHILD_S = 15
@@ -296,15 +296,26 @@ def slot_tokens(slot):
     return (to_int(slot.get("n_prompt_tokens")) or 0) + (to_int(decoded) or 0)
 
 
-def server_engine(comm, argv):
+def server_name(proc):
+    """The name of a model server's program that this process has, or runs, else None. Its command line is no part of it: that
+    read waits while the process's memory is being taken back, in a container at its limit 0.7 s for one process and 3 s for
+    all of a host's (measured), and these two never do."""
+    comm = read_text(proc / "comm")
+    if comm in SERVER_NAMES:
+        return comm
+    try:
+        exe = os.path.basename(os.readlink(str(proc / "exe")))
+    except OSError:    # a kernel thread, or one that has just ended
+        return None
+    return exe if exe in SERVER_NAMES else None
+
+
+def server_engine(name, argv):
     """'llama.cpp' or 'gufo' for a text model server, else None. gufo answers llama-server's /props, /slots and
     /metrics; its container runs it as /bin/gufo serve, the Nix wrapper exec'ing .gufo-wrapped."""
-    if comm == "llama-server" or (argv and os.path.basename(argv[0]) == "llama-server"):
+    if name == "llama-server":
         return "llama.cpp"
-    if (comm in GUFO_NAMES or (argv and os.path.basename(argv[0]) in GUFO_NAMES)) and (
-            "serve" in argv[1:2] and not any(a in GUFO_NON_TEXT for a in argv[2:])):
-        return "gufo"
-    return None
+    return "gufo" if "serve" in argv[1:2] and not any(a in GUFO_NON_TEXT for a in argv[2:]) else None
 
 
 _PORT = re.compile(r"[0-9]{1,5}")
@@ -325,9 +336,11 @@ def find_servers(proc_root):
         return []
     found = {}
     for entry in sorted(pids, key=int):
-        comm = read_text(Path(proc_root) / entry / "comm") or ""
+        name = server_name(Path(proc_root) / entry)
+        if name is None:
+            continue
         argv = hktool.read_cmdline(entry, Path(proc_root).parent) or []    # its first 64 KiB: a process chooses its size
-        engine = server_engine(comm, argv)
+        engine = server_engine(name, argv)
         port = port_of(argv) if engine else None
         if port is not None:
             found.setdefault(port, (engine, port, argv))

@@ -249,7 +249,9 @@ no such GPU shows nothing of all this; `web1 gpus 1` in `hosts.txt` says how man
 `no-gpu`. Where a GPU is, or
 `hosts.txt` has a `gpus` line (of any number: `gpus 0` expects none), the card also asks the model servers that run there
 (llama-server and the like) for their speed and slots, a line each, last on the card; one that runs and doesn't answer is the
-warn `model-server`. On a host with neither none is looked for: any process can have such a name.
+warn `model-server`. On a host with neither none is looked for: any process can have such a name. A server is told by its
+process's name or its program's (`gpus.server_name`), and only its command line is read: that read waits while a process's memory is
+being taken back, 3 s for all the processes of a host with a container at its memory's limit, where the names took 0.1 s.
 
 All of that is read by a child of the card's own (`gpus.read_gpus`), beside the disks' health, as a mount's fill is, and ended
 after 15 s (`gpus.CHILD_S`): a driver can hang, and a thread of the card waiting in such a read can't be ended, so it would
