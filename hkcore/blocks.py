@@ -28,8 +28,9 @@ SPAN = re.compile(r"\{\{([ \tA-Za-z]+):((?:(?!\{\{)[^\n\r])+?)\}\}")
 # stands for is text beside it, so a plain-text use leaves nothing in its place. What holds no plain number stays as written.
 BAR = re.compile(r"\{\{[ \t]*bar[ \t]*:[ \t]*(-?[0-9]+(?:\.[0-9]+)?)[ \t]*(?:/[ \t]*(-?[0-9]+(?:\.[0-9]+)?)[ \t]*)?"
                  r"(?:([a-z]+)[ \t]*)?\}\}", re.I)
-# Each kind's colour, of config.HUES. A bar of another word, or of none, is drawn in the notes' blue.
-BAR_HUES = {"cpu": "blue", "memory": "violet", "gpu": "pink", "disk": "cyan", "plan": "lime"}
+# Each kind's colour, of config.HUES. A bar of another word, or of none, is drawn in the notes' blue. CPU, memory and GPU are
+# lines of one graph too, so theirs are three that no eye takes for each other (docs/design.md, "The colours that tell things apart").
+BAR_HUES = {"cpu": "blue", "memory": "lime", "gpu": "pink", "disk": "cyan", "plan": "violet"}
 
 
 def parse_level(word):

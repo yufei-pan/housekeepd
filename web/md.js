@@ -185,7 +185,7 @@ const BAR = /\{\{[ \t]*bar[ \t]*:[ \t]*(-?[0-9]+(?:\.[0-9]+)?)[ \t]*(?:\/[ \t]*(
 // The colours that tell things apart (hkcore/config.py HUES; style.css .h-*), and each kind of bar's of them, as the terminal
 // has it (blocks.py BAR_HUES). Another word's bar, or a bare one's, is the page's blue.
 export const HUES = new Set(["blue", "violet", "pink", "cyan", "lime", "clay", "plum", "slate"]);
-const BAR_HUES = new Map([["cpu", "blue"], ["memory", "violet"], ["gpu", "pink"], ["disk", "cyan"], ["plan", "lime"]]);
+const BAR_HUES = new Map([["cpu", "blue"], ["memory", "lime"], ["gpu", "pink"], ["disk", "cyan"], ["plan", "violet"]]);
 const ONE_BAR = new RegExp(`^${BAR.source}$`, "i");
 
 // Lengths in percent, so it is as wide as style.css makes it. Under the mark a wider line in the card's own colour keeps it

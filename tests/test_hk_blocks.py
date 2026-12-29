@@ -564,6 +564,6 @@ def test_a_bar_leaves_nothing_in_plain_text_and_what_is_no_number_stays():
     assert strip_spans(odd) == strip_bars(odd) == odd
     ends = {"{{bar:93.5/50}}": (93.5, 50, None), "{{bar:250/-4}}": (100, 0, None), "{{bar:0}}": (0, None, None),
             "{{bar:%s}}" % ("9" * 4000): (100, None, None), "{{bar:93 cpu}}": (93, None, "blue"),
-            "{{ bar : 5 / 7 Memory }}": (5, 7, "violet"), "{{bar:5 tape}}": (5, None, None)}    # a word it doesn't know: a plain bar
+            "{{ bar : 5 / 7 Memory }}": (5, 7, "lime"), "{{bar:5 tape}}": (5, None, None)}    # a word it doesn't know: a plain bar
     assert {text: bar_of(BAR.fullmatch(text)) for text in ends} == ends
     assert strip_spans("CPU {{bar:97 cpu}} 97%, {{bar:5/6 tape }} 5%") == "CPU 97%, 5%"

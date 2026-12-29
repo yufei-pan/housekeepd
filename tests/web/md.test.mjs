@@ -720,7 +720,7 @@ test("a bar is drawn from its numbers alone, and one alone in its cell gives its
     '<rect class="bar-full" width="93.5%" height="10" rx="3"></rect></svg> 93%</p>');
   assert.match(renderMarkdown("{{ BAR : 250 / -4 }}", {}), /aria-label="100%, mark at 0%".* width="100%".*class="bar-mark" x1="0%" x2="0%"/);
   assert.ok(renderMarkdown(`{{bar:${"9".repeat(400)}}}`, {}).includes(bar(100)));
-  for (const [text, cls] of [["{{bar:5 cpu}}", "bar h-blue"], ["{{bar:5/6 Memory }}", "bar h-violet"], ["{{bar:5 tape}}", "bar"], ["{{bar:5 constructor}}", "bar"]]) {
+  for (const [text, cls] of [["{{bar:5 cpu}}", "bar h-blue"], ["{{bar:5/6 Memory }}", "bar h-lime"], ["{{bar:5 tape}}", "bar"], ["{{bar:5 constructor}}", "bar"]]) {
     assert.ok(renderMarkdown(text, {}).includes(`<svg class="${cls}" role="img"`), text);    // a word it doesn't know: a plain bar
   }
   for (const odd of ["{{bar:}}", "{{bar:x}}", "{{bar:1e3}}", "{{bar:5/}}", "{{bar:5/5/5}}", "{{bar:5%}}", '{{bar:5" onload="x}}', "{{bar:\u0665}}"]) {
