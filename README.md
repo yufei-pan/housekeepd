@@ -155,7 +155,8 @@ installed, joined by "or". How that reads in the shapes that are not plain:
 
 Some tools read site data from their folder: `host/hosts.txt` (a host, a word and its values a line: `web1 purpose ...`,
 `web1 core app.service`, the units it must run, `web1 container web-app`, and `web1 gpus 1`, how many GPUs must be there: fewer
-is a warn, and a `gpus` line of any number, `gpus 0` too, has a model server looked for on a host with no AMD GPU) and `security/expected/<host>.txt` (the listeners you expect, a line each: `tcp`, `udp` or `sctp`, the port, the process;
+is a warn, and a `gpus` line of any number, `gpus 0` too, has a model server looked for on a host with no AMD GPU) and
+`security/expected/<host>.txt` (the listeners you expect, a line each: `tcp`, `udp` or `sctp`, the port, the process;
 `<host>` is the host's name up to its first dot, in lower case). An SCTP listener shows as `*`, whatever it is bound
 to: `ss` prints only one of the addresses it holds. Without them the tools still run: `security` notes
 that the host has no list, and the host card shows no purpose or core units. You add them through the site layer. A

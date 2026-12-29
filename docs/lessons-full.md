@@ -3713,8 +3713,9 @@ entries go last, in the same commit as the change:
   `host`. `hosts.txt` takes a line `<host> gpus <number>`: so many must be there, and fewer is `no-gpu`; with no such line
   nothing is expected, where the old tool warned on any host it ran on. A model server is looked for only where a GPU is, or
   `hosts.txt` has a `gpus` line (`gpus 0` too). All of it is read by a child of the host tool that is ended after 15 s; with no
-  answer the card says `GPUs: no answer` and the run is incomplete. A site's own `gpus/tool.toml` names a tool with no `run` now ("no run program"): delete it. `--no-gpu` is taken and
-  does nothing. The stored series keep their old names: nothing renames them.
+  answer the card says `GPUs: no answer` and the run is incomplete. A site's own `gpus/tool.toml` names a tool with no `run` now
+  ("no run program"): delete it. `--no-gpu` is taken and does nothing. The stored series keep their old names: nothing renames
+  them.
 - Why we had to change: the user wanted a machine's CPU, memory and GPUs at a glance, in one graph. The GPU stood on another
   card than the machine it is in, and how busy it was, the number one looks for, was drawn as a bar and never stored.
 - Original design was wrong because: the card was made of what an old script printed about GPUs, for the one host that had one. So
