@@ -280,7 +280,8 @@ function linesOf(spec, items) {
   const colour = all.map((line) => (line.unit && line.unit !== "%" ? null : line.hue || " h-blue"));    // null: no line
   return all.map((line, i) => {
     const before = colour.slice(0, i).filter((c) => c === colour[i]).length;
-    return { ...line, alike: colour.indexOf(colour[i]) !== colour.lastIndexOf(colour[i]), dash: DASHES[Math.min(before, DASHES.length - 1)] };
+    const alike = colour.indexOf(colour[i]) !== colour.lastIndexOf(colour[i]);
+    return { ...line, alike, dash: DASHES[Math.min(before, DASHES.length - 1)] };
   }).filter((line) => line.rows && line.unit === "%");
 }
 
@@ -385,8 +386,9 @@ function plotLines(lines, width, words) {
 
 // The drawing of several lines, and under it which is which where two have one colour; what has its own is said by its row.
 function linesHtml(lines, width, now) {
-  const key = lines.filter((line) => line.alike).map((line) => `<span class="nowrap"><svg class="ch-d ch-l${line.hue}" width="20" height="8" aria-hidden="true">` +
-    `<path class="avg" d="M1 4H19"${dashed(line)}></path></svg>${esc(line.name)}</span>`).join(" ");
+  const mark = (line) => `<svg class="ch-d ch-l${line.hue}" width="20" height="8" aria-hidden="true">` +
+    `<path class="avg" d="M1 4H19"${dashed(line)}></path></svg>`;
+  const key = lines.filter((line) => line.alike).map((line) => `<span class="nowrap">${mark(line)}${esc(line.name)}</span>`).join(" ");
   const words = lines.map((line) => `${line.name}: ${wordsOf(line, now).join(", ")}`).join("; ");
   return `<div class="ch" data-i="lines"><div class="ch-p">${plotLines(lines, width, words)}</div>${key ? `<p class="ch-s ch-k">${key}</p>` : ""}</div>`;
 }

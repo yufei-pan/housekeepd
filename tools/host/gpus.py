@@ -3,8 +3,8 @@ each GPU is and its memory, and what llama-server or gufo says of itself.
 
 The host tool runs this file as a child of its own (`read_gpus`), which prints what it found as one line of JSON, and
 imports it for the rest: the rows, the findings and the metrics. The runner ships the tool's folder, so this reads where the
-files and the localhost endpoints are. Only GET requests are
-made, to the server's own /props, /slots and /metrics on 127.0.0.1, never where a reply points.
+files and the localhost endpoints are. Only GET requests are made, to the server's own /props, /slots and /metrics on
+127.0.0.1, never where a reply points.
 Any process can take a model server's name, so its command line and its replies are outside text: no file they name is
 opened (a server that wants an API key shows as that), a port is digits, a reply has a size and a time, and a value of
 another kind counts as not there. The readers take the roots they read (`sys_root`, and `proc_root`, a folder named

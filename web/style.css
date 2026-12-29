@@ -419,8 +419,8 @@ figure.chart { margin: 8px 0; }
 /* a line that has a state: green where it is on, blue as any other line where it is off, grey where it isn't known */
 .plot .on { --ink: var(--green); }
 .plot .unknown { --ink: var(--grey); }
-/* one of several lines in a drawing, with its part of the key and of what is read: its kind's colour, a bar's (blue for a word that is none).
-   The blank matters: `ch-l` itself holds `h-` */
+/* one of several lines in a drawing, with its part of the key and of what is read: its kind's colour, a bar's (blue for a word
+   that is none). The blank matters: `ch-l` itself holds `h-` */
 .ch-l[class*=" h-"] { --ink: var(--h); }
 .ch { margin: 10px 0 6px; }
 .plot > .ch:first-child { margin-top: 4px; }
