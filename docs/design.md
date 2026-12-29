@@ -242,9 +242,11 @@ the maker of (`mem_info_vram_vendor`), however much of the host's memory it may 
 (GTT) when that is the larger part. Its watts, clocks, fan and every temperature are in the detail's table. The name is one
 everywhere, in the row, a finding and the metrics, which end in it: `gpu_busy_pct.rx_6600m`, `gpu_temp_c.`, `gpu_power_w.`,
 `gpu_mem_used_pct.`; a second GPU of that name, in the order of the bus, is `RX 6600M #2` and `rx_6600m_2`, also while the
-first one gives no reading, so that it does not take the first one's history. A temperature at the red line (edge 92, hotspot
-105, memory 100 °C: `gpus.TEMP_RED_C`, hwstat's) is the warn `gpu-temp:<bus>`. A host with no such GPU shows nothing of all
-this; `web1 gpus 1` in `hosts.txt` says how many must be there, and fewer is the warn `no-gpu`. Where a GPU is, or
+first one gives no reading, so that it does not take the first one's history. A device that a VM holds, or with no driver,
+has no amdgpu hwmon: it is no GPU of this host, nothing is read of it and it is not counted. A temperature at
+the red line (edge 92, hotspot 105, memory 100 °C: `gpus.TEMP_RED_C`, hwstat's) is the warn `gpu-temp:<bus>`. A host with
+no such GPU shows nothing of all this; `web1 gpus 1` in `hosts.txt` says how many must be there, and fewer is the warn
+`no-gpu`. Where a GPU is, or
 `hosts.txt` has a `gpus` line (of any number: `gpus 0` expects none), the card also asks the model servers that run there
 (llama-server and the like) for their speed and slots, a line each, last on the card; one that runs and doesn't answer is the
 warn `model-server`. On a host with neither none is looked for: any process can have such a name.

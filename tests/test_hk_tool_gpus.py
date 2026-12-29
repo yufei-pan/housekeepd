@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -180,6 +181,21 @@ def test_a_card_with_no_gpu_says_nothing_of_one_and_looks_for_no_model_server(tm
     assert "GPUs: no answer" not in text and len(rows_of(text)) == 2
 
 
+def test_an_amd_device_that_a_vm_holds_is_no_gpu_of_this_host(tmp_path):
+    """It has no amdgpu hwmon: nothing is read of it, no child runs for it, and it takes no name from a GPU that is."""
+    vm = make_sys(tmp_path) / "bus/pci/devices/0000:03:00.0"
+    shutil.rmtree(vm / "hwmon")
+    make_proc(tmp_path)
+    asked = []
+    lspci = lambda argv, timeout=10: asked.append(argv) or (0, LSPCI + "\n", "")
+    rc, text = host_card(tmp_path, answering(lspci, Net().get))
+    assert rc == 0 and blocks.parse(text).charts == [GRAPH] and finding_keys(text) == []
+    assert not [a for a in asked if is_gpu_child(a) or a[0] == "lspci"]
+    make_sys(tmp_path, bus="0000:43:00.0", card=2)    # a GPU of the same name beside it
+    text = host_card(tmp_path, answering(lspci, Net().get))[1]
+    assert [r.split(" | ")[0] for r in rows_of(text)[2:]] == ["| R9600D"]
+
+
 @pytest.mark.parametrize("answer", [(0, "nonsense\n", ""), (0, "", ""), (0, "5\n", ""), (0, "[[], []]\n", ""),
                                     (1, "", "Traceback ..."), (124, "", ""), (126, "", "no memory")])
 def test_a_gpu_child_with_no_answer_costs_the_card_its_gpus_alone(tmp_path, answer):
@@ -298,6 +314,11 @@ def test_a_card_is_named_by_its_own_device_and_revision_and_by_lspci_where_the_l
         put(sys_root / "bus/pci/devices/0000:03:00.0/revision", revision + "\n")
         return gpus.collect_cards(sys_root, lambda argv, timeout: (0, lspci + "\n", ""), str(ids))[0]["name"]
     assert [name("0x73ff", "0xc3"), name("0x1900", "0xc4"), name("0x73ff", "0xc7")] == ["RX 6600M", "780M", "RX 6600"]
+    # the longest names the list holds are 42 characters: whole, and the metric of a second one is not cut either
+    ids.write_text("73FF,\tC3,\tAMD Ryzen Embedded V1807B with Radeon Vega Gfx\n")
+    assert name("0x73ff", "0xc3") == "Ryzen Embedded V1807B with Radeon Vega Gfx"
+    ids.write_text("73FF,\tC3,\tAMD %s\n" % ("N" * 60))
+    assert name("0x73ff", "0xc3") == "N" * 44 + "…" and len("gpu_mem_used_pct." + "n" * 45 + "_2") == 64
     ids.unlink()
     assert name("0x73ff", "0xc3") == "RX 6600"
     for sku in ("Radeon PRO W7700", "Radeon Pro W7900"):
