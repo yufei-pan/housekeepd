@@ -3713,7 +3713,8 @@ entries go last, in the same commit as the change:
   `host`. `hosts.txt` takes a line `<host> gpus <number>`: so many must be there, and fewer is `no-gpu`; with no such line
   nothing is expected, where the old tool warned on any host it ran on. A model server is looked for only where a GPU is, or
   `hosts.txt` has a `gpus` line (`gpus 0` too). All of it is read by a child of the host tool that is ended after 15 s; with no
-  answer the card says `GPUs: no answer` and the run is incomplete. A site's own `gpus/tool.toml` names a tool with no `run` now
+  answer the card warns `gpu-read`, saying why, the keys that read decides are unknown, and no child is started beside one
+  that still waits. A site's own `gpus/tool.toml` names a tool with no `run` now
   ("no run program"): delete it. `--no-gpu` is taken and does nothing. The stored series keep their old names: nothing renames
   them.
 - Why we had to change: the user wanted a machine's CPU, memory and GPUs at a glance, in one graph. The GPU stood on another
@@ -3724,7 +3725,8 @@ entries go last, in the same commit as the change:
 - Lesson: a reading belongs to the thing it is of: make the card, and the tool's scope, the thing that people think in (a
   machine), not the program that reads it. A metric of something a machine can have two of ends in which one it is, from the
   first day. What must be there is said in data, not by where a check happens to run. And a read that had a time limit as a run
-  of its own needs one still as a part of another's: a hung driver must cost the card its GPUs, not the machine its card.
+  of its own needs one still as a part of another's: a hung driver must cost the card its GPUs, not the machine its card,
+  nor hold the card's other findings open.
 
 ## 2026-12-29 Lines of one unit share a drawing, and the words for a colour are the ones a bar has
 - Changed: a history chart block takes `kinds` beside `metrics`, a list of the words a bar takes (`cpu`, `memory`, `gpu`,

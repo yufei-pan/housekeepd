@@ -2046,6 +2046,23 @@ def test_a_mount_an_earlier_ask_still_waits_on_is_not_asked_again(tmp_path, monk
     assert host.waiting_asks(root, os.geteuid()) == {(path, "0:253")}    # its name decides nothing: a renamed ask counts
 
 
+@pytest.mark.parametrize("age, waits", [(host.gpus.CHILD_S + 1, True), (host.gpus.CHILD_S - 1, False)])
+def test_no_second_gpu_child_starts_while_one_of_an_earlier_run_waits(tmp_path, monkeypatch, age, waits):
+    """A driver that hangs can keep the GPUs' child past SIGKILL: while it is there, begun CHILD_S or more before the run,
+    none is started beside it, and the warn says since when."""
+    monkeypatch.setattr(host.time, "clock_gettime", lambda clock: SELF_START / host.CLK_TCK)    # the run has just begun
+    monkeypatch.setenv("HK_HOST", "hub")
+    write(tmp_path / "hosts.txt", "hub gpus 1\n")
+    root, _ = waiting_root(tmp_path / "root", age=age, argv=[sys.executable, "/tmp/hk-x/gpus.py", host.gpus.MARK, "/", "1"])
+    calls, out, began = [], io.StringIO(), time.time()
+    rc = host.main([], root=root, run=fake_run(RUN_TABLE, calls), interval=0, out=out, hosts_path=tmp_path / "hosts.txt")
+    started = [c for c in calls if c[1:2] == [host.gpus.__file__]]
+    said = [f.text for f in parse(out.getvalue()).findings if f.key == "gpu-read"]
+    assert rc == 0 and len(started) == (not waits) and len(said) == 1, out.getvalue()
+    since = {time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(t - age)) for t in (began, time.time())}
+    assert (said[0] in {"the GPUs could not be read: no answer since " + s for s in since}) is waits, said
+
+
 @pytest.mark.parametrize("change", ["another dev", "another uid", "begun less than DISK_READ_S before",
                                     "a flag short", "an argument more", "another program text",
                                     "another interpreter file", "another mount namespace"])

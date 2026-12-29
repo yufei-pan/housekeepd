@@ -178,7 +178,7 @@ def test_a_card_with_no_gpu_says_nothing_of_one_and_looks_for_no_model_server(tm
     # a `gpus` line of 0 expects no GPU and says to look here for a model server
     text = run_main(tmp_path, net, expected=0)[0]
     assert "LLM model · llama.cpp · 0/1 slots busy" in text and len(net.calls) == 3 and finding_keys(text) == []
-    assert "GPUs: no answer" not in text and len(rows_of(text)) == 2
+    assert len(rows_of(text)) == 2
 
 
 def test_an_amd_device_that_a_vm_holds_is_no_gpu_of_this_host(tmp_path):
@@ -196,17 +196,28 @@ def test_an_amd_device_that_a_vm_holds_is_no_gpu_of_this_host(tmp_path):
     assert [r.split(" | ")[0] for r in rows_of(text)[2:]] == ["| R9600D"]
 
 
-@pytest.mark.parametrize("answer", [(0, "nonsense\n", ""), (0, "", ""), (0, "5\n", ""), (0, "[[], []]\n", ""),
-                                    (1, "", "Traceback ..."), (124, "", ""), (126, "", "no memory")])
-def test_a_gpu_child_with_no_answer_costs_the_card_its_gpus_alone(tmp_path, answer):
-    """No answer is no sign that the GPUs are gone: no `no-gpu`, and the run is incomplete, so that open findings hold."""
+def unread(text):
+    """The keys a run could not look at, and the findings it prints."""
+    parsed = blocks.parse(text)
+    return sorted(parsed.unknown), [(f.level, f.key, f.text) for f in parsed.findings]
+
+
+@pytest.mark.parametrize("answer, said", [
+    ((0, "nonsense\n", ""), "the read failed"), ((0, "", ""), "the read failed"), ((0, "5\n", ""), "the read failed"),
+    ((0, "[[], []]\n", ""), "the read failed"), ((-9, "", ""), "the read failed"), ((124, "", ""), "no answer in 15 s"),
+    ((1, "", "Traceback (most recent call last):\n  File x\nKeyError: 'x'\n"), "the read failed (KeyError: 'x')"),
+    ((126, "", "[Errno 12] Cannot allocate memory"), "the read failed ([Errno 12] Cannot allocate memory)")])
+def test_a_gpu_child_with_no_answer_costs_the_card_its_gpus_alone(tmp_path, answer, said):
+    """No answer is no sign that the GPUs are gone: a warn says so, as of a mount that could not be read, and the keys
+    their reading decides are unknown. The run is whole, so the card's other findings open and close as ever."""
     make_sys(tmp_path)
     make_proc(tmp_path, (1, "llama-server", ("llama-server",)))
     run = lambda argv, timeout=10: answer if is_gpu_child(argv) else (0, "", "")
     for argv in ((), ("--detail",)):
         rc, text = host_card(tmp_path, run, argv, expected=2)
         parsed = blocks.parse(text)
-        assert rc == 3 and "GPUs: no answer" in text and finding_keys(text) == [], text
+        assert rc == 0 and unread(text) == (["gpu-temp:03:00.0", "model-server", "no-gpu"],
+                                           [("warn", "gpu-read", "the GPUs could not be read: " + said)]), text
         assert parsed.charts[0] == GRAPH and [r.split(" | ")[0] for r in rows_of(text)] == ["| CPU", "| Memory"]
         assert "LLM" not in text and "### GPUs" not in text and not [m for m in parsed.metrics if m.startswith("gpu_")]
     assert host_card(tmp_path, answering(lambda argv, timeout=10: (0, "", ""), Net().get))[0] == 0    # it is the child
@@ -226,7 +237,8 @@ def test_a_gpu_read_that_never_answers_ends_with_its_child(tmp_path, monkeypatch
     started = time.monotonic()
     rc, text = host_card(tmp_path, run)
     assert time.monotonic() - started < 20
-    assert rc == 3 and "GPUs: no answer" in text and "| CPU |" in text and finding_keys(text) == []
+    assert rc == 0 and "| CPU |" in text
+    assert unread(text)[1] == [("warn", "gpu-read", "the GPUs could not be read: no answer in 2 s")]
 
 
 def test_two_gpus_have_a_line_a_row_and_metrics_each(tmp_path):

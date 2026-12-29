@@ -253,9 +253,14 @@ warn `model-server`. On a host with neither none is looked for: any process can 
 
 All of that is read by a child of the card's own (`gpus.read_gpus`), beside the disks' health, as a mount's fill is, and ended
 after 15 s (`gpus.CHILD_S`): a driver can hang, and a thread of the card waiting in such a read can't be ended, so it would
-hold the whole card back. With no answer the card stands without its GPU rows and lines, says `GPUs: no answer`, and the run is
-incomplete (exit 3): an open finding of theirs holds, and none says that a GPU is gone. A host with no AMD GPU (which the
-kernel answers from memory) and no `gpus` line starts no child.
+hold the whole card back. With no answer (a late, killed or failed child, or one that printed something else) the card stands
+without its GPU rows and lines, and says so as it does of a mount it could not read: the warn `gpu-read`, with why (`no answer
+in 15 s`, or that the read failed, with the last line of the child's error), and `unknown` for `no-gpu`, `model-server` and each
+GPU's `gpu-temp:<bus>`. So an open one of those holds, none says that a GPU is gone, and the run is whole: the card's other
+findings open and close as ever, however long a driver hangs. A child that no signal ends stays behind, and while it does, no
+other is started: a run finds it in the process table as it finds a mount's waiting ask (`left_behind`: the tool's uid, mount
+namespace and interpreter file, begun 15 s or more before the run, the word `gpus.MARK` after its script), and the warn says
+since when. A host with no such GPU (which the kernel answers from memory) and no `gpus` line starts no child.
 
 **The fullest disks** (`fullest`). A pool's own disks have no row where the pool is measured itself: their
 fill is its fill, and a mergerfs pool says which they are in its daemon's command line (`pool_members`: the branches, paths or

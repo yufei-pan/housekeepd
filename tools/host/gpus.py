@@ -34,6 +34,7 @@ GIB = 1024.0 ** 3
 CHILD_S = 15
 #   the child that reads all this: the old tool `gpus`'s own limit (p99 0.42 s; its timeouts all fell while the host's memory
 #   was 96 to 99.9% used, 2026-11-07). 0.5 s of the card's sample, these, and run_cmd's 4 s to end a late one fit in its 30 s
+MARK = "hk-gpu-read"    # the child's first argument: by it a later run knows one that still waits (the tool's `gpu_waits_since`)
 AMDGPU_IDS = "/usr/share/libdrm/amdgpu.ids"    # comes with Mesa: what each device and revision is sold as
 REPLY_MAX = 1 << 18
 #   bytes of one reply: 14 times the largest real one, a model server's /metrics of 18 KB
@@ -565,26 +566,43 @@ def collect(root, run, listed=False, get=http_get):
 
 
 def answer(argv, run=hktool.run_cmd, get=http_get):
-    """What the child prints for argv (the root, "1" where hosts.txt has a `gpus` line): `collect` as one line of JSON."""
-    root, listed = argv
+    """What the child prints for argv (MARK, the root, "1" where hosts.txt has a `gpus` line): `collect` as one line of JSON."""
+    _, root, listed = argv
     return json.dumps(collect(root, run, listed == "1", get))
 
 
-def read_gpus(run, root, listed):
+class NoRead(Exception):
+    """The GPUs' read gave no answer: str() says why, and `buses` are those of the GPUs it was to read."""
+
+    def __init__(self, why, buses):
+        super().__init__(why)
+        self.buses = buses
+
+
+def read_gpus(run, root, listed, waits_since=lambda: None):
     """`collect`'s answer for the host under `root`, from a child (this file, `answer`) that `run` ends after CHILD_S, as a
     mount's fill is read: a driver that hangs, as one that resets its GPU can, must cost the card its GPUs and no more, and
-    a thread in such a read can't be ended. None when no answer came: a late or failed child, or one that printed something
-    else. No child where there is no AMD GPU (which the kernel answers from memory) and no `gpus` line."""
-    if not listed and not amd_gpus(Path(root) / "sys"):
+    a thread in such a read can't be ended. NoRead when no answer came: a late, killed or failed child, or one that printed
+    something else; and none is started beside one of an earlier run that still waits (`waits_since()` says since when), so
+    a hung driver keeps one child, not one a minute. No child where there is neither a GPU (`amd_gpus`) nor a `gpus` line."""
+    here = amd_gpus(Path(root) / "sys")
+    if not listed and not here:
         return [], [], 0
-    rc, out, _ = run([sys.executable, __file__, str(root), "1" if listed else "0"], CHILD_S)
-    if rc != 0:
-        return None
-    try:
-        cards, models, left = json.loads(out)
-    except (TypeError, ValueError):
-        return None
-    return cards, models, left
+    buses = [short_bus(address) for address, _, _ in here]
+    since = waits_since()
+    if since:
+        raise NoRead("no answer since " + since, buses)
+    rc, out, err = run([sys.executable, __file__, MARK, str(root), "1" if listed else "0"], CHILD_S)
+    if rc == 0:
+        try:
+            cards, models, left = json.loads(out)
+            return cards, models, left
+        except (TypeError, ValueError):
+            pass
+    if rc == 124:
+        raise NoRead("no answer in %d s" % CHILD_S, buses)
+    said = cell((err.strip().splitlines() or [""])[-1], 80)    # its error's last line, 80 characters as a mount's error
+    raise NoRead("the read failed" + (" (%s)" % said if said else ""), buses)
 
 
 if __name__ == "__main__":

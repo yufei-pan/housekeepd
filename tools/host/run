@@ -1051,35 +1051,33 @@ def _start_ticks(root, pid):
         return None
 
 
-def waiting_asks(root, uid):
-    """{(path, major:minor)} that an ask of this tool's (`ASK`) still waits on, from the process table under `root`. It
-    is a process of `uid` that began at least DISK_READ_S before this run began (the start ticks of
-    <root>/proc/self/stat), in this process's mount namespace, running this process's own interpreter file (`ns/mnt`
-    and `exe`, as the kernel names them), with arguments after the interpreter's name exactly the ask's. A program's name
-    and its arguments are text any user can write: a setuid program started through a symlink named like the
-    interpreter, with the ask's arguments, passes both, so they tell nothing alone. The two links are read, never
-    followed: a stat() through `exe` asks the filesystem the binary is on, which may be the hung one (`ns/mnt` points
-    into nsfs, and is read the same way), and readlink() asks none (v7.0.14 fs/proc/base.c: `proc_pid_get_link` ends in
-    the target's getattr, `proc_pid_readlink` in d_path).
-    The age test keeps a run beside this one from reading its own healthy child (it lives milliseconds) as a stuck
-    ask; so a run begun within DISK_READ_S of a stuck ask (a manual run, a Resolve check) asks again and leaves one more
-    child. After a restart that gives the tool another mount namespace, or an upgrade of the interpreter's file (its
-    link then reads "... (deleted)"), a stuck ask is not recognized once, and one more child is left; nor is one of
-    another interpreter file (a run whose PATH finds another python3). Of other processes this reads the owner of
-    <root>/proc/<pid>, the stat file and the two links; the command line only of a process that passes them all, as that
-    read takes the process's memory map and can wait behind one stuck in it. Nothing is stored: the kernel keeps the
-    stuck child, and this reads it each run."""
+def left_behind(root, uid, age):
+    """[(start in clock ticks since boot, arguments)] of the processes that can be a child of an earlier run of this tool's
+    that still waits, from the process table under `root`. Such a one is a process of `uid` that began at least `age` seconds
+    before this run began (the start ticks of <root>/proc/self/stat), in this process's mount namespace, running this
+    process's own interpreter file (`ns/mnt` and `exe`, as the kernel names them); what it was asked is in its arguments,
+    which the caller reads. A program's name and its arguments are text any user can write: a setuid program started
+    through a symlink named like the interpreter, with a child's arguments, has both, so they tell nothing alone. The two
+    links are read, never followed: a stat() through `exe` asks the filesystem the binary is on, which may be the hung one
+    (`ns/mnt` points into nsfs, and is read the same way), and readlink() asks none (v7.0.14 fs/proc/base.c:
+    `proc_pid_get_link` ends in the target's getattr, `proc_pid_readlink` in d_path).
+    The age test keeps a run beside this one from reading its own healthy child as a stuck one; so a run begun within
+    `age` of a stuck child's start (a manual run, a Resolve check) starts one more. After a restart that gives the tool
+    another mount namespace, or an upgrade of the interpreter's file (its link then reads "... (deleted)"), a stuck child
+    is not recognized once, and one more is left; nor is one of another interpreter file (a run whose PATH finds another
+    python3). Of other processes this reads the owner of <root>/proc/<pid>, the stat file and the two links; the command
+    line only of a process that passes them all, as that read takes the process's memory map and can wait behind one stuck
+    in it. Nothing is stored: the kernel keeps the stuck child, and this reads it each run."""
     begun = _start_ticks(root, "self")
     try:
         mnt = os.readlink(str(root / "proc" / "self" / "ns" / "mnt"))
         entries = os.listdir(str(root / "proc"))
     except OSError:
-        return set()
+        return []
     if begun is None:
-        return set()
-    latest, exe = begun - DISK_READ_S * CLK_TCK, os.path.realpath(sys.executable)
-    want = [a.encode() for a in ASK_FLAGS + (ASK,)]
-    out = set()
+        return []
+    latest, exe = begun - age * CLK_TCK, os.path.realpath(sys.executable)
+    out = []
     for entry in entries:
         if not entry.isdigit():
             continue
@@ -1100,9 +1098,27 @@ def waiting_asks(root, uid):
             continue
         if argv[-1:] == [b""]:
             argv = argv[:-1]
-        if len(argv) == 7 and argv[1:5] == want:
-            out.add((os.fsdecode(argv[5]), os.fsdecode(argv[6])))
+        out.append((started, argv))
     return out
+
+
+def waiting_asks(root, uid):
+    """{(path, major:minor)} that an ask of this tool's (`ASK`) still waits on: a child of an earlier run (`left_behind`)
+    DISK_READ_S old or more whose arguments after the interpreter's name are exactly the ask's. A healthy ask lives
+    milliseconds."""
+    want = [a.encode() for a in ASK_FLAGS + (ASK,)]
+    return {(os.fsdecode(argv[5]), os.fsdecode(argv[6])) for _, argv in left_behind(root, uid, DISK_READ_S)
+            if len(argv) == 7 and argv[1:5] == want}
+
+
+def gpu_waits_since(root, uid):
+    """Since when (this host's time) a GPU child of an earlier run has not ended, or None: the oldest child of an earlier
+    run (`left_behind`) gpus.CHILD_S old or more with that child's word after its script (gpus.MARK)."""
+    started = [s for s, argv in left_behind(root, uid, gpus.CHILD_S) if argv[2:3] == [gpus.MARK.encode()]]
+    if not started:
+        return None
+    ago = time.clock_gettime(time.CLOCK_BOOTTIME) - min(started) / CLK_TCK
+    return time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(time.time() - ago))
 
 
 def real_statvfs(root, run=run_cmd, mounts=()):
@@ -1615,7 +1631,7 @@ def render(report, d, detail):
     health and the network, and last what a model server says; vitals past their lines are amber, disks as their findings."""
     if detail and d["purpose"]:
         report.md(clean_purpose(d["purpose"]))
-    cards, models, left = d["gpus"] or ([], [], 0)
+    cards, models, left = d["gpus"]
     lines = [("cpu_pct", "CPU", "cpu")] + [("mem_used_pct", "Memory", "memory")] * (d.get("mem_pct") is not None)
     lines += [(gpus.busy_metric(c), c["name"], "gpu") for c in cards if c["activity"] is not None]
     report.chart({"metrics": ["host." + m for m, _, _ in lines], "names": [n for _, n, _ in lines],
@@ -1662,8 +1678,6 @@ def render(report, d, detail):
     report.md("\n".join(lines))
     if models:
         report.md("\n".join(gpus.model_lines(models, left)))
-    if d["gpus"] is None:
-        report.md("GPUs: no answer")
     if detail:
         render_detail(report, d)
 
@@ -1702,7 +1716,7 @@ def cpu_memory_rows(d):
 
 
 def render_detail(report, d):
-    cards, models, _ = d["gpus"] or ([], [], 0)
+    cards, models, _ = d["gpus"]
     charts = [("cpu_temp_c", d.get("cpu_temp"), "CPU temperature")] + gpus.metrics(cards, models)
     charts = [(m, name) for m, value, name in charts if value is not None and name][:CHARTS_MAX]
     if charts:
@@ -1807,7 +1821,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         f_ssd = pool.submit(collect_ssd_health, ssds, run)
         f_units = pool.submit(collect_units, core, run)
         f_cont = pool.submit(collect_containers, containers, run)
-        f_gpus = pool.submit(gpus.read_gpus, run, root, entry["gpus"] is not None)
+        f_gpus = pool.submit(gpus.read_gpus, run, root, entry["gpus"] is not None, lambda: gpu_waits_since(root, os.geteuid()))
         sizes, inodes, unread, unasked = {}, {}, {}, []
         f_disks = pool.submit(collect_disks, mounts, statvfs, globs, sizes, inodes, unread, unasked)
         rc, sensors_text, _ = f_sensors.result()
@@ -1818,7 +1832,10 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
             failed = None     # judged either: a core one would read as a warn and "resolve" its fail
         cont = f_cont.result()
         usage = f_disks.result()
-        found = f_gpus.result()
+        try:
+            (cards, models, more), no_read = f_gpus.result(), None
+        except gpus.NoRead as e:
+            (cards, models, more), no_read = ([], [], 0), e
 
     sens = parse_sensors(sensors_text if rc == 0 else "", root)
     by_cpu, by_mem = top_procs(p1, p2, dt, n=None)
@@ -1847,16 +1864,16 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
         "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,
         "cmdlines": {pid: hktool.read_cmdline(pid, root) for _, pid, _ in top_cpu + top_mem} if detail else {},
-        "gpus": found,    # (the GPUs, the model servers, how many more servers there are); None when no answer came
+        "gpus": (cards, models, more),    # the GPUs, the model servers, how many more servers there are
         "failed": failed,    # None when systemctl did not answer
         "docker_silent": sorted(n for n, v in cont.items() if v is None),
     }
     # a source that did not answer: the findings it would give are unknown, not gone (exit 3); a SMART read that
     # timed out counts (a dying disk is the one most likely to), a missing tool or a disk without SMART does not; so
     # does a mount the tool could not ask (no child started, or an answer it could not read), but not one that did not
-    # answer: that lasts until someone acts, so it is a finding of its own and holds only its own keys (the `unknown`
-    # lines below)
-    silent = (failed is None or states is None or bool(d["docker_silent"]) or bool(unasked) or found is None
+    # answer, nor GPUs that could not be read: either can last until someone acts, so it is a finding of its own and
+    # holds only its own keys (the `unknown` lines below)
+    silent = (failed is None or states is None or bool(d["docker_silent"]) or bool(unasked)
               or any(dev.get("timed_out") for dev in nvme_devs) or "timeout" in ssd.values())
 
     report = Report()
@@ -1867,10 +1884,13 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
               judge_units(failed or {}, states or {}, core, cont)):
         judged.extend(j)
     apply(report, judged)
-    cards, models, _ = found or ([], [], 0)
-    if found is not None:    # no answer is no sign of a GPU that is gone: exit 3 holds what is open
+    if no_read is None:
         for level, key, text in gpus.judge(cards, models, entry["gpus"] or 0):
             report.status(level, text, key)
+    else:    # no answer is no sign that a GPU is gone: what their reading decides is not known
+        report.status("warn", "the GPUs could not be read: %s" % no_read, "gpu-read")
+        for key in ["no-gpu", "model-server"] + ["gpu-temp:" + gpus.key_of(bus) for bus in no_read.buses]:
+            report.unknown(key, "the GPUs could not be read")
     for mount, u in sorted(unread.items()):    # its fill, inodes (and an XFS's stop) are not known: not gone
         for key in u.keys:
             report.unknown(key, u.words.unknown)
