@@ -2,6 +2,7 @@
 // it may become HTML, a finding or a button except through the renderers' own fixed tags.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { esc, renderMarkdown, confirmText, segments, parseLevel, parseStatus, Settler } from "../../web/md.js";
 import { chartMetrics, downsample, hourLabel, makeLimiter, MAX_METRICS, readChart, renderChart, saidChart, setZone, timeTicks,
   wall } from "../../web/chart.js";
@@ -450,14 +451,40 @@ test("two lines of one kind are told apart by a dash and a key, and only then", 
   assert.equal(texts(h), "RX 6600M 780M");
   const key = h.match(/<p class="ch-s ch-k">.*<\/p>/)[0];
   assert.deepEqual([...key.matchAll(/<svg class="ch-d ch-l h-pink"[^>]*>(.*?)<\/svg>/g)].map((m) => m[1].includes("dasharray")), [false, true]);
-  // one of the two has no history yet: one line, nothing to tell apart
-  for (const none of [{ error: "no history for it" }, answer([])]) {
-    const alone = renderChart(MACHINE, [data[0], data[1], none, data[3]], { width: 332, now: NOON });
-    assert.ok(!alone.includes("ch-k") && !alone.includes("dasharray") && lineOf(alone, "pink").length === 1);
+  // the dash goes by the place in the block: with the first GPU's line missing, the second stays dashed, and the key says whose it is
+  const keyed = (markup) => [...markup.matchAll(/<svg class="ch-d [^"]*"[^>]*>(.*?)<\/svg>([^<]*)</g)]
+    .map((m) => [m[2], m[1].includes("dasharray")]);
+  for (const none of [{ error: "404 no history for it: hk history lists the names" }, answer([])]) {
+    const first = renderChart(MACHINE, [data[0], data[1], none, data[3]], { width: 332, now: NOON });
+    assert.deepEqual([keyed(first), lineOf(first, "pink").length], [[["780M", true]], 1]);
+    assert.equal(texts(first), "780M");    // no history yet is not said
+    const second = renderChart(MACHINE, [data[0], data[1], data[2], none], { width: 332, now: NOON });
+    assert.deepEqual(keyed(second), [["RX 6600M", false]]);
   }
+  // a line whose request failed is named under the drawing, as a drawing of its own would be
+  for (const why of ["could not load", "500 Internal Server Error"]) {
+    const lost = renderChart(MACHINE, [data[0], { error: why, lost: true }, data[2], data[3]], { width: 332, now: NOON });
+    assert.match(lost, new RegExp(`<p class="nodata">Memory: no data \\(${why}\\)</p>`));
+    assert.equal(lineOf(lost, "pink").length, 2);
+    const gpu = renderChart(MACHINE, [data[0], data[1], { error: why }, data[3]], { width: 332, now: NOON });
+    assert.ok(gpu.includes(`RX 6600M: no data (${why})`) && keyed(gpu)[0][1]);
+  }
+  // alike is what is drawn in one colour: two words that are no kind, or one beside the CPU
+  const colours = (kinds) => keyed(renderChart({ metrics: ["a", "b"], kinds }, data, { width: 332, now: NOON }));
+  assert.deepEqual([colours(["tank", "well"]), colours(["cpu", "tank"]), colours(["cpu", "memory"])],
+    [[["a", false], ["b", true]], [["a", false], ["b", true]], []]);
   const three = renderChart({ metrics: ["a", "b", "c"], names: ["<b>", "B", "C"], kinds: ["gpu", "gpu", "gpu"] }, data, { now: NOON });
   assert.equal(new Set(lineOf(three, "pink").map((l) => (l.match(/dasharray="([^"]*)"/) || [])[1])).size, 3);
   assert.ok(three.includes("&lt;b&gt;") && !three.includes("<b>"));
+});
+
+test("a line whose word is no kind is not matched by the colour rule, so it has the page's blue on every card", () => {
+  const css = readFileSync(new URL("../../web/style.css", import.meta.url), "utf8");
+  const [, part] = css.match(/\.ch-l\[class\*="([^"]*)"\] \{ --ink: var\(--h\); \}/);
+  const h = renderChart({ metrics: ["a", "b"], kinds: ["tank", "cpu"] }, [answer(every(20, () => 5)), answer(every(20, () => 9))], { now: NOON });
+  const classes = [...h.matchAll(/class="([^"]*\bch-l\b[^"]*)"/g)].map((m) => m[1]);
+  assert.ok(classes.length === 4 && classes.filter((c) => c.includes(" h-blue")).length === 2);
+  for (const c of classes) assert.equal(c.includes(part), / h-\w+/.test(c), c);    // `[class*=]` matches a part of the whole text
 });
 
 test("a metric with no history has no line, one that is no percentage a drawing of its own, and a hole stays one", () => {

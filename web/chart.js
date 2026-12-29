@@ -271,14 +271,17 @@ function chartItems(spec, data) {
   });
 }
 
-// The lines that a block with `kinds` draws in one: its metrics in percent that have a history, each with its kind, the class of
-// its colour and, for a second line of one kind, its dashes.
+// The lines that a block with `kinds` draws in one: its metrics in percent that have a history, each with its kind and the class
+// of its colour. Lines of one colour (a word that is no kind is drawn blue, as the CPU's is) are `alike`: told apart by dashes and
+// named in a key, both by each metric's place in the block, so that a line that is missing this time leaves the others theirs.
 function linesOf(spec, items) {
   if (!Array.isArray(spec.kinds) || ownNumbers(spec)) return [];
-  const lines = items.map((item, i) => ({ ...item, kind: String(spec.kinds[i] ?? "").toLowerCase(), hue: kindClass(spec.kinds[i]) }))
-    .filter((item) => item.rows && item.unit === "%");
-  const nth = (line, k) => lines.slice(0, k).filter((other) => other.kind === line.kind).length;
-  return lines.map((line, k) => ({ ...line, dash: DASHES[Math.min(nth(line, k), DASHES.length - 1)] }));
+  const all = items.map((item, i) => ({ ...item, kind: String(spec.kinds[i] ?? "").toLowerCase(), hue: kindClass(spec.kinds[i]) }));
+  const colour = all.map((line) => (line.unit && line.unit !== "%" ? null : line.hue || " h-blue"));    // null: no line
+  return all.map((line, i) => {
+    const before = colour.slice(0, i).filter((c) => c === colour[i]).length;
+    return { ...line, alike: colour.indexOf(colour[i]) !== colour.lastIndexOf(colour[i]), dash: DASHES[Math.min(before, DASHES.length - 1)] };
+  }).filter((line) => line.rows && line.unit === "%");
 }
 
 // Where an item's values stand in a drawing `width` px wide.
@@ -382,8 +385,7 @@ function plotLines(lines, width, words) {
 
 // The drawing of several lines, and under it which is which where two have one colour; what has its own is said by its row.
 function linesHtml(lines, width, now) {
-  const alike = lines.filter((a) => lines.some((b) => b !== a && b.kind === a.kind));
-  const key = alike.map((line) => `<span class="nowrap"><svg class="ch-d ch-l${line.hue}" width="20" height="8" aria-hidden="true">` +
+  const key = lines.filter((line) => line.alike).map((line) => `<span class="nowrap"><svg class="ch-d ch-l${line.hue}" width="20" height="8" aria-hidden="true">` +
     `<path class="avg" d="M1 4H19"${dashed(line)}></path></svg>${esc(line.name)}</span>`).join(" ");
   const words = lines.map((line) => `${line.name}: ${wordsOf(line, now).join(", ")}`).join("; ");
   return `<div class="ch" data-i="lines"><div class="ch-p">${plotLines(lines, width, words)}</div>${key ? `<p class="ch-s ch-k">${key}</p>` : ""}</div>`;
@@ -451,13 +453,16 @@ export function readDay([said], i, k, now) {
   return { value: when(said.days[k], now, false), range: said.words[day] };
 }
 
-// A block's drawings: its lines in one, and every other item under it by itself. A metric with no history yet has no line; where
-// none has one, that is said once.
+// A block's drawings: its lines in one, and every other item under it by itself. A metric with no history yet has no line, and
+// one whose request failed is named under the drawing; where none has a line, that is said once.
 function drawings(spec, items, width, now, said) {
   const lines = linesOf(spec, items);
   const one = Array.isArray(spec.kinds) && !ownNumbers(spec);
+  // a 404 is the server's answer for a metric it has no history of (yet), and says nothing; any other error is a line lost
+  const lost = one ? items.filter((item) => !item.rows && item.error && !item.error.startsWith("404 ")) : [];
   const alone = items.map((item, i) => (one && (!item.rows || item.unit === "%") ? "" : itemHtml(item, i, width, now, said))).join("");
-  return (lines.length ? linesHtml(lines, width, now) : "") + alone || noData("", (items.find((item) => item.error) || {}).error);
+  if (!lines.length && !alone) return noData("", (lost[0] || items.find((item) => item.error) || {}).error);
+  return (lines.length ? linesHtml(lines, width, now) : "") + lost.map((item) => noData(item.name, item.error)).join("") + alone;
 }
 
 // A block's charts as markup. `width`: of their place, in px; `now`: the hub's time; `range`: the window the detail's row
