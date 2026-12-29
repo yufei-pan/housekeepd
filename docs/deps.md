@@ -198,8 +198,11 @@ Facts in this section were measured on 2026-12-12 and 2026-12-13, from this proj
   checked against the known-exploited list. Only the CVE ID leaves, from the host's own address; a public list's IDs. The API is current as far as a search
   showed on 2026-12-12: of Red Hat's security data, only the OVAL v1 files are deprecated. The 38 answers were 29 bytes (a
   404) to 75 KB, the smallest record 0.7 KB, 415 KB in all, 0.04 to 0.28 s each, and the whole reading took 4.5 s in a
-  live run; `Feeds`' own timeout, tries, `BODY_MAX` and `RUN_MAX` hold them many times over. The reply is plain JSON at
-  its own address: no redirect was seen, and a redirect is not followed (not answered).
+  live run; `Feeds`' own timeout, tries, `BODY_MAX` and `RUN_MAX` hold them many times over. The reply is JSON at
+  its own address: no redirect was seen, and a redirect is not followed (not answered). Some records come as a JSON string
+  that holds the JSON (CVE-2024-50302 and CVE-2024-53104 at every asking on 2026-12-29, when CVE-2024-1086 and
+  CVE-2026-31431 came as objects), its 404s too: `Feeds._fetch` reads what the string holds, once, and then checks
+  its shape as ever.
 - **What a record holds:** an object with `name` (the CVE), `threat_severity`, `public_date`, `affected_release` and
   `package_state` (both lists, each absent from some records: CVE-2013-6282's has neither), and keys we never read
   (`details`, `bugzilla`, `cvss3`, `mitigation`, `references`, `statement`, ...). An `affected_release` entry is a fix
@@ -209,7 +212,7 @@ Facts in this section were measured on 2026-12-12 and 2026-12-13, from this proj
   lists, where present, are lists; anything else is not answered. An entry of another shape costs that CVE alone
   (`redhat_kernel`: not judged, its why named).
 - **No record is a 404 that holds one `message`.** `cvefeeds._redhat_absent` takes any 404 whose body is an object of
-  the one key `message`, or a JSON string holding such an object, whatever its text, as "Red Hat has no record" (counted
+  the one key `message` (or a JSON string holding one, as above), whatever its text, as "Red Hat has no record" (counted
   not judged, never clear); any other 404 is not answered. Both 404s actually read on 2026-12-12 were the JSON-string
   form, `"{\"message\":\"Not Found\"}"`: one for CVE-2020-0041 (an Android bug) and one for a CVE made up. The
   object form is the tolerant reading (Ubuntu's 404 is that shape); none was seen from Red Hat.

@@ -1,5 +1,6 @@
 """The host card tool (housekeepd/tools/host/run): readers on fixtures, judges directly, one whole run."""
 import errno
+import fnmatch
 import io
 import json
 import os
@@ -2771,6 +2772,12 @@ SENSORS = {"k10temp-pci-00c3": {"Adapter": "PCI", "Tctl": {"temp1_input": 54.5},
            "spd5118-i2c-1-53": {"Adapter": "x", "temp1": {"temp1_input": 48.25}}}
 
 
+def sensors_says(chips):
+    """What `sensors -j NAME...` prints on a host with these chips (3.6.2): one object a name, an empty one for a name with none."""
+    return "".join(json.dumps({n: c for n, c in chips.items() if fnmatch.fnmatchcase(n, name)}) + "\n"
+                   for name in host.SENSOR_CHIPS)
+
+
 def build_root(tmp_path):
     write(tmp_path / "proc/stat", stat_line(100, 900))
     write(tmp_path / "proc/meminfo", "MemTotal: 262144000 kB\nMemAvailable: 150000000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\nCached: 1000 kB\n")
@@ -2794,7 +2801,7 @@ def build_root(tmp_path):
 
 
 RUN_TABLE = {
-    ("sensors", "-j"): (0, json.dumps(SENSORS), ""),
+    ("sensors", "-j"): (0, sensors_says(SENSORS), ""),
     ("nvme", "smart-log", "/dev/nvme0"): (0, json.dumps({"critical_warning": 0, "percent_used": 2, "media_errors": 0}), ""),
     ("smartctl",): (0, json.dumps({"smart_status": {"passed": True}}), ""),
     ("systemctl", "list-units"): (0, "frps.service loaded failed failed FRP\n", ""),
@@ -2855,11 +2862,43 @@ def test_main_detail_has_the_tables(tmp_path, monkeypatch):
     graph = {"metrics": ["host.cpu_pct", "host.mem_used_pct"], "names": ["CPU", "Memory"], "kinds": ["cpu", "memory"], "since": "24h"}
     assert parse(text).charts == [graph, {"metrics": ["host.cpu_temp_c"], "names": ["CPU temperature"], "since": "24h"}]
     out = io.StringIO()    # a guest: no CPU temperature to read
-    host.main(["--detail"], root=root, run=fake_run({**RUN_TABLE, ("sensors", "-j"): (0, "{}", "")}), interval=0, out=out)
+    host.main(["--detail"], root=root, run=fake_run({**RUN_TABLE, ("sensors", "-j"): (1, sensors_says({}), "Specified sensor(s) not found!")}), interval=0, out=out)
     assert parse(out.getvalue()).charts == [graph]
     for word in ("Filesystems", "NVMe", "SATA/SAS SSD", "HDDs: watched by smartd", "Interfaces", "Top processes", "Failed units"):
         assert word in text, word
     assert "| eth0 |" in text and "veth9" not in text and "| lo |" not in text
+
+
+def test_sensors_is_asked_for_the_cpus_and_the_dimms_chips_alone(tmp_path):
+    """With no name `sensors` reads every chip, the GPU's too: a hung GPU driver would hang it, and the CPU's and the DIMMs'
+    temperatures would go from the card with the GPU's rows."""
+    calls = []
+    host.main([], root=build_root(tmp_path), run=fake_run(RUN_TABLE, calls), interval=0, out=io.StringIO())
+    (asked,) = [c for c in calls if c[0] == "sensors"]
+    names = asked[2:]
+    assert asked[:2] == ["sensors", "-j"] and all(any(fnmatch.fnmatchcase(chip, n) for n in names) for chip in SENSORS)
+    for chip in ("amdgpu-pci-6600", "nvme-pci-0200", "acpitz-acpi-0", "r8169_0_2a00:00-mdio-0"):    # as real hosts have them
+        assert not any(fnmatch.fnmatchcase(chip, n) for n in names), chip
+
+
+def test_sensors_answer_is_read_object_by_object(tmp_path):
+    """One JSON object a name: 3.6.2 prints each on a line of its own, 3.6.0 over several, an empty one for a name with no chip."""
+    apart = ('{"k10temp-pci-00c3":{"Adapter":"PCI adapter","Tctl":{"temp1_input":60.375000},"Tccd1":{"temp3_input":54.750000},'
+             '"Tccd2":{"temp4_input":53.500000}}}\n{}\n{}\n{}\n'
+             '{"spd5118-i2c-1-51":{"Adapter":"SMBus","temp1":{"temp1_input":44.500000}},'
+             '"spd5118-i2c-1-53":{"Adapter":"SMBus","temp1":{"temp1_input":43.250000}}}\n\n')    # a real host's, shortened
+    assert host.parse_sensors(apart, tmp_path) == {"cpu_temp": 60.375, "dimm_temp": 44.5, "dimm_temps": [44.5, 43.25],
+                                                   "ccd_temps": [54.75, 53.5]}
+    nothing = {"cpu_temp": None, "dimm_temp": None, "dimm_temps": [], "ccd_temps": []}
+    for text in ("{\n\n}\n{\n\n}\n{\n\n}\n\n", "", None, "no such thing", "[]\n{}"):
+        assert host.parse_sensors(text, tmp_path) == nothing, text
+    for chip, reading in (("coretemp-isa-0000", {"Package id 0": {"temp1_input": 51.0}}),
+                          ("cpu_thermal-virtual-0", {"temp1": {"temp1_input": 51.0}}),
+                          ("soc_thermal-virtual-0", {"temp1": {"temp1_input": 51.0}})):
+        assert host.parse_sensors(sensors_says({chip: reading}), tmp_path)["cpu_temp"] == 51.0, chip
+    write(tmp_path / "sys/class/thermal/thermal_zone0/temp", "39000\n")
+    assert host.parse_sensors(sensors_says({}), tmp_path)["cpu_temp"] == 39.0
+    assert host.parse_sensors(apart[:-60], tmp_path)["cpu_temp"] == 60.375    # cut short: what came whole counts
 
 
 def test_cpu_line_and_detail_carry_what_hwstat_showed(tmp_path, monkeypatch):
@@ -2877,7 +2916,7 @@ def test_cpu_line_and_detail_carry_what_hwstat_showed(tmp_path, monkeypatch):
                                  "SReclaimable: 131072 kB\nSwapTotal: 2097152 kB\nSwapFree: 1048576 kB\n")
     sensors = dict(SENSORS)
     sensors["k10temp-pci-00c3"] = dict(SENSORS["k10temp-pci-00c3"], Tccd2={"temp4_input": 61.0})
-    table = {**RUN_TABLE, ("sensors", "-j"): (0, json.dumps(sensors), "")}
+    table = {**RUN_TABLE, ("sensors", "-j"): (0, sensors_says(sensors), "")}
     monkeypatch.setenv("HK_HOST", "hub")
     out = io.StringIO()
     host.main(["--detail"], root=root, run=fake_run(table), interval=0, out=out)

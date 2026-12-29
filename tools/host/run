@@ -559,16 +559,24 @@ def _first_temp(block):
     return None
 
 
+# The chips asked of `sensors`: the CPU's (AMD, Intel, an ARM board's) and the DIMMs'. With no name it reads every chip, a
+# GPU's too, whose driver can hang and `sensors` with it (gpus.read_gpus); it prints one JSON object a name, an empty one for
+# a name with no chip here, and exits 1 when no name has one (3.6.0 and 3.6.2, 2026-12-29)
+SENSOR_CHIPS = ("k10temp-*", "coretemp-*", "cpu_thermal-*", "soc_thermal-*", "spd5118-*")
+
+
 def parse_sensors(text, root=None):
     """{"cpu_temp": C or None, "dimm_temp": hottest C or None, "dimm_temps": every DIMM's, "ccd_temps": every CCD's}
-    from `sensors -j` text. The CPU temperature is k10temp's Tctl, else coretemp's package, else a *_thermal chip,
-    else thermal_zone0."""
-    try:
-        data = json.loads(text) if text and text.strip() else {}
-    except ValueError:
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
+    from `sensors -j` text, one JSON object after the other. The CPU temperature is k10temp's Tctl, else coretemp's
+    package, else a *_thermal chip, else thermal_zone0."""
+    data, text = {}, (text or "").strip()
+    while text:
+        try:
+            chips, end = json.JSONDecoder().raw_decode(text)
+        except ValueError:
+            break
+        data.update(chips if isinstance(chips, dict) else {})
+        text = text[end:].lstrip()
     cpu, ccds = None, []
     for name, chip in data.items():
         if not isinstance(chip, dict):
@@ -581,7 +589,7 @@ def parse_sensors(text, root=None):
             cpu = _first_temp(chip.get("Package id 0"))
     if cpu is None:
         for name, chip in data.items():
-            if re.match(r"(cpu|soc|cpu_thermal|soc_thermal)[-_]?", name) and isinstance(chip, dict):
+            if name.startswith(("cpu_thermal-", "soc_thermal-")) and isinstance(chip, dict):
                 cpu = _first_temp(chip)
                 if cpu is not None:
                     break
@@ -1816,7 +1824,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     ssds, hdds = list_sd_disks(root)
     statvfs = statvfs or real_statvfs(root, run, mounts)    # after the window: it reads the process table
     with ThreadPoolExecutor(max_workers=7) as pool:
-        f_sensors = pool.submit(run, ["sensors", "-j"], 10)
+        f_sensors = pool.submit(run, ["sensors", "-j", *SENSOR_CHIPS], 10)
         f_nvme = pool.submit(collect_nvme, root, run)
         f_ssd = pool.submit(collect_ssd_health, ssds, run)
         f_units = pool.submit(collect_units, core, run)

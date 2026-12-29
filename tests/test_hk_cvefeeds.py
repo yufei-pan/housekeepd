@@ -1245,6 +1245,9 @@ def test_redhat_record_reads_the_captured_shape_and_asks_only_the_id(fake, feeds
     assert {e["product_name"] for e in record["affected_release"]} >= {
         RHEL9, "Red Hat Enterprise Linux 9.2 Update Services for SAP Solutions", "Red Hat Enterprise Linux 9.6 Extended Update Support"}
     assert [r[:2] for r in fake.requests] == [("GET", "/redhat/CVE-2026-52910.json")] and fake.requests[0][3] == ""
+    fake.replies["/redhat"] = [("json", json.dumps(record))]    # the same in a JSON string, as Red Hat's server sent the
+    #   records of CVE-2024-50302 and CVE-2024-53104 at every asking on 2026-12-29, and others as objects
+    assert feeds.redhat_record("CVE-2026-52910") == record and not pauses
 
 
 @pytest.mark.parametrize("body", ['{"message":"Not Found"}', {"message": "Not Found"}, '{"message":"No such CVE"}',
@@ -1259,7 +1262,7 @@ def test_redhat_record_absent_is_either_of_red_hats_404s_whatever_its_text(fake,
 
 @pytest.mark.parametrize("reply, why", [
     (("status", 404, '{"error": "gone"}'), "a 404 that isn't the feed's not found"),
-    (("status", 404, '"Not Found"'), "a 404 that isn't the feed's not found"),
+    (("status", 404, '"Not Found"'), "an answer that isn't JSON"),
     (("status", 404, '"{\\"message\\": 5}"'), "a 404 that isn't the feed's not found"),
     (("status", 404, '{"message": "Not Found", "code": 5}'), "a 404 that isn't the feed's not found"),    # an object of one
     #   key, as the docstring says: a second key is another shape
@@ -1267,6 +1270,9 @@ def test_redhat_record_absent_is_either_of_red_hats_404s_whatever_its_text(fake,
     (("status", 500), "HTTP 500"),
     (("redirect", "https://elsewhere.example/x.json"), "HTTP 302"),
     (("raw", b"<html>"), "an answer that isn't JSON"),
+    (("json", "gone"), "an answer that isn't JSON"),    # a string that holds none
+    (("json", json.dumps({"name": "CVE-2026-1002"})), "CVE-2026-1001's record has an unknown shape"),    # one is read as an object is
+    (("json", json.dumps(json.dumps({"name": "CVE-2026-1001"}))), "CVE-2026-1001's record has an unknown shape"),    # once, not deeper
     (("json", []), "CVE-2026-1001's record has an unknown shape"),    # which one: the list has dozens
     (("json", {"name": "CVE-2026-1002"}), "CVE-2026-1001's record has an unknown shape"),    # another CVE's
     (("json", {"name": "CVE-2026-1001", "affected_release": {}}), "CVE-2026-1001's record has an unknown shape"),

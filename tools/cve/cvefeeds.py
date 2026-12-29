@@ -267,13 +267,8 @@ def _osv_absent(answer):
 
 
 def _redhat_absent(answer):
-    """Red Hat's no record of that CVE: an object of one key, `message`, or a JSON string that holds one (both seen
-    2026-12-12, for a CVE the list names and for one made up). Its words are never shown."""
-    if isinstance(answer, str):
-        try:
-            answer = json.loads(answer)
-        except (ValueError, RecursionError):
-            return False
+    """Red Hat's no record of that CVE: an object of one key, `message` (seen 2026-12-12, for a CVE the list names and for
+    one made up). Its words are never shown."""
     return isinstance(answer, dict) and set(answer) == {"message"} and isinstance(answer["message"], str)
 
 
@@ -348,6 +343,8 @@ class Feeds:
             raise NotAnswered("a failed read: %s" % _kind(e))
         try:
             answer = json.loads(text)
+            if isinstance(answer, str):    # Red Hat's server sends its 404s and some records so: the JSON in a JSON string
+                answer = json.loads(answer)
         except (ValueError, RecursionError):    # ValueError holds a bad encoding too
             raise NotAnswered("an answer that isn't JSON")
         if status == 404:

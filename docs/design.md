@@ -262,7 +262,9 @@ GPU's `gpu-temp:<bus>`. So an open one of those holds, none says that a GPU is g
 findings open and close as ever, however long a driver hangs. A child that no signal ends stays behind, and while it does, no
 other is started: a run finds it in the process table as it finds a mount's waiting ask (`left_behind`: the tool's uid, mount
 namespace and interpreter file, begun 15 s or more before the run, the word `gpus.MARK` after its script), and the warn says
-since when. A host with no such GPU (which the kernel answers from memory) and no `gpus` line starts no child.
+since when. A host with no such GPU (which the kernel answers from memory) and no `gpus` line starts no child. The card's
+`sensors` is asked for the CPU's and the DIMMs' chips by name (`SENSOR_CHIPS`): with no name it reads the GPU's too, and would
+hang with its driver, the CPU's temperature with it.
 
 **The fullest disks** (`fullest`). A pool's own disks have no row where the pool is measured itself: their
 fill is its fill, and a mergerfs pool says which they are in its daemon's command line (`pool_members`: the branches, paths or
