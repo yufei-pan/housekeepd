@@ -242,12 +242,12 @@ the maker of (`mem_info_vram_vendor`), however much of the host's memory it may 
 (GTT) when that is the larger part. Its watts, clocks, fan and every temperature are in the detail's table. The name is one
 everywhere, in the row, a finding and the metrics, which end in it: `gpu_busy_pct.rx_6600m`, `gpu_temp_c.`, `gpu_power_w.`,
 `gpu_mem_used_pct.`; a second GPU of that name, in the order of the bus, is `RX 6600M #2` and `rx_6600m_2`, also while the
-first one gives no reading, so that it does not take the first one's history. A temperature at the
-driver's red line is the warn `gpu-temp:<bus>`. A host with no such GPU shows nothing of all this; `web1 gpus 1` in `hosts.txt`
-says how many must be there, and fewer is the warn `no-gpu`. Where a GPU is, or `hosts.txt` has a `gpus` line (of any number:
-`gpus 0` expects none), the card also asks the model servers that run there (llama-server and the like) for their speed and
-slots, a line each, last on the card; one that runs and doesn't answer is the warn `model-server`. On a host with neither none
-is looked for: any process can have such a name.
+first one gives no reading, so that it does not take the first one's history. A temperature at the red line (edge 92, hotspot
+105, memory 100 °C: `gpus.TEMP_RED_C`, hwstat's) is the warn `gpu-temp:<bus>`. A host with no such GPU shows nothing of all
+this; `web1 gpus 1` in `hosts.txt` says how many must be there, and fewer is the warn `no-gpu`. Where a GPU is, or
+`hosts.txt` has a `gpus` line (of any number: `gpus 0` expects none), the card also asks the model servers that run there
+(llama-server and the like) for their speed and slots, a line each, last on the card; one that runs and doesn't answer is the
+warn `model-server`. On a host with neither none is looked for: any process can have such a name.
 
 All of that is read by a child of the card's own (`gpus.read_gpus`), beside the disks' health, as a mount's fill is, and ended
 after 15 s (`gpus.CHILD_S`): a driver can hang, and a thread of the card waiting in such a read can't be ended, so it would
@@ -1335,10 +1335,10 @@ the terminal, which has no tint that every scheme can read, the name has the col
 and the number are always beside it. A word that is no such colour is said on stderr at the start, and that host's name has
 none. Each colour is a pair, for light and for dark, in `web/style.css`, and one of the terminal's 256 in `term.HUE_CODES`; a
 test holds the page, the terminal and the config to one list, and another the name to 4.5:1 on every tint. CPU is blue, memory
-lime, a GPU pink, a disk cyan and a paid plan violet: the first three are lines of one graph too, and any two of them are 23 or
-more apart (OKLab distance, times 100) for an eye that sees every colour and 12 or more for one that takes red for green, in
-light and in dark, where 15 and 8 are enough to tell two lines apart. Memory was violet: 10 from the CPU's blue, and under 4 for
-that second eye.
+lime, a GPU pink, a disk cyan and a paid plan violet: the first three are lines of one graph too, and any two of them are 23
+or more apart (OKLab distance, times 100) for an eye that sees every colour and 12 or more for one that takes red for green,
+in light and in dark; 15 and 8 are the least taken here for two lines of one drawing. Memory was violet: 10 from the CPU's
+blue, and under 4 for that second eye.
 
 Text from outside is read in one pass, so that reading it costs its length: every pattern that a tool's output, a
 finding's words or the model's reply meets (`blocks.py`, `term.py`, `triage.py`, `engine.py`, `web/md.js`), and the one
@@ -3629,9 +3629,10 @@ where none has a line the block says "no data" once. The mouse or a finger reads
 with its value; a line in a hole then is left out. For a screen reader the drawing says of each line what stands over a drawing
 of one: its last, lowest and highest value.
 
-The rows of such a card, a name, a bar, a number and some words (`md.js` marks a table of four such columns `n3 barred`), are cut
-nowhere: in a card too narrow for all four, the words go onto a second line before one that has a colour (`51 °C ·`, then
-`VRAM 11%`), and a name longer than 45% of the row breaks.
+The rows of such a card, a name, a bar, a number and some words (`md.js` marks a table of four such columns `n3 barred`), are
+cut nowhere on a screen 375 px wide or wider (at 340 px and less the words' column is cut, and the table scrolls): in a card
+too narrow for all four, the words go onto a second line before one that has a colour (`51 °C ·`, then `VRAM 11%`), and a
+name longer than 45% of the row breaks.
 
 A chart of days (`daysHtml`) is a row of squares for each result, its name before it: a failed day is red with a `✕`, a mended
 one amber with a `!`, a good one a light green, a day with no sample an outline. Under them stands what those that ask for a
