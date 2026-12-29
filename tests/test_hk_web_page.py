@@ -388,6 +388,9 @@ BLOCKS = [
     ("chart, another host's", '```chart\n{"title": "Load", "metric": "cpu.load1", "host": "gpu1"}\n```\n'),
     ("chart, a line with a state", '```chart\n{"title": "Tank", "metrics": ["tank.level_pct", "tank.l_w", "tank.temp_c"], "names": ["Level"], '
                                    '"states": [{"metric": "tank.pump", "on": "filling \u202e", "off": "draining"}, null, {"metric": "tank.heat"}]}\n```\n'),
+    ("chart, several lines in one", '```chart\n{"title": "T", "metrics": ["power.soc_pct", "tank.level_pct", "power.pack_v", "no.samples"], "names": '
+                                    '["CPU", "Memory", "Volts", "Nothing"], "kinds": ["cpu", "memory", "x", "gpu"], "since": "24h"}\n```\n'),
+    ("chart, several lines and no data", '```chart\n{"metrics": ["no.samples", "none.either"], "names": ["CPU"], "kinds": ["cpu", "gpu"]}\n```\n'),
     ("chart, days", '```chart\n{"title": "Nights \u202e", "days": 5, "metrics": ["updates.ok", "backups.ok"], "names": ["", "copy"]}\n```\n'),
     ("chart, days nobody measured", '```chart\n{"days": 3, "metric": "gone.ok"}\n```\n'),
     ("chart, its own numbers", '```chart\n{"title": "Watts", "series": {"grid": [1, 5, 3], "sun": [0, 2]}}\n```\n'),
@@ -433,6 +436,9 @@ class _PageWords(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.text, self.asked, self.skip, self.red = [], [], 0, []
         html = re.sub(r'<svg class="bar".*?aria-label="([0-9.]+)%(?:, mark at ([0-9.]+)%)?">.*?</svg>', self._bar, html)
+        # a drawing of several lines names them to a screen reader, and on a card in the rows under it
+        html = re.sub(r'data-i="lines">.*?aria-label="([^"]*)".*?</svg>', lambda m: "> " + " ".join(
+            line.partition(":")[0] for line in m.group(1).split("; ")) + " ", html, flags=re.S)
         html = re.sub(r'<table class="metrics">.*?</table>|<svg.*?</svg>|<p class="ch-s(?: ch-k)?">.*?</p>', "", html, flags=re.S)
         self.asked += [("days", url) for url in re.findall(r"<b>(.*?)</b>", html)]
         html = re.sub(r'<b>.*?</b>', "", html)

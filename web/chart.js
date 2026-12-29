@@ -3,18 +3,23 @@
 //     /api/history (hkcore/charts.py): what it was last, lowest and highest and the scale come with it, never worked out
 //     here again. A name is what a person reads for its metric. With "state": {"metric", "on", "off"} ("states": [...], null
 //     for none, beside "metrics") a line is coloured by what that metric, stored as 1 or 0, was, and says the word for it;
+//     With "kinds": ["cpu", "memory", "gpu"] beside "metrics", the words a bar takes, those in percent are the lines of one
+//     drawing, each in its kind's colour;
 //   {"title", "days": 14, "metric", "name" | "metrics", "names", "host", "to"}: what each day says of results stored as 1 or
 //     0, a row of squares for each host that has them, from /api/days;
 //   {"title", "series": {"name": [numbers, ...]}}: numbers the tool computed itself, drawn as given, with no times.
-// Each series gets its own small drawing (its own scale), one under the other: pack volts, percent and load share no axis.
+// Any other series gets its own small drawing (its own scale), one under the other: pack volts, percent and load share no axis.
 // The words are the page's own text and only the lines are a picture, drawn at the width of its place in real pixels, so
 // no text is ever scaled. Every name and label goes through esc().
-import { esc } from "./md.js";
+import { esc, kindClass } from "./md.js";
 
 const HEIGHT = 132;    // px of one drawing, its time labels included: three or four lines, and four of these on a phone's screen
+const LINES_HEIGHT = 104;    // of the one with several lines: it stands over the rows that say the numbers, as high as five of them
 const TOP = 8;    // half a label's height, and the last value's dot at the top line
 const BOTTOM = 20;    // the time labels
 const RIGHT = 16;    // half of "00:00", so that a day's last midnight has its label
+const LINES_RIGHT = 30;    // "100" and the gap before it: the lines begin at the card's edge, over the names of their rows
+const DASHES = ["", "5 4", "1 5"];    // px, a line of a kind that another line has too: the first, the second, any further one
 const BAND_PX = 12;    // a slice's lowest and highest this far apart are drawn, a tenth of the plot: less is the line's own slope
 const CHAR = 6.7;    // px of a digit at the labels' 12 px, in the widest of the page's fonts
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -266,61 +271,122 @@ function chartItems(spec, data) {
   });
 }
 
+// The lines that a block with `kinds` draws in one: its metrics in percent that have a history, each with its kind, the class of
+// its colour and, for a second line of one kind, its dashes.
+function linesOf(spec, items) {
+  if (!Array.isArray(spec.kinds) || ownNumbers(spec)) return [];
+  const lines = items.map((item, i) => ({ ...item, kind: String(spec.kinds[i] ?? "").toLowerCase(), hue: kindClass(spec.kinds[i]) }))
+    .filter((item) => item.rows && item.unit === "%");
+  const nth = (line, k) => lines.slice(0, k).filter((other) => other.kind === line.kind).length;
+  return lines.map((line, k) => ({ ...line, dash: DASHES[Math.min(nth(line, k), DASHES.length - 1)] }));
+}
+
 // Where an item's values stand in a drawing `width` px wide.
 function placed(item, width) {
   const labels = item.scale.map((v) => amount(v, SIZES[item.unit] || item.unit === "s" || item.unit === "$" ? item.unit : ""));
   const left = Math.ceil(Math.max(...labels.map((s) => s.length)) * CHAR) + 8;
-  const [bottom, top] = [item.scale[0], item.scale[item.scale.length - 1]];
-  const wide = Math.max(1, width - left - RIGHT);
-  const Y = (v) => TOP + ((top - v) / (top - bottom)) * (HEIGHT - TOP - BOTTOM);
-  return { labels, left, wide, Y, zero: Y(Math.min(Math.max(0, bottom), top)),
-    X: (x) => left + ((x - item.from) / Math.max(1, item.to - item.from)) * wide };
+  const place = placedIn(item, item.scale[0], item.scale[item.scale.length - 1], left, width - RIGHT, HEIGHT);
+  return { ...place, width, scale: item.scale, labels, labelX: left - 6, anchor: ' text-anchor="end"' };
+}
+
+// Where those of several lines do, in one: 0 to 100, over all of their time.
+function placedLines(lines, width) {
+  const window = { from: Math.min(...lines.map((l) => l.from)), to: Math.max(...lines.map((l) => l.to)), timed: true };
+  const place = placedIn(window, 0, 100, 1, width - LINES_RIGHT, LINES_HEIGHT);
+  return { ...place, width, scale: [0, 50, 100], labels: ["0", "50", "100"], labelX: width - LINES_RIGHT + 8, anchor: "" };
+}
+
+function placedIn({ from, to, timed }, bottom, top, left, right, height) {
+  const wide = Math.max(1, right - left);
+  return { from, to, timed, left, right, height, wide, X: (x) => left + ((x - from) / Math.max(1, to - from)) * wide,
+    Y: (v) => TOP + ((top - Math.min(top, Math.max(bottom, v))) / (top - bottom)) * (height - TOP - BOTTOM) };
 }
 
 const n1 = (v) => v.toFixed(1);
 
-function plot(item, width, words) {
-  const { labels, left, wide, X, Y, zero } = placed(item, width);
-  const parts = [`<svg class="plot-svg" width="${width}" height="${HEIGHT}" viewBox="0 0 ${width} ${HEIGHT}" role="img" ` +
+// A drawing's markup: what every one has (its words for a screen reader, the scale's lines, the time), and in it `inner`.
+function svg({ width, height, left, right, wide, from, to, timed, scale, labels, labelX, anchor, X, Y }, words, inner) {
+  const parts = [`<svg class="plot-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" ` +
     `aria-label="${esc(words)}">`];
-  item.scale.forEach((v, i) => {
+  scale.forEach((v, i) => {
     const y = n1(Y(v));
-    parts.push(`<line class="grid" x1="${left}" y1="${y}" x2="${width - RIGHT}" y2="${y}"></line>`,
-      `<text class="ylabel" x="${left - 6}" y="${n1(Y(v) + 4)}" text-anchor="end">${esc(labels[i])}</text>`);
+    parts.push(`<line class="grid" x1="${left}" y1="${y}" x2="${right}" y2="${y}"></line>`,
+      `<text class="ylabel" x="${labelX}" y="${n1(Y(v) + 4)}"${anchor}>${esc(labels[i])}</text>`);
   });
-  for (const { t, label, day } of item.timed ? timeTicks(item.from, item.to, wide) : []) {
+  for (const { t, label, day } of timed ? timeTicks(from, to, wide) : []) {
     const x = X(t);
-    if (day) parts.push(`<line class="grid" x1="${n1(x)}" y1="${TOP}" x2="${n1(x)}" y2="${HEIGHT - BOTTOM}"></line>`);
+    if (day) parts.push(`<line class="grid" x1="${n1(x)}" y1="${TOP}" x2="${n1(x)}" y2="${height - BOTTOM}"></line>`);
     const half = (label.length * CHAR) / 2;    // a label the edge would cut is left out
     if (x - half >= 0 && x + half <= width + 1) {
-      parts.push(`<text class="tlabel" x="${n1(x)}" y="${HEIGHT - 4}" text-anchor="middle">${esc(label)}</text>`);
+      parts.push(`<text class="tlabel" x="${n1(x)}" y="${height - 4}" text-anchor="middle">${esc(label)}</text>`);
     }
   }
-  // the line's parts: a new one after a hole, and where its tone changes, there from the point the last one goes on to
+  return `${parts.join("")}${inner}</svg>`;
+}
+
+// A line's parts, {tone, rows}: a new one after a hole, and where its tone changes, there from the point the last one goes on to.
+function piecesOf(rows) {
   const pieces = [];
   let piece = null;
-  for (const r of item.rows) {
+  for (const r of rows) {
     if (piece && r.avg !== null) piece.rows.push(r);
     if (r.avg === null) piece = null;
     else if (!piece || piece.tone !== (r.tone || "")) pieces.push(piece = { tone: r.tone || "", rows: [r] });
   }
-  // a light wash between the line and zero (or the nearest there is to it), and around the line what each slice's values range over, where that shows
+  return pieces;
+}
+
+const pathAt = ({ X, Y }) => (r, v) => `${n1(X(r.x))} ${n1(Y(v))}`;
+const along = (at, rows) => `M${rows.map((r) => at(r, r.avg)).join("L")}${rows.length > 1 ? "" : "h0.1"}`;    // one alone shows as a dot
+// what lies between a part of a line and the height `zero`
+const under = (at, X, rows, zero) => `M${rows.map((r) => at(r, r.avg)).join("L")}L${n1(X(rows[rows.length - 1].x))} ${n1(zero)}L${n1(X(rows[0].x))} ${n1(zero)}Z`;
+
+function plot(item, width, words) {
+  const place = placed(item, width);
+  const { X, Y, scale } = place;
+  const at = pathAt(place);
+  const zero = Y(0);    // or the nearest there is to it
+  const parts = [];
+  // a light wash between the line and zero, and around the line what each slice's values range over, where that shows
   const banded = item.rows.some((r) => r.avg !== null && Y(r.lo) - Y(r.hi) > BAND_PX);
-  const at = (r, v) => `${n1(X(r.x))} ${n1(Y(v))}`;
   const lines = {};    // by their tone
-  for (const { tone, rows: g } of pieces) {
-    const along = g.map((r) => at(r, r.avg)).join("L");
-    lines[tone] = `${lines[tone] || ""}M${along}${g.length > 1 ? "" : "h0.1"}`;    // one alone shows as a dot
+  for (const { tone, rows: g } of piecesOf(item.rows)) {
+    lines[tone] = (lines[tone] || "") + along(at, g);
     if (g.length < 2) continue;
-    parts.push(`<path class="wash${tone}" d="M${along}L${n1(X(g[g.length - 1].x))} ${n1(zero)}L${n1(X(g[0].x))} ${n1(zero)}Z"></path>`);
+    parts.push(`<path class="wash${tone}" d="${under(at, X, g, zero)}"></path>`);
     if (banded) {
       const around = g.map((r) => at(r, r.hi)).concat(g.map((r) => at(r, r.lo)).reverse());
       parts.push(`<path class="band${tone}" d="M${around.join("L")}Z"></path>`);
     }
   }
   parts.push(...Object.entries(lines).map(([tone, line]) => `<path class="avg${tone}" d="${line}"></path>`),
-    `<circle class="last${item.tone || ""}" cx="${n1(X(item.last[0]))}" cy="${n1(Y(item.last[1]))}" r="5"></circle></svg>`);
-  return parts.join("");
+    `<circle class="last${item.tone || ""}" cx="${n1(X(item.last[0]))}" cy="${n1(Y(item.last[1]))}" r="5"></circle>`);
+  return svg(place, words, parts.join(""));
+}
+
+const dashed = (line) => (line.dash ? ` stroke-dasharray="${line.dash}"` : "");
+
+// Several lines in one drawing, over the rows that say the same in numbers, in the same colours. Memory moves slowly: it has a
+// light wash under it and stands behind the others.
+function plotLines(lines, width, words) {
+  const place = placedLines(lines, width);
+  const at = pathAt(place);
+  const ground = (line) => line.kind === "memory";
+  return svg(place, words, [...lines.filter(ground), ...lines.filter((line) => !ground(line))].map((line) => {
+    const pieces = piecesOf(line.rows).map((p) => p.rows);
+    const wash = ground(line) ? pieces.filter((g) => g.length > 1).map((g) => under(at, place.X, g, place.Y(0))).join("") : "";
+    return `<g class="ch-l${line.hue}">${wash ? `<path class="wash" d="${wash}"></path>` : ""}` +
+      `<path class="avg" d="${pieces.map((g) => along(at, g)).join("")}"${dashed(line)}></path></g>`;
+  }).join(""));
+}
+
+// The drawing of several lines, and under it which is which where two have one colour; what has its own is said by its row.
+function linesHtml(lines, width, now) {
+  const alike = lines.filter((a) => lines.some((b) => b !== a && b.kind === a.kind));
+  const key = alike.map((line) => `<span class="nowrap"><svg class="ch-d ch-l${line.hue}" width="20" height="8" aria-hidden="true">` +
+    `<path class="avg" d="M1 4H19"${dashed(line)}></path></svg>${esc(line.name)}</span>`).join(" ");
+  const words = lines.map((line) => `${line.name}: ${wordsOf(line, now).join(", ")}`).join("; ");
+  return `<div class="ch" data-i="lines"><div class="ch-p">${plotLines(lines, width, words)}</div>${key ? `<p class="ch-s ch-k">${key}</p>` : ""}</div>`;
 }
 
 // Which colour is which, of those that the drawing has (a hole is not drawn): a square and its word.
@@ -334,24 +400,31 @@ function keyHtml({ coloured, rows, words }) {
 
 const noData = (name, why) => `<p class="nodata">${name ? `${esc(name)}: ` : ""}no data${why ? ` (${esc(why)})` : ""}</p>`;
 
-function itemHtml(item, i, width, now, said) {
-  const source = said ? `<p class="ch-src">${esc(item.source)}</p>` : "";    // the name is Claude's: what was measured is ours
-  if (!item.rows) return noData(item.name, item.error) + source;
+// The value a line ends at, with the word of its state and, where it is from before the window's end, its time.
+const lastOf = (item, now) => [amount(item.last[1], item.unit), item.word || "", item.old ? `(${when(item.last[0], now)})` : ""];
+
+// What a line says in words: that, since when there is a history, its lowest and its highest.
+function wordsOf(item, now) {
   const at = (what) => (item.timed ? ` (${when(what[0], now)})` : "");
   // one sample: no change could be seen, and its lowest is its highest
   const words = item.count < 2 ? [] : item.low[1] === item.high[1] ? ["no change"]
     : [`lowest ${amount(item.low[1], item.unit)}${at(item.low)}`,
       `highest ${amount(item.high[1], item.unit)}${beyond(item.low[1], item.high[1], item.unit)}${at(item.high)}`];
   if (item.first) words.unshift(`since ${when(item.first, now)}`);
-  const last = amount(item.last[1], item.unit);
-  const then = item.old ? `(${when(item.last[0], now)})` : "";    // from before the window's end, as the server says
-  const is = [last, item.word, then].filter(Boolean).join(" ");
+  return [lastOf(item, now).filter(Boolean).join(" "), ...words];
+}
+
+function itemHtml(item, i, width, now, said) {
+  const source = said ? `<p class="ch-src">${esc(item.source)}</p>` : "";    // the name is Claude's: what was measured is ours
+  if (!item.rows) return noData(item.name, item.error) + source;
+  const [last, word, then] = lastOf(item, now);
+  const words = wordsOf(item, now);
   return `<div class="ch" data-i="${i}">` +
     `<div class="ch-h"><span class="ch-n">${esc(item.name)}</span> <span class="ch-v">${esc(last)}</span>` +
-    `${item.word ? ` <span class="ch-w${item.coloured ? item.tone : " plain"}">${esc(item.word)}</span>` : ""}` +
+    `${word ? ` <span class="ch-w${item.coloured ? item.tone : " plain"}">${esc(word)}</span>` : ""}` +
     `${then ? ` <span class="ch-at">${esc(then)}</span>` : ""}</div>` +
-    (words.length ? `<p class="ch-s">${words.map((w) => `<span class="nowrap">${esc(w)}</span>`).join("&nbsp;· ")}</p>` : "") + keyHtml(item) +
-    `<div class="ch-p">${plot(item, width, `${item.name}: ${[is, ...words].join(", ")}`)}</div>${source}</div>`;
+    (words.length > 1 ? `<p class="ch-s">${words.slice(1).map((w) => `<span class="nowrap">${esc(w)}</span>`).join("&nbsp;· ")}</p>` : "") + keyHtml(item) +
+    `<div class="ch-p">${plot(item, width, `${item.name}: ${words.join(", ")}`)}</div>${source}</div>`;
 }
 
 const DAY_SIGNS = { failed: "✕", mended: "!" };    // beside the colour
@@ -378,6 +451,15 @@ export function readDay([said], i, k, now) {
   return { value: when(said.days[k], now, false), range: said.words[day] };
 }
 
+// A block's drawings: its lines in one, and every other item under it by itself. A metric with no history yet has no line; where
+// none has one, that is said once.
+function drawings(spec, items, width, now, said) {
+  const lines = linesOf(spec, items);
+  const one = Array.isArray(spec.kinds) && !ownNumbers(spec);
+  const alone = items.map((item, i) => (one && (!item.rows || item.unit === "%") ? "" : itemHtml(item, i, width, now, said))).join("");
+  return (lines.length ? linesHtml(lines, width, now) : "") + alone || noData("", (items.find((item) => item.error) || {}).error);
+}
+
 // A block's charts as markup. `width`: of their place, in px; `now`: the hub's time; `range`: the window the detail's row
 // has chosen ("": no row); `said`: the block is Claude's; `hue`: the classes a host's name has beside its own (app.js hueOf).
 export function renderChart(spec, data, { width = 346, now = Date.now() / 1000, range = "", said = false, hue = () => "" } = {}) {
@@ -392,25 +474,35 @@ export function renderChart(spec, data, { width = 346, now = Date.now() / 1000, 
   return (title && (items.length !== 1 || named) ? `<p class="ch-t">${esc(title)}</p>` : "") +
     (range ? `<div class="ranges" role="group" aria-label="How far back">${RANGES.map(([since, label]) =>
       `<button type="button" class="range" data-since="${since}" aria-pressed="${since === range}">${label}</button>`).join("")}</div>` : "") +
-    (items.length ? items.map((item, i) => itemHtml(item, i, width, now, said)).join("") : noData("", "")) +
+    drawings(spec, items, width, now, said) +
     (more ? `<p class="nodata">… ${more} more not shown</p>` : "");
 }
 
 // What stands under a finger or the mouse `px` from the left of drawing `i`: {x, y} of the nearest row there, its value, the
 // word and the tone of its state ("" for none), what it ranges over within its slice ("" when that says the same) and its time.
-// null where nothing is drawn.
+// null where nothing is drawn. Of a drawing of several lines (`i` is "lines"): {x, time, lines}, each line that was measured then
+// with its name, its value, its y and the class of its colour.
 export function readChart(spec, data, i, px, { width, now }) {
-  const item = chartItems(spec, data)[i];
+  const items = chartItems(spec, data);
+  const several = i === "lines" ? linesOf(spec, items) : [];
+  const item = several[0] || items[i];
   if (!item || !item.rows) return null;
-  const { X, Y } = placed(item, width);
-  let best = null;
-  for (const r of item.rows) {
-    if (r.avg !== null && (!best || Math.abs(X(r.x) - px) < Math.abs(X(best.x) - px))) best = r;
-  }
-  const value = amount(best.avg, item.unit);
-  const range = spread(best.lo, best.hi, item.unit);
+  const place = several.length ? placedLines(several, width) : placed(item, width);
+  const { X, Y } = place;
+  const slice = (place.to - place.from) / Math.round(width / 2);
+  const nearest = (rows, x) => rows.reduce((best, r) => (r.avg !== null && (!best || Math.abs(X(r.x) - x) < Math.abs(X(best.x) - x)) ? r : best), null);
+  const best = nearest((several.length ? several : [item]).flatMap((one) => one.rows), px);
   // a slice of days has no time of day; how long one is comes from the slices asked for, not from those that have data
-  const clocked = (item.to - item.from) / Math.round(width / 2) < DAY_S;
-  return { x: X(best.x), y: Y(best.avg), value, word: best.word || "", tone: best.tone || "",
-    range: range === spread(best.avg, best.avg, item.unit) ? "" : range, time: item.timed ? when(best.x, now, clocked) : "" };
+  const time = item.timed ? when(best.x, now, slice < DAY_S) : "";
+  if (several.length) {
+    // a line says nothing in its hole; two lines' slices need not begin alike, so one that ends a slice before still counts
+    const there = (line) => piecesOf(line.rows).find(({ rows: g }) => best.x >= g[0].x - slice && best.x <= g[g.length - 1].x + slice);
+    return { x: X(best.x), time, lines: several.filter(there).map((line) => {
+      const r = nearest(there(line).rows, X(best.x));
+      return { name: line.name, value: amount(r.avg, line.unit), y: Y(r.avg), hue: line.hue };
+    }) };
+  }
+  const range = spread(best.lo, best.hi, item.unit);
+  return { x: X(best.x), y: Y(best.avg), value: amount(best.avg, item.unit), word: best.word || "", tone: best.tone || "",
+    range: range === spread(best.avg, best.avg, item.unit) ? "" : range, time };
 }

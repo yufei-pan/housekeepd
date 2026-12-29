@@ -258,6 +258,45 @@ def test_a_block_of_several_charts_says_its_window():
         assert not [l for l in draw(**alone) if l.startswith("last ")], alone
 
 
+def _machine(answers, width=80, color=False, **spec):
+    """The lines of a machine's graph: `answers` for its CPU, its memory and each GPU, in that order."""
+    n = len(answers)
+    block = {"metrics": ["host.cpu_pct", "host.mem_used_pct", "host.gpu_busy_pct.a", "host.gpu_busy_pct.b"][:n],
+             "names": ["CPU", "Memory", "RX 6600M", "780M"][:n], "kinds": ["cpu", "memory", "gpu", "gpu"][:n], "since": "24h", **spec}
+    said = dict(zip(block["metrics"], answers))
+    return render_stream("```chart\n%s\n```\n" % json.dumps(block), width, color, lambda metric, spec: said[metric]).splitlines()
+
+
+def test_a_block_with_kinds_is_a_line_of_bars_for_each_metric_with_no_numbers():
+    of = lambda values, **how: history_answer(values, "host.cpu_pct", **how)
+    cpu, mem, gpu = of([100] * 1440), of([0] * 720 + [50] * 720), of([0] * 1000 + [None] * 200 + [100] * 240)
+    lines = _machine([cpu, mem, gpu])
+    assert [l.rstrip() for l in lines] == ["CPU       %s  24 h" % ("█" * 40), "Memory    " + "▁" * 20 + "▅" * 20,
+                                           "RX 6600M  " + "▁" * 28 + " " * 5 + "█" * 7]
+    painted = _machine([cpu, mem, gpu], color=True)    # each in its kind's colour, its name too
+    for line, hue in zip(painted, ("blue", "lime", "pink")):
+        assert line.startswith("\x1b[38;5;%dm" % term.HUE_CODES[hue]), line
+    assert "24 h" not in _machine([cpu, mem], since=None, **{"from": "2026-11-01"})[0] and "7 days" in _machine([cpu], since="7d")[0]
+    # narrower: the bars give way down to an hour a column, then the window goes, then the bars again
+    widths = [[len(l.rstrip()) for l in _machine([cpu, cpu], w)] for w in (80, 40, 38, 37, 20, 16)]
+    assert widths == [[54, 48], [40, 34], [38, 32], [37, 37], [20, 20], [16, 16]]
+
+
+def test_a_metric_with_no_history_has_no_line_and_one_that_is_no_percentage_its_own():
+    five = history_answer([5] * 60, "host.cpu_pct")
+    assert [l.split("  ")[0] for l in _machine([five, history_answer([], "host.mem_used_pct"), None])] == ["CPU"]
+    assert _machine([None, history_answer([], "x.y_pct")]) == ["(no data)"]
+    volts = history_answer([5] * 60, "x.y_v")
+    assert [l.split("  ")[0] for l in _machine([five, volts, five], title="T")] == ["T", "CPU", "RX 6600M", "Memory 5 V"]
+    # one window for all of them: a GPU that came an hour ago stands at the end
+    young = history_answer([100] * 60, "x.y_pct")
+    lines = _machine([history_answer([100] * 1440, "x.y_pct"), young])
+    assert lines[1].rstrip() == "Memory  " + " " * 38 + "██", lines
+    # a value past the end is drawn at it, a word that is no kind has no colour, and fewer kinds than metrics is no error
+    over = _machine([history_answer([250] * 60, "x.y_pct"), five], color=True, kinds=["tape"])
+    assert over[0].startswith("CPU     █") and over[1].startswith("Memory  ▁")
+
+
 def test_a_charts_bars_stand_on_its_scale_and_a_hole_is_blank():
     bars = lambda values, metric="power.soc_pct", **how: term.over_time(history_answer(values, metric, **how), 24)
     assert set(bars([74, 75, 76] * 20)) == {"▆"}    # percents stand on 0 to 100: a day of 74 to 76 is no swing

@@ -3722,3 +3722,21 @@ entries go last, in the same commit as the change:
 - Lesson: a reading belongs to the thing it is of: make the card, and the tool's scope, the thing that people think in (a
   machine), not the program that reads it. A metric of something a machine can have two of ends in which one it is, from the
   first day. What must be there is said in data, not by where a check happens to run.
+
+## 2026-12-29 Lines of one unit share a drawing, and the words for a colour are the ones a bar has
+- Changed: a history chart block takes `kinds` beside `metrics`, a list of the words a bar takes (`cpu`, `memory`, `gpu`,
+  `disk`, `plan`): its metrics in percent are the lines of one drawing from 0 to 100, on the page and in the terminal, each in the
+  colour of its kind's bar. A block without it is drawn as before, byte for byte; a client from before the change draws a block
+  that has it as a drawing for each metric. The colours of two kinds changed: memory is lime (it was violet), a paid plan violet
+  (it was lime). `GET /api/history` answers as before, in 5 ms where it took 18, and a view of `hk` that is drawn again and again
+  asks for each history once a minute.
+- Why we had to change: the user wanted CPU, memory and each GPU of a machine "in the same graph with different color", to "see it
+  in a glance". With a drawing for each, eight machines would have been 19 of them.
+- Original design was wrong because: "each series gets its own drawing" was right for volts, percent and load, which share no
+  axis, and was applied to those that do. The colours of the kinds of bar were chosen to be told apart as bars, each beside its
+  name; as two thin lines that cross, blue and violet are one colour to one man in twelve. And each request asked which hosts have a
+  metric by reading all of that metric's rows, which nobody noticed while a page had three charts.
+- Lesson: whether things share a drawing follows from their unit, so let the block say what each is and the client decide by the
+  unit. Before a colour gets a second use, check the pairs that meet there, for every kind of eye, by a number a test can hold.
+  Before something that asks the server goes on every card, count what one drawing of the whole view asks, and time it on the
+  real store.

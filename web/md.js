@@ -186,15 +186,19 @@ const BAR = /\{\{[ \t]*bar[ \t]*:[ \t]*(-?[0-9]+(?:\.[0-9]+)?)[ \t]*(?:\/[ \t]*(
 // has it (blocks.py BAR_HUES). Another word's bar, or a bare one's, is the page's blue.
 export const HUES = new Set(["blue", "violet", "pink", "cyan", "lime", "clay", "plum", "slate"]);
 const BAR_HUES = new Map([["cpu", "blue"], ["memory", "lime"], ["gpu", "pink"], ["disk", "cyan"], ["plan", "violet"]]);
+// The class of a kind's colour, "" for a word that is none.
+export function kindClass(kind) {
+  const hue = BAR_HUES.get(String(kind ?? "").toLowerCase());
+  return hue ? ` h-${hue}` : "";
+}
 const ONE_BAR = new RegExp(`^${BAR.source}$`, "i");
 
 // Lengths in percent, so it is as wide as style.css makes it. Under the mark a wider line in the card's own colour keeps it
 // apart from the bar.
 function bar(value, mark, kind) {
-  const hue = BAR_HUES.get(String(kind ?? "").toLowerCase());
   const end = (n) => `${Math.min(100, Math.max(0, Number(n)))}%`;
   const line = (cls) => `<line class="${cls}" x1="${end(mark)}" x2="${end(mark)}" y1="-3" y2="13"></line>`;
-  return `<svg class="bar${hue ? ` h-${hue}` : ""}" role="img" aria-label="${end(value)}${mark === undefined ? "" : `, mark at ${end(mark)}`}">` +
+  return `<svg class="bar${kindClass(kind)}" role="img" aria-label="${end(value)}${mark === undefined ? "" : `, mark at ${end(mark)}`}">` +
     `<rect class="bar-all" width="100%" height="10" rx="3"></rect><rect class="bar-full" width="${end(value)}" height="10" rx="3"></rect>` +
     `${mark === undefined ? "" : line("bar-gap") + line("bar-mark")}</svg>`;
 }
@@ -338,7 +342,8 @@ function table(rows, ctx) {
   if (head && head.some(Boolean)) h += "<thead><tr>" + head.map((c, i) => `<th${note(i)}>${inline(c, ctx)}</th>`).join("") + "</tr></thead>";
   h += "<tbody>" + body.map((r) => "<tr>" + r.map((c, i) => `<td${isBar(c) ? ' class="barcell"' : note(i)}>${inline(c, ctx)}</td>`).join("") + "</tr>")
     .join("") + "</tbody></table>";
-  return `<div class="table${noted ? ` noted n${last}` : ""}${body.some((r) => r.some(isBar)) ? " barred" : ""}">${h}</div>`;
+  const barred = body.some((r) => r.some(isBar));
+  return `<div class="table${noted ? " noted" : ""}${noted || (barred && last === 3) ? ` n${last}` : ""}${barred ? " barred" : ""}">${h}</div>`;
 }
 
 function markdown(body, ctx) {

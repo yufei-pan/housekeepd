@@ -798,6 +798,7 @@ const chartSizes = typeof ResizeObserver === "function" ? new ResizeObserver((se
 })) : null;
 const CHART_PX = 186;    // a drawing with its words, the most common height: the text under a chart that loads doesn't jump
 const KEY_PX = 20;    // the line that says which colour is which, of a chart with a state
+const LINES_PX = 114;    // a drawing of several lines, which has no words over it
 const DAY_PX = 21;    // and a row of days
 
 function historyUrl(metric, state, spec, since, points) {
@@ -934,7 +935,7 @@ function fillChart(fig, plot, ranged) {
   }
   const hosts = lastStatus && lastStatus.hosts ? lastStatus.hosts.length : 1;    // one result of days is every host's, most often
   const { metrics, states } = chartMetrics(spec);
-  plot.style.minHeight = `${ofDays(spec) ? (hosts + metrics.length) * DAY_PX
+  plot.style.minHeight = `${ofDays(spec) ? (hosts + metrics.length) * DAY_PX : Array.isArray(spec.kinds) ? LINES_PX
     : metrics.length * CHART_PX + states.filter(Boolean).length * KEY_PX}px`;
   if (c.ranged) {
     plot.addEventListener("click", (e) => {
@@ -949,7 +950,7 @@ function fillChart(fig, plot, ranged) {
 }
 
 // The value under a finger or the mouse: a line at the nearest moment, a dot on the value and a box with both, inside the
-// drawing. On a card only a mouse reads: a finger's tap opens the card.
+// drawing; in one of several lines, a dot on each and all of their values. On a card only a mouse reads: a finger's tap opens the card.
 function readUnder(c, e) {
   const box = e.target.closest(".ch-p");
   if (!box) unread();
@@ -959,20 +960,25 @@ function readUnder(c, e) {
     showDay(c, data, box, e.clientX);
     return;
   }
-  const at = readChart(c.spec, data, Number(box.parentNode.dataset.i), e.clientX - box.getBoundingClientRect().left,
+  const at = readChart(c.spec, data, box.parentNode.dataset.i, e.clientX - box.getBoundingClientRect().left,
     { width, now: serverNow() });
   if (!at) return;
   const line = el("div", { class: "ch-x" });
-  const dot = el("div", { class: `ch-dot${at.tone}` });
-  const tip = el("div", { class: "ch-tip" }, el("b", {}, at.value),
-    ...[at.word, at.time].filter(Boolean).map((s) => el("span", {}, ` ${s}`)), at.range ? el("div", {}, at.range) : null);
+  const dots = (at.lines || [at]).map(({ y, tone, hue }) => {
+    const dot = el("div", { class: `ch-dot${hue === undefined ? tone : ` ch-l${hue}`}` });
+    dot.style.left = `${at.x}px`;
+    dot.style.top = `${y}px`;
+    return dot;
+  });
+  const tip = at.lines ? el("div", { class: "ch-tip" }, el("span", {}, at.time),
+    ...at.lines.map((l) => el("div", {}, el("span", { class: `ch-c ch-l${l.hue}` }), l.name, " ", el("b", {}, l.value))))
+    : el("div", { class: "ch-tip" }, el("b", {}, at.value),
+      ...[at.word, at.time].filter(Boolean).map((s) => el("span", {}, ` ${s}`)), at.range ? el("div", {}, at.range) : null);
   if (reading && reading.c !== c) unread();
   for (const old of reading ? reading.els : []) old.remove();
-  reading = { c, els: [line, dot, tip] };
-  box.append(line, dot, tip);
+  reading = { c, els: [line, ...dots, tip] };
+  box.append(line, ...dots, tip);
   line.style.left = `${at.x}px`;
-  dot.style.left = `${at.x}px`;
-  dot.style.top = `${at.y}px`;
   const room = tip.offsetWidth + 10;    // beside the line, on the side that has the room
   tip.style.left = `${Math.max(0, Math.min(at.x + room <= width ? at.x + 10 : at.x - room, width - room + 10))}px`;
 }

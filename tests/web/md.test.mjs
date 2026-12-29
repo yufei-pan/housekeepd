@@ -417,6 +417,86 @@ test("what a slice ranges over is drawn where it shows, and a finger reads it", 
   assert.deepEqual(readChart({ series: { a: [5, 7, 9] } }, null, 0, 9999, { width: 340, now: NOON }).time, "");
 }));
 
+// One drawing of several lines: a machine with its CPU, its memory and its GPUs.
+const MACHINE = { metrics: ["cpu_pct", "mem_used_pct", "gpu_busy_pct.a", "gpu_busy_pct.b"], names: ["CPU", "Memory", "RX 6600M", "780M"],
+  kinds: ["cpu", "Memory", "gpu", "gpu"] };
+const machine = (n) => ({ metrics: MACHINE.metrics.slice(0, n), names: MACHINE.names.slice(0, n), kinds: MACHINE.kinds.slice(0, n) });
+const lineOf = (h, hue) => [...h.matchAll(new RegExp(`<g class="ch-l h-${hue}">(.*?)</g>`, "g"))].map((m) => m[1]);
+
+test("a block with kinds is one drawing from 0 to 100, each metric a line in the colour of its bar", () => inZone(() => {
+  const days = (v) => answer(every(145, () => v));
+  const h = renderChart(machine(3), [days(100), days(25), days(0)], { width: 332, now: NOON });
+  assert.deepEqual([...h.matchAll(/<div class="ch" data-i="([^"]*)">/g)].map((m) => m[1]), ["lines"]);
+  assert.equal((h.match(/<svg/g) || []).length, 1);
+  assert.match(h, /<svg class="plot-svg" width="332" height="104"/);
+  assert.equal(texts(h), "");    // no heading and no key: the rows under it say the rest
+  assert.deepEqual([labels(h, "ylabel"), labels(h, "tlabel")], [["0", "50", "100"], ["18:00", "00:00", "06:00", "12:00"]]);
+  // memory first, with a light wash under it; the others are lines alone, and none has a band
+  assert.deepEqual([...h.matchAll(/<g class="ch-l([^"]*)">/g)].map((m) => m[1]), [" h-lime", " h-blue", " h-pink"]);
+  const ys = (hue) => new Set([...lineOf(h, hue)[0].match(/class="avg" d="([^"]*)"/)[1].matchAll(/ ([\d.]+)/g)].map((m) => Number(m[1])));
+  assert.deepEqual([ys("blue"), ys("lime"), ys("pink")], [new Set([8]), new Set([65]), new Set([84])]);
+  assert.equal((h.match(/class="wash"/g) || []).length, 1);
+  assert.ok(lineOf(h, "lime")[0].startsWith('<path class="wash"') && !/class="(band|last)"/.test(h) && !h.includes("dasharray"));
+  assert.equal(attr(h, "svg", "aria-label")[0], "CPU: 100 %, no change; Memory: 25 %, no change; RX 6600M: 0 %, no change");
+  const moved = renderChart(machine(1), [answer(every(145, (i) => i / 2))], { width: 332, now: NOON });
+  assert.equal(attr(moved, "svg", "aria-label")[0], "CPU: 72 %, lowest 0 % (yesterday 13:00), highest 72 % (12:00)");
+}));
+
+test("two lines of one kind are told apart by a dash and a key, and only then", () => {
+  const data = Array.from({ length: 4 }, (_, i) => answer(every(20, () => i)));
+  const h = renderChart(MACHINE, data, { width: 332, now: NOON });
+  const [first, second] = lineOf(h, "pink");
+  assert.ok(!first.includes("dasharray") && /class="avg"[^>]* stroke-dasharray="[\d ]+"/.test(second));
+  assert.equal(texts(h), "RX 6600M 780M");
+  const key = h.match(/<p class="ch-s ch-k">.*<\/p>/)[0];
+  assert.deepEqual([...key.matchAll(/<svg class="ch-d ch-l h-pink"[^>]*>(.*?)<\/svg>/g)].map((m) => m[1].includes("dasharray")), [false, true]);
+  // one of the two has no history yet: one line, nothing to tell apart
+  for (const none of [{ error: "no history for it" }, answer([])]) {
+    const alone = renderChart(MACHINE, [data[0], data[1], none, data[3]], { width: 332, now: NOON });
+    assert.ok(!alone.includes("ch-k") && !alone.includes("dasharray") && lineOf(alone, "pink").length === 1);
+  }
+  const three = renderChart({ metrics: ["a", "b", "c"], names: ["<b>", "B", "C"], kinds: ["gpu", "gpu", "gpu"] }, data, { now: NOON });
+  assert.equal(new Set(lineOf(three, "pink").map((l) => (l.match(/dasharray="([^"]*)"/) || [])[1])).size, 3);
+  assert.ok(three.includes("&lt;b&gt;") && !three.includes("<b>"));
+});
+
+test("a metric with no history has no line, one that is no percentage a drawing of its own, and a hole stays one", () => {
+  const five = answer(every(20, () => 5));
+  assert.equal(texts(renderChart(machine(3), [{ error: "no history for cpu_pct" }, answer([]), answer([])])), "no data (no history for cpu_pct)");
+  assert.equal(texts(renderChart(machine(2), [answer([]), answer([])])), "no data");
+  const mixed = renderChart({ ...machine(3), title: "T" }, [five, answer(every(20, () => 60), { unit: "°C", scale: [50, 60, 70] }), five], { now: NOON });
+  assert.deepEqual([...mixed.matchAll(/data-i="([^"]*)"/g)].map((m) => m[1]), ["lines", "1"]);
+  assert.equal(texts(mixed), "T Memory 60 °C no change");
+  assert.deepEqual(lineOf(mixed, "blue").length + lineOf(mixed, "pink").length, 2);
+  // a value past the end stands at it, and a word that is no kind has the page's own colour
+  const odd = renderChart({ metrics: ["a", "b"], kinds: ["tape"] }, [answer(every(20, () => 250)), five], { width: 332, now: NOON });
+  assert.match(odd, /<g class="ch-l"><path class="avg" d="M1\.0 8\.0L/);
+  const holed = every(9, () => 5).map((p, i) => (i === 4 ? [p[0], null, null, null] : p));
+  const h = renderChart(machine(2), [answer(holed), answer(holed)], { width: 332, now: NOON });
+  for (const hue of ["blue", "lime"]) assert.equal(lineOf(h, hue)[0].match(/class="avg" d="([^"]*)"/)[1].split("M").length - 1, 2);
+  // without kinds, and in a tool's own numbers, all is as it was
+  const { kinds, ...plain } = machine(2);
+  assert.equal((renderChart(plain, [five, five], { now: NOON }).match(/class="ch-h"/g) || []).length, 2);
+  assert.equal(renderChart({ series: { a: [1, 2] }, kinds }, null, {}), renderChart({ series: { a: [1, 2] } }, null, {}));
+});
+
+test("a finger reads every line of a drawing at one moment, and none in its hole", () => inZone(() => {
+  const at = (px, data, spec = MACHINE) => readChart(spec, data, "lines", px, { width: 332, now: NOON });
+  const data = [10, 20, 30, 40].map((v) => answer(every(145, (i) => v + (i > 100 ? 5 : 0))));
+  const end = at(9999, data);
+  assert.deepEqual([end.time, end.lines.map((l) => [l.name, l.value, l.hue])], ["12:00",
+    [["CPU", "15 %", " h-blue"], ["Memory", "25 %", " h-lime"], ["RX 6600M", "35 %", " h-pink"], ["780M", "45 %", " h-pink"]]]);
+  assert.deepEqual([end.x, end.lines[0].y], [302, 8 + 0.85 * 76]);
+  assert.deepEqual([at(-5, data).time, at(-5, data).lines[0].value], ["yesterday 13:00", "10 %"]);
+  // the second GPU came an hour ago, and memory was not measured in the middle
+  data[1] = answer(every(145, () => 20).map((p, i) => (i > 60 && i < 90 ? [p[0], null, null, null] : p)));
+  data[3] = answer(every(7, () => 40), { first: NOON - 3600 });
+  assert.deepEqual(at(150, data).lines.map((l) => l.name), ["CPU", "RX 6600M"]);
+  assert.deepEqual(at(20, data).lines.map((l) => l.name), ["CPU", "Memory", "RX 6600M"]);
+  assert.equal(at(300, data).lines.length, 4);
+  assert.equal(at(100, [answer([]), answer([]), answer([]), answer([])]), null);
+}));
+
 test("the wash under a line stands on zero, or on the scale's end where zero isn't on it", () => {
   const base = (scale, unit) => attr(renderChart({ metric: "m" }, [answer(every(3, () => scale[1]), { scale, unit })]), "path", "d")[0].split(" ").at(-1);
   assert.equal(base([-100, 0, 100], "A"), "60.0Z");
@@ -474,7 +554,7 @@ test("only a history chart of known keys is drawn in Claude's words: anything el
   for (const no of [{ series: { a: [1] } }, { metric: "a.b", series: { a: [1] } }, { metric: "a.b", note: "read me" }, "{", "[]", "7", "null", "{}",
     { title: "T" }, { metric: "" }, { metric: 7 }, { metric: "a.b", since: 7 }, { metric: "a.b", title: { x: 1 } }, { metric: "a.b", metrics: ["a.b"] },
     { metrics: [] }, { metrics: ["a", 7] }, { metrics: Array(9).fill("a.b") }, { metrics: ["a.b"], names: ["N", "one more"] },
-    { metrics: ["a.b"], name: "N" }, { metric: "a.b", names: ["N"] }, { metric: "a.b", state: PUMP }, { metric: "a.b", state: "a.c" }, { metric: "a.b", since: "7d", from: "2026-11-01" }]) {
+    { metrics: ["a.b"], name: "N" }, { metric: "a.b", names: ["N"] }, { metric: "a.b", state: PUMP }, { metrics: ["a.b"], kinds: ["cpu"] }, { metric: "a.b", state: "a.c" }, { metric: "a.b", since: "7d", from: "2026-11-01" }]) {
     assert.equal(saidChart(seg(no)), null, JSON.stringify(no));
   }
   assert.equal(saidChart(seg({ metric: "a.b" }, "chart and words")), null);    // words on the fence's line would go unseen
@@ -731,6 +811,9 @@ test("a bar is drawn from its numbers alone, and one alone in its cell gives its
   assert.ok(table.startsWith('<div class="table noted n2 barred"><table><tbody><tr><td>A</td><td class="barcell"><svg'), table);    // no head to draw
   assert.equal(table.match(/barcell/g).length, 1);
   assert.ok(!renderMarkdown("| a | b |\n|---|---|\n| {{ok:c}} | d |", {}).includes("barred"));
+  // a host card's rows, a name, a bar, a number and some words, are marked: on a phone the words may take a second line
+  assert.ok(renderMarkdown("| CPU | {{bar:5 cpu}} | 5% | 50 °C |", {}).startsWith('<div class="table n3 barred">'));
+  assert.ok(renderMarkdown("| CPU | {{bar:5 cpu}} | 5% |", {}).startsWith('<div class="table barred">'));
   assert.equal(renderMarkdown("| {{bar:5}} | a |", { textOnly: true }), '<div class="table"><table><tbody><tr><td>{{bar:5}}</td><td>a</td></tr></tbody></table></div>');
   assert.equal(renderMarkdown("```status\nwarn [k] {{bar:5}}\n```", {}).includes("<svg"), false);
 });

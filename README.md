@@ -1137,7 +1137,9 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   `metric` and `name`, or `metrics` and `names` for up to eight, one under the other, over `since` (`24h`, `7d`) or `from`
   and `to`, with a `title` over them. `"state": {"metric": "mytool.pump", "on": "filling", "off": "draining"}` (`states`, a
   list with null for none, beside `metrics`) colours the line by a second metric of that host that is stored as 1 or 0:
-  green where it was 1, blue where it was 0, and the word beside the last value. Or the tool's own numbers,
+  green where it was 1, blue where it was 0, and the word beside the last value. `"kinds": ["cpu", "memory", "gpu"]` beside
+  `metrics`, the words a bar takes, makes the metrics in percent the lines of one graph from 0 to 100, each in the colour of its
+  bar: put it over the rows that say the numbers, as it has no words of its own. Or the tool's own numbers,
   `{"title": ..., "series": {"grid": [1, 5, 3]}}`; or how each of the last days ended,
   `{"days": 14, "metrics": ["mytool.ok"], "names": [""]}`, for a metric that is 1 while the last run went well and 0 after
   one that failed: a row of squares for each host that has it, red for a failed day. A metric's

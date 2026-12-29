@@ -230,7 +230,8 @@ rises then. A stopped filesystem with recorded errors gets both findings, neithe
 stopped, this one that it has errors. A count that can't be read (no file under that name, an unreadable one, text that
 is not a decimal number) is `unknown [fserrors:<mount>]`, which holds an open finding and opens none.
 
-**The card's bars.** The host card opens with what is in use, a row each: the CPU with its temperature, the memory with what is
+**The card's graph and its bars.** The host card opens with one graph of the last 24 hours, a line each for the CPU, the memory and
+every GPU (*Several lines in one drawing*), and under it, in the same colours, with what is in use now, a row each: the CPU with its temperature, the memory with what is
 free, each GPU, and each of the three fullest disks with what is free (name, bar, percent in its colour). Under them stand the
 lines of what else there is of the CPU and the memory, the disks' health and the network.
 
@@ -251,8 +252,9 @@ fill is its fill, and a mergerfs pool says which they are in its daemon's comman
 globs, before its mount point, matched part by part as glob(3) expands them for mergerfs: a `*` stops at a `/`). Nor has a
 filesystem under 2 GiB (`SMALL_FS`): boot partitions and the system's own mounts,
 which nobody fills. Findings are judged of all of them, as before. A host with no disk of its own (its root read-only) has no
-row. In its detail one chart block shows the last 24 hours of CPU, memory and, where the host has one, CPU temperature; the
-GPU card's detail has its temperature, power, memory and, with a model server, its tokens a second.
+row. The detail has the same graph and rows, and under them a second block of charts, one below the other: the CPU's
+temperature, each GPU's temperature, power and memory, and a model server's tokens a second, of those that the host has, at most
+eight (`CHARTS_MAX`).
 
 **The disks' metrics and `disk-trend`.** The host card writes `disk_pct.<name>` for each mount whose fill read answers
 some bytes used or available, `inode_pct.<name>` where that filesystem has an inode table (btrfs and vfat have none),
@@ -1250,7 +1252,9 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   metric; without one it is the metric's own, and one chart alone goes by the block's `title`. A history chart may name a
   `state` too, a second metric of the host that is stored as 1 or 0, with a word for each: `{"metric": "tank.pump", "on":
   "filling", "off": "draining"}` (without words "on" and "off"), or beside `metrics` a list `states` in their order, null
-  where there is none; the line is then coloured by it. A chart in Claude's words has none. What a chart says is under
+  where there is none; the line is then coloured by it. With `kinds` beside `metrics`, a list of the words a bar takes (`cpu`,
+  `memory`, `gpu`, `disk`, `plan`), those of its metrics that are in percent are the lines of one drawing; one that isn't is
+  drawn by itself, as without it. A chart in Claude's words has neither. What a chart says is under
   *A metric's history*, how it is drawn under *Charts on the page*.
 - `log`: lines shown as they are, in a box, under the title that may follow the word (`log <title>`). The page folds all
   but the last 20 (`md.js` `LOG_FOLD`). A terminal draws every line of a run's output; only a box of `hk dashboard` cuts a
@@ -3603,6 +3607,22 @@ it, a chart that loads holds its height, a reader who follows the panel's end st
 a housekeepd that doesn't answer takes no drawing away. A tool's own numbers are drawn once. What one chart throws is said
 in that chart alone.
 
+**Several lines in one drawing** (`linesHtml`; the user's words, 2026-12-29: "should we show cpu, each gpu and memory in the same
+graph with different color? ... wanna to see it in a glance", and their pick that day, "graph and bars (Recommended)": the bars
+under it say how full things are now, and their colours which line is which). A block with `kinds` draws its metrics in percent as
+lines on one axis from 0 to 100, each in its kind's colour, the colour of its bar (`BAR_HUES`). It is 104 px high, lines at 0, 50
+and 100 included, and has no heading, no band around a line and no dot at its end: the rows under it have the names and the
+numbers. Memory, which moves slowly, has a light wash under it and stands behind the others. Two lines of one kind (a machine
+with two GPUs) are a whole and a dashed one, and only then a key under the drawing says which is which. All lines share one
+window, the longest of theirs, so one that began an hour ago stands at the end. A metric with no history yet has no line, and
+where none has one the block says "no data" once. The mouse or a finger reads all of them at one moment: the time, and each name
+with its value; a line in a hole then is left out. For a screen reader the drawing says of each line what stands over a drawing
+of one: its last, lowest and highest value.
+
+The rows of such a card, a name, a bar, a number and some words (`md.js` marks a table of four such columns `n3 barred`), are cut
+nowhere: in a card too narrow for all four, the words go onto a second line before one that has a colour (`51 °C ·`, then
+`VRAM 11%`), and a name longer than 45% of the row breaks.
+
 A chart of days (`daysHtml`) is a row of squares for each result, its name before it: a failed day is red with a `✕`, a mended
 one amber with a `!`, a good one a light green, a day with no sample an outline. Under them stands what those that ask for a
 word mean, when one is there. The mouse, or a finger in a card's detail, reads a square's day and its word. It is one request
@@ -3998,9 +4018,14 @@ word behind the value (`Tank 72 % filling`); the bars have no colours. The bars 
 there is room; in a narrow place they give way down to 24 (one an hour of a day), then the lowest goes, then the state's word,
 then the range, then since when, then the bars again, down to 8. A block of several charts that counts back has
 `last 24 h` (or its `since`) over it. A chart of days is a sign a day, `-·····x····!·` (not measured, good, failed, mended),
-as many rows side by side as fit, over a line that says what the signs mean (`term._days`). A history chart asks for at most 8 metrics, in
+as many rows side by side as fit, over a line that says what the signs mean (`term._days`). A block with `kinds` is a row for each
+of its lines, its name and its bars in its kind's colour from 0 to 100, all over one window (`term._chart_lines`): no numbers,
+since the rows under it say them, and the window (`24 h`) stands behind the first row where the bars keep an hour a column beside
+it. A history chart asks for at most 8 metrics, in
 the terminal as on the page, and says how many it left out: each is a request to the daemon (`term.MAX_METRICS`,
-`web/chart.js`).
+`web/chart.js`). A dashboard of eight hosts with a graph each asks about 20 times, 0.1 s in all (measured 2026-12-29), and a view
+that is drawn again and again (`--watch`, `hk tui`) asks for each once a minute, as the page does (`cli.HISTORY_S`): at a frame
+every 2 s it would else keep the daemon busy for 5% of a core.
 
 Three verbs exist so a permission rule can let them through with no tap: two only read, and the third only answers the
 agent's own note. `hk show` prints what `hk cases` and `hk case <id>` print (`cli.case_text`, which `hk tui` shows too: a

@@ -350,6 +350,19 @@ button.action.reads { border-color: var(--line); font-weight: inherit; }    /* a
 .barred td.barcell { width: 100%; min-width: 48px; vertical-align: middle; }
 .barred td.barcell .bar { display: block; width: 100%; max-width: none; }
 .table.barred td:last-child:not(:first-child, .note) { white-space: nowrap; min-width: 0; }
+/* A name, a bar, a number and some words (a host card's rows): where a phone's card is too narrow for all four, the words go
+   onto a second line before one that has a colour ("VRAM 100%"), and a name longer than 45% of the row breaks, which leaves
+   those their 60 px: nothing is cut and nothing scrolls. */
+@supports (grid-template-columns: subgrid) {
+  .barred.n3:not(.noted) { container-type: inline-size; }
+  .barred.n3:not(.noted) table { display: grid; grid-template-columns: max-content minmax(48px, 1fr) max-content auto; }
+  .barred.n3:not(.noted) :is(thead, tbody) { display: contents; }
+  .barred.n3:not(.noted) tr { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; }
+  .barred.n3:not(.noted) td.barcell { width: auto; display: flex; align-items: center; height: calc(1lh + 2px); }    /* beside the first line */
+  .barred.n3:not(.noted) td:first-child { max-width: 45cqw; white-space: normal; overflow-wrap: anywhere; }
+  .table.barred.n3:not(.noted) td:last-child { white-space: normal; overflow-wrap: normal; padding-right: 0; }
+  .barred.n3:not(.noted) td:last-child [class^="c-"] { white-space: nowrap; }
+}
 /* A column of notes (md.js table), in a card or a panel on a phone: each has a line of its own under its row, over the
    whole width and muted, and the columns before it stay in line. 420 px: a phone's card is up to 404 wide inside, a
    laptop's 434, where most notes fit beside the rest. */
@@ -406,6 +419,8 @@ figure.chart { margin: 8px 0; }
 /* a line that has a state: green where it is on, blue as any other line where it is off, grey where it isn't known */
 .plot .on { --ink: var(--green); }
 .plot .unknown { --ink: var(--grey); }
+/* one of several lines in a drawing, with its part of the key and of what is read: its kind's colour, a bar's (blue for a word that is none) */
+.ch-l[class*="h-"] { --ink: var(--h); }
 .ch { margin: 10px 0 6px; }
 .plot > .ch:first-child { margin-top: 4px; }
 .ch-t { color: var(--text); font-weight: 600; margin: 4px 0; }
@@ -419,6 +434,7 @@ figure.chart { margin: 8px 0; }
 .md .ch-src { font-family: var(--mono); }
 .ch-k .nowrap { margin-right: 12px; }
 .ch-c { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 3px; background: var(--ink); }
+.ch-d { margin-right: 6px; vertical-align: middle; }
 /* The drawing: its text is the page's, at its own size, since the drawing is made for the width it has. A finger that goes up
    or down on it scrolls what it is in; one that goes sideways reads the line. On a card it is part of the card's tap. */
 .ch-p { position: relative; touch-action: pan-y; -webkit-user-select: none; user-select: none; cursor: crosshair; }
@@ -430,7 +446,7 @@ figure.chart { margin: 8px 0; }
 .plot-svg .grid { stroke: var(--line); stroke-width: 1; }
 .plot-svg .wash { fill: var(--ink); opacity: 0.1; }
 .plot-svg .band { fill: var(--ink); opacity: 0.25; }    /* more than the wash: a spike in it is one or two pixels wide */
-.plot-svg .avg { fill: none; stroke: var(--ink); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.plot .avg { fill: none; stroke: var(--ink); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 .plot-svg .last { fill: var(--ink); stroke: var(--surface); stroke-width: 2; }
 /* What a finger or the mouse reads (app.js readUnder): the line at the moment, the dot on the value, the box with both. */
 .ch-x { position: absolute; top: 8px; bottom: 20px; width: 1px; background: var(--muted); pointer-events: none; }

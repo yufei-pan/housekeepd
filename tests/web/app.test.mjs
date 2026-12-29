@@ -2467,6 +2467,28 @@ test("a chart holds its place's height while it loads, and lets it go once drawn
   }, async () => (await held, {}));
 });
 
+test("a drawing of several lines holds the height of one, and is read as one", () => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  return withCharts(async ({ asked, at }) => {
+    gets.keptAnswer = { ...KEPT, output: CHART({ metrics: ["lines.cpu", "lines.mem"], names: ["CPU", "Memory"], kinds: ["cpu", "memory"], since: "24h" }) };
+    await openCve(true);
+    const [fig] = at(panelBody());
+    assert.equal(fig.plot.style.minHeight, "114px");
+    release();
+    await settle();
+    assert.deepEqual(asked.map((q) => q.metric), ["lines.cpu", "lines.mem"]);
+    assert.match(fig.plot.html, /class="ranges".*<div class="ch" data-i="lines">/);    // a detail's row of ranges works on it
+    const added = [];
+    const box = { className: "ch-p", parentNode: { dataset: { i: "lines" } }, getBoundingClientRect: () => ({ left: 0 }), append: (...els) => added.push(...els) };
+    fig.plot.on.pointermove({ target: { closest: (sel) => (sel === ".ch-p" ? box : null) }, pointerType: "touch", clientX: 9999 });
+    assert.deepEqual(added.map((e) => e.className), ["ch-x", "ch-dot ch-l h-blue", "ch-dot ch-l h-lime", "ch-tip"]);
+    assert.match(added[3].textContent, /^\d\d:\d\dCPU 1 %Memory 2 %$/);
+    listeners.pointerdown({ target: panelBody() });
+    assert.equal(added.filter((e) => e.parentNode).length, 0);
+  }, async () => (await held, {}));
+});
+
 test("a chart asked for a while ago stands at once, while the new answer is on its way", () => {
   const realNow = Date.now;
   let ahead = 0;

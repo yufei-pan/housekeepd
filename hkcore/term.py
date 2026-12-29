@@ -14,7 +14,7 @@ import unicodedata
 from types import SimpleNamespace
 
 from hkcore import charts
-from hkcore.blocks import (BAR, DESCRIPTION_LEAD, SPAN, SPAN_LEVELS, Settler, bar_of, bidi_escaped, lines, parse, segments,
+from hkcore.blocks import (BAR, BAR_HUES, DESCRIPTION_LEAD, SPAN, SPAN_LEVELS, Settler, bar_of, bidi_escaped, lines, parse, segments,
                            span_level, verdict_text)
 from hkcore.config import HUES, find_host
 
@@ -583,13 +583,33 @@ def _days(out, spec, width, history, wrap_to, hues=None):
         _emit(out, "\u00a0 ".join("%s %s" % (DAY_SIGNS[d][0], said["words"][d]) for d in there), "dim", wrap_to)
 
 
+def _chart_lines(out, lines, room, window, wrap_to):
+    """Several lines of one drawing, [(name, kind, an answer of GET /api/history)]: a row for each, its name and its bars from 0
+    to 100 in its kind's colour, over one window, which the first row says (`24 h`) where the bars have an hour a column beside
+    it. No numbers: the rows under it say them."""
+    names = [clip(safe(name), max(1, room - 2 - BARS_MIN)) for name, _, _ in lines]
+    wide = max(map(vwidth, names))
+    window = "  " + window if window else ""
+    if room - wide - 2 - vwidth(window) < BARS_WITH_WORDS:
+        window = ""
+    cols = max(BARS_MIN, min(BARS, room - wide - 2 - vwidth(window)))
+    of = {"from": min(data["from"] for _, _, data in lines), "to": max(data["to"] for _, _, data in lines), "scale": [0, 100]}
+    for name, (_, kind, data) in zip(names, lines):
+        points = [[p[0]] + [None if v is None else min(100, max(0, v)) for v in p[1:4]] for p in data["points"]]
+        row = "%s%s  %s" % (name, " " * (wide - vwidth(name)), over_time({**of, "points": points}, cols))
+        hue = BAR_HUES.get(str(kind).lower())
+        _emit(out, (_marked(hue, row) if hue else row) + _marked("dim", window), None, wrap_to, "clip", ready=True)
+        window = ""
+
+
 def _chart(out, spec, width, history, wrap_to, hues=None):
     """One line per series (_chart_line). A chart block is JSON in one of three forms:
       {"title": T, "metric": M, "name": N | "metrics": [M, ...], "names": [N, ...], "host": H,
        "since": "24h", "to": T | "from": T, "to": T}
           the numbers come from the history store through the `history` callback; a name is what a person reads for its
           metric, which is its own name without one. With "state": {"metric": M, "on": W, "off": W} ("states": [...] beside
-          "metrics") the last value has the word for what that second metric, stored as 1 or 0, was at it;
+          "metrics") the last value has the word for what that second metric, stored as 1 or 0, was at it. With "kinds":
+          [K, ...], the words a bar takes, those in percent are the lines of one drawing (_chart_lines);
       {"title": T, "days": 14, "metrics": [M, ...], "names": [N, ...]}
           what each day says of results stored as 1 or 0, on every host that has them (_days);
       {"title": T, "series": {"name": [number, ...], ...}}
@@ -608,14 +628,26 @@ def _chart(out, spec, width, history, wrap_to, hues=None):
             except Exception:    # a chart that cannot be drawn is "(no data)", never a failed run
                 data = None
             series.append((name or metric, {"data": data, "state": state}))
-    if title and (len(series) > 1 or own):
+    alone = len(series) == 1 and not own
+    if title and not alone:
         _emit(out, title, "bold", wrap_to, "clip")
+    back = "" if isinstance(spec.get("series"), dict) or spec.get("from") or spec.get("to") else (
+        spec["since"] if isinstance(spec.get("since"), str) and spec["since"] else "24h")
+    back = SPANS.get(back, back)    # the window of a block that counts back
+    if isinstance(spec.get("kinds"), list) and not isinstance(spec.get("series"), dict):
+        there = [(name, kind, values) for (name, values), kind in itertools.zip_longest(series, spec["kinds"][:len(series)])
+                 if values["data"] and values["data"]["points"]]    # a metric with no history yet has no line
+        lines = [(name, kind, values["data"]) for name, kind, values in there if values["data"]["unit"] == "%"]
+        if lines:
+            _chart_lines(out, lines, wrap_to or width, back, wrap_to)
+        if not there:
+            _emit(out, "(no data)", None, wrap_to)
+        series, back = [(name, values) for name, _, values in there if values["data"]["unit"] != "%"], "" if lines else back
     # several charts that count back: their window, which the page's row of ranges or its time axes say
-    if len(series) > 1 and not isinstance(spec.get("series"), dict) and not spec.get("from") and not spec.get("to"):
-        since = spec.get("since") if isinstance(spec.get("since"), str) and spec.get("since") else "24h"
-        _emit(out, "last " + SPANS.get(since, since), "dim", wrap_to, "clip")
+    if len(series) > 1 and back:
+        _emit(out, "last " + back, "dim", wrap_to, "clip")
     for name, values in series:
-        label = title if title and len(series) == 1 and not own else name
+        label = title if title and alone else name
         _emit(out, _chart_line(label, wrap_to or width, **values), None, wrap_to, "clip", ready=True)
     if more:
         _emit(out, "… %d more not shown" % more, "dim", wrap_to, "clip")
