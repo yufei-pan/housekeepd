@@ -556,9 +556,9 @@ HISTORY_S = 60    # how long an answer of the history stands in a view that is d
 
 
 def history_values(client):
-    """The `history` callback of term: GET /api/history's answer for a chart's metric, in as many slices as a line has bars
-    (None when the daemon has none), asked for once in HISTORY_S. With no metric: GET /api/days' answer for the whole of a chart
-    of days."""
+    """The `history` callback of term: GET /api/history's answer for a chart's metric, in as many slices as a line has bars,
+    asked for once in HISTORY_S; Fail where the daemon gives none, which is not kept. With no metric: GET /api/days' answer for
+    the whole of a chart of days."""
     kept = {}    # address -> (when it was asked, the answer)
 
     def fetch(metric, spec):
@@ -575,10 +575,7 @@ def history_values(client):
         path = "/api/%s?%s" % (route, urlencode(q))
         at, said = kept.get(path, (0.0, None))
         if said is None or time.monotonic() - at >= HISTORY_S:
-            try:
-                kept[path] = at, said = time.monotonic(), client.get_json(path)
-            except Fail:
-                return None
+            kept[path] = at, said = time.monotonic(), client.get_json(path)
         return said
     return fetch
 

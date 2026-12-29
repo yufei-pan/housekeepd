@@ -623,7 +623,7 @@ def _chart(out, spec, width, history, wrap_to, hues=None):
           data the tool computed itself, drawn as it is. The web page draws the same three forms (web/chart.js)."""
     if of_days(spec):
         return _days(out, spec, width, history, wrap_to, hues)
-    title, more, own = str(spec.get("title") or ""), 0, False
+    title, more, own, failed = str(spec.get("title") or ""), 0, False, []    # failed: why each chart's request did, or ""
     if isinstance(spec.get("series"), dict):
         series = [(str(name), {"numbers": vals}) for name, vals in spec["series"].items()]
     else:
@@ -631,11 +631,13 @@ def _chart(out, spec, width, history, wrap_to, hues=None):
         own, series, more = any(names), [], max(0, len(metrics) - MAX_METRICS)
         for metric, name, state in zip(metrics[:MAX_METRICS], names, chart_states(spec)):
             try:
-                data = history(metric, {**spec, "state": state}) if history else None
-            except Exception:    # a chart that cannot be drawn is "(no data)", never a failed run
-                data = None
+                data, why = history(metric, {**spec, "state": state}) if history else None, ""
+            except Exception as e:    # a chart that cannot be drawn is "(no data)", never a failed run
+                data, why = None, "" if getattr(e, "status", None) == 404 else str(e)    # 404: no history of it (yet)
             series.append((name or metric, {"data": data, "state": state}))
-    if title and len(series) == 1 and not own:    # one chart that isn't named goes by the block's title
+            failed.append(why)
+    renamed = bool(title) and len(series) == 1 and not own    # one chart that isn't named goes by the block's title
+    if renamed:
         series = [(title, series[0][1])]
     elif title:
         _emit(out, title, "bold", wrap_to, "clip")
@@ -648,8 +650,12 @@ def _chart(out, spec, width, history, wrap_to, hues=None):
         lines = [(name, kind, values["data"]) for name, kind, values in there if values["data"]["unit"] == "%"]
         if lines:
             _chart_lines(out, lines, wrap_to or width, back, wrap_to)
-        if not there:
-            _emit(out, "(no data)", None, wrap_to)
+        lost = [(name, why) for (name, _), why in zip(series, failed) if why]    # named under the drawing, as on the page
+        if not there:    # said once: with the first reason, and by the title of an unnamed line, which stands nowhere else
+            lost = [(title if renamed else "", lost[0][1] if lost else "")]
+        for name, why in lost:
+            said = "(no data%s)" % (": " + safe(why) if why else "")
+            _emit(out, safe(name) + ": " + said if name else said, None, wrap_to)
         series, back = [(name, values) for name, _, values in there if values["data"]["unit"] != "%"], "" if lines else back
     # several charts that count back: their window, which the page's row of ranges or its time axes say
     if len(series) > 1 and back:
@@ -737,7 +743,7 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, h
 
 def render_stream(text, width, color, history=None, host=None):
     """A tool's markdown for a terminal, as a run on `host` printed it. `history(metric, spec)` returns the numbers a
-    chart block plots (or None); without it charts say "(no data)"."""
+    chart block plots (or None, or raises why there are none); without it charts say "(no data)"."""
     return "".join(paint(t, s, color) + "\n"
                    for t, s in stream_lines(text, width, history, keep_blank=True, host=host, color=color))
 

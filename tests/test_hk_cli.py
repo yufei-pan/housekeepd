@@ -504,7 +504,8 @@ def test_a_view_drawn_again_and_again_asks_for_a_charts_history_once_a_minute(mo
     history, spec = cli.history_values(Client()), {"host": "hub", "since": "24h"}
     assert [history("m", spec), history("m", dict(spec))] == [{"n": 1}] * 2 and len(asked) == 1
     now[0] += cli.HISTORY_S
-    assert history("m", spec) is None    # no answer is not kept: it is asked again at the next drawing
+    with pytest.raises(cli.Fail, match="not answering"):    # said to the chart that asked, which may name it
+        history("m", spec)    # and no answer is not kept: it is asked again at the next drawing
     assert history("m", spec) == {"n": 2} and len(asked) == 3
 
 

@@ -10,6 +10,7 @@ from hk_testlib import HK, as_streamed, history_answer
 from hkcore import charts, sessions, term
 from hkcore.blocks import BIDI
 from hkcore.cases import needs_you
+from hkcore.cli import Fail
 from hkcore.term import (_fit, _packed_height, paint, render_dashboard, render_status, render_stream, safe, sparkline,
                          stream_lines, unmark)
 
@@ -316,6 +317,31 @@ def test_a_graph_of_one_unnamed_metric_goes_by_the_blocks_title():
     assert [l.split("  ")[0] for l in draw(kinds=["cpu"])] == ["Tank"]    # its line is named by it
     assert [l.split("  ")[0] for l in draw(kinds=["cpu"], names=["Level"])] == ["Tank", "Level"]
     assert [l.split("  ")[0] for l in draw()] == ["Tank 5 %"]
+
+
+def test_a_graph_names_a_line_whose_request_failed_as_the_page_does():
+    """The server's "no history" (404) is no error: it says nothing, where the block has another line."""
+    five = history_answer([5] * 60, "x.y_pct")
+
+    def draw(*failed, names=("CPU", "Memory"), **spec):
+        block = {"metrics": ["x.a_pct", "x.b_pct"][:len(names)], "kinds": ["cpu", "memory"], "names": list(names), **spec}
+        said = dict(zip(block["metrics"], failed))
+
+        def history(metric, spec):
+            if isinstance(said.get(metric), Exception):
+                raise said[metric]
+            return said.get(metric) or five
+        drawn = render_stream("```chart\n%s\n```\n" % json.dumps(block), 80, False, history)
+        return [line.split("  ")[0] for line in drawn.splitlines()]
+    none, broke = Fail(2, "no history for x.a_pct", 404), Fail(1, "boom", 500)
+    assert draw(None, broke) == ["CPU", "Memory: (no data: boom)"]
+    assert draw(None, none) == ["CPU"]
+    assert draw(Fail(3, "housekeepd is not answering"), broke) == ["(no data: housekeepd is not answering)"]    # said once
+    assert draw(none, none) == ["(no data)"]
+    # one unnamed line goes by the block's title, which stands nowhere else: also where it has nothing to draw
+    alone = {"names": (), "metrics": ["x.a_pct"], "title": "Tank"}
+    assert draw(history_answer([], "x.a_pct"), **alone) == draw(none, **alone) == ["Tank: (no data)"]
+    assert draw(broke, **alone) == ["Tank: (no data: boom)"]
 
 
 def test_a_charts_bars_stand_on_its_scale_and_a_hole_is_blank():
