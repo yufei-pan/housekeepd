@@ -589,11 +589,15 @@ GRAPH_ROW = ""    # the style of a row of _chart_lines: painted as none, and wha
 def _chart_lines(out, lines, room, window, wrap_to):
     """Several lines of one drawing, [(name, kind, an answer of GET /api/history)]: a row for each, its name and its bars from 0
     to 100 in its kind's colour, over one window, which the first row says (`24 h`) where the bars have an hour a column beside
-    it. No numbers: the rows under it say them."""
+    it. Where every line began inside the window, its bars are not all of it, and the row says since when instead, as long as
+    the bars keep BARS_MIN. No numbers: the rows under it say them."""
     names = [clip(safe(name), max(1, room - 2 - BARS_MIN)) for name, _, _ in lines]
     wide = max(map(vwidth, names))
-    window = "  " + window if window else ""
-    if room - wide - 2 - vwidth(window) < BARS_WITH_WORDS:
+    window, least = "  " + window if window else "", BARS_WITH_WORDS
+    firsts = [data["first"] for _, _, data in lines]
+    if all(firsts):
+        window, least = "  since " + charts.when(min(firsts), time.time()), BARS_MIN
+    if room - wide - 2 - vwidth(window) < least:
         window = ""
     cols = max(BARS_MIN, min(BARS, room - wide - 2 - vwidth(window)))
     of = {"from": min(data["from"] for _, _, data in lines), "to": max(data["to"] for _, _, data in lines), "scale": [0, 100]}

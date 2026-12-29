@@ -297,6 +297,18 @@ def test_a_metric_with_no_history_has_no_line_and_one_that_is_no_percentage_its_
     assert over[0].startswith("CPU     █") and over[1].startswith("Memory  ▁")
 
 
+def test_a_graph_whose_lines_all_began_inside_its_window_says_since_when():
+    """Its bars are stretched over what there is, so `24 h` beside them would be untrue."""
+    noon = int(datetime.datetime.combine(datetime.date.today(), datetime.time(12)).timestamp())
+    young = lambda minutes: {**history_answer([5] * minutes, "x.y_pct", end=noon), "first": noon - 60 * (minutes - 1)}
+    lines = _machine([young(31), young(11)])
+    assert lines[0].endswith("  since 11:30") and "24 h" not in "".join(lines), lines
+    # one that is as old as the window is what the window says
+    assert _machine([young(31), history_answer([5] * 1440, "x.y_pct", end=noon)])[0].rstrip().endswith("  24 h")
+    # in a narrow place it stays while the bars keep their least, and then goes
+    assert [_machine([young(31), young(11)], w)[0].endswith("since 11:30") for w in (80, 30, 29, 28)] == [True, True, True, False]
+
+
 def test_a_charts_bars_stand_on_its_scale_and_a_hole_is_blank():
     bars = lambda values, metric="power.soc_pct", **how: term.over_time(history_answer(values, metric, **how), 24)
     assert set(bars([74, 75, 76] * 20)) == {"▆"}    # percents stand on 0 to 100: a day of 74 to 76 is no swing
