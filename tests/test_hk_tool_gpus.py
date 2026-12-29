@@ -596,22 +596,27 @@ def test_a_card_with_a_gpu_on_python_39(tmp_path):
 
 
 def test_the_gpu_child_runs_from_the_shipped_tar_on_python_39(tmp_path):
-    """As the runner ships and starts it: the tool's files in a temp folder, its child finding hktool beside itself. The
-    card reads this machine; its `gpus` line makes it ask the child whatever GPUs the machine has."""
+    """As the runner ships and starts it: the tool's files in a temp folder, the child finding hktool beside itself. A stub
+    stands for `run`, so that nothing of this machine is read: it has the child read a fixture's root."""
     py = py39()
     if py is None:
         pytest.skip("no Python 3.9 (uv python find 3.9)")
-    put(tmp_path / "hosts.txt", "vm1 gpus 1\n")
-    put(tmp_path / "bin" / ".keep", "")
-    (tmp_path / "bin" / "python3").symlink_to(py)    # what the tool's first line finds
+    make_sys(tmp_path)
+    make_proc(tmp_path)
+    put(tmp_path / "bin" / "lspci", "#!/bin/sh\necho '%s'\n" % LSPCI)
+    (tmp_path / "bin" / "lspci").chmod(0o755)
+    (tmp_path / "bin" / "python3").symlink_to(py)    # what the stub's first line finds
+    stub = tmp_path / "stub"
+    put(stub, "#!/usr/bin/env python3\nimport gpus\nfrom hktool import run_cmd\n"
+              "print(gpus.read_gpus(run_cmd, %r, False))\n" % str(tmp_path))
+    stub.chmod(0o755)
     tool = load_tools(HK / "tools", ["vm1"], local="vm1")["host"]
-    tar = runner.bundle({**tool_files(tool), "hosts.txt": tmp_path / "hosts.txt"}, overlay_files([HK / "tools" / "_lib"]), [], "vm1")
+    tar = runner.bundle({**tool_files(tool), "run": stub}, overlay_files([HK / "tools" / "_lib"]), [], "vm1")
     argv = [py, "-I", "-c", runner.WRAPPER, "30", "vm1", "host", "0", "0", str(runner.READ_DATA_MAX)]
     env = dict(os.environ, PATH="%s:%s" % (tmp_path / "bin", os.environ["PATH"]))
     env.pop("PYTHONPATH", None)
     r = subprocess.run(argv, input=tar, capture_output=True, env=env, timeout=90)
-    out = r.stdout.decode("utf-8", "replace")
-    assert r.returncode in (0, 3) and "```chart" in out and "GPUs: no answer" not in out, (r.returncode, out, r.stderr)
+    assert r.returncode == 0 and "'name': 'R9600D'" in r.stdout.decode("utf-8", "replace"), (r.returncode, r.stdout, r.stderr)
 
 
 def test_temperatures_are_amber_at_the_red_line_and_slots_stay_plain(tmp_path):
