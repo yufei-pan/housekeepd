@@ -14,7 +14,7 @@
 // and the tool's description).
 import { bidiEscaped, confirmText, HUES, renderMarkdown, safeHref, Settler } from "./md.js";
 import { chartMetrics, daysUrl, hourLabel, makeLimiter, ofDays, ownNumbers, RANGES, readChart, readDay, renderChart, saidChart,
-  setZone, wall } from "./chart.js";
+  setZone, unitOf, unitsIn, wall } from "./chart.js";
 
 const POLL_MS = 15000;
 const CHART_CACHE_MS = 60000;
@@ -937,9 +937,8 @@ function fillChart(fig, plot, ranged) {
   }
   const hosts = lastStatus && lastStatus.hosts ? lastStatus.hosts.length : 1;    // one result of days is every host's, most often
   const { metrics, states } = chartMetrics(spec);
-  const units = new Set(metrics.map(unitOf)).size;
   const drawings = ofDays(spec) ? (hosts + metrics.length) * DAY_PX : Array.isArray(spec.kinds) ? LINES_PX
-    : Array.isArray(spec.colors) ? units * KEYED_PX : metrics.length * CHART_PX + states.filter(Boolean).length * KEY_PX;
+    : Array.isArray(spec.colors) ? unitsIn(metrics) * KEYED_PX : metrics.length * CHART_PX + states.filter(Boolean).length * KEY_PX;
   plot.style.minHeight = `${drawings + (c.ranged ? RANGES_PX : 0)}px`;
   if (c.ranged) {
     // one window for the panel: a tap on any row sets every chart in it that has one, so that no row says another one
@@ -960,8 +959,6 @@ function fillChart(fig, plot, ranged) {
 
 // The colours of the picked numbers' lines, in the order they are given out: those that are apart for every eye first.
 const PICK_HUES = ["blue", "lime", "pink", "violet", "clay", "cyan", "plum", "slate"];
-// how a metric's name ends says its unit (hkcore/charts.py UNITS), and those of one unit share a drawing
-const unitOf = (metric) => (metric.split(".")[1] || metric).split("_").pop();
 const picked = new WeakMap();    // a detail's place for the graph of its picked numbers -> [{metric, name, hue}], in the order they were picked
 
 // A tap on a stored number in a card's detail (md.js metricsBlock) draws its history over the table, one on more puts those of a unit
@@ -974,7 +971,7 @@ function pickNumber(row) {
   const top = b.getBoundingClientRect().top;
   const { metric } = b.dataset;
   const before = picked.get(place) || [];
-  const taken = before.filter((p) => unitOf(p.metric) === unitOf(metric)).map((p) => p.hue);
+  const taken = before.filter((p) => unitOf(metric) && unitOf(p.metric) === unitOf(metric)).map((p) => p.hue);
   const now = before.some((p) => p.metric === metric) ? before.filter((p) => p.metric !== metric)
     : [...before, { metric, name: b.textContent, hue: PICK_HUES.find((h) => !taken.includes(h)) || PICK_HUES[0] }];
   picked.set(place, now);
@@ -1024,6 +1021,7 @@ function readUnder(c, e) {
   reading = { c, els: [line, ...dots, tip] };
   box.append(line, ...dots, tip);
   line.style.left = `${at.x}px`;
+  tip.style.top = `${Math.min(0, box.clientHeight - tip.offsetHeight)}px`;    // one of many lines goes up over the key, not out below
   const room = tip.offsetWidth + 10;    // beside the line, on the side that has the room
   tip.style.left = `${Math.max(0, Math.min(at.x + room <= width ? at.x + 10 : at.x - room, width - room + 10))}px`;
 }
@@ -3085,7 +3083,7 @@ document.addEventListener("click", (e) => {
     return;
   }
   const number = e.target.closest("table.picks tr");
-  if (number && number.querySelector(".pick") && !selecting()) {
+  if (number && number.querySelector(".pick") && (e.target.closest(".pick") || !selecting())) {    // a click on a button ends no selection
     pickNumber(number);
     return;
   }

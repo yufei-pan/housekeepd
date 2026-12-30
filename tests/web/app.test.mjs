@@ -2534,7 +2534,7 @@ test("a tap on a stored number draws its history, more go into one graph by thei
     b.getBoundingClientRect = () => ({ top: y + (place.html ? 200 : 0) - panelBody().scrollTop });
     return { b, querySelector: () => b, closest: () => table };
   };
-  const [volts, amps, more] = ["pack_v", "pack_a", "v12_v"].map(rowOf);
+  const [volts, amps, more, cpu, pressure, load, slots] = ["pack_v", "pack_a", "v12_v", "cpu_pct", "mem_pressure", "load1", "slots_busy"].map(rowOf);
   const tap = async (row) => {
     listeners.click({ target: { closest: (sel) => (sel === "table.picks tr" ? row : null) }, preventDefault() {} });
     await settle();
@@ -2554,6 +2554,10 @@ test("a tap on a stored number draws its history, more go into one graph by thei
   await tap(amps);
   await tap(more);
   assert.deepEqual([place.html, spec()], ["", null]);
+  // the unit is the server's, whatever the names' last words are, and numbers with none meet no other
+  for (const row of [cpu, pressure, load, slots]) await tap(row);
+  assert.deepEqual(spec().colors, ["blue", "lime", "blue", "blue"]);
+  for (const row of [cpu, pressure, load, slots]) await tap(row);
   // a row that the graph would hide goes right under it
   y = 100;
   panelBody().scrollTop = 0;
@@ -2565,10 +2569,10 @@ test("the drawings of a block with colors hold the height of one for each unit",
   let release;
   const held = new Promise((r) => { release = r; });
   return withCharts(async ({ at }) => {
-    gets.keptAnswer = { ...KEPT, output: CHART({ metrics: ["un.a_pct", "un.b_pct", "un.a_w", "un.fan_c.one", "un.fan_c.two"], colors: ["blue"] }) };
+    gets.keptAnswer = { ...KEPT, output: CHART({ metrics: ["un.a_pct", "un.b_pressure", "un.fan_c.one", "un.fan_c.two", "un.load1"], colors: ["blue"] }) };
     await openCve(true);
     const [fig] = at(panelBody());
-    assert.equal(fig.plot.style.minHeight, "536px");    // three units, 160 each, and the row of ranges
+    assert.equal(fig.plot.style.minHeight, "536px");    // two units and one with none, 160 each, and the row of ranges
     release();
     await settle();
     assert.equal(fig.plot.style.minHeight, "");
@@ -5699,7 +5703,7 @@ test("the case panel never reads or listens to the visual viewport", async () =>
   // the card packing's, a loading chart's height and where a chart's box stands, each on its own element: no script sizes
   // the panel
   assert.deepEqual([...new Set(code.match(/[\w.$)\]?]*\.style\.\w+/g))].sort(), ["c.plot.style.minHeight", "c.style.gridRowEnd",
-    "dot.style.left", "dot.style.top", "line.style.left", "plot.style.minHeight", "tip.style.left"]);
+    "dot.style.left", "dot.style.top", "line.style.left", "plot.style.minHeight", "tip.style.left", "tip.style.top"]);
 });
 
 // -- hkcore/blocks.py BIDI is drawn written out, and kept as it came in an edit box and in what the page sends ---------

@@ -223,6 +223,20 @@ export function spread(lo, hi, unit) {
   return `${of(a) === of(b) ? a.split(" ")[0] : a} to ${b}`;
 }
 
+// hkcore/charts.py UNITS and unit_of(), held to them by a test: the page asks before a history is there, how many drawings a block will
+// have and which numbers meet in one.
+const UNITS = [["_pct", "%"], ["_pressure", "%"], ["_v", "V"], ["_a", "A"], ["_w", "W"], ["_c", "°C"], ["_s", "s"], ["_bytes", "B"], ["_mb", "MB"],
+  ["_bps", "B/s"], ["_mhz", "MHz"], ["_tps", "tokens/s"], ["_usd", "$"]];
+
+export function unitOf(metric) {
+  const parts = metric.split(".");
+  const name = parts.length > 1 ? parts[1] : metric;
+  return (UNITS.find(([ending]) => name.endsWith(ending)) || ["", ""])[1];
+}
+
+// How many drawings those of a block with `colors` will be: one for each unit, and one for each metric that has none.
+export const unitsIn = (metrics) => new Set(metrics.map((m) => unitOf(m) || `none: ${m}`)).size;
+
 // hkcore/charts.py scale(), held to it by a test: the server says each metric's own, and lines that share a drawing need one that
 // holds them all, which only their block knows.
 const AROUND = ["V", "°C"];
@@ -324,7 +338,7 @@ function rangeOf(lines) {
 
 // The drawings of several lines that a block has, over one window, the longest of all its lines': with `kinds` one, its metrics in percent, each with
 // its kind and the class of its colour; with `colors` one for each unit, in the order the units come in, on the scale that holds its
-// lines. Those are `keyed`: the colours are the block's own, so a key says them, and a line with a state is drawn in its tones; and
+// lines; one with no unit stands alone, as nothing says that it can be compared. Those are `keyed`: the colours are the block's own, so a key says them, and a line with a state is drawn in its tones; and
 // they begin at one `left`, so that a moment stands at one place in all of them. A metric with no history has no line. Lines of one drawing and one
 // colour (a word that names none is drawn blue, as the CPU's is) are `alike`: told apart by dashes and named in a key, both by each
 // metric's place in the block, so that a line that is missing this time leaves the others theirs.
@@ -333,13 +347,14 @@ function drawnTogether(spec, items) {
   const keyed = !Array.isArray(spec.kinds);
   const coloured = items.map((item, i) => (keyed ? { ...item, hue: hueClass(spec.colors[i]) }
     : { ...item, kind: String(spec.kinds[i] ?? "").toLowerCase(), hue: kindClass(spec.kinds[i]), coloured: false }));
-  const alike = (a, b) => (a.hue || " h-blue") === (b.hue || " h-blue") && (a.unit === b.unit || (!keyed && (!a.unit || !b.unit)));
+  const alike = (a, b) => (a.hue || " h-blue") === (b.hue || " h-blue") && (keyed ? Boolean(a.unit) && a.unit === b.unit
+    : !a.unit || !b.unit || a.unit === b.unit);
   const lines = coloured.map((line, i) => {
     const before = coloured.slice(0, i).filter((other) => alike(other, line)).length;
     return { ...line, alike: coloured.some((other, k) => k !== i && alike(other, line)), dash: DASHES[Math.min(before, DASHES.length - 1)] };
   }).filter((line) => line.rows);
-  const together = (keyed ? [...new Set(lines.map((line) => line.unit))] : ["%"]).map((unit) => lines.filter((line) => line.unit === unit))
-    .filter((there) => there.length);
+  const together = keyed ? [...new Set(lines.map((line) => line.unit || line))].map((one) => lines.filter((line) => (line.unit || line) === one))
+    : [lines.filter((line) => line.unit === "%")].filter((there) => there.length);
   const all = together.flat();    // a metric's window begins with its first sample, where that is inside the asked one
   const [from, to] = [Math.min(...all.map((l) => l.from)), Math.max(...all.map((l) => l.to))];
   const drawn = together.map((there) => ({ keyed, lines: there, unit: there[0].unit, timed: true, from, to,

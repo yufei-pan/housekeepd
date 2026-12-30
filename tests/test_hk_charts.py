@@ -3,6 +3,7 @@ the terminal writes it in, which the page's copy (web/chart.js) writes alike."""
 import datetime
 import json
 import random
+import re
 import shutil
 import subprocess
 import time
@@ -349,6 +350,22 @@ process.stdout.write(JSON.stringify([values.map((v) => amount(...v)), pairs.map(
         assert len(theirs) == len(ours)
         for a, b, what in zip(theirs, ours, asked):
             assert a == b, what
+
+
+def test_the_page_knows_the_same_units():
+    """web/chart.js says a metric's unit by its own copy of UNITS: the same endings, in the same order."""
+    page = (HK / "web" / "chart.js").read_text()
+    table = json.loads(re.search(r"^const UNITS = (\[\[.*?\]\]);", page, re.M | re.S).group(1))
+    assert [tuple(row) for row in table] == list(charts.UNITS.items())
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    names = ["host.cpu_pct", "host.mem_pressure", "host.load1", "host.disk_pct.srv_v", "guests.cpu_pct.100", "a_v.count", "x_w", "pct", "host.gen_tps", "_c", "a.b.c_w"]
+    names += ["t.some%s%s" % (ending, more) for ending in charts.UNITS for more in ("", ".one", "x")]
+    script = 'import { unitOf } from "%s"; process.stdout.write(JSON.stringify(%s.map(unitOf)));' % ((HK / "web" / "chart.js").as_uri(), json.dumps(names))
+    r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == [charts.unit_of(name) for name in names]
 
 
 def test_the_page_finds_the_same_scale():

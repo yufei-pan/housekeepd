@@ -3646,7 +3646,7 @@ of one: its last, lowest and highest value.
 A block with `colors` (the user's words, 2026-12-29, of a card's detail with seven drawings, the first two of them one curve: "they
 seem very much correlated and both at top seems bit waste of space? ... I kinda want it more condensed", and "would like as much
 useful information in graph as possible") is one drawing for each unit its metrics have, in the order the units come in: volts
-beside volts, watts beside watts. Each is 132 px high, as a drawing of one line, on the round scale that holds all its lines as
+beside volts, watts beside watts; one with no unit has a drawing of its own, as nothing says that it can be compared. Each is 132 px high, as a drawing of one line, on the round scale that holds all its lines as
 they are drawn (`chart.js` `scale`, the server's own rule, held to it by a test: the server is asked for one metric at a time and
 knows no block), and all of a block have one left edge and one window, the longest of their lines', so that a moment stands at
 the same place in each. Over it a key names each line, in its colour, with what it ranges over (every sample: a short peak of a month

@@ -604,6 +604,10 @@ test("lines of one unit and one colour are told apart by dashes, and a word that
     assert.deepEqual(dashes(renderChart(three, [w(1), none, c], { now: NOON })), [[" h-pink", false], [" h-pink", false]]);
   }
   assert.deepEqual(dashes(renderChart(three, [answer([], { unit: "W" }), w(1), c], { now: NOON })), [[" h-pink", true], [" h-pink", false]]);
+  // nothing says that two with no unit can be compared: each has a drawing, on its own scale, and a colour of its own
+  const bare = renderChart({ metrics: ["a", "b", "c"], colors: ["blue", "blue", "blue"] }, [inUnit("", every(20, () => 1)), inUnit("", every(20, () => 5000)), w(3)], { now: NOON });
+  assert.deepEqual(dashes(bare), Array(3).fill([" h-blue", false]));
+  assert.deepEqual(bare.split('<div class="ch" ').slice(1).map((d) => labels(d, "ylabel").at(-1)), ["1", "5000", "3"]);
   // another unit's line of that colour is in another drawing
   assert.deepEqual(dashes(renderChart({ metrics: ["a", "b"], colors: ["pink", "pink"] }, [w(1), inUnit("V", every(20, () => 5))], { now: NOON })),
     [[" h-pink", false], [" h-pink", false]]);

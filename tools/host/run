@@ -73,7 +73,7 @@ SWAP_PCT = 50    # 50% of swap: no host reached it but one, for 3 h on 2026-11-0
 # (2026-11-02 to 11-14, swap sizes read 2026-11-14)
 DIMM_TEMP_C = 50    # 4.6% on a host with DIMM sensors (its p95 49.5 °C)
 TOP_N = 30    # processes per detail table
-LINES_MAX = 12    # of the detail's second block, as many as a client draws (web/chart.js MAX_METRICS): with two GPUs there are eleven
+LINES_MAX = 12    # of the detail's second block, as many as a client draws (web/chart.js MAX_METRICS): with two GPUs and a model server there are twelve
 # A disk health read's own timeout. At 8 s (smartctl) and 10 s (nvme) they made runs on a big host
 # "incomplete" in a week, most of them on two days of CPU saturation, the whole runs taking 11.7 to 27.2 s. 20 s, with run_cmd's 4 s to
 # end a late one, keeps the read inside the tool's 30 s only because every disk has a thread of its own: each read
