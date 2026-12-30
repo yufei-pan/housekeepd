@@ -979,7 +979,8 @@ function readUnder(c, e) {
     return dot;
   });
   const tip = at.lines ? el("div", { class: "ch-tip" }, el("span", {}, at.time),
-    ...at.lines.map((l) => el("div", {}, el("span", { class: `ch-c ch-l${l.hue}` }), l.name, " ", el("b", {}, l.value), l.word ? ` ${l.word}` : "")))
+    ...at.lines.map((l) => el("div", {}, el("span", { class: `ch-c ch-l${l.hue}` }), l.name, " ", el("b", {}, l.value), l.word ? ` ${l.word}` : "",
+      l.range ? ` ${l.range}` : "")))
     : el("div", { class: "ch-tip" }, el("b", {}, at.value),
       ...[at.word, at.time].filter(Boolean).map((s) => el("span", {}, ` ${s}`)), at.range ? el("div", {}, at.range) : null);
   if (reading && reading.c !== c) unread();

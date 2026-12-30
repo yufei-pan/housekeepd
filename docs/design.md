@@ -3645,10 +3645,12 @@ of one: its last, lowest and highest value.
 A block with `colors` (the user's words, 2026-12-29, of a card's detail with seven drawings, the first two of them one curve: "they
 seem very much correlated and both at top seems bit waste of space? ... I kinda want it more condensed", and "would like as much
 useful information in graph as possible") is one drawing for each unit its metrics have, in the order the units come in: volts
-beside volts, watts beside watts. Each is 132 px high, as a drawing of one line, on the round scale that holds all its lines
-(`chart.js` `scale`, the server's own rule, held to it by a test: the server is asked for one metric at a time and knows no
-block), and all of a block begin at one place, so that a moment stands at the same place in each. Over it a key names each line,
-in its colour, with what it ranges over; for a line with a `state` that is drawn in its tones, the key has a mark and the word for each. Two
+beside volts, watts beside watts. Each is 132 px high, as a drawing of one line, on the round scale that holds all its lines as
+they are drawn (`chart.js` `scale`, the server's own rule, held to it by a test: the server is asked for one metric at a time and
+knows no block), and all of a block have one left edge and one window, the longest of their lines', so that a moment stands at
+the same place in each. Over it a key names each line, in its colour, with what it ranges over (every sample: a short peak of a month
+can lie above the scale, and a finger on it reads what its slice ranges over). Its last value, the times of its lowest and highest,
+and the band around it are not there: the card's rows say what is so now; for a line with a `state` that is drawn in its tones, the key has a mark and the word for each. Two
 lines of one unit and one colour are a whole and a dashed one; a word that is no colour is blue. A metric with nothing to draw is named
 under the drawings with why. The mouse or a finger reads all lines of the drawing it is on, a state's word with them. Which
 colours stand beside each other is the tool's to choose: blue, lime and pink are apart for every eye, blue and violet are not.

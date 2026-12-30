@@ -618,10 +618,18 @@ test("a line with nothing to draw is named under the drawings, as a drawing of i
 });
 
 test("a finger reads the lines of the drawing it is on, with the word and the colour of a state", () => inZone(() => {
-  const at = (i, px) => readChart(TANKS, tanks(), i, px, { width: 340, now: NOON }).lines.map((l) => [l.name, l.value, l.word, l.hue]);
+  const at = (i, px, data = tanks()) => readChart(TANKS, data, i, px, { width: 340, now: NOON }).lines.map((l) => [l.name, l.value, l.word, l.hue]);
   assert.deepEqual(at("lines0", 9999), [["Big", "56 %", "draining", " h-blue"], ["Small", "80 %", "", " h-pink"]]);
   assert.deepEqual(at("lines0", 0)[0], ["Big", "20 %", "filling", " on"]);
   assert.deepEqual(at("lines1", 9999), [["In", "1200 W", "", " h-lime"], ["Out", "600 W", "", " h-blue"]]);
+  // a slice with a short peak: the scale is that of the lines as they are drawn, and the peak is said in the key and under the finger
+  const data = tanks();
+  data[2] = inUnit("W", every(145, () => 600).map((p, i) => (i === 72 ? [p[0], 20, 640, 9000] : p)));
+  const h = renderChart(TANKS, data, { width: 340, now: NOON }).split('<div class="ch" ')[2];
+  assert.deepEqual([labels(h, "ylabel"), h.includes("20 to 9000 W")], [["0", "500", "1000", "1500"], true]);
+  const mid = (px) => readChart(TANKS, data, "lines1", px, { width: 340, now: NOON }).lines.map((l) => [l.value, l.range]);
+  assert.ok(Array.from({ length: 300 }, (_, k) => mid(20 + k)).some(([, out]) => out[0] === "640 W" && out[1] === "20 to 9000 W"));
+  assert.deepEqual(mid(9999), [["1200 W", ""], ["600 W", ""]]);
 }));
 
 test("the wash under a line stands on zero, or on the scale's end where zero isn't on it", () => {

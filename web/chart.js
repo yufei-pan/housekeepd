@@ -312,6 +312,16 @@ const shares = (spec) => !ownNumbers(spec) && (Array.isArray(spec.kinds) || Arra
 // `colors` one that has nothing to draw.
 const apart = (spec, item) => !shares(spec) || (Array.isArray(spec.kinds) ? Boolean(item.rows) && item.unit !== "%" : !item.rows);
 
+// The lowest and the highest that these lines are drawn at. A month's slices are averages of hours: one short peak in them would press
+// every line into the lowest part of a scale that held it, so it is said, in the key and under a finger, and not drawn.
+function rangeOf(lines) {
+  let [low, high] = [Infinity, -Infinity];
+  for (const { rows } of lines) {
+    for (const { avg } of rows) if (avg !== null) [low, high] = [Math.min(low, avg), Math.max(high, avg)];
+  }
+  return [low, high];
+}
+
 // The drawings of several lines that a block has, over one window, the longest of all its lines': with `kinds` one, its metrics in percent, each with
 // its kind and the class of its colour; with `colors` one for each unit, in the order the units come in, on the scale that holds its
 // lines. Those are `keyed`: the colours are the block's own, so a key says them, and a line with a state is drawn in its tones; and
@@ -333,7 +343,7 @@ function drawnTogether(spec, items) {
   const all = together.flat();    // a metric's window begins with its first sample, where that is inside the asked one
   const [from, to] = [Math.min(...all.map((l) => l.from)), Math.max(...all.map((l) => l.to))];
   const drawn = together.map((there) => ({ keyed, lines: there, unit: there[0].unit, timed: true, from, to,
-    scale: keyed ? scale(Math.min(...there.map((l) => l.low[1])), Math.max(...there.map((l) => l.high[1])), there[0].unit) : [0, 50, 100] }));
+    scale: keyed ? scale(...rangeOf(there), there[0].unit) : [0, 50, 100] }));
   const left = Math.max(...drawn.map((one) => leftOf(labelsOf(one))));
   return drawn.map((one) => ({ ...one, left }));
 }
@@ -555,10 +565,17 @@ export function renderChart(spec, data, { width = 346, now = Date.now() / 1000, 
     (more ? `<p class="nodata">… ${more} more not shown</p>` : "");
 }
 
+// What a slice ranges over, "" where that says the same as its value.
+function within({ lo, avg, hi }, unit) {
+  const range = spread(lo, hi, unit);
+  return range === spread(avg, avg, unit) ? "" : range;
+}
+
 // What stands under a finger or the mouse `px` from the left of drawing `i`: {x, y} of the nearest row there, its value, the
 // word and the tone of its state ("" for none), what it ranges over within its slice ("" when that says the same) and its time.
 // null where nothing is drawn. Of a drawing of several lines (`i` is "lines" and which of them): {x, time, lines}, each line that was
-// measured then with its name, its value, its y, the class of its colour and the word of its state.
+// measured then with its name, its value, its y, the class of its colour, the word of its state and, where the lines have a key, what
+// it ranges over within its slice.
 export function readChart(spec, data, i, px, { width, now }) {
   const items = chartItems(spec, data);
   const together = String(i).startsWith("lines") ? drawnTogether(spec, items)[Number(String(i).slice(5))] : null;
@@ -578,10 +595,9 @@ export function readChart(spec, data, i, px, { width, now }) {
     return { x: X(best.x), time, lines: several.filter(there).map((line) => {
       const r = nearest(there(line).rows, X(best.x));
       return { name: line.name, value: amount(r.avg, line.unit), y: Y(r.avg), hue: (line.coloured && r.tone) || line.hue,
-        word: (line.coloured && r.word) || "" };
+        word: (line.coloured && r.word) || "", range: together.keyed ? within(r, line.unit) : "" };
     }) };
   }
-  const range = spread(best.lo, best.hi, item.unit);
   return { x: X(best.x), y: Y(best.avg), value: amount(best.avg, item.unit), word: best.word || "", tone: best.tone || "",
-    range: range === spread(best.avg, best.avg, item.unit) ? "" : range, time };
+    range: within(best, item.unit), time };
 }
