@@ -52,9 +52,9 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 - `person_only = true` (needs `changes = true`, and never with `auto`): no automatic path starts it (a fix code, a rule,
   triage); `hk run` does, a Claude turn's included, judged by the permission mode: see Tools only a person starts,
   under Cases.
-- `page_only = true` (needs `changes = true` or `needs_confirm = true`, and never with `auto`): only the page starts it,
-  never `hk run`: see Tools only the page starts, under Cases. `/api/tools` and `hk list --json` give it as `page_only`,
-  and `hk list` says `page only` in place of changes or confirm.
+- `page_only = true` (never with a card, `every` or `auto`): only the page starts it, never `hk run`: see Tools only the page
+  starts, under Cases. `/api/tools` and `hk list --json` give it as `page_only`, and `hk list` says `page only` in place of
+  changes, confirm or reads.
 - `holds_container = "<param>"` (needs `changes = true`, and never with `auto`; a name that is no param of the tool makes
   it broken): the tool holds back from its update the container that param names, so every run of it passes the hold's
   door in `run_now` (Holding a container back, below), and triage never offers it as a fix.
@@ -2646,15 +2646,15 @@ command's text, and tying it to a run would take a reading of that text that two
 (docs/lessons.md, 2026-12-13, "An Allow on a command's text can't be bound to a run").
 
 **Tools only the page starts.** `page_only = true` is for a tool whose run records the user's own word (an answer to a
-question that waits for them), which any session that can run `hk` could otherwise write for them. It runs only for a
-request the page made.
+question that waits for them), which any session that can run `hk` could otherwise write for them, and for one that shows what
+is the user's alone to look at. It runs only for a request the page made.
 - The web layer knows who asks (`_user`): `page` is the configured login on a `page_devices` device, `cli` the CLI token
   that every `hk` sends. The login is looked at first: with it a token changes nothing, and a refused login is refused.
   A `viewer` (a `page_viewers` device) never reaches a route that runs anything.
   `/api/run` hands the door its keyword `page` from that alone, never from the body or the arguments.
-- At load it needs `changes` or `needs_confirm`: neither is ever scheduled, and a page run of either takes the page's
-  one confirm and the run code. It can't have `auto`. Triage and `CaseBook.offered` leave it out as they do a
-  `person_only` one.
+- At load it can't have a card or `every`, as a scheduled run never passes the door, nor `auto`. A page run of it carries the
+  run code (`tool_needs_code`). With `changes` or `needs_confirm` it takes the page's one confirm; without either it is a look,
+  which runs at one tap. Triage and `CaseBook.offered` leave it out as they do a `person_only` one.
 - The door asks it before it reads the arguments, and in place of `person_only`: a detail view's button may be for no
   finding, and must run.
 - The terminal draws such a button as `(only on the page)`, with no `hk run` line (`term.PAGE_ONLY`).
@@ -3871,6 +3871,12 @@ opens the safe list (`GET /api/safe`): each entry with Pause or Resume and Remov
 offers with Approve (`via: "list"`). `#card/<id>` opens a card's detail on all its hosts and `#card/<id>/<host>` on that
 one, with `<id>` as the status sends it (a tool's name, or `host@web1` for a card a host); a page opened there waits for
 its first status.
+- `#tool/<name>` opens the panel on a tool that only reads (`reads`) and has one host, and runs it at once (`openTool`); a
+  page opened there waits for its first list of tools. Any other tool gets a line that names the Tools list, where its form and
+  its confirm are: an address alone starts nothing that changes something. In that panel a button of the same tool draws
+  its run in the old one's place, once it is whole and its pictures are decoded (`runShown`): until then what was shown stays,
+  dimmed, and its buttons take no tap, so a picture is always there and nothing moves. A run that never began leaves it and
+  says why under it. A link of the config to such an address (`/#...`) opens in the same tab.
 - A finding's text leads to its case, and with none to its card's detail on its host (`cardHref`), where the thing
   itself is: a question for the person has its buttons there and nowhere in the row. With neither (a detector's tool has
   no card, or no card shows the host) it is text alone, with no `›`.

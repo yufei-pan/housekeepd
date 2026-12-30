@@ -784,10 +784,10 @@ class Engine:
             (t for n, t in list(self.tools.items()) if n.lower() == str(tool_name).strip().lower()), None)
 
     def tool_needs_code(self, tool_name):
-        """True only for an installed, working tool with `changes` or `needs_confirm` (named as run_now names it): a
-        page run of it carries the run code."""
+        """True only for an installed, working tool with `changes`, `needs_confirm` or `page_only` (named as run_now names
+        it): a page run of it carries the run code."""
         tool = self._tool_named(tool_name)
-        return bool(tool is not None and not tool.error and (tool.changes or tool.needs_confirm))
+        return bool(tool is not None and not tool.error and (tool.changes or tool.needs_confirm or tool.page_only))
 
     def _instance(self, tool_name, host_name):
         """(tool, host) a manual run names: the tool by name in any case, the host by name, address or alias, or none

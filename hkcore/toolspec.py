@@ -112,7 +112,7 @@ class Tool:
     layers: tuple = ()    # the tool's own folders, public first; path is the first
     auto: bool = False    # the safe list may run it by itself (needs changes = true)
     person_only: bool = False    # no automatic path starts it, `hk run` does (changes, never auto): see Engine.run_now
-    page_only: bool = False    # only the page starts it (needs changes or needs_confirm; never auto): run_now's door
+    page_only: bool = False    # only the page starts it (never a card, scheduled or auto): run_now's door
     label: str = ""    # the fix's words, with {param} placeholders; "" means the "Run: tool args" form
     layer: str = "repo"    # "repo" (paths.tools) or "agent" (paths.agent_tools)
     off: str = ""    # why it's turned off; "" means it's on
@@ -279,10 +279,8 @@ def _fill(tool, data, host_names, today, local=None):
     if tool.needs_confirm and (tool.card or "every" in data):
         raise _SpecError("needs_confirm can't have a card or every: a confirm can't be scheduled")
     tool.page_only = _flag(data, "page_only")
-    # neither one is ever scheduled (a scheduled run never passes run_now's door), and a page run of either carries the
-    # run code and takes the page's one confirm
-    if tool.page_only and not (tool.changes or tool.needs_confirm):
-        raise _SpecError("page_only needs changes = true or needs_confirm = true")
+    if tool.page_only and (tool.card or "every" in data):    # it would never pass run_now's door, where the mark is read
+        raise _SpecError("page_only can't have a card or every: a scheduled run is nobody's tap")
     if tool.page_only and tool.auto:
         raise _SpecError("page_only can't have auto: the safe list would run it with no person")
     tool.events = _flag(data, "events")

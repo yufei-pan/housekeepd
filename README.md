@@ -75,7 +75,9 @@ Then, once:
    - `ntfy_url`: your ntfy topic URL. Keep it private;
    - the `triage_*` keys, if you have a model (see Triage);
    - `links`, for buttons in the page's header to other pages of yours, or to a path of this page itself:
-     `links = { Screen = "https://screen.example.ts.net/", Wall = "/wall/" }`.
+     `links = { Screen = "https://screen.example.ts.net/", Wall = "/wall/", Power = "/#card/power", Photo = "/#tool/photo" }`.
+     `#card/NAME` opens a card's detail, `#tool/NAME` runs a tool that only reads and shows what it prints; a button of that
+     same tool there (`photo`'s "Again", say) draws the new run in the old one's place.
 3. `systemctl enable --now housekeepd`
 4. `tailscale serve --bg --https=8443 unix:/run/housekeepd/web.sock`
 
@@ -453,8 +455,8 @@ new one. A second push says whether the fix worked, failed, or is not confirmed 
 case instead, where the fix runs after one confirm. A tool marked `person_only` (the shipped `reboot`) is never a
 case's fix, a push's button or an auto-fix: only its button on the finding, the Tools list or `hk run` start it (a
 Claude turn's `hk run` too: the permission mode judges that command, as it judges any). One
-marked `page_only` (for a tool that records your own word, such as an answer to a question) runs only from the page:
-a tap on its button, after the one confirm, or the Tools list. `hk run` and `hk read` are refused: `hk: not run: <tool>
+marked `page_only` (for a tool that records your own word, such as an answer to a question, or shows what is yours alone to
+look at) runs only from the page: a tap on its button, after the one confirm (none when it only reads), or the Tools list. `hk run` and `hk read` are refused: `hk: not run: <tool>
 runs only from the page (a tap or the Tools list there)`, exit 2. That keeps out the CLI token (every `hk` on the host,
 a Claude turn's too), a fix code, triage and the safe list. It is no wall against a root process, which can send the
 page's headers to the socket (docs/limitations.md, "The agent runs as root, and its rules narrow it without walling it
@@ -1109,7 +1111,8 @@ A tool is a folder in a tools folder: `tool.toml` and an executable `run`. Copy 
     # auto = true         # with changes = true: the safe list may run it by itself, once you approve a rule
     # person_only = true  # with changes = true: no automatic path starts it (a fix code, a rule, triage); its button on a finding,
     #                     # the Tools list and hk run do, a Claude turn's too; never auto
-    # page_only = true    # with changes or needs_confirm: only the page starts it (a tap, the Tools list), never hk run; never auto
+    # page_only = true    # only the page starts it (a tap, the Tools list), never hk run; no card, every or auto. With neither
+    #                     # changes nor needs_confirm it is a look: a tap runs it at once
     # holds_container = "container"   # with changes, never auto: it holds the container that param names back from
     #                     # its update, so every run of it passes the hold's door (see "Holding a container back")
     # label = "Restart {unit}"   # its words on buttons and pushes; {name} is a param's value, {{ }} a brace

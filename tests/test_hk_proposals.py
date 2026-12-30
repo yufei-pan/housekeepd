@@ -348,6 +348,7 @@ def test_the_review_says_when_only_the_page_or_only_a_person_starts_it(engine):
     toml = 'title = "Mine"\nhost = "hub"\n%s'
     for flags, want in (("changes = true\npage_only = true\n", (True, False)),
                         ("needs_confirm = true\npage_only = true\n", (True, False)),
+                        ("page_only = true\n", (True, False)),
                         ("changes = true\nperson_only = true\n", (False, True)),
                         ("changes = true\nperson_only = true\npage_only = true\n", (True, False)),    # page_only wins
                         ("changes = true\n", (False, False))):
@@ -357,6 +358,7 @@ def test_the_review_says_when_only_the_page_or_only_a_person_starts_it(engine):
         assert (review["facts"]["page_only"], review["facts"]["person_only"]) == (
             "page_only" in flags, "person_only" in flags), flags
         assert not (page in got and got[page]) and not (person in got and got[person])    # said, not alarmed
+        assert "Claude can run it with no tap through `hk read`" not in got, flags    # no turn reads one that is the page's
 
 
 def test_where_it_runs_follows_run_on_and_any(engine):

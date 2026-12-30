@@ -302,7 +302,7 @@ def fact_words(facts):
     `timeout: 30` says nothing to a reader with no time. `warn` marks what acts on the hosts without being asked,
     and who: a tool that is scheduled runs by itself as soon as it is approved; one that says it only reads
     (`changes = false`, the tool's own word, which nothing checks) can be run by Claude through `hk read` with no tap
-    in any turn, unless it has `needs_confirm`, whose runs take a confirm and which `hk read` refuses; and one
+    in any turn, unless it has `needs_confirm`, whose runs take a confirm and which `hk read` refuses, or `page_only`; and one
     on triage's belt is run by the triage model with no tap."""
     if not facts:
         return []
@@ -316,7 +316,7 @@ def fact_words(facts):
             else "Doesn't run by itself as an auto-fix", "warn": bool(facts["auto"])}]
     if facts["needs_confirm"]:
         out.append({"text": "A run takes a confirm, and `hk read` refuses it", "warn": False})
-    elif not facts["changes"]:
+    elif not facts["changes"] and not facts["page_only"]:
         out.append({"text": "Claude can run it with no tap through `hk read`", "warn": True})
     if facts["page_only"]:    # page_only takes the door of person_only when a tool has both
         out.append({"text": "Only the page starts it: `hk run` and `hk read` refuse it, so a Claude turn can't start it that way",

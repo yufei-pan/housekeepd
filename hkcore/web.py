@@ -21,7 +21,8 @@ connection closes, so its bytes are never taken for a next request; after a chun
 caller who isn't let in is answered before its body is read: only one we know may have us wait for the rest of it.
 
 Those header checks only stop browsers: another client (the ntfy app's HTTP action button) sends no `Origin`
-or `Sec-Fetch-Site`. So a page run of a tool that takes a confirm (`changes` or `needs_confirm`) must also carry
+or `Sec-Fetch-Site`. So a page run of a tool that takes a confirm (`changes` or `needs_confirm`), or that only the page
+starts (`page_only`), must also carry
 the run code, a secret made once per daemon start that only `/api/status` hands out (to page callers only): a
 request can only have it by reading it from us. CLI-token runs (`hk`, root only) need no code. A push's fix button POSTs to `/api/fix/<code>`, a one-time code
 housekeepd issued for exactly one proposed fix (cases.py): it runs that fix once, and nothing else. A push's Ask Claude,

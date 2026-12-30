@@ -22,6 +22,7 @@ ANSWER = ('title = "Answer"\nneeds_confirm = true\npage_only = true\nhost = "hub
           '[params]\nid = { type = "text" }\nkind = { type = "choice", choices = ["pick", "done"] }\n'
           'words = { type = "text", default = "" }\n')
 WIPE = 'title = "Wipe"\nchanges = true\npage_only = true\nlabel = "Wipe"\nhost = "any"\n'
+LOOK = 'title = "Look"\npage_only = true\nhost = "hub"\n'    # one that only reads: a look at a tap, for the page alone
 BUTTON = '```action\n{"label": "Wipe", "tool": "wipe", "args": {}, "for": "stale"}\n```\n'
 NOTE = {"tool": "host", "host": "vps", "key": "stale"}
 ARGS = {"id": "U52", "kind": "Pick"}
@@ -37,6 +38,7 @@ def tools_with_both(folder):
     make_tools(folder)
     make_tool(folder, "answer", ANSWER, RUN)
     make_tool(folder, "wipe", WIPE, RUN)
+    make_tool(folder, "look", LOOK, RUN)
     return load_tools(folder, [h.name for h in HOSTS])
 
 
@@ -63,19 +65,22 @@ def test_page_only_is_read_defaults_to_false_and_is_in_the_inventory(tmp_path):
     tools = tools_with_both(tmp_path)
     assert (tools["answer"].page_only, tools["answer"].error) == (True, None)
     assert (tools["wipe"].page_only, tools["wipe"].error) == (True, None)
+    assert (tools["look"].page_only, tools["look"].error) == (True, None)
     assert tools["unit-restart"].page_only is False
     listed = {t["name"]: t for t in inventory(tools)}
     assert (listed["answer"]["page_only"], listed["unit-restart"]["page_only"]) == (True, False)
+    assert [listed[t]["reads"] for t in ("answer", "wipe", "look")] == [False, False, True]    # the page's word for "one tap"
 
 
-def test_page_only_needs_changes_or_needs_confirm_and_refuses_auto(tmp_path):
-    make_tool(tmp_path, "reads", 'title = "T"\npage_only = true\nhost = "hub"\n', RUN)
-    make_tool(tmp_path, "card", 'title = "T"\ncard = true\npage_only = true\nhost = "hub"\n', RUN)
+def test_page_only_refuses_a_schedule_and_auto(tmp_path):
+    """A scheduled run is nobody's tap, and it never passes the door."""
+    make_tool(tmp_path, "every", LOOK + 'every = "5m"\n', RUN)
+    make_tool(tmp_path, "card", LOOK + "card = true\n", RUN)
     make_tool(tmp_path, "auto", WIPE + "auto = true\n", RUN)
     make_tool(tmp_path, "junk", 'title = "T"\nchanges = true\npage_only = "maybe"\nhost = "hub"\n', RUN)
     tools = load_tools(tmp_path, [h.name for h in HOSTS])
-    assert tools["reads"].error == "page_only needs changes = true or needs_confirm = true"
-    assert tools["card"].error == "page_only needs changes = true or needs_confirm = true"
+    assert tools["every"].error == "page_only can't have a card or every: a scheduled run is nobody's tap"
+    assert tools["card"].error == "page_only can't have a card or every: a scheduled run is nobody's tap"
     assert tools["auto"].error == "page_only can't have auto: the safe list would run it with no person"
     assert "page_only" in tools["junk"].error
 
@@ -117,6 +122,15 @@ def test_the_page_still_takes_its_one_confirm(e):
     with pytest.raises(PermissionError):
         e.run_now("answer", None, ARGS, False, None, by_hand=False, page=True)
     assert runs(e, "answer") == []
+
+
+def test_one_that_only_reads_runs_at_one_tap_and_for_the_page_alone(e):
+    for case in (None, 7):    # hk run and hk read, then a Claude turn's
+        with pytest.raises(ValueError, match=said("look")):
+            e.run_now("look", None, {}, True, None, by_hand=True, confirm=True, case=case)
+    assert runs(e, "look") == []
+    assert e.run_now("look", None, {}, True, None, by_hand=False, page=True).ok    # no confirm: it changes nothing
+    assert "look" not in {t["name"] for t in triage.belt(e.tools)} | {t["name"] for t in triage.fix_tools(e.tools, "hub", e.hosts)}
 
 
 def test_a_findings_button_runs_it_for_the_page_and_never_otherwise(e):
@@ -212,11 +226,26 @@ def test_hk_run_and_hk_read_of_it_exit_2_with_the_doors_words_and_run_nothing(pa
     confirm, so hk read gets these words too, not "takes a confirm: use hk run"."""
     from test_hk_cli import run_hk
     for verb in ("run", "read"):
-        for tool, host in (("answer", "hub"), ("wipe", "vps"), ("ANSWER", "hub")):    # wipe is "any": hk names one
+        for tool, host in (("answer", "hub"), ("wipe", "vps"), ("ANSWER", "hub"), ("look", "hub")):    # wipe is "any": hk names one
             code, out, err = run_hk([verb, tool, "id=U52", "kind=pick", "--host", host], sock=str(page_srv.sock),
                                     token_file=str(page_srv.config.cli_token))
             assert (code, out, err) == (2, "", "hk: " + WORDS % tool.lower() + "\n"), (verb, tool)
-    assert runs(page_srv.engine, "answer") == [] and runs(page_srv.engine, "wipe") == []
+    assert not any(runs(page_srv.engine, tool) for tool in ("answer", "wipe", "look"))
+
+
+def test_a_look_of_the_pages_own_carries_the_run_code(page_srv):
+    """With no confirm the code alone tells the page from another client on its device (a push's button sends none)."""
+    from hkcore.web import RUN_CODE_REFUSED
+    from test_hk_web import NTFY_LIKE
+    ask = {"tool": "look", "host": "hub", "args": {}}
+
+    def send(body):
+        status, _, answer = unix_request(page_srv.sock, "POST", "/api/run", json.dumps(body).encode(), NTFY_LIKE)
+        return status, answer
+    status, answer = send(ask)
+    assert status == 403 and RUN_CODE_REFUSED in answer.decode() and runs(page_srv.engine, "look") == []
+    status, _ = send({**ask, "code": page_srv.servers[0].run_code})
+    assert status == 200 and len(runs(page_srv.engine, "look")) == 1
 
 
 def test_api_run_runs_it_for_the_page_and_refuses_the_cli_token(page_srv):

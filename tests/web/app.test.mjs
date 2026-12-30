@@ -5349,6 +5349,8 @@ test("the header has a button for each page the config links to, kept from poll 
     { label: "Two", url: "//evil.example/" }, { label: "Back", url: "/\\evil.example/" }, { label: "Wall", url: "/wall/" }, screen] });
   assert.deepEqual(some.map((a) => [a.textContent, a.attrs.href, a.attrs.target, a.attrs.rel]),    // a path of the page itself is one too
     [["Wall", "/wall/", "_blank", "noopener noreferrer"], ["Screen", screen.url, "_blank", "noopener noreferrer"]]);
+  const [here] = await shows({ more: [{ label: "Look", url: "/#tool/window" }] });    // a place on this page opens in this tab
+  assert.deepEqual([here.textContent, here.attrs.href, here.attrs.target], ["Look", "/#tool/window", undefined]);
   assert.deepEqual(await shows({}), []);    // a daemon from before there were any
 });
 
@@ -6286,6 +6288,111 @@ test("a card has an address, for the whole card or one host of it, and a page op
   assert.equal(panel.open, false);
 });
 
+const LOOK = { ...TOOL, name: "window", title: "Window", reads: true, page_only: true };
+const LEFT = { label: "Left", tool: "window", args: { turn: "left" } };
+const seenAs = (words) => [{ out: `${words}\n\n\`\`\`action\n${JSON.stringify(LEFT)}\n\`\`\`\n` }, DONE];
+
+async function openLook(...tools) {    // the page at the tool's address, with its first run drawn and that run's Left
+  posts.length = 0;
+  runs.length = 0;
+  statuses.push({ ...status(T, []), run_code: "code-look" });
+  poll();
+  await settle();
+  await showTools(...tools);
+  runs.push({ lines: seenAs("First view.") });
+  await goTo("#tool/window");
+  await settle();
+  const md = byClass(panelBody(), "md")[0];
+  return { md, left: actionRows(md)[0].children[0], box: panelBody().children[0], say: panelBody().children[1] };
+}
+
+test("a tool that only reads has an address, which opens the panel and runs it at once", async () => {
+  const panel = document.getElementById("panel");
+  const title = () => document.getElementById("panel-title").textContent;
+  const { md } = await openLook(LOOK, { ...LOOK, name: "two", hosts: ["hub", "vps"] }, { ...LOOK, name: "wipe", reads: false });
+  assert.deepEqual([panel.open, title()], [true, "Window"]);
+  assert.deepEqual(posts, [{ tool: "window", args: {}, host: "hub", detail: true, code: "code-look" }]);    // no confirm in it
+  assert.deepEqual(confirms, []);
+  assert.ok(md.html.includes("First view."), md.html);
+  assert.equal(byClass(panelBody(), "run-foot").filter((e) => e.textContent).length, 0);    // it went well: nothing to say
+  panel.close();
+  panel.on.close();
+  assert.equal(window.location.hash, "");    // so the same link opens it again
+  posts.length = 0;
+  for (const [address, heading, words] of [["#tool/gone", "No such tool", /removed/], ["#tool/%E0%A4%A", "No such tool", /removed/],
+    ["#tool/two", "Window", /Tools list/], ["#tool/wipe", "Window", /Tools list/]]) {    // what changes something: its form's confirm
+    await goTo(address);
+    assert.deepEqual([panel.open, title()], [true, heading]);
+    assert.match(panelBody().textContent, words);
+  }
+  assert.deepEqual(posts, []);
+  await goTo("");
+  assert.equal(panel.open, false);
+});
+
+test("in a tool's own panel a button of that tool draws its run in the old one's place, once its pictures are there", async () => {
+  const { left, box, say } = await openLook(LOOK, { ...LOOK, name: "journal" });
+  const title = document.getElementById("panel-title").textContent;
+  posts.length = 0;
+  let arrive;
+  const picture = { decode: () => new Promise((yes) => { arrive = yes; }) };
+  const find = FakeEl.prototype.querySelectorAll;
+  FakeEl.prototype.querySelectorAll = function (sel) { return sel === "img" ? [picture] : find.call(this, sel); };
+  try {
+    runs.push({ lines: seenAs("Second view.") });
+    tapAction(left);
+    await settle();
+    assert.deepEqual(posts, [{ tool: "window", args: { turn: "left" }, host: "hub", detail: true, code: "code-look" }]);
+    assert.ok(byClass(box, "md")[0].html.includes("First view."));    // the picture is still on its way
+    assert.deepEqual([left.disabled, box.className, picture.loading], [true, "run waits", "eager"]);
+    arrive();
+    await settle();
+  } finally {
+    FakeEl.prototype.querySelectorAll = find;
+  }
+  const md = byClass(box, "md")[0];
+  assert.ok(md.html.includes("Second view.") && !panelBody().textContent.includes("First view."), md.html);
+  assert.equal(box.className, "run");
+  assert.deepEqual([document.getElementById("panel-title").textContent, byClass(panelBody(), "run-in-place").length, say.textContent],
+    [title, 0, ""]);
+  // one that never began leaves what is shown, says why, and its button can be tapped again
+  const [again] = actionRows(md)[0].children;
+  runs.push({ status: 409, body: { error: "it was turned off" } });
+  tapAction(again);
+  await settle();
+  assert.ok(byClass(box, "md")[0].html.includes("Second view."));
+  assert.deepEqual([say.textContent, box.className, again.disabled], ["409 it was turned off", "run", false]);
+  runs.push({ lines: seenAs("Third view.") });
+  tapAction(again);
+  await settle();
+  assert.ok(byClass(box, "md")[0].html.includes("Third view."));
+  assert.equal(say.textContent, "");
+  assert.match(CSS, /\.run\.waits \{ opacity:/);
+  // another tool's button there, and this one's anywhere else, open a panel for their run as ever
+  const other = document.createElement("button");
+  other.className = "action";
+  other.setAttribute("data-action", JSON.stringify({ label: "Log", tool: "journal", args: {} }));
+  box.append(other);
+  runs.push({ lines: [{ out: "lines\n" }, DONE] });
+  tapAction(other);
+  await settle();
+  assert.equal(document.getElementById("panel-title").textContent, "Log");
+  document.getElementById("panel").close();
+  document.getElementById("panel").on.close();
+});
+
+test("closing a tool's panel ends its run", async () => {
+  const { left, box } = await openLook(LOOK);
+  runs.push({ lines: [{ out: "Turning\n" }], hold: true });
+  tapAction(left);
+  await settle();
+  document.getElementById("panel-close").click();
+  document.getElementById("panel").on.close();
+  await settle();
+  assert.equal(runSignals.at(-1).aborted, true);
+  assert.ok(byClass(box, "md")[0].html.includes("First view."));
+});
+
 test("the cases closed in a day are one folded line with their count, which the digest's link opens", async () => {
   const day = [1, 2, 3].map((n) => ({ ...CASE, id: 520 + n, closed: T - 100 * n, close_reason: "settled", decided: "quiet", quiet: true }));
   const fold = document.getElementById("closed");
@@ -7072,7 +7179,7 @@ test("after its own load the reader is where they were, and what is drawn takes 
 });
 
 // The last test of the file: the module it loads takes over the page's listeners from the first.
-test("a page opened at a card's address opens it once its first status is in", async () => {
+test("a page opened at a card's address opens it once its first status is in, and at a tool's once its first list is", async () => {
   statuses.length = 0;
   window.location.hash = "#card/updates";
   const panel = document.getElementById("panel");
@@ -7090,6 +7197,17 @@ test("a page opened at a card's address opens it once its first status is in", a
     await settle();
     assert.equal(panel.open, true);
     assert.equal(document.getElementById("panel-title").textContent, "Updates");
+    panel.close();
+    window.location.hash = "#tool/window";
+    gets["/api/tools"] = [LOOK];
+    statuses.push({ ...status(T, []), run_code: "code-9" });
+    runs.push({ lines: seenAs("From its address.") });
+    await import("../../web/app.js?tool");
+    await settle();
+    await settle();
+    assert.deepEqual([panel.open, document.getElementById("panel-title").textContent], [true, "Window"]);
+    assert.ok(byClass(panelBody(), "md")[0].html.includes("From its address."));
+    assert.equal(posts.at(-1).code, "code-9");    // the status came first, with the code its run carries
   } finally {
     globalThis.fetch = realFetch;
     window.location.hash = "";

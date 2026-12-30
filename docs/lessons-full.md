@@ -3761,3 +3761,19 @@ entries go last, in the same commit as the change:
 - Lesson: before a metric gets a line, ask where its number comes from: one worked out from another that is drawn, or the sum of
   some that are, shows nothing new. What is compared belongs in one graph. The room that saves is for what is stored and
   not shown.
+
+## 2026-12-30 Who may start a run and whether it asks first are two marks
+- Changed: `page_only = true` stands alone; it needed `changes` or `needs_confirm`. Alone it marks a look that only the page
+  takes: one tap, no confirm, the run code asked for, `hk run` and `hk read` refused. With a card or `every` a tool is broken
+  (it was so before, for lack of the other two marks). The page has an address for a tool, `#tool/<name>`, which opens the
+  panel and runs a tool that only reads; there a button of the same tool draws its run in the old one's place. A link of the
+  config to a place on the page (`/#...`) opens in the same tab.
+- Why we had to change: a tool shows a picture that is the user's alone to look at, with buttons that take the next one. With
+  `needs_confirm`, the only way to have `page_only` on a tool that changes nothing, every tap asked "Run ...?" first; without
+  it any session's `hk run` could look too. And each tap's run was drawn under the button, so after five the picture stood
+  five screens down.
+- Original design was wrong because: `page_only` was made for a tool that records a word, and its rule at load took the two marks
+  that tool had for what the door needs. The door needs one thing only, that no scheduled run goes past it, and the confirm was a
+  habit of the first case.
+- Lesson: a mark that says who may start something says nothing else. When a rule asks for a second mark beside it, write the
+  reason down as what must not happen (a run that never meets the door), and refuse that alone.

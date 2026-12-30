@@ -179,9 +179,10 @@ function drawHeld(draw, opened = false) {
 const claudeCache = new Map();    // a strip item's key -> {sig, el}: an unchanged chip keeps its element (a tap, focus)
 
 // A link out of the page, opened in its own tab; a link the server sent that isn't plainly http(s) is no link, nor a path of
-// this page where none is expected (`paths`).
+// this page where none is expected (`paths`). A place on this very page ("/#tool/NAME") opens here.
 function outLink(url, cls, text, paths = false) {
   const href = safeHref(url);
+  if (paths && href && href.startsWith("/#")) return el("a", { class: cls, href }, text);
   return href && (/^https?:\/\//i.test(href) || (paths && /^\/(?!\/)/.test(href)))
     ? el("a", { class: cls, href, target: "_blank", rel: "noopener noreferrer" }, text) : null;
 }
@@ -1227,6 +1228,7 @@ function openPanel(title) {
   caseShown = null;    // whoever opens a case says so after this
   caseView = null;
   detailShown = false;    // and a card's detail
+  toolShown = null;    // and a tool
   setText($("panel-title"), title);
   const body = $("panel-body");
   body.replaceChildren();
@@ -1261,6 +1263,38 @@ function openDetail(card, hosts) {
     body.append(notes);
     drawHostNotes(notes, hosts[0], signal);
   }
+}
+
+// The tool whose panel is open: {name, box, say, signal}; null for any other panel (a case, a card's detail, a button's run).
+let toolShown = null;
+
+// A run of the panel's own tool. The first is drawn as it comes; the next one (a tap on a button in its output, runAction)
+// takes the place of what is shown once it is whole and its pictures are there, so nothing stacks up and nothing jumps.
+// Until then what is shown stays, dimmed, and takes no tap. A run that never began leaves it as it was and says why.
+async function runShown(req, tapped) {
+  const { box, say, signal } = toolShown;
+  if (!box.children.length) return streamRun(box, req, signal, { quietDone: true });
+  const buttons = [...box.querySelectorAll("button")];
+  for (const b of buttons) b.disabled = true;
+  box.classList.toggle("waits", true);
+  setText(say, "");
+  const next = el("div", { class: "run" });
+  const done = await streamRun(next, req, signal, { quietDone: true });
+  const pictures = done ? [...next.querySelectorAll("img")] : [];
+  await Promise.all(pictures.map((img) => {
+    img.loading = "eager";    // a lazy one waits to be in view, which it can't be yet
+    return img.decode().catch(() => { img.src = img.src; });    // asked for again when in view: then its line says it is gone
+  }));
+  box.classList.toggle("waits", false);
+  if (done) {
+    box.replaceChildren(...next.children);
+    const same = [...box.querySelectorAll("button")].find((b) => b.dataset.action === tapped.dataset.action);
+    if (same) same.focus({ preventScroll: true });    // the next Enter turns once more
+  } else {
+    for (const b of buttons) b.disabled = false;
+    setText(say, next.children[next.children.length - 1].textContent);    // its foot, which says why
+  }
+  return done;
 }
 
 // A card's detail run, live, as the panel always ran one: resolves to its `done`, or null.
@@ -1332,12 +1366,16 @@ function onlyReads(a) {
 // chunk, and drawFinal's redraw of the whole output replaces all of them at the end; the run itself happens. A button
 // in an in-place run's output, with the detail still shown, runs in place too, nested, with the same window: until
 // that first run's own stream has ended. It streams under the panel's signal, so closing the panel ends its stream,
-// as it ends the detail's own (the run goes on to its end on the server). Any other button (a finding's on the home
-// page) opens the panel for its run.
+// as it ends the detail's own (the run goes on to its end on the server). In a tool's own panel a look by that same tool takes
+// the old one's place (runShown). Any other button (a finding's on the home page) opens the panel for its run.
 async function runAction(a, button) {
   const question = confirmFor(a);
   const look = onlyReads(a);
   if (!look && !ask(question)) return;
+  if (look && toolShown && toolShown.name === a.tool && toolShown.box.contains(button)) {
+    await runShown({ tool: a.tool, args: a.args || {}, host: a.host, detail: true }, button);
+    return;
+  }
   const row = button.parentNode;
   let body;
   let signal;
@@ -2738,7 +2776,7 @@ async function drawHostNotes(box, host, signal, draft) {
 
 // -- routes ---------------------------------------------------------------------------------------------------
 
-let routeWaits = false;    // a card's address waits for the first status (poll)
+let routeWaits = false;    // a card's address waits for the first status (poll), a tool's for the first list of tools (loadTools)
 
 // `#card/<id>` opens the card's detail on all its hosts, `#card/<id>/<host>` on that one.
 function openCard(address) {
@@ -2755,6 +2793,30 @@ function openCard(address) {
   else openPanel("No such card").body.append(el("p", {}, "It was turned off or removed, or the address is wrong."));
 }
 
+// `#tool/<name>` opens the panel on a tool that only reads, on the one host it runs on, and runs it at once. Any other tool is
+// run from the list, where its form and its confirm are: an address alone starts nothing that changes something.
+function openTool(address) {
+  let name = "";
+  try {
+    name = decodeURIComponent(address);
+  } catch {
+    // an address nobody wrote: no such tool
+  }
+  const t = toolInfo.get(name);
+  const { body, signal } = openPanel(t ? t.title || t.name : "No such tool");
+  if (!t) {
+    body.append(el("p", {}, "It was removed, or the address is wrong."));
+  } else if (!t.reads || (t.hosts || []).length !== 1) {
+    body.append(el("p", {}, "Run it from the Tools list, at the end of the page."));
+  } else {
+    const box = el("div", { class: "run" });
+    const say = el("p", { class: "run-foot bad", role: "status" });
+    body.append(box, say);
+    toolShown = { name: t.name, box, say, signal };
+    runShown({ tool: t.name, args: {}, host: t.hosts[0], detail: true });
+  }
+}
+
 export function route() {
   const hash = String(window.location.hash || "");
   routeWaits = false;
@@ -2766,6 +2828,9 @@ export function route() {
   } else if (hash.startsWith("#card/")) {
     if (lastStatus) openCard(hash.slice("#card/".length));
     else routeWaits = true;    // a page opened at this address knows its cards with its first status, which routes again
+  } else if (hash.startsWith("#tool/")) {
+    if (toolsAt) openTool(hash.slice("#tool/".length));
+    else routeWaits = true;
   } else {    // the address left the panel behind (a phone's Back, say): so does the screen
     closePanel();
     if (hash === "#cases") {    // the digest's link, for what was kept quiet: closed by then
@@ -2950,6 +3015,7 @@ async function loadTools() {
     });
     for (const name of [...toolCache.keys()]) if (!seen.has(name)) toolCache.delete(name);
     syncChildren($("tool-list"), els.length ? els : [el("p", { class: "dim" }, "No tools.")]);
+    if (routeWaits) route();
   } catch (e) {
     if (!toolsAt) $("tool-list").replaceChildren(el("p", { class: "error" }, `Could not load the tools: ${e.message}`));
   } finally {
@@ -3131,8 +3197,9 @@ $("panel").addEventListener("close", () => {
   caseShown = null;
   caseView = null;
   detailShown = false;
+  toolShown = null;
   safeShown = false;
-  if (/^#(case\/|card\/|safe$)/.test(String(window.location.hash || "")) && window.history && window.history.replaceState) {
+  if (/^#(case\/|card\/|tool\/|safe$)/.test(String(window.location.hash || "")) && window.history && window.history.replaceState) {
     window.history.replaceState(null, "", window.location.pathname + window.location.search);    // a link opens it again
   }
 });
