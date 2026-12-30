@@ -544,6 +544,7 @@ const inUnit = (unit, rows, more = {}) => {
   const all = rows.flatMap((r) => r.slice(1, 4)).filter((v) => v !== null);
   return answer(rows, { unit, scale: [0, 1], low: [NOON - 7200, Math.min(...all)], high: [NOON - 3600, Math.max(...all)], ...more });
 };
+const startOf = (h) => Number(h.split('class="plot-svg"')[1].match(/<path class="avg[^"]*" d="M([\d.]+) /)[1]);    // px, of its first line
 const tanks = () => [inUnit("%", every(145, (i) => 20 + i / 4).map((p, i) => [...p, i < 50 ? 1 : 0]), { state: 0 }), inUnit("W", every(145, () => 1200)),
   inUnit("W", every(145, () => 600)), inUnit("%", every(145, () => 80)), inUnit("°C", every(145, (i) => 21 + i / 10))];
 
@@ -566,8 +567,7 @@ test("a block with colors is one drawing for each unit, its lines on one scale a
   assert.equal(big.match(/class="avg on" d="[^"]*L([\d. ]+)"/)[1], big.match(/class="avg" d="M([\d. ]+)L/)[1]);
   assert.ok(!/class="(band|last|wash)/.test(h));
   // one moment stands at one place in all of them, whatever their scales' words are wide
-  const from = (d) => Number(d.match(/<path class="avg[^"]*" d="M([\d.]+) /)[1]);
-  assert.equal(new Set(drawn.map(from)).size, 1);
+  assert.equal(new Set(drawn.map(startOf)).size, 1);
   assert.equal(attr(drawn[1], "svg", "aria-label").at(-1), "In: 1200 W, no change; Out: 600 W, no change");
 }));
 
@@ -580,10 +580,29 @@ test("lines of one unit and one colour are told apart by dashes, and a word that
     const h = renderChart({ metrics: ["a", "b"], colors: [odd, "blue"] }, [w(1), w(2)], { now: NOON });
     assert.deepEqual([dashes(h), h.includes("<b>x")], [[["", false], [" h-blue", true]], false]);
   }
+  // one with nothing to draw keeps its dashes for the next time, and is like no line of another unit
+  const three = { metrics: ["a_w", "b_w", "c_c"], colors: ["pink", "pink", "pink"] };
+  const c = inUnit("°C", every(20, () => 30));
+  for (const none of [answer([], { unit: "W" }), { error: "404 no history for it" }, { error: "could not load" }]) {
+    assert.deepEqual(dashes(renderChart(three, [w(1), none, c], { now: NOON })), [[" h-pink", false], [" h-pink", false]]);
+  }
+  assert.deepEqual(dashes(renderChart(three, [answer([], { unit: "W" }), w(1), c], { now: NOON })), [[" h-pink", true], [" h-pink", false]]);
   // another unit's line of that colour is in another drawing
   assert.deepEqual(dashes(renderChart({ metrics: ["a", "b"], colors: ["pink", "pink"] }, [w(1), inUnit("V", every(20, () => 5))], { now: NOON })),
     [[" h-pink", false], [" h-pink", false]]);
 });
+
+test("the drawings of a block have one window, though a metric's own begins with its first sample", () => inZone(() => {
+  const data = tanks();
+  data[4] = inUnit("°C", every(13, () => 30), { first: NOON - 7200 });    // measured for two hours, the others for a day
+  const h = renderChart(TANKS, data, { width: 340, now: NOON });
+  const drawn = h.split('<div class="ch" ').slice(1);
+  assert.deepEqual(drawn.map((d) => labels(d, "tlabel")), Array(3).fill(labels(drawn[0], "tlabel")));
+  const [first, last] = [drawn[2], drawn[0]].map(startOf);
+  assert.ok(first > 290 && last < 40, `${first} ${last}`);    // two hours of 24 stand at the end
+  const { x, lines } = readChart(TANKS, data, "lines2", 0, { width: 340, now: NOON });
+  assert.deepEqual([lines[0].value, Math.abs(x - first) < 0.1], ["30 °C", true]);
+}));
 
 test("a line with nothing to draw is named under the drawings, as a drawing of its own would be", () => {
   const [big, one, two, small, pump] = tanks();

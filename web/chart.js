@@ -296,7 +296,7 @@ function chartItems(spec, data) {
   return metrics.map((metric, i) => {
     const d = (Array.isArray(data) && data[i]) || {};
     const source = `${d.metric || metric}${d.host ? ` on ${d.host}` : ""}`;
-    if (!d.last) return { name: names[i], error: d.error, source };
+    if (!d.last) return { name: names[i], error: d.error, source, unit: d.unit };
     const words = states[i] ? states[i].words : [];
     const coloured = words.length > 0 && d.points.some((p) => finite(p[4]));
     const said = (state) => ({ tone: !coloured || state === 0 ? "" : state === 1 ? " on" : " unknown", word: words[state] || "" });
@@ -312,7 +312,7 @@ const shares = (spec) => !ownNumbers(spec) && (Array.isArray(spec.kinds) || Arra
 // `colors` one that has nothing to draw.
 const apart = (spec, item) => !shares(spec) || (Array.isArray(spec.kinds) ? Boolean(item.rows) && item.unit !== "%" : !item.rows);
 
-// The drawings of several lines that a block has, over all of their lines' time: with `kinds` one, its metrics in percent, each with
+// The drawings of several lines that a block has, over one window, the longest of all its lines': with `kinds` one, its metrics in percent, each with
 // its kind and the class of its colour; with `colors` one for each unit, in the order the units come in, on the scale that holds its
 // lines. Those are `keyed`: the colours are the block's own, so a key says them, and a line with a state is drawn in its tones; and
 // they begin at one `left`, so that a moment stands at one place in all of them. A metric with no history has no line. Lines of one drawing and one
@@ -321,17 +321,19 @@ const apart = (spec, item) => !shares(spec) || (Array.isArray(spec.kinds) ? Bool
 function drawnTogether(spec, items) {
   if (!shares(spec)) return [];
   const keyed = !Array.isArray(spec.kinds);
-  const all = items.map((item, i) => (keyed ? { ...item, hue: hueClass(spec.colors[i]) }
+  const coloured = items.map((item, i) => (keyed ? { ...item, hue: hueClass(spec.colors[i]) }
     : { ...item, kind: String(spec.kinds[i] ?? "").toLowerCase(), hue: kindClass(spec.kinds[i]), coloured: false }));
-  const alike = (a, b) => (a.hue || " h-blue") === (b.hue || " h-blue") && (!a.unit || !b.unit || a.unit === b.unit);
-  const lines = all.map((line, i) => {
-    const before = all.slice(0, i).filter((other) => alike(other, line)).length;
-    return { ...line, alike: all.some((other, k) => k !== i && alike(other, line)), dash: DASHES[Math.min(before, DASHES.length - 1)] };
+  const alike = (a, b) => (a.hue || " h-blue") === (b.hue || " h-blue") && (a.unit === b.unit || (!keyed && (!a.unit || !b.unit)));
+  const lines = coloured.map((line, i) => {
+    const before = coloured.slice(0, i).filter((other) => alike(other, line)).length;
+    return { ...line, alike: coloured.some((other, k) => k !== i && alike(other, line)), dash: DASHES[Math.min(before, DASHES.length - 1)] };
   }).filter((line) => line.rows);
-  const drawn = (keyed ? [...new Set(lines.map((line) => line.unit))] : ["%"]).map((unit) => lines.filter((line) => line.unit === unit))
-    .filter((there) => there.length).map((there) => ({ keyed, lines: there, unit: there[0].unit, timed: true,
-      from: Math.min(...there.map((l) => l.from)), to: Math.max(...there.map((l) => l.to)),
-      scale: keyed ? scale(Math.min(...there.map((l) => l.low[1])), Math.max(...there.map((l) => l.high[1])), there[0].unit) : [0, 50, 100] }));
+  const together = (keyed ? [...new Set(lines.map((line) => line.unit))] : ["%"]).map((unit) => lines.filter((line) => line.unit === unit))
+    .filter((there) => there.length);
+  const all = together.flat();    // a metric's window begins with its first sample, where that is inside the asked one
+  const [from, to] = [Math.min(...all.map((l) => l.from)), Math.max(...all.map((l) => l.to))];
+  const drawn = together.map((there) => ({ keyed, lines: there, unit: there[0].unit, timed: true, from, to,
+    scale: keyed ? scale(Math.min(...there.map((l) => l.low[1])), Math.max(...there.map((l) => l.high[1])), there[0].unit) : [0, 50, 100] }));
   const left = Math.max(...drawn.map((one) => leftOf(labelsOf(one))));
   return drawn.map((one) => ({ ...one, left }));
 }

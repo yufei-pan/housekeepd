@@ -2507,6 +2507,18 @@ test("a drawing of several lines holds the height of one, and is read as one", (
   }, async () => (await held, {}));
 });
 
+test("a finger on a line with a state reads its word, in its colour", () => withCharts(async ({ at }) => {
+  gets.keptAnswer = { ...KEPT, output: CHART({ metrics: ["tone.a_pct"], names: ["Tank"], colors: ["blue"], states: [{ metric: "tone.on", on: "filling" }] }) };
+  await openCve(true);
+  const [fig] = at(panelBody());
+  const added = [];
+  const box = { className: "ch-p", parentNode: { dataset: { i: "lines0" } }, getBoundingClientRect: () => ({ left: 0 }), append: (...els) => added.push(...els) };
+  fig.plot.on.pointermove({ target: { closest: (sel) => (sel === ".ch-p" ? box : null) }, pointerType: "touch", clientX: 9999 });
+  assert.deepEqual(added.map((e) => e.className), ["ch-x", "ch-dot ch-l on", "ch-tip"]);
+  assert.ok(["Tank", "1 %", " filling"].every((words) => added[2].textContent.includes(words)), added[2].textContent);
+  listeners.pointerdown({ target: panelBody() });
+}, () => ({ state: 1, points: [[T - 3600, 1, 1, 1, 0], [T, 1, 1, 1, 1]] })));
+
 test("the drawings of a block with colors hold the height of one for each unit", () => {
   let release;
   const held = new Promise((r) => { release = r; });
