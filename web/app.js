@@ -881,14 +881,19 @@ function drawChart(c) {
   c.drawn = shows;
   const chosen = c.plot.contains(document.activeElement);    // a range's button, tapped with the keyboard
   const panel = $("panel-body");
+  const place = c.plot.closest(".picked");
   // a reader who follows the panel's end stays there: a drawn chart is taller than the place held for it
-  const stay = panel.contains(c.plot) && following(panel, ...(caseView && caseView.agent ? [caseView.agent] : []));
-  try {
-    c.plot.innerHTML = renderChart(c.spec, c.data, { width, now: serverNow(), range, said: c.said, hue: hueOf });
-    c.plot.style.minHeight = "";
-  } catch (err) {
-    chartBroke(c.plot, err);
-  }
+  const stay = !place && panel.contains(c.plot) && following(panel, ...(caseView && caseView.agent ? [caseView.agent] : []));
+  const draw = () => {
+    try {
+      c.plot.innerHTML = renderChart(c.spec, c.data, { width, now: serverNow(), range, said: c.said, hue: hueOf });
+      c.plot.style.minHeight = "";
+    } catch (err) {
+      chartBroke(c.plot, err);
+    }
+  };
+  if (place) keepingRow(place, draw);
+  else draw();
   if (chosen) c.plot.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
   if (stay) panel.scrollTop = panel.scrollHeight;
 }
@@ -960,6 +965,27 @@ function fillChart(fig, plot, ranged) {
 // The colours of the picked numbers' lines, in the order they are given out: those that are apart for every eye first.
 const PICK_HUES = ["blue", "lime", "pink", "violet", "clay", "cyan", "plum", "slate"];
 const picked = new WeakMap();    // a detail's place for the graph of its picked numbers -> [{metric, name, hue}], in the order they were picked
+const tapped = new WeakMap();    // that place -> the button tapped last, {b, show}: `show`, its drawing is still to be brought into view
+
+// Draws in `place`, over the table, and keeps the row that was tapped last where it stands under the finger, or right under the graph where
+// that has grown over it: a graph gets its height when its histories come, and Safari holds nothing in its place by itself. A row
+// that the reader has scrolled away from is left alone. The graph's own scroll box shows the drawing of a number just picked.
+function keepingRow(place, draw) {
+  const panel = $("panel-body");
+  const { b, show } = tapped.get(place);
+  const y = () => b.getBoundingClientRect().top;
+  const under = () => place.getBoundingClientRect().bottom;
+  const top = y();
+  const seen = top >= under();
+  draw();
+  panel.scrollTop += y() - top;
+  if (seen && y() < under()) panel.scrollTop -= under() - y();
+  const drawing = show && [...place.querySelectorAll(".ch-e")].find((e) => e.textContent.startsWith(`${b.textContent} `))?.closest(".ch");
+  if (!drawing) return;
+  tapped.set(place, { b, show: false });
+  const [box, ch] = [place.getBoundingClientRect(), drawing.getBoundingClientRect()];
+  if (ch.bottom > box.bottom) place.scrollTop += ch.bottom - box.bottom;
+}
 
 // A tap on a stored number in a card's detail (md.js metricsBlock) draws its history over the table, one on more puts those of a unit
 // in one graph, and a second tap takes a number out. A line keeps its colour, which its row shows too, while others come and go.
@@ -967,8 +993,6 @@ function pickNumber(row) {
   const b = row.querySelector(".pick");
   const table = row.closest("table.picks");
   const place = table.previousElementSibling;
-  const panel = $("panel-body");
-  const top = b.getBoundingClientRect().top;
   const { metric } = b.dataset;
   const before = picked.get(place) || [];
   const taken = before.filter((p) => unitOf(metric) && unitOf(p.metric) === unitOf(metric)).map((p) => p.hue);
@@ -979,15 +1003,14 @@ function pickNumber(row) {
   b.className = mine ? `pick ch-l h-${mine.hue}` : "pick";
   b.setAttribute("aria-pressed", String(Boolean(mine)));
   // the window that the panel's other charts show, if it has any
-  const shown = [...panel.querySelectorAll("figure.chart[data-spec]")].map((f) => charts.get(f.querySelector(".plot"))).find((c) => c && c.ranged);
+  const shown = [...$("panel-body").querySelectorAll("figure.chart[data-spec]")].map((f) => charts.get(f.querySelector(".plot"))).find((c) => c && c.ranged);
   const spec = { metrics: now.map((p) => p.metric), names: now.map((p) => p.name), colors: now.map((p) => p.hue), since: shown ? shown.since : "24h" };
-  if (now.length) place.innerHTML = renderMarkdown(`\`\`\`chart\n${JSON.stringify(spec)}\n\`\`\`\n`, { host: place.dataset.host || null });
-  else place.innerHTML = "";
-  fillCharts(place, true);
-  // the row stays under the finger, or right under the graph, which stays in view while the table scrolls
-  panel.scrollTop += b.getBoundingClientRect().top - top;
-  const hidden = place.getBoundingClientRect().bottom - b.getBoundingClientRect().top;
-  if (now.length && hidden > 0) panel.scrollTop -= hidden;
+  tapped.set(place, { b, show: Boolean(mine) });
+  keepingRow(place, () => {
+    if (now.length) place.innerHTML = renderMarkdown(`\`\`\`chart\n${JSON.stringify(spec)}\n\`\`\`\n`, { host: place.dataset.host || null });
+    else place.innerHTML = "";
+    fillCharts(place, true);
+  });
 }
 
 // The value under a finger or the mouse: a line at the nearest moment, a dot on the value and a box with both, inside the

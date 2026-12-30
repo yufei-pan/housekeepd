@@ -3424,7 +3424,7 @@ long as history is kept. A metric no host has is a 404 for the whole request, as
 samples of 740,000 stored) take about 32 ms (measured 2026-12-26, on a loaded host).
 
 A metric's unit is its name's own ending (`charts.UNITS`: `_pct` and `_pressure` %, `_v`, `_a`, `_w`, `_c`, `_s`, `_bytes`,
-`_mb`, `_bps`, `_mhz`, `_tps`, `_usd`), read before the second dot (`disk_pct.root` is a percentage); any other name has none.
+`_mb`, `_bps`, `_mhz`, `_tps`, `_usd`, `_ah`, `_wh`), read before the second dot (`disk_pct.root` is a percentage); any other name has none.
 The scale is 0 to 100 for percents (more when a value is over it), from 0 for amounts, and around the values for volts and
 degrees, never closer than a twentieth of the value, so a line that hardly moves looks as it is; below zero has its room.
 
@@ -3650,9 +3650,9 @@ beside volts, watts beside watts; one with no unit has a drawing of its own, as 
 they are drawn (`chart.js` `scale`, the server's own rule, held to it by a test: the server is asked for one metric at a time and
 knows no block), and all of a block have one left edge and one window, the longest of their lines', so that a moment stands at
 the same place in each. Over it a key names each line, in its colour, with what it ranges over (every sample: a short peak of a month
-can lie above the scale, and a finger on it reads what its slice ranges over). Its last value, the times of its lowest and highest,
-and the band around it are not there: the card's rows say what is so now; for a line with a `state` that is drawn in its tones, the key has a mark and the word for each. Two
-lines of one unit and one colour are a whole and a dashed one; a word that is no colour is blue. A metric with nothing to draw is named
+can lie above the scale, and a finger on it reads what its slice ranges over). For a line with a `state`, which is drawn
+in its tones, the key has a mark and the word for each. Its last value, the times of its lowest and highest, and the band around it
+are not there: the card's rows say what is so now. Two lines of one unit and one colour are a whole and a dashed one; a word that is no colour is blue. A metric with nothing to draw is named
 under the drawings with why. The mouse or a finger reads all lines of the drawing it is on, a state's word with them. Which
 colours stand beside each other is the tool's to choose: blue, lime and pink are apart for every eye, blue and violet are not.
 
@@ -3663,7 +3663,8 @@ name is a button (`metricsBlock` with `picks`), and the whole row a tap on it. A
 more numbers puts those of a unit in one graph (a block with `colors`, made on the page), and a second tap takes one out. A line has the first
 colour that no other of its unit has, keeps it while others come and go, and its row shows it. The graph has the row of ranges, begins
 with the window the panel's other charts show, and stays in view while the table scrolls under it, in at most 60 % of the screen's
-height; the row stays under the finger, or right under the graph where that would hide it. While a detail's run goes on, and in a
+height, scrolled to the drawing of the number just picked; the row stays under the finger, or right under the graph where that would
+hide it, also when the histories come and the graph takes its height (`keepingRow`). While a detail's run goes on, and in a
 run's output elsewhere, the names are plain words. A number that this run did not print has no row: `hk history` lists every name there is.
 
 The rows of such a card, a name, a bar, a number and some words (`md.js` marks a table of four such columns `n3 barred`), are

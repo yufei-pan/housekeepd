@@ -13,7 +13,7 @@ from hkcore.store import BUCKET_S
 # A metric's unit, by how its name ends. `<tool>.<name>`, and after another dot which one of several (`disk_pct.root`):
 # that part says nothing of the unit. A name with none of these endings has no unit.
 UNITS = {"_pct": "%", "_pressure": "%", "_v": "V", "_a": "A", "_w": "W", "_c": "°C", "_s": "s", "_bytes": "B",
-         "_mb": "MB", "_bps": "B/s", "_mhz": "MHz", "_tps": "tokens/s", "_usd": "$"}
+         "_mb": "MB", "_bps": "B/s", "_mhz": "MHz", "_tps": "tokens/s", "_usd": "$", "_ah": "Ah", "_wh": "Wh"}
 AROUND = ("V", "°C")    # units whose zero says nothing: the scale stands around the values, and not from 0
 FLAT = 0.05    # and is at least this part of the value high, so that a line that hardly moves looks as it is: a battery's volts
 #   move about 13 % on an ordinary day, and under 1 % on one it stands still

@@ -2519,19 +2519,23 @@ test("a finger on a line with a state reads its word, in its colour", () => with
   listeners.pointerdown({ target: panelBody() });
 }, () => ({ state: 1, points: [[T - 3600, 1, 1, 1, 0], [T, 1, 1, 1, 1]] })));
 
-test("a tap on a stored number draws its history, more go into one graph by their unit, and a second tap takes one out", () => withCharts(async ({ asked, at }) => {
+test("a tap on a stored number draws its history, more go into one graph by their unit, and a second tap takes one out", () => {
+  let [slow, release] = [null, null];
+  return withCharts(async ({ asked, at }) => {
   gets.keptAnswer = { ...KEPT, output: "all fine\n" };
   await openCve(true);
   const [place, table] = [new FakeEl("div"), { get previousElementSibling() { return place; } }];
+  place.className = "picked";
   place.setAttribute("data-host", "hub");
   panelBody().append(place);
   let y = 500;    // where every row stands, until a graph over it moves it down
-  place.getBoundingClientRect = () => ({ bottom: 300 });
+  let grown = 0;    // what a graph has got higher by since it was tapped for
+  place.getBoundingClientRect = () => ({ bottom: place.html ? 300 : 40 });
   const rowOf = (name) => {
     const b = new FakeEl("button");
     b.textContent = name;
     b.setAttribute("data-metric", `pw.${name}`);
-    b.getBoundingClientRect = () => ({ top: y + (place.html ? 200 : 0) - panelBody().scrollTop });
+    b.getBoundingClientRect = () => ({ top: y + (place.html ? 200 : 0) + grown - panelBody().scrollTop });
     return { b, querySelector: () => b, closest: () => table };
   };
   const [volts, amps, more, cpu, pressure, load, slots] = ["pack_v", "pack_a", "v12_v", "cpu_pct", "mem_pressure", "load1", "slots_busy"].map(rowOf);
@@ -2563,7 +2567,21 @@ test("a tap on a stored number draws its history, more go into one graph by thei
   panelBody().scrollTop = 0;
   await tap(volts);
   assert.equal(volts.b.getBoundingClientRect().top, 300);
-}));
+  await tap(volts);
+  // and when the histories come, and the graph is higher than the place held for it, the row stays where it is all the same
+  y = 500;
+  panelBody().scrollTop = 0;
+  slow = new Promise((r) => { release = r; });
+  listeners.click({ target: { closest: (sel) => (sel === "table.picks tr" ? more : null) }, preventDefault() {} });
+  assert.equal(more.b.getBoundingClientRect().top, 500);
+  const { plot } = at(place)[0];
+  const [html, held] = [Object.getOwnPropertyDescriptor(FakeEl.prototype, "innerHTML"), panelBody().scrollTop];
+  Object.defineProperty(plot, "innerHTML", { set(v) { grown = 45; html.set.call(this, v); } });
+  release();
+  await settle();
+  assert.deepEqual([more.b.getBoundingClientRect().top, panelBody().scrollTop], [500, held + 45]);
+}, async () => (await slow, {}));
+});
 
 test("the drawings of a block with colors hold the height of one for each unit", () => {
   let release;
