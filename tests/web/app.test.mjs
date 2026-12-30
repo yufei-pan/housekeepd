@@ -5352,7 +5352,7 @@ test("the header has a button for each page the config links to, kept from poll 
   assert.deepEqual(some.map((a) => [a.textContent, a.attrs.href, a.attrs.target, a.attrs.rel]),    // a path of the page itself is one too
     [["Wall", "/wall/", "_blank", "noopener noreferrer"], ["Screen", screen.url, "_blank", "noopener noreferrer"]]);
   const [here] = await shows({ more: [{ label: "Look", url: "/#tool/window" }] });    // a place on this page opens in this tab
-  assert.deepEqual([here.textContent, here.attrs.href, here.attrs.target], ["Look", "/#tool/window", undefined]);
+  assert.deepEqual([here.textContent, here.attrs.href, here.attrs.target], ["Look", "#tool/window", undefined]);
   assert.deepEqual(await shows({}), []);    // a daemon from before there were any
 });
 
@@ -6368,17 +6368,20 @@ test("in a tool's own panel a button of that tool draws its run in the old one's
   const [again] = actionRows(md)[0].children;
   for (const [run, words] of [[{ status: 409, body: { error: "it was turned off" } }, "409 it was turned off"],
     [{ lines: [{ done: { ...DONE.done, exit: null, timed_out: true, wall_s: 60 } }] }, "Timed out after 60.0 s."],
-    [{ lines: [] }, "The run ended without a result (connection lost?)."]]) {
+    [{ lines: [] }, "The run ended without a result (connection lost?)."],
+    [{ lines: [{ out: "Half an ans" }] }, "The run ended without a result (connection lost?)."],
+    [{ lines: [DONE] }, "The run printed nothing."]]) {
     runs.push(run);
     tapAction(again);
     await settle();
     assert.ok(byClass(box, "md")[0].html.includes("Second view."));
     assert.deepEqual([say.textContent, box.className, again.disabled], [words, "run", false]);
   }
-  runs.push({ lines: seenAs("Third view.") });
+  runs.push({ lines: [...seenAs("Third view.").slice(0, 1), { done: { ...DONE.done, exit: 1 } }] });    // it failed, with words
   tapAction(again);
   await settle();
   assert.ok(byClass(box, "md")[0].html.includes("Third view."));
+  assert.equal(byClass(box, "run-foot")[0].textContent, "Failed (exit 1).");
   assert.equal(say.textContent, "");
   assert.match(CSS, /\.run\.waits \{ opacity:/);
   // the keyboard stays on the button, and a picture that can't be had holds nothing up: it is asked for once more

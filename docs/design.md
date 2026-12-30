@@ -3872,7 +3872,7 @@ offers with Approve (`via: "list"`). `#card/<id>` opens a card's detail on all i
 one, with `<id>` as the status sends it (a tool's name, or `host@web1` for a card a host); a page opened there waits for
 its first status.
 - `#tool/<name>` opens the panel on a tool that only reads (`reads`) and has one host, and runs it at once (`openTool`). Only a
-  tap on the page does: a page that loads at such an address (a reload with the panel open, a tab that a phone brings back)
+  tap on the page does, or the browser's Forward onto it: a page that loads at such an address (a reload with the panel open, a tab that a phone brings back)
   drops it and shows home, since what the tool shows may be kept for a tap (`page_only`). Any other tool gets a line that names
   the Tools list, where its form and its confirm are. In that panel a button of the same tool draws its run in the old one's
   place, once it is whole and its pictures are decoded (`runShown`): until then what was shown stays, dimmed, and its buttons

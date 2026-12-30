@@ -179,10 +179,10 @@ function drawHeld(draw, opened = false) {
 const claudeCache = new Map();    // a strip item's key -> {sig, el}: an unchanged chip keeps its element (a tap, focus)
 
 // A link out of the page, opened in its own tab; a link the server sent that isn't plainly http(s) is no link, nor a path of
-// this page where none is expected (`paths`). A place on this very page ("/#tool/NAME") opens here.
+// this page where none is expected (`paths`). A place on this very page ("/#tool/NAME") opens here, by its hash alone.
 function outLink(url, cls, text, paths = false) {
   const href = safeHref(url);
-  if (paths && href && href.startsWith("/#")) return el("a", { class: cls, href }, text);
+  if (paths && href && href.startsWith("/#")) return el("a", { class: cls, href: href.slice(1) }, text);
   return href && (/^https?:\/\//i.test(href) || (paths && /^\/(?!\/)/.test(href)))
     ? el("a", { class: cls, href, target: "_blank", rel: "noopener noreferrer" }, text) : null;
 }
@@ -1293,7 +1293,7 @@ async function runShown(req, tapped) {
     if (same) same.focus({ preventScroll: true });    // the next Enter turns once more
   } else {
     for (const b of buttons) b.disabled = false;
-    setText(say, next.children[next.children.length - 1].textContent);    // its foot, which says why
+    setText(say, next.children[next.children.length - 1].textContent || "The run printed nothing.");    // its foot says why
   }
   return done;
 }
@@ -3202,7 +3202,6 @@ $("panel").addEventListener("close", () => {
   caseShown = null;
   caseView = null;
   detailShown = false;
-  safeShown = false;
   if (/^#(case\/|card\/|tool\/|safe$)/.test(String(window.location.hash || ""))) dropAddress();    // a link opens it again
 });
 $("panel").addEventListener("click", (e) => {

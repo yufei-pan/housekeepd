@@ -77,7 +77,8 @@ Then, once:
    - `links`, for buttons in the page's header to other pages of yours, or to a path of this page itself:
      `links = { Screen = "https://screen.example.ts.net/", Wall = "/wall/", Power = "/#card/power", Photo = "/#tool/photo" }`.
      `#card/NAME` opens a card's detail, `#tool/NAME` runs a tool that only reads and shows what it prints; a button of that
-     same tool there (`photo`'s "Again", say) draws the new run in the old one's place.
+     same tool there (`photo`'s "Again", say) draws the new run in the old one's place. A page loaded at `#tool/NAME` (a
+     reload, a bookmark) runs nothing and shows home.
 3. `systemctl enable --now housekeepd`
 4. `tailscale serve --bg --https=8443 unix:/run/housekeepd/web.sock`
 
