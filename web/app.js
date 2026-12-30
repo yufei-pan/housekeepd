@@ -969,7 +969,7 @@ const tapped = new WeakMap();    // that place -> the button tapped last, {b, sh
 
 // Draws in `place`, over the table, and keeps the row that was tapped last where it stands under the finger, or right under the graph where
 // that has grown over it: a graph gets its height when its histories come, and Safari holds nothing in its place by itself. A row
-// that the reader has scrolled away from is left alone. The graph's own scroll box shows the drawing of a number just picked.
+// that the reader has scrolled under the graph is left there. The graph's own scroll box shows the drawing of a number just picked.
 function keepingRow(place, draw) {
   const panel = $("panel-body");
   const { b, show } = tapped.get(place);
@@ -985,6 +985,7 @@ function keepingRow(place, draw) {
   tapped.set(place, { b, show: false });
   const [box, ch] = [place.getBoundingClientRect(), drawing.getBoundingClientRect()];
   if (ch.bottom > box.bottom) place.scrollTop += ch.bottom - box.bottom;
+  else if (ch.top < box.top) place.scrollTop -= box.top - ch.top;
 }
 
 // A tap on a stored number in a card's detail (md.js metricsBlock) draws its history over the table, one on more puts those of a unit

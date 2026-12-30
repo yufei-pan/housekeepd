@@ -2580,6 +2580,18 @@ test("a tap on a stored number draws its history, more go into one graph by thei
   release();
   await settle();
   assert.deepEqual([more.b.getBoundingClientRect().top, panelBody().scrollTop], [500, held + 45]);
+  // the graph's own scroll box shows the drawing that the number is in, whether that lies below what is in view or above it
+  const all = place.querySelectorAll;
+  for (const [top, bottom, want] of [[250, 410, 110], [-20, 140, -40], [60, 220, 0]]) {
+    const drawing = { getBoundingClientRect: () => ({ top: top - place.scrollTop, bottom: bottom - place.scrollTop }) };
+    const entry = (words) => ({ textContent: words, closest: () => (words.startsWith("load1 ") ? drawing : null) });
+    place.querySelectorAll = (sel) => (sel === ".ch-e" ? [entry("load15 1 to 2"), entry("load1 1 to 2")] : all.call(place, sel));
+    place.getBoundingClientRect = () => ({ top: 20, bottom: 300 });
+    place.scrollTop = 0;
+    await tap(load);
+    assert.equal(place.scrollTop, want);
+    await tap(load);
+  }
 }, async () => (await slow, {}));
 });
 
