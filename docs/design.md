@@ -271,9 +271,9 @@ fill is its fill, and a mergerfs pool says which they are in its daemon's comman
 globs, before its mount point, matched part by part as glob(3) expands them for mergerfs: a `*` stops at a `/`). Nor has a
 filesystem under 2 GiB (`SMALL_FS`): boot partitions and the system's own mounts,
 which nobody fills. Findings are judged of all of them, as before. A host with no disk of its own (its root read-only) has no
-row. The detail has the same graph and rows, and under them a second block of charts, one below the other: the CPU's
-temperature, each GPU's temperature, power and memory, and a model server's tokens a second, of those that the host has, at most
-eight (`CHARTS_MAX`).
+row. The detail has the same graph and rows, and under them a second block with a graph for each unit (`detail_lines`): the
+temperatures of the CPU, the DIMMs and each GPU; the CPU's and each GPU's watts; how full each GPU's memory is; a model server's
+tokens a second; what the network receives and sends. Each has what the host has, at most twelve lines in all (`LINES_MAX`).
 
 **The disks' metrics and `disk-trend`.** The host card writes `disk_pct.<name>` for each mount whose fill read answers
 some bytes used or available, `inode_pct.<name>` where that filesystem has an inode table (btrfs and vfat have none),
@@ -1262,7 +1262,8 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   stored is 101). When a run brings more, a line on top of its card says so (`metrics: 1200 in this run, the first 500
   kept`). A card draws none. A run's output has them as a table on the page and draws none in a terminal: the report
   says the readings in words, and the names under it (101 for the largest real run) push it off the screen. A pipe,
-  `--raw` and `hk history` have the numbers.
+  `--raw` and `hk history` have the numbers. On the page, the table in a card's detail is where the history of each of them
+  is had (*Charts on the page*).
 - `chart`: JSON, either a history chart (metrics from the store; of the host the output came from, unless it names one), data
   the tool computed, or how each of the last days ended: `{"title", "metric", "name", "host", "since", "to" | "from", "to"}`,
   with `metrics` and `names` for up to twelve, one drawing each; `{"title", "series": {"name": [numbers]}}`; or `{"title",
@@ -3654,6 +3655,16 @@ and the band around it are not there: the card's rows say what is so now; for a 
 lines of one unit and one colour are a whole and a dashed one; a word that is no colour is blue. A metric with nothing to draw is named
 under the drawings with why. The mouse or a finger reads all lines of the drawing it is on, a state's word with them. Which
 colours stand beside each other is the tool's to choose: blue, lime and pink are apart for every eye, blue and violet are not.
+
+**A card's detail has the history of every stored number** (`app.js` `pickNumber`; the user's words, 2026-12-29: "I want to able to query
+all the info at one place without needing to run sql commands or ask agents about histories.. this may also apply to other
+detailed pages"). Under it stands the table of the numbers that housekeepd stores of the card's run, as in every run's output; there each
+name is a button (`metricsBlock` with `picks`), and the whole row a tap on it. A tap draws the number's history over the table, one on
+more numbers puts those of a unit in one graph (a block with `colors`, made on the page), and a second tap takes one out. A line has the first
+colour that no other of its unit has, keeps it while others come and go, and its row shows it. The graph has the row of ranges, begins
+with the window the panel's other charts show, and stays in view while the table scrolls under it, in at most 60 % of the screen's
+height; the row stays under the finger, or right under the graph where that would hide it. While a detail's run goes on, and in a
+run's output elsewhere, the names are plain words. A number that this run did not print has no row: `hk history` lists every name there is.
 
 The rows of such a card, a name, a bar, a number and some words (`md.js` marks a table of four such columns `n3 barred`), are
 cut nowhere on a screen 375 px wide or wider (at 340 px and less the words' column is cut, and the table scrolls): in a card

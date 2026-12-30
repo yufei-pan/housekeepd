@@ -125,6 +125,9 @@ or of a container that is down, `unit=docker:<name>`) runs with no confirm, on t
 confirm. A tap before the detail has finished printing (a moment, for the shipped cards) can lose what it shows, though
 the run happens. Closing the panel stops showing a run that is still going, not the run.
 
+At a detail's end stand the numbers that housekeepd stores of the card. A tap on one draws its history, over 24 hours, 7 days, 30 days
+or a year; a tap on more puts those of one unit in one graph, and a second tap takes one out. `hk history <metric>` prints the same.
+
 The Updates card's reboot note says why a reboot is pending: on an apt host the newest kernel in `/boot` when it is not
 the running one, or the packages `reboot-required` names; on a dnf host `dnf -q needs-restarting -r`. On a pacman host
 it compares the running kernel (`uname -r`) with the kernel folders in `/usr/lib/modules` and asks pacman nothing. A

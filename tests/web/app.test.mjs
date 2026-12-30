@@ -2478,7 +2478,7 @@ test("a chart holds its place's height while it loads, and lets it go once drawn
     gets.keptAnswer = { ...KEPT, output: CHART({ metrics: ["holds.one", "holds.two"], states: [null, { metric: "holds.on" }] }) };
     await openCve(true);
     const [fig] = at(panelBody());
-    assert.equal(fig.plot.style.minHeight, "392px");    // 186 each, and the line of the second's colours
+    assert.equal(fig.plot.style.minHeight, "448px");    // 186 each, the line of the second's colours, and the row of ranges
     release();
     await settle();
     assert.equal(fig.plot.style.minHeight, "");
@@ -2492,7 +2492,7 @@ test("a drawing of several lines holds the height of one, and is read as one", (
     gets.keptAnswer = { ...KEPT, output: CHART({ metrics: ["lines.cpu", "lines.mem"], names: ["CPU", "Memory"], kinds: ["cpu", "memory"], since: "24h" }) };
     await openCve(true);
     const [fig] = at(panelBody());
-    assert.equal(fig.plot.style.minHeight, "114px");
+    assert.equal(fig.plot.style.minHeight, "170px");
     release();
     await settle();
     assert.deepEqual(asked.map((q) => q.metric), ["lines.cpu", "lines.mem"]);
@@ -2519,6 +2519,48 @@ test("a finger on a line with a state reads its word, in its colour", () => with
   listeners.pointerdown({ target: panelBody() });
 }, () => ({ state: 1, points: [[T - 3600, 1, 1, 1, 0], [T, 1, 1, 1, 1]] })));
 
+test("a tap on a stored number draws its history, more go into one graph by their unit, and a second tap takes one out", () => withCharts(async ({ asked, at }) => {
+  gets.keptAnswer = { ...KEPT, output: "all fine\n" };
+  await openCve(true);
+  const [place, table] = [new FakeEl("div"), { get previousElementSibling() { return place; } }];
+  place.setAttribute("data-host", "hub");
+  panelBody().append(place);
+  let y = 500;    // where every row stands, until a graph over it moves it down
+  place.getBoundingClientRect = () => ({ bottom: 300 });
+  const rowOf = (name) => {
+    const b = new FakeEl("button");
+    b.textContent = name;
+    b.setAttribute("data-metric", `pw.${name}`);
+    b.getBoundingClientRect = () => ({ top: y + (place.html ? 200 : 0) - panelBody().scrollTop });
+    return { b, querySelector: () => b, closest: () => table };
+  };
+  const [volts, amps, more] = ["pack_v", "pack_a", "v12_v"].map(rowOf);
+  const tap = async (row) => {
+    listeners.click({ target: { closest: (sel) => (sel === "table.picks tr" ? row : null) }, preventDefault() {} });
+    await settle();
+  };
+  const spec = () => (at(place)[0] ? JSON.parse(at(place)[0].attrs["data-spec"]) : null);
+  panelBody().scrollTop = 0;
+  await tap(volts);
+  assert.deepEqual(spec(), { metrics: ["pw.pack_v"], names: ["pack_v"], colors: ["blue"], since: "24h", host: "hub" });
+  assert.deepEqual([asked.at(-1).metric, asked.at(-1).host, volts.b.className, volts.b.attrs["aria-pressed"]], ["pw.pack_v", "hub", "pick ch-l h-blue", "true"]);
+  assert.equal(panelBody().scrollTop, 200);    // the graph pushed the row down, and the panel follows it
+  await tap(amps);
+  await tap(more);
+  assert.deepEqual([spec().metrics, spec().colors], [["pw.pack_v", "pw.pack_a", "pw.v12_v"], ["blue", "blue", "lime"]]);    // each unit has its own
+  await tap(volts);
+  assert.deepEqual([spec().metrics, spec().colors], [["pw.pack_a", "pw.v12_v"], ["blue", "lime"]]);    // the others keep theirs
+  assert.deepEqual([volts.b.className, volts.b.attrs["aria-pressed"]], ["pick", "false"]);
+  await tap(amps);
+  await tap(more);
+  assert.deepEqual([place.html, spec()], ["", null]);
+  // a row that the graph would hide goes right under it
+  y = 100;
+  panelBody().scrollTop = 0;
+  await tap(volts);
+  assert.equal(volts.b.getBoundingClientRect().top, 300);
+}));
+
 test("the drawings of a block with colors hold the height of one for each unit", () => {
   let release;
   const held = new Promise((r) => { release = r; });
@@ -2526,7 +2568,7 @@ test("the drawings of a block with colors hold the height of one for each unit",
     gets.keptAnswer = { ...KEPT, output: CHART({ metrics: ["un.a_pct", "un.b_pct", "un.a_w", "un.fan_c.one", "un.fan_c.two"], colors: ["blue"] }) };
     await openCve(true);
     const [fig] = at(panelBody());
-    assert.equal(fig.plot.style.minHeight, "480px");    // three units, 160 each
+    assert.equal(fig.plot.style.minHeight, "536px");    // three units, 160 each, and the row of ranges
     release();
     await settle();
     assert.equal(fig.plot.style.minHeight, "");
@@ -4944,8 +4986,9 @@ test("on a phone the Resolve bar sticks to the panel's bottom edge, and on a des
   assert.match(phone, /\.taps-bar \.actions > button \{ flex: 1 0 100%; \}/);
   assert.match(phone, /\.taps-bar \.tap-say \{ max-height: 4lh; overflow-y: auto; \}/);    // the words' cap: 4 lines, the rest scrolls
   assert.doesNotMatch(CSS.slice(0, at), /max-height: 4lh/);    // and only on a phone, where the bar is sticky
-  assert.doesNotMatch(CSS.slice(0, at), /sticky/);
-  assert.doesNotMatch(CSS.slice(at + phone.length), /sticky/);
+  const [before, after] = [CSS.slice(0, at), CSS.slice(at + phone.length)].map((css) => css.replace(/^\.picked \{[^}]*\}/m, ""));    // sticks to the top
+  assert.doesNotMatch(before, /sticky/);
+  assert.doesNotMatch(after, /sticky/);
   assert.match(CSS, /\.taps-bar \.actions \{ justify-content: flex-end;/);    // a desktop's Resolve at the right edge
 });
 

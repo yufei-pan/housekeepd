@@ -178,6 +178,20 @@ test("metrics hidden on cards, shown in detail", () => {
   assert(h.includes('<table class="metrics">') && h.includes("pack_v") && h.includes("52.1"), h);
 });
 
+test("in a card's detail each stored number is a button for its history, by the name it is stored under", () => {
+  const md = "```metrics\npack_v 52.1\ndisk_pct.srv-1a2b 9\n<b> 1\nthree words here\n```";
+  const h = renderMarkdown(md, { picks: true, tool: "power", host: "hub" });
+  assert.deepEqual([...h.matchAll(/<button type="button" class="pick" aria-pressed="false" data-metric="([^"]*)">([^<]*)<\/button><\/th><td>([^<]*)</g)]
+    .map((m) => m.slice(1)), [["power.pack_v", "pack_v", "52.1"], ["power.disk_pct.srv-1a2b", "disk_pct.srv-1a2b", "9"]]);
+  assert.ok(h.includes("<th>&lt;b&gt;</th>") && h.includes("three words here"));    // no name that is stored
+  assert.match(h, /<div class="picked" data-host="hub"><\/div><table class="metrics picks">/);
+  for (const ctx of [{ tool: "power", host: "hub" }, { picks: false, tool: "power" }, { picks: true }]) {
+    assert.ok(!/<button|picks/.test(renderMarkdown(md, ctx)));    // a run's output, one that goes on, and one of no tool
+  }
+  assert.equal(renderMarkdown(md, { picks: true, tool: "power", card: true }), "");
+  assert.equal(renderMarkdown("```metrics\n```", { picks: true, tool: "power" }), "");
+});
+
 test("long log folds after 20 lines", () => {
   const lines = Array.from({ length: 25 }, (_, i) => `line ${i + 1}` + (i === 23 ? " ERROR disk" : ""));
   const h = renderMarkdown("```log journal\n" + lines.join("\n") + "\n```", {});
@@ -559,6 +573,9 @@ test("a block with colors is one drawing for each unit, its lines on one scale a
   assert.deepEqual(drawn.map((d) => texts(`<div ${d}`)), ["Big 20 to 56 % filling draining Small 80 %", "In 1200 W Out 600 W",
     "Pump 21 to 35.4 °C"]);
   assert.ok(drawn.every((d) => d.indexOf("ch-k") < d.indexOf("plot-svg")));
+  // a name as long as a disk's may break, its numbers don't
+  assert.ok(drawn[2].includes('<span class="ch-e">') && !drawn[2].includes("nowrap"));
+  assert.match(readFileSync(new URL("../../web/style.css", import.meta.url), "utf8"), /\.ch-e \{[^}]*overflow-wrap: anywhere;[^}]*\}\n\.ch-e b \{[^}]*white-space: nowrap;/);
   const marks = (d) => [...d.matchAll(/<svg class="ch-d ch-l([^"]*)"/g)].map((m) => m[1]);
   assert.deepEqual(drawn.map(marks), [[" on", " h-blue", " h-pink"], [" h-lime", " h-blue"], [" h-blue"]]);
   // the line with a state is whole, a path for each of its tones; no line has a dot or a band

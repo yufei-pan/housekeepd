@@ -382,6 +382,19 @@ button.action.reads { border-color: var(--line); font-weight: inherit; }    /* a
   }
 }
 table.metrics th { font-family: var(--mono); font-weight: 400; color: var(--muted); }
+/* A detail's stored numbers (app.js pickNumber): a row is one tap, and one that is picked has a square in its line's colour. The graph
+   of the picked ones stays in view while the table scrolls under it, and leaves the table the lower part of the panel. */
+table.picks { width: 100%; max-width: 420px; }
+table.picks tr:has(.pick) { cursor: pointer; }
+table.picks td { vertical-align: middle; text-align: right; }
+.md table.picks th, .md table.picks td { padding-right: 0; }
+.pick { display: flex; align-items: center; width: 100%; padding: 0; border: 0; background: none; text-align: left; overflow-wrap: anywhere; }
+.pick::before { content: ""; flex: none; width: 10px; height: 10px; margin-right: 8px; border: 1px solid var(--muted); border-radius: 3px; }
+.pick[aria-pressed="true"] { color: var(--text); }
+.pick[aria-pressed="true"]::before { border-color: var(--ink); background: var(--ink); }
+.picks-how { color: var(--muted); }
+.picked { position: sticky; top: -4px; z-index: 1; max-height: 60vh; overflow-y: auto; background: var(--surface); }
+.picked:not(:empty) { border-bottom: 1px solid var(--line); }
 
 ul.findings { list-style: none; padding: 0; margin: 4px 0; }
 ul.findings li { position: relative; padding-left: 1.2em; }
@@ -434,7 +447,9 @@ figure.chart { margin: 8px 0; }
 .md .ch-s, .md .ch-src { margin: 0 0 2px; }
 .md .ch-src { font-family: var(--mono); }
 .ch-k .nowrap { margin-right: 12px; }
-.ch-k b { color: var(--text); font-weight: 400; }    /* what a line ranges over, beside its name */
+/* a line's name and what it ranges over: on one row, but where a name as long as a disk's is wider than the drawing */
+.ch-e { display: inline-block; margin-right: 12px; overflow-wrap: anywhere; }
+.ch-e b { color: var(--text); font-weight: 400; white-space: nowrap; }
 .ch-c { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 3px; background: var(--ink); }
 .ch-d { margin-right: 6px; vertical-align: middle; }
 /* The drawing: its text is the page's, at its own size, since the drawing is made for the width it has. A finger that goes up

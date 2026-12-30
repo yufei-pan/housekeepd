@@ -73,7 +73,7 @@ SWAP_PCT = 50    # 50% of swap: no host reached it but one, for 3 h on 2026-11-0
 # (2026-11-02 to 11-14, swap sizes read 2026-11-14)
 DIMM_TEMP_C = 50    # 4.6% on a host with DIMM sensors (its p95 49.5 °C)
 TOP_N = 30    # processes per detail table
-CHARTS_MAX = 8    # drawings in the detail's second block, as many as a client draws (web/chart.js MAX_METRICS): two GPUs' and the CPU's
+LINES_MAX = 12    # of the detail's second block, as many as a client draws (web/chart.js MAX_METRICS): with two GPUs there are eleven
 # A disk health read's own timeout. At 8 s (smartctl) and 10 s (nvme) they made runs on a big host
 # "incomplete" in a week, most of them on two days of CPU saturation, the whole runs taking 11.7 to 27.2 s. 20 s, with run_cmd's 4 s to
 # end a late one, keeps the read inside the tool's 30 s only because every disk has a thread of its own: each read
@@ -1723,12 +1723,25 @@ def cpu_memory_rows(d):
     return rows
 
 
+def detail_lines(d):
+    """[(metric, name, colour)] of the detail's graphs, one graph for each unit: temperatures, watts, how full the GPUs' memory is, a
+    model server's tokens, the network. The CPU, the memory and a GPU have the colours of their bars."""
+    cards, models, _ = d["gpus"]
+    of_gpus = [(m, name, "pink") for m, _, name in gpus.metrics(cards, models) if name]
+    kind = lambda start: [line for line in of_gpus if line[0].startswith(start)]
+    lines = [("cpu_temp_c", "CPU", "blue")] * (d.get("cpu_temp") is not None) + [("dimm_temp_c", "DIMMs", "lime")] * (d.get("dimm_temp") is not None)
+    lines += kind("gpu_temp") + [("cpu_w", "CPU", "blue")] * (d.get("cpu_w") is not None) + kind("gpu_power") + kind("gpu_mem") + kind("gen_tps")
+    if d.get("net_rx") is not None:
+        lines += [("net_rx_bps", "Received", "lime"), ("net_tx_bps", "Sent", "blue")]
+    return lines[:LINES_MAX]
+
+
 def render_detail(report, d):
     cards, models, _ = d["gpus"]
-    charts = [("cpu_temp_c", d.get("cpu_temp"), "CPU temperature")] + gpus.metrics(cards, models)
-    charts = [(m, name) for m, value, name in charts if value is not None and name][:CHARTS_MAX]
-    if charts:
-        report.chart({"metrics": ["host." + m for m, _ in charts], "names": [n for _, n in charts], "since": "24h"})
+    lines = detail_lines(d)
+    if lines:
+        report.chart({"metrics": ["host." + m for m, _, _ in lines], "names": [n for _, n, _ in lines],
+                      "colors": [c for _, _, c in lines], "since": "24h"})
     rows = cpu_memory_rows(d)
     if rows:
         report.md("### CPU and memory\n\n" + table(["Item", "Value"], rows))

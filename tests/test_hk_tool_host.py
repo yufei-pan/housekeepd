@@ -2860,10 +2860,12 @@ def test_main_detail_has_the_tables(tmp_path, monkeypatch):
     host.main(["--detail"], root=root, run=fake_run(RUN_TABLE), interval=0, out=out)
     text = out.getvalue()
     graph = {"metrics": ["host.cpu_pct", "host.mem_used_pct"], "names": ["CPU", "Memory"], "kinds": ["cpu", "memory"], "since": "24h"}
-    assert parse(text).charts == [graph, {"metrics": ["host.cpu_temp_c"], "names": ["CPU temperature"], "since": "24h"}]
+    assert parse(text).charts == [graph, {
+        "metrics": ["host.cpu_temp_c", "host.dimm_temp_c", "host.net_rx_bps", "host.net_tx_bps"], "names": ["CPU", "DIMMs", "Received", "Sent"],
+        "colors": ["blue", "lime", "lime", "blue"], "since": "24h"}]
     out = io.StringIO()    # a guest: no CPU temperature to read
     host.main(["--detail"], root=root, run=fake_run({**RUN_TABLE, ("sensors", "-j"): (1, sensors_says({}), "Specified sensor(s) not found!")}), interval=0, out=out)
-    assert parse(out.getvalue()).charts == [graph]
+    assert [c["names"] for c in parse(out.getvalue()).charts] == [graph["names"], ["Received", "Sent"]]
     for word in ("Filesystems", "NVMe", "SATA/SAS SSD", "HDDs: watched by smartd", "Interfaces", "Top processes", "Failed units"):
         assert word in text, word
     assert "| eth0 |" in text and "veth9" not in text and "| lo |" not in text

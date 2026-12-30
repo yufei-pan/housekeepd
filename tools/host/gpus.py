@@ -555,13 +555,13 @@ def _slug(card):
 
 
 def metrics(cards, models):
-    """[(metric, value, the name of its chart in the detail)] of each GPU and of the first model server that answers; "" for one
-    with no chart there: how busy a GPU is is a line of the card's graph."""
+    """[(metric, value, the name of its line in the detail's graphs)] of each GPU and of the first model server that answers; "" for one
+    with no line there: how busy a GPU is is a line of the card's graph."""
     out = []
     for card in cards:
         name, slug, (kind, used, total) = card["name"], _slug(card), mem_kind(card)
-        out += [(busy_metric(card), card.get("activity"), ""), ("gpu_temp_c." + slug, temp_of(card), name + " temperature"),
-                ("gpu_power_w." + slug, card.get("power"), name + " power"),
+        out += [(busy_metric(card), card.get("activity"), ""), ("gpu_temp_c." + slug, temp_of(card), name),
+                ("gpu_power_w." + slug, card.get("power"), name),
                 ("gpu_mem_used_pct." + slug, used_pct(used, total), "%s %s used" % (name, kind))]
     live = next((m for m in models if m["state"] == "ok"), None)
     if live:

@@ -461,7 +461,7 @@ function linesHtml(one, k, width, now) {
     const [low, high] = [line.low[1], line.high[1]];
     const range = `${esc(line.name)} <b>${esc(amount(low, line.unit) === amount(high, line.unit) ? amount(low, line.unit) : spread(low, high, line.unit))}</b>`;
     const tones = tonesOf(line).map(([tone, word]) => `<span class="nowrap">${mark(tone || line.hue, dashed(line))}${esc(word)}</span>`);
-    return tones.length ? `<span class="nowrap">${range}</span> ${tones.join(" ")}` : `<span class="nowrap">${mark(line.hue, dashed(line))}${range}</span>`;
+    return tones.length ? `<span class="ch-e">${range}</span> ${tones.join(" ")}` : `<span class="ch-e">${mark(line.hue, dashed(line))}${range}</span>`;
   };
   const key = one.lines.filter((line) => one.keyed || line.alike).map(one.keyed ? said : named).join(" ");
   const words = one.lines.map((line) => `${line.name}: ${wordsOf(line, now).join(", ")}`).join("; ");

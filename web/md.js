@@ -437,17 +437,25 @@ function statusBlock(body, ctx) {
   return `<ul class="findings" data-worst="${worst}">${items.join("")}</ul>`;
 }
 
+const METRIC_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;    // hkcore/blocks.py _METRIC_NAME: another is not stored
+// Its numbers are what housekeepd stores of the run. In a card's detail (`ctx.picks`) the name of each is a button for its history
+// (app.js pickNumber), by the name it is stored under: the tool's, a dot, its own.
 function metricsBlock(body, ctx) {
   if (ctx.card) return "";
   const rows = [];
+  const picks = Boolean(ctx.picks && ctx.tool);
+  const name = (n) => (picks && METRIC_NAME.test(n) ? `<button type="button" class="pick" aria-pressed="false" data-metric="${esc(`${ctx.tool}.${n}`)}">${esc(n)}</button>`
+    : esc(n));
   for (const raw of body.split(LINES)) {
     const line = pyStrip(raw);
     if (!line) continue;
     const parts = pySplit(line);
-    rows.push(parts.length === 2 ? `<tr><th>${esc(parts[0])}</th><td>${esc(parts[1])}</td></tr>`
+    rows.push(parts.length === 2 ? `<tr><th>${name(parts[0])}</th><td>${esc(parts[1])}</td></tr>`
       : `<tr><td colspan="2">${esc(line)}</td></tr>`);
   }
-  return rows.length ? `<table class="metrics"><tbody>${rows.join("")}</tbody></table>` : "";
+  if (!rows.length) return "";
+  const table = `<table class="metrics${picks ? " picks" : ""}"><tbody>${rows.join("")}</tbody></table>`;
+  return picks ? `<h5>Stored numbers</h5><p class="picks-how">Tap one for its history, and more to compare.</p><div class="picked" data-host="${esc(ctx.host || "")}"></div>${table}` : table;
 }
 
 const ERROR = /error|fail|fatal|panic/i;

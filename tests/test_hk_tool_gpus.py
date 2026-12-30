@@ -174,7 +174,8 @@ def test_a_card_with_no_gpu_says_nothing_of_one_and_looks_for_no_model_server(tm
     children = []
     rc, text = host_card(tmp_path, answering(lambda argv, timeout=10: (0, "", ""), net.get, children), argv=["--detail"])
     parsed = blocks.parse(text)
-    assert rc == 0 and parsed.charts == [GRAPH] and [r.split(" | ")[0] for r in rows_of(text)] == ["| CPU", "| Memory"]
+    assert rc == 0 and [c["names"] for c in parsed.charts] == [GRAPH["names"], ["Received", "Sent"]]
+    assert [r.split(" | ")[0] for r in rows_of(text)] == ["| CPU", "| Memory"]
     assert not re.search("GPU|LLM|gpu_", text.replace("no GPU", "")) and finding_keys(text) == [] and net.calls == []
     assert children == []    # and runs none for one
     # a `gpus` line of 0 expects no GPU and says to look here for a model server
@@ -262,8 +263,11 @@ def test_two_gpus_have_a_line_a_row_and_metrics_each(tmp_path):
     text, parsed = of(**{"c5:00.0": LSPCI})
     assert parsed.charts[0] == graph(("r9600d", "R9600D"), ("r9600d_2", "R9600D #2"))
     assert [r.split(" | ")[0] for r in rows_of(text)[2:]] == ["| R9600D", "| R9600D #2"]
-    assert parsed.charts[1]["names"] == ["R9600D temperature", "R9600D power", "R9600D VRAM used", "R9600D #2 temperature", "R9600D #2 power",
-                                         "R9600D #2 GTT used"]
+    # in the detail a line each in the graphs of the temperatures, the watts and the memory, both pink: the second is dashed there
+    others = [(m.partition(".")[2], n, c) for m, n, c in zip(*(parsed.charts[1][k] for k in ("metrics", "names", "colors"))) if ".gpu_" in m]
+    assert others == [("gpu_temp_c.r9600d", "R9600D", "pink"), ("gpu_temp_c.r9600d_2", "R9600D #2", "pink"),
+                      ("gpu_power_w.r9600d", "R9600D", "pink"), ("gpu_power_w.r9600d_2", "R9600D #2", "pink"),
+                      ("gpu_mem_used_pct.r9600d", "R9600D VRAM used", "pink"), ("gpu_mem_used_pct.r9600d_2", "R9600D #2 GTT used", "pink")]
     ends = {name.partition(".")[2] for name in parsed.metrics if name.startswith("gpu_")}
     assert ends == {"r9600d", "r9600d_2"} and "| R9600D #2 | 54 °C |" in text
 
@@ -355,14 +359,17 @@ def test_detail_view_has_the_graph_the_other_charts_and_every_sensor(tmp_path):
     text, parsed = run_main(tmp_path, argv=["--detail"])
     assert "| GPU | Edge | Hotspot | Memory | Busy | Power | Memory used | Fan | Core / memory clock |" in text
     assert "| R9600D | 54 °C | 61 °C | 70 °C | 12% | 120 W | 21.3 of 32.0 GiB VRAM | 890 rpm 15% | 41 / 96 MHz |" in text
-    others = {"metrics": ["host.gpu_temp_c.r9600d", "host.gpu_power_w.r9600d", "host.gpu_mem_used_pct.r9600d"],
-              "names": ["R9600D temperature", "R9600D power", "R9600D VRAM used"], "since": "24h"}
-    assert parsed.charts == [graph(("r9600d", "R9600D")), others]
+    lines = [("host.gpu_temp_c.r9600d", "R9600D", "pink"), ("host.gpu_power_w.r9600d", "R9600D", "pink"),
+             ("host.gpu_mem_used_pct.r9600d", "R9600D VRAM used", "pink")]
+    speed = [("host.gen_tps", "Tokens a second", "pink")]
+    net = [("host.net_rx_bps", "Received", "lime"), ("host.net_tx_bps", "Sent", "blue")]
+    of = lambda lines: dict(zip(("metrics", "names", "colors"), map(list, zip(*lines))), since="24h")
+    assert parsed.charts == [graph(("r9600d", "R9600D")), of(lines + net)]
     card = run_main(tmp_path)
     assert "### GPUs" not in card[0] and card[1].charts == parsed.charts[:1]    # the card's own view stays short
     make_proc(tmp_path, (4242, ".gufo-wrapped", GUFO))    # and a model server's speed, of what this run stores
     drawn = run_main(tmp_path, Net(props={}, slots=SLOTS, metrics=METRICS), argv=["--detail"])[1]
-    assert drawn.charts[1] == {**others, "metrics": others["metrics"] + ["host.gen_tps"], "names": others["names"] + ["Tokens a second"]}
+    assert drawn.charts[1] == of(lines + speed + net)
     assert {m.partition(".")[2] for c in drawn.charts for m in c["metrics"]} <= set(dict(drawn.metrics))
 
 
