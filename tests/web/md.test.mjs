@@ -427,7 +427,7 @@ const lineOf = (h, hue) => [...h.matchAll(new RegExp(`<g class="ch-l h-${hue}">(
 test("a block with kinds is one drawing from 0 to 100, each metric a line in the colour of its bar", () => inZone(() => {
   const days = (v) => answer(every(145, () => v));
   const h = renderChart(machine(3), [days(100), days(25), days(0)], { width: 332, now: NOON });
-  assert.deepEqual([...h.matchAll(/<div class="ch" data-i="([^"]*)">/g)].map((m) => m[1]), ["lines"]);
+  assert.deepEqual([...h.matchAll(/<div class="ch" data-i="([^"]*)">/g)].map((m) => m[1]), ["lines0"]);
   assert.equal((h.match(/<svg/g) || []).length, 1);
   assert.match(h, /<svg class="plot-svg" width="332" height="104"/);
   assert.equal(texts(h), "");    // no heading and no key: the rows under it say the rest
@@ -492,7 +492,7 @@ test("a metric with no history has no line, one that is no percentage a drawing 
   assert.equal(texts(renderChart(machine(3), [{ error: "no history for cpu_pct" }, answer([]), answer([])])), "no data (no history for cpu_pct)");
   assert.equal(texts(renderChart(machine(2), [answer([]), answer([])])), "no data");
   const mixed = renderChart({ ...machine(3), title: "T" }, [five, answer(every(20, () => 60), { unit: "°C", scale: [50, 60, 70] }), five], { now: NOON });
-  assert.deepEqual([...mixed.matchAll(/data-i="([^"]*)"/g)].map((m) => m[1]), ["lines", "1"]);
+  assert.deepEqual([...mixed.matchAll(/data-i="([^"]*)"/g)].map((m) => m[1]), ["lines0", "1"]);
   assert.equal(texts(mixed), "T Memory 60 °C no change");
   assert.deepEqual(lineOf(mixed, "blue").length + lineOf(mixed, "pink").length, 2);
   // a value past the end stands at it, and a word that is no kind has the page's own colour
@@ -521,7 +521,7 @@ test("a drawing of one unnamed line has the block's title over it, and it stands
 });
 
 test("a finger reads every line of a drawing at one moment, and none in its hole", () => inZone(() => {
-  const at = (px, data, spec = MACHINE) => readChart(spec, data, "lines", px, { width: 332, now: NOON });
+  const at = (px, data, spec = MACHINE) => readChart(spec, data, "lines0", px, { width: 332, now: NOON });
   const data = [10, 20, 30, 40].map((v) => answer(every(145, (i) => v + (i > 100 ? 5 : 0))));
   const end = at(9999, data);
   assert.deepEqual([end.time, end.lines.map((l) => [l.name, l.value, l.hue])], ["12:00",
@@ -535,6 +535,74 @@ test("a finger reads every line of a drawing at one moment, and none in its hole
   assert.deepEqual(at(20, data).lines.map((l) => l.name), ["CPU", "Memory", "RX 6600M"]);
   assert.equal(at(300, data).lines.length, 4);
   assert.equal(at(100, [answer([]), answer([]), answer([]), answer([])]), null);
+}));
+
+// A drawing for each unit, on one scale: a battery's charge, what its two chargers give, and a temperature.
+const TANKS = { metrics: ["a_pct", "one_w", "two_w", "b_pct", "a_c"], names: ["Big", "In", "Out", "Small", "Pump"],
+  colors: ["blue", "lime", "blue", "pink", "blue"], states: [{ metric: "a.on", on: "filling", off: "draining" }, null, null, null, null] };
+const inUnit = (unit, rows, more = {}) => {
+  const all = rows.flatMap((r) => r.slice(1, 4)).filter((v) => v !== null);
+  return answer(rows, { unit, scale: [0, 1], low: [NOON - 7200, Math.min(...all)], high: [NOON - 3600, Math.max(...all)], ...more });
+};
+const tanks = () => [inUnit("%", every(145, (i) => 20 + i / 4).map((p, i) => [...p, i < 50 ? 1 : 0]), { state: 0 }), inUnit("W", every(145, () => 1200)),
+  inUnit("W", every(145, () => 600)), inUnit("%", every(145, () => 80)), inUnit("°C", every(145, (i) => 21 + i / 10))];
+
+test("a block with colors is one drawing for each unit, its lines on one scale and named over it", () => inZone(() => {
+  const h = renderChart(TANKS, tanks(), { width: 340, now: NOON });
+  assert.deepEqual([...h.matchAll(/<div class="ch" data-i="([^"]*)">/g)].map((m) => m[1]), ["lines0", "lines1", "lines2"]);
+  const drawn = h.split('<div class="ch" ').slice(1);
+  assert.deepEqual(drawn.map((d) => labels(d, "ylabel")), [["0", "50", "100"], ["0", "500", "1000", "1500"], ["20", "30", "40"]]);
+  assert.deepEqual(drawn.map((d) => [...d.matchAll(/<g class="ch-l([^"]*)">/g)].map((m) => m[1])),
+    [[" h-blue", " h-pink"], [" h-lime", " h-blue"], [" h-blue"]]);
+  // the key stands over its drawing: each line's name and what it ranges over, and what the colours of one with a state are
+  assert.deepEqual(drawn.map((d) => texts(`<div ${d}`)), ["Big 20 to 56 % filling draining Small 80 %", "In 1200 W Out 600 W",
+    "Pump 21 to 35.4 °C"]);
+  assert.ok(drawn.every((d) => d.indexOf("ch-k") < d.indexOf("plot-svg")));
+  const marks = (d) => [...d.matchAll(/<svg class="ch-d ch-l([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(drawn.map(marks), [[" on", " h-blue", " h-pink"], [" h-lime", " h-blue"], [" h-blue"]]);
+  // the line with a state is whole, a path for each of its tones; no line has a dot or a band
+  const big = lineOf(drawn[0], "blue")[0];
+  assert.deepEqual([...big.matchAll(/class="([^"]*)"/g)].map((m) => m[1]), ["avg on", "avg"]);
+  assert.equal(big.match(/class="avg on" d="[^"]*L([\d. ]+)"/)[1], big.match(/class="avg" d="M([\d. ]+)L/)[1]);
+  assert.ok(!/class="(band|last|wash)/.test(h));
+  // one moment stands at one place in all of them, whatever their scales' words are wide
+  const from = (d) => Number(d.match(/<path class="avg[^"]*" d="M([\d.]+) /)[1]);
+  assert.equal(new Set(drawn.map(from)).size, 1);
+  assert.equal(attr(drawn[1], "svg", "aria-label").at(-1), "In: 1200 W, no change; Out: 600 W, no change");
+}));
+
+test("lines of one unit and one colour are told apart by dashes, and a word that is no colour is blue", () => {
+  const w = (v) => inUnit("W", every(20, () => v));
+  const dashes = (h) => [...h.matchAll(/<g class="ch-l([^"]*)">(.*?)<\/g>/g)].map((m) => [m[1], m[2].includes("dasharray")]);
+  assert.deepEqual(dashes(renderChart({ metrics: ["a", "b", "c"], colors: ["pink", "pink", "lime"] }, [w(1), w(2), w(3)], { now: NOON })),
+    [[" h-pink", false], [" h-pink", true], [" h-lime", false]]);
+  for (const odd of ["teal", 7, null, 'x"><b>']) {
+    const h = renderChart({ metrics: ["a", "b"], colors: [odd, "blue"] }, [w(1), w(2)], { now: NOON });
+    assert.deepEqual([dashes(h), h.includes("<b>x")], [[["", false], [" h-blue", true]], false]);
+  }
+  // another unit's line of that colour is in another drawing
+  assert.deepEqual(dashes(renderChart({ metrics: ["a", "b"], colors: ["pink", "pink"] }, [w(1), inUnit("V", every(20, () => 5))], { now: NOON })),
+    [[" h-pink", false], [" h-pink", false]]);
+});
+
+test("a line with nothing to draw is named under the drawings, as a drawing of its own would be", () => {
+  const [big, one, two, small, pump] = tanks();
+  const draw = (...data) => renderChart(TANKS, data, { width: 340, now: NOON });
+  const none = { error: "404 no history for it: hk history lists the names" };
+  assert.deepEqual([...draw(big, none, answer([]), small, pump).matchAll(/data-i="([^"]*)"/g)].map((m) => m[1]), ["lines0", "lines1"]);
+  assert.match(draw(big, { error: "could not load", lost: true }, two, small, pump), /<p class="nodata">In: no data \(could not load\)<\/p>/);
+  assert.equal(texts(draw(big, answer([]), two, small, pump)).split("Pump")[1], " 21 to 35.4 °C In: no data");
+  const all = draw(none, answer([]), none, none, none);
+  assert.ok(!all.includes("<svg") && (all.match(/class="nodata"/g) || []).length === 5);
+  const titled = renderChart({ title: "Tank", metrics: ["a_w"], colors: ["lime"] }, [one], { now: NOON });
+  assert.equal(texts(titled), "Tank 1200 W");    // the one unnamed line goes by the title
+});
+
+test("a finger reads the lines of the drawing it is on, with the word and the colour of a state", () => inZone(() => {
+  const at = (i, px) => readChart(TANKS, tanks(), i, px, { width: 340, now: NOON }).lines.map((l) => [l.name, l.value, l.word, l.hue]);
+  assert.deepEqual(at("lines0", 9999), [["Big", "56 %", "draining", " h-blue"], ["Small", "80 %", "", " h-pink"]]);
+  assert.deepEqual(at("lines0", 0)[0], ["Big", "20 %", "filling", " on"]);
+  assert.deepEqual(at("lines1", 9999), [["In", "1200 W", "", " h-lime"], ["Out", "600 W", "", " h-blue"]]);
 }));
 
 test("the wash under a line stands on zero, or on the scale's end where zero isn't on it", () => {
@@ -593,8 +661,8 @@ test("only a history chart of known keys is drawn in Claude's words: anything el
   }
   for (const no of [{ series: { a: [1] } }, { metric: "a.b", series: { a: [1] } }, { metric: "a.b", note: "read me" }, "{", "[]", "7", "null", "{}",
     { title: "T" }, { metric: "" }, { metric: 7 }, { metric: "a.b", since: 7 }, { metric: "a.b", title: { x: 1 } }, { metric: "a.b", metrics: ["a.b"] },
-    { metrics: [] }, { metrics: ["a", 7] }, { metrics: Array(9).fill("a.b") }, { metrics: ["a.b"], names: ["N", "one more"] },
-    { metrics: ["a.b"], name: "N" }, { metric: "a.b", names: ["N"] }, { metric: "a.b", state: PUMP }, { metrics: ["a.b"], kinds: ["cpu"] }, { metric: "a.b", state: "a.c" }, { metric: "a.b", since: "7d", from: "2026-11-01" }]) {
+    { metrics: [] }, { metrics: ["a", 7] }, { metrics: Array(MAX_METRICS + 1).fill("a.b") }, { metrics: ["a.b"], names: ["N", "one more"] },
+    { metrics: ["a.b"], name: "N" }, { metric: "a.b", names: ["N"] }, { metric: "a.b", state: PUMP }, { metrics: ["a.b"], kinds: ["cpu"] }, { metrics: ["a.b"], colors: ["blue"] }, { metric: "a.b", state: "a.c" }, { metric: "a.b", since: "7d", from: "2026-11-01" }]) {
     assert.equal(saidChart(seg(no)), null, JSON.stringify(no));
   }
   assert.equal(saidChart(seg({ metric: "a.b" }, "chart and words")), null);    // words on the fence's line would go unseen
@@ -741,16 +809,16 @@ test("no label of a chart leaves its drawing or stands on another", () => {
   }
 });
 
-test("a chart asks for at most eight metrics and says how many it left out", () => {
-  const names = Array.from({ length: 11 }, (_, i) => `m${i}`);
+test("a chart asks for at most twelve metrics and says how many it left out", () => {
+  const names = Array.from({ length: 15 }, (_, i) => `m${i}`);
   assert.deepEqual(chartMetrics({ metrics: names, names: ["a"] }), { metrics: names.slice(0, MAX_METRICS),
     names: ["a", ...names.slice(1, MAX_METRICS)], states: Array(MAX_METRICS).fill(null), more: 3, own: true });
   assert.deepEqual(chartMetrics({ metric: "x" }), { metrics: ["x"], names: ["x"], states: [null], more: 0, own: false });
-  const data = names.slice(0, 8).map((metric) => answer(every(2, () => 5), { metric }));
+  const data = names.slice(0, 12).map((metric) => answer(every(2, () => 5), { metric }));
   assert(renderChart({ metrics: names }, data).includes("3 more not shown"));
   const series = Object.fromEntries(names.map((n) => [n, [1, 2]]));
   const inline = renderChart({ series });
-  assert.equal((inline.match(/<svg/g) || []).length, 8);
+  assert.equal((inline.match(/<svg/g) || []).length, 12);
   assert(inline.includes("3 more not shown"));
 });
 

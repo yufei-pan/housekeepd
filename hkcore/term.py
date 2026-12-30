@@ -29,9 +29,8 @@ MARKED = SPAN_LEVELS + HUES    # what a mark in drawn text can say: a colour spa
 SPAN_STYLE = [{"dim": "dim"}.get(lv) or LEVEL_STYLE[lv] for lv in SPAN_LEVELS] + ["hue-" + h for h in HUES]
 CARD_STYLE = {"green": "green", "blue": "blue", "amber": "yellow", "red": "red", "grey": "grey"}
 LOG_TAIL = 20    # a log block's lines in a dashboard's box: as many as the page shows unfolded (web/md.js LOG_FOLD)
-# metrics a history chart draws, each one request to the history: web/chart.js's number (the most a shipped chart asks for
-# is 3)
-MAX_METRICS = 8
+# metrics a history chart draws, each one request to the history: web/chart.js's number, and its reason
+MAX_METRICS = 12
 TWO_COLUMNS = 100    # columns from which the cards go side by side
 THREE_COLUMNS = 150    # and three across
 # and four only where a box (74, inner 70) holds every column of Power (36, its notes beside) and Backups (51 with
@@ -616,7 +615,8 @@ def _chart(out, spec, width, history, wrap_to, hues=None):
           the numbers come from the history store through the `history` callback; a name is what a person reads for its
           metric, which is its own name without one. With "state": {"metric": M, "on": W, "off": W} ("states": [...] beside
           "metrics") the last value has the word for what that second metric, stored as 1 or 0, was at it. With "kinds":
-          [K, ...], the words a bar takes, those in percent are the lines of one drawing (_chart_lines);
+          [K, ...], the words a bar takes, those in percent are the lines of one drawing (_chart_lines). "colors" is the page's
+          alone, which draws those of one unit in one: here each has its line, with its numbers, either way;
       {"title": T, "days": 14, "metrics": [M, ...], "names": [N, ...]}
           what each day says of results stored as 1 or 0, on every host that has them (_days);
       {"title": T, "series": {"name": [number, ...], ...}}

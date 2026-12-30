@@ -799,6 +799,7 @@ const chartSizes = typeof ResizeObserver === "function" ? new ResizeObserver((se
 const CHART_PX = 186;    // a drawing with its words, the most common height: the text under a chart that loads doesn't jump
 const KEY_PX = 20;    // the line that says which colour is which, of a chart with a state
 const LINES_PX = 114;    // a drawing of several lines, which has no words over it
+const KEYED_PX = 160;    // one that has: its key is one line on a laptop and two on a phone
 const DAY_PX = 21;    // and a row of days
 
 function historyUrl(metric, state, spec, since, points) {
@@ -935,8 +936,10 @@ function fillChart(fig, plot, ranged) {
   }
   const hosts = lastStatus && lastStatus.hosts ? lastStatus.hosts.length : 1;    // one result of days is every host's, most often
   const { metrics, states } = chartMetrics(spec);
+  // a metric's unit is how its name ends (hkcore/charts.py UNITS), and those of one unit share a drawing
+  const units = new Set(metrics.map((m) => (m.split(".")[1] || m).split("_").pop())).size;
   plot.style.minHeight = `${ofDays(spec) ? (hosts + metrics.length) * DAY_PX : Array.isArray(spec.kinds) ? LINES_PX
-    : metrics.length * CHART_PX + states.filter(Boolean).length * KEY_PX}px`;
+    : Array.isArray(spec.colors) ? units * KEYED_PX : metrics.length * CHART_PX + states.filter(Boolean).length * KEY_PX}px`;
   if (c.ranged) {
     // one window for the panel: a tap on any row sets every chart in it that has one, so that no row says another one
     plot.addEventListener("click", (e) => {
@@ -976,7 +979,7 @@ function readUnder(c, e) {
     return dot;
   });
   const tip = at.lines ? el("div", { class: "ch-tip" }, el("span", {}, at.time),
-    ...at.lines.map((l) => el("div", {}, el("span", { class: `ch-c ch-l${l.hue}` }), l.name, " ", el("b", {}, l.value))))
+    ...at.lines.map((l) => el("div", {}, el("span", { class: `ch-c ch-l${l.hue}` }), l.name, " ", el("b", {}, l.value), l.word ? ` ${l.word}` : "")))
     : el("div", { class: "ch-tip" }, el("b", {}, at.value),
       ...[at.word, at.time].filter(Boolean).map((s) => el("span", {}, ` ${s}`)), at.range ? el("div", {}, at.range) : null);
   if (reading && reading.c !== c) unread();

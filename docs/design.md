@@ -1265,7 +1265,7 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   `--raw` and `hk history` have the numbers.
 - `chart`: JSON, either a history chart (metrics from the store; of the host the output came from, unless it names one), data
   the tool computed, or how each of the last days ended: `{"title", "metric", "name", "host", "since", "to" | "from", "to"}`,
-  with `metrics` and `names` for up to eight, one drawing each; `{"title", "series": {"name": [numbers]}}`; or `{"title",
+  with `metrics` and `names` for up to twelve, one drawing each; `{"title", "series": {"name": [numbers]}}`; or `{"title",
   "days": 14, "metrics", "names", "host", "to"}`, a row of days for each metric and each host that has it (*How the last days
   ended*). A `name` is what a person reads for its
   metric; without one it is the metric's own, and one chart alone goes by the block's `title`. A history chart may name a
@@ -1273,7 +1273,9 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   "filling", "off": "draining"}` (without words "on" and "off"), or beside `metrics` a list `states` in their order, null
   where there is none; the line is then coloured by it. With `kinds` beside `metrics`, a list of the words a bar takes (`cpu`,
   `memory`, `gpu`, `disk`, `plan`), those of its metrics that are in percent are the lines of one drawing; one that isn't is
-  drawn by itself, as without it. A chart in Claude's words has neither. What a chart says is under
+  drawn by itself, as without it. With `colors` beside `metrics`, a list of the colours a host may have, those of each unit are the
+  lines of one drawing on the page, on one scale, with a key; a terminal draws a line for each, as without it. A chart in Claude's
+  words has none of the three. What a chart says is under
   *A metric's history*, how it is drawn under *Charts on the page*.
 - `log`: lines shown as they are, in a box, under the title that may follow the word (`log <title>`). The page folds all
   but the last 20 (`md.js` `LOG_FOLD`). A terminal draws every line of a run's output; only a box of `hk dashboard` cuts a
@@ -3640,6 +3642,17 @@ where none has a line the block says "no data" once. The mouse or a finger reads
 with its value; a line in a hole then is left out. For a screen reader the drawing says of each line what stands over a drawing
 of one: its last, lowest and highest value.
 
+A block with `colors` (the user's words, 2026-12-29, of a card's detail with seven drawings, the first two of them one curve: "they
+seem very much correlated and both at top seems bit waste of space? ... I kinda want it more condensed", and "would like as much
+useful information in graph as possible") is one drawing for each unit its metrics have, in the order the units come in: volts
+beside volts, watts beside watts. Each is 132 px high, as a drawing of one line, on the round scale that holds all its lines
+(`chart.js` `scale`, the server's own rule, held to it by a test: the server is asked for one metric at a time and knows no
+block), and all of a block begin at one place, so that a moment stands at the same place in each. Over it a key names each line,
+in its colour, with what it ranges over; for a line with a `state` that is drawn in its tones, the key has a mark and the word for each. Two
+lines of one unit and one colour are a whole and a dashed one; a word that is no colour is blue. A metric with nothing to draw is named
+under the drawings with why. The mouse or a finger reads all lines of the drawing it is on, a state's word with them. Which
+colours stand beside each other is the tool's to choose: blue, lime and pink are apart for every eye, blue and violet are not.
+
 The rows of such a card, a name, a bar, a number and some words (`md.js` marks a table of four such columns `n3 barred`), are
 cut nowhere on a screen 375 px wide or wider (at 340 px and less the words' column is cut, and the table scrolls): in a card
 too narrow for all four, the words go onto a second line before one that has a colour (`51 °C ·`, then `VRAM 11%`), and a
@@ -4047,7 +4060,7 @@ it; where every line began inside the window, `since 02:00` stands there instead
 whose history could not be had is named under them with why, as on the page, and one the server has no history of (yet) says
 nothing; where no line has one, `(no data)` says it once, behind the title where that names an only line. In a box that
 `--watch` has to cut, they are the first rows to go, the graph's last first (`render_dashboard`). A history chart asks for at
-most 8 metrics, in the terminal as on the page, and says how many it left out: each is a request to the daemon (`term.MAX_METRICS`,
+most 12 metrics, in the terminal as on the page, and says how many it left out: each is a request to the daemon (`term.MAX_METRICS`,
 `web/chart.js`). A dashboard of eight hosts with a graph each asks about 20 times, 0.1 s in all (measured 2026-12-29), and a view
 that is drawn again and again (`--watch`, `hk tui`) asks for each once a minute, as the page does (`cli.HISTORY_S`): at a frame
 every 2 s it would else keep the daemon busy for 5% of a core.

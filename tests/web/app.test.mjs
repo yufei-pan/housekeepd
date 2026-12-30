@@ -2496,14 +2496,28 @@ test("a drawing of several lines holds the height of one, and is read as one", (
     release();
     await settle();
     assert.deepEqual(asked.map((q) => q.metric), ["lines.cpu", "lines.mem"]);
-    assert.match(fig.plot.html, /class="ranges".*<div class="ch" data-i="lines">/);    // a detail's row of ranges works on it
+    assert.match(fig.plot.html, /class="ranges".*<div class="ch" data-i="lines0">/);    // a detail's row of ranges works on it
     const added = [];
-    const box = { className: "ch-p", parentNode: { dataset: { i: "lines" } }, getBoundingClientRect: () => ({ left: 0 }), append: (...els) => added.push(...els) };
+    const box = { className: "ch-p", parentNode: { dataset: { i: "lines0" } }, getBoundingClientRect: () => ({ left: 0 }), append: (...els) => added.push(...els) };
     fig.plot.on.pointermove({ target: { closest: (sel) => (sel === ".ch-p" ? box : null) }, pointerType: "touch", clientX: 9999 });
     assert.deepEqual(added.map((e) => e.className), ["ch-x", "ch-dot ch-l h-blue", "ch-dot ch-l h-lime", "ch-tip"]);
     assert.match(added[3].textContent, /^\d\d:\d\dCPU 1 %Memory 2 %$/);
     listeners.pointerdown({ target: panelBody() });
     assert.equal(added.filter((e) => e.parentNode).length, 0);
+  }, async () => (await held, {}));
+});
+
+test("the drawings of a block with colors hold the height of one for each unit", () => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  return withCharts(async ({ at }) => {
+    gets.keptAnswer = { ...KEPT, output: CHART({ metrics: ["un.a_pct", "un.b_pct", "un.a_w", "un.fan_c.one", "un.fan_c.two"], colors: ["blue"] }) };
+    await openCve(true);
+    const [fig] = at(panelBody());
+    assert.equal(fig.plot.style.minHeight, "480px");    // three units, 160 each
+    release();
+    await settle();
+    assert.equal(fig.plot.style.minHeight, "");
   }, async () => (await held, {}));
 });
 

@@ -434,6 +434,7 @@ figure.chart { margin: 8px 0; }
 .md .ch-s, .md .ch-src { margin: 0 0 2px; }
 .md .ch-src { font-family: var(--mono); }
 .ch-k .nowrap { margin-right: 12px; }
+.ch-k b { color: var(--text); font-weight: 400; }    /* what a line ranges over, beside its name */
 .ch-c { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 3px; background: var(--ink); }
 .ch-d { margin-right: 6px; vertical-align: middle; }
 /* The drawing: its text is the page's, at its own size, since the drawing is made for the width it has. A finger that goes up

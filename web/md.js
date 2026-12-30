@@ -191,6 +191,8 @@ export function kindClass(kind) {
   const hue = BAR_HUES.get(String(kind ?? "").toLowerCase());
   return hue ? ` h-${hue}` : "";
 }
+// The class of a colour by its name, "" for a word that is none.
+export const hueClass = (name) => (HUES.has(name) ? ` h-${name}` : "");
 const ONE_BAR = new RegExp(`^${BAR.source}$`, "i");
 
 // Lengths in percent, so it is as wide as style.css makes it. Under the mark a wider line in the card's own colour keeps it

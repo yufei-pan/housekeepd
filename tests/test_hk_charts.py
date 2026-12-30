@@ -250,7 +250,7 @@ def test_the_unit_is_the_names_own_ending():
         assert charts.unit_of(name) == unit, name
 
 
-@pytest.mark.parametrize("lo, hi, unit, want", [
+SCALES = [
     (31, 80, "%", [0, 50, 100]), (0, 0, "%", [0, 50, 100]), (74, 76, "%", [0, 50, 100]),    # a day of 74 to 76 % is flat
     (2, 470, "%", [0, 250, 500]), (3, 101, "%", [0, 50, 100, 150]),
     (161.3, 186.5, "V", [160, 170, 180, 190]), (13.1, 14.6, "V", [13, 14, 15]),
@@ -260,7 +260,10 @@ def test_the_unit_is_the_names_own_ending():
     (-130, 45, "A", [-200, -100, 0, 100]), (-9, -3, "A", [-10, -5, 0]),    # below zero has its room, and zero its line
     (8.6e9, 20 * 2 ** 30, "B", [0, 10 * 2 ** 30, 20 * 2 ** 30]), (100, 9e6, "B/s", [0, 5 * 2 ** 20, 10 * 2 ** 20]),
     (0, 5400, "s", [0, 1800, 3600, 5400]), (10, 3 * DAY, "s", [0, DAY, 2 * DAY, 3 * DAY]),
-])
+]
+
+
+@pytest.mark.parametrize("lo, hi, unit, want", SCALES)
 def test_the_scale_is_round_numbers_around_what_there_was(lo, hi, unit, want):
     got = charts.scale(lo, hi, unit)
     assert got == pytest.approx(want), got
@@ -346,6 +349,32 @@ process.stdout.write(JSON.stringify([values.map((v) => amount(...v)), pairs.map(
         assert len(theirs) == len(ours)
         for a, b, what in zip(theirs, ours, asked):
             assert a == b, what
+
+
+def test_the_page_finds_the_same_scale():
+    """web/chart.js scales the lines of one unit together by its own copy of scale(): over every unit and many ranges, small, large,
+    negative and flat, both find the same lines."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    rnd = random.Random(5)
+    units = sorted(set(charts.UNITS.values())) + [""]
+    asked = [[0, 0, u] for u in units] + [[lo, hi, u] for lo, hi, u, *_ in SCALES]
+    for _ in range(6000):
+        a = rnd.choice((0, 1, -1)) * round(rnd.random() * 10 ** rnd.randint(-3, 13), rnd.randint(0, 5))
+        b = a + rnd.choice((0, 1)) * round(rnd.random() * 10 ** rnd.randint(-3, 13), rnd.randint(0, 5))
+        asked.append([a, b, rnd.choice(units)])
+    script = """
+import { scale } from "%s";
+let input = "";
+process.stdin.setEncoding("utf8");
+for await (const chunk of process.stdin) input += chunk;
+process.stdout.write(JSON.stringify(JSON.parse(input).map((a) => scale(...a))));
+""" % (HK / "web" / "chart.js").as_uri()
+    r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60, input=json.dumps(asked))
+    assert r.returncode == 0, r.stderr
+    for said, what in zip(json.loads(r.stdout), asked):
+        assert said == pytest.approx(charts.scale(*what), rel=1e-11, abs=1e-300), what
 
 
 # -- the days of a result ------------------------------------------------------------------------------------------------

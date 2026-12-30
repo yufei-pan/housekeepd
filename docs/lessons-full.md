@@ -3745,3 +3745,19 @@ entries go last, in the same commit as the change:
   unit. Before a colour gets a second use, check the pairs that meet there, for every kind of eye, by a number a test can hold.
   Before something that asks the server goes on every card, count what one drawing of the whole view asks, and time it on the
   real store.
+
+## 2026-12-29 Two curves that are one reading are drawn once, and what shares a unit shares a graph with a key
+- Changed: a history chart block takes `colors` beside `metrics`, a list of the colours a host may have: on the page its metrics of
+  each unit are the lines of one drawing, on the scale that holds them all, with a key over it that says each line's name and
+  what it ranges over. A block without it is drawn as before, and a terminal draws a line for each metric either way. A block asks
+  for at most twelve metrics; it was eight. A drawing of several lines is `lines0`, `lines1`, ... for `readChart`; it was `lines`.
+- Why we had to change: a card's detail had seven drawings, one under the other. The first two, a battery's percentage and its
+  volts, were the same curve: the board reads the percentage from the volts by a table, so they had moved together by 0.999 over
+  a day. The user saw it ("they seem very much correlated ... bit waste of space"), and missed others that were stored and not
+  drawn at all: how much went in and out.
+- Original design was wrong because: `kinds`, made the day before for percentages over the rows that say them, took its colours
+  from bars and its axis as given, so nothing else could share a drawing: three packs' volts, which only say something
+  beside each other, stood in three drawings with three scales.
+- Lesson: before a metric gets a line, ask where its number comes from: one worked out from another that is drawn, or the sum of
+  some that are, shows nothing new. What is compared belongs in one graph. The room that saves is for what is stored and
+  not shown.
