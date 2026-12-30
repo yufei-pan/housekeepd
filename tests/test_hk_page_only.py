@@ -130,7 +130,14 @@ def test_one_that_only_reads_runs_at_one_tap_and_for_the_page_alone(e):
             e.run_now("look", None, {}, True, None, by_hand=True, confirm=True, case=case)
     assert runs(e, "look") == []
     assert e.run_now("look", None, {}, True, None, by_hand=False, page=True).ok    # no confirm: it changes nothing
-    assert "look" not in {t["name"] for t in triage.belt(e.tools)} | {t["name"] for t in triage.fix_tools(e.tools, "hub", e.hosts)}
+
+
+def test_a_look_of_the_pages_own_is_off_triages_belt(tmp_path):
+    """`journal` is on it by its name: the door's refusal would end the triage of a case whose model asked for it."""
+    folder = tmp_path / "tools"
+    for name, mark in (("journal", "page_only = true\n"), ("unit-status", "")):
+        make_tool(folder, name, 'title = "T"\nhost = "hub"\n' + mark, RUN)
+    assert [t["name"] for t in triage.belt(load_tools(folder, ["hub"]))] == ["unit-status"]
 
 
 def test_a_findings_button_runs_it_for_the_page_and_never_otherwise(e):

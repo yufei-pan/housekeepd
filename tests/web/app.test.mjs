@@ -94,6 +94,8 @@ class FakeEl extends FakeNode {
     return n.root;
   }
 
+  get innerHTML() { return this.html || ""; }
+
   get textContent() { return this.text + this.children.map((c) => c.textContent).join(""); }
 
   set textContent(v) { this.replaceChildren(String(v)); }
@@ -6330,15 +6332,24 @@ test("a tool that only reads has an address, which opens the panel and runs it a
   assert.equal(panel.open, false);
 });
 
+// What the panel finds in a run's output, which the stand-in keeps as text: its pictures and its buttons.
+async function finding(found, work) {
+  const find = FakeEl.prototype.querySelectorAll;
+  FakeEl.prototype.querySelectorAll = function (sel) { return found[sel] || find.call(this, sel); };
+  try {
+    await work();
+  } finally {
+    FakeEl.prototype.querySelectorAll = find;
+  }
+}
+
 test("in a tool's own panel a button of that tool draws its run in the old one's place, once its pictures are there", async () => {
   const { left, box, say } = await openLook(LOOK, { ...LOOK, name: "journal" });
   const title = document.getElementById("panel-title").textContent;
   posts.length = 0;
   let arrive;
   const picture = { decode: () => new Promise((yes) => { arrive = yes; }) };
-  const find = FakeEl.prototype.querySelectorAll;
-  FakeEl.prototype.querySelectorAll = function (sel) { return sel === "img" ? [picture] : find.call(this, sel); };
-  try {
+  await finding({ img: [picture] }, async () => {
     runs.push({ lines: seenAs("Second view.") });
     tapAction(left);
     await settle();
@@ -6347,27 +6358,42 @@ test("in a tool's own panel a button of that tool draws its run in the old one's
     assert.deepEqual([left.disabled, box.className, picture.loading], [true, "run waits", "eager"]);
     arrive();
     await settle();
-  } finally {
-    FakeEl.prototype.querySelectorAll = find;
-  }
+  });
   const md = byClass(box, "md")[0];
   assert.ok(md.html.includes("Second view.") && !panelBody().textContent.includes("First view."), md.html);
   assert.equal(box.className, "run");
   assert.deepEqual([document.getElementById("panel-title").textContent, byClass(panelBody(), "run-in-place").length, say.textContent],
     [title, 0, ""]);
-  // one that never began leaves what is shown, says why, and its button can be tapped again
+  // one that brought nothing leaves what is shown, says why, and its button can be tapped again
   const [again] = actionRows(md)[0].children;
-  runs.push({ status: 409, body: { error: "it was turned off" } });
-  tapAction(again);
-  await settle();
-  assert.ok(byClass(box, "md")[0].html.includes("Second view."));
-  assert.deepEqual([say.textContent, box.className, again.disabled], ["409 it was turned off", "run", false]);
+  for (const [run, words] of [[{ status: 409, body: { error: "it was turned off" } }, "409 it was turned off"],
+    [{ lines: [{ done: { ...DONE.done, exit: null, timed_out: true, wall_s: 60 } }] }, "Timed out after 60.0 s."],
+    [{ lines: [] }, "The run ended without a result (connection lost?)."]]) {
+    runs.push(run);
+    tapAction(again);
+    await settle();
+    assert.ok(byClass(box, "md")[0].html.includes("Second view."));
+    assert.deepEqual([say.textContent, box.className, again.disabled], [words, "run", false]);
+  }
   runs.push({ lines: seenAs("Third view.") });
   tapAction(again);
   await settle();
   assert.ok(byClass(box, "md")[0].html.includes("Third view."));
   assert.equal(say.textContent, "");
   assert.match(CSS, /\.run\.waits \{ opacity:/);
+  // the keyboard stays on the button, and a picture that can't be had holds nothing up: it is asked for once more
+  const gone = { src: "/out/7/x.png", decode: async () => { throw new Error("gone"); }, asked: 0 };
+  Object.defineProperty(gone, "src", { get: () => "/out/7/x.png", set: () => { gone.asked += 1; } });
+  const [tapped] = actionRows(byClass(box, "md")[0])[0].children;
+  const same = document.createElement("button");    // the new run's Left
+  same.setAttribute("data-action", tapped.getAttribute("data-action"));
+  await finding({ img: [gone], button: [same] }, async () => {
+    runs.push({ lines: seenAs("Fourth view.") });
+    tapAction(tapped);
+    await settle();
+  });
+  assert.ok(byClass(box, "md")[0].html.includes("Fourth view."));
+  assert.deepEqual([box.className, gone.asked, document.activeElement === same], ["run", 1, true]);
   // another tool's button there, and this one's anywhere else, open a panel for their run as ever
   const other = document.createElement("button");
   other.className = "action";
@@ -6377,6 +6403,25 @@ test("in a tool's own panel a button of that tool draws its run in the old one's
   tapAction(other);
   await settle();
   assert.equal(document.getElementById("panel-title").textContent, "Log");
+  runs.push({ lines: seenAs("Fifth view.") });
+  left.disabled = false;    // a button of the same kind that stands in no panel of its tool
+  tapAction(left);
+  await settle();
+  assert.equal(document.getElementById("panel-title").textContent, "Left");
+  assert.ok(byClass(panelBody(), "md")[0].html.includes("Fifth view."));
+  document.getElementById("panel").close();
+  document.getElementById("panel").on.close();
+});
+
+test("a panel opened over the safe list is not drawn over by its polls", async () => {
+  gets["/api/safe"] = { entries: [], offers: [] };
+  await goTo("#safe");
+  const { md } = await openLook(LOOK);
+  gets["/api/safe"] = { entries: [ENTRY], offers: [] };    // it changed meanwhile
+  statuses.push({ ...status(T, []), run_code: "code-look" });
+  poll();
+  await settle();
+  assert.ok(panelBody().contains(md) && md.html.includes("First view."));
   document.getElementById("panel").close();
   document.getElementById("panel").on.close();
 });
@@ -7179,7 +7224,7 @@ test("after its own load the reader is where they were, and what is drawn takes 
 });
 
 // The last test of the file: the module it loads takes over the page's listeners from the first.
-test("a page opened at a card's address opens it once its first status is in, and at a tool's once its first list is", async () => {
+test("a page opened at a card's address opens it once its first status is in, and no page that loads runs a tool", async () => {
   statuses.length = 0;
   window.location.hash = "#card/updates";
   const panel = document.getElementById("panel");
@@ -7200,14 +7245,23 @@ test("a page opened at a card's address opens it once its first status is in, an
     panel.close();
     window.location.hash = "#tool/window";
     gets["/api/tools"] = [LOOK];
+    let list;
+    const late = new Promise((r) => { list = r; });
+    globalThis.fetch = async (url, opts) => (url === "/api/tools" ? (await late, realFetch(url, opts)) : realFetch(url, opts));
     statuses.push({ ...status(T, []), run_code: "code-9" });
-    runs.push({ lines: seenAs("From its address.") });
-    await import("../../web/app.js?tool");
+    posts.length = 0;
+    await import("../../web/app.js?tool");    // a reload with its panel open, or a phone that brings the tab back
+    await settle();
+    assert.deepEqual([panel.open, window.location.hash, posts.length], [false, "", 0]);
+    runs.push({ lines: seenAs("From a tap.") });
+    await goTo("#tool/window");    // a tap on its link, before the list of tools is in
+    assert.equal(panel.open, false);
+    list();
     await settle();
     await settle();
     assert.deepEqual([panel.open, document.getElementById("panel-title").textContent], [true, "Window"]);
-    assert.ok(byClass(panelBody(), "md")[0].html.includes("From its address."));
-    assert.equal(posts.at(-1).code, "code-9");    // the status came first, with the code its run carries
+    assert.ok(byClass(panelBody(), "md")[0].html.includes("From a tap."));
+    assert.deepEqual(posts.map((r) => r.code), ["code-9"]);    // the status came first, with the code its run carries
   } finally {
     globalThis.fetch = realFetch;
     window.location.hash = "";

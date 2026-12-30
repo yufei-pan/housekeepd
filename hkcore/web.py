@@ -22,9 +22,8 @@ caller who isn't let in is answered before its body is read: only one we know ma
 
 Those header checks only stop browsers: another client (the ntfy app's HTTP action button) sends no `Origin`
 or `Sec-Fetch-Site`. So a page run of a tool that takes a confirm (`changes` or `needs_confirm`), or that only the page
-starts (`page_only`), must also carry
-the run code, a secret made once per daemon start that only `/api/status` hands out (to page callers only): a
-request can only have it by reading it from us. CLI-token runs (`hk`, root only) need no code. A push's fix button POSTs to `/api/fix/<code>`, a one-time code
+starts (`page_only`), must also carry the run code, a secret made once per daemon start that only `/api/status` hands out (to
+page callers only): a request can only have it by reading it from us. CLI-token runs (`hk`, root only) need no code. A push's fix button POSTs to `/api/fix/<code>`, a one-time code
 housekeepd issued for exactly one proposed fix (cases.py): it runs that fix once, and nothing else. A push's Ask Claude,
 Allow and Deny work the same way (`/api/ask/<code>`, `/api/prompt/<code>/allow|deny`) and read nothing from their body.
 Every other route that talks to Claude Code carries the run code from a page, since `allow` on a small integer id is

@@ -3767,7 +3767,7 @@ entries go last, in the same commit as the change:
   takes: one tap, no confirm, the run code asked for, `hk run` and `hk read` refused. With a card or `every` a tool is broken
   (it was so before, for lack of the other two marks). The page has an address for a tool, `#tool/<name>`, which opens the
   panel and runs a tool that only reads; there a button of the same tool draws its run in the old one's place. A link of the
-  config to a place on the page (`/#...`) opens in the same tab.
+  config to a place on the page (`/#...`) opens in the same tab. A page that loads at a tool's address runs nothing.
 - Why we had to change: a tool shows a picture that is the user's alone to look at, with buttons that take the next one. With
   `needs_confirm`, the only way to have `page_only` on a tool that changes nothing, every tap asked "Run ...?" first; without
   it any session's `hk run` could look too. And each tap's run was drawn under the button, so after five the picture stood

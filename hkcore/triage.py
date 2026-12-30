@@ -631,9 +631,9 @@ def _describe(tool):
 
 def belt(tools):
     """The tools the model may run, always with --detail: the card tools plus journal and unit-status, read-only,
-    on, loaded without error, and not `triage = false`."""
+    on, loaded without error, and neither `triage = false` nor `page_only`."""
     return [_describe(t) for _, t in sorted(tools.items())
-            if not t.changes and not t.error and not t.off and t.triage and (t.card or t.name in BELT_EXTRA)]
+            if not t.changes and not t.page_only and not t.error and not t.off and t.triage and (t.card or t.name in BELT_EXTRA)]
 
 
 def fix_tools(tools, host, hosts):

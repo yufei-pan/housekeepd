@@ -1,9 +1,9 @@
 // The page: the verdict, the open Claude Code sessions, the ask box, the findings with their fix buttons, the notes, the
 // scout's suggestions and tasks, one card per watched thing, the cases, the tools with a form each (docs/design.md, The
 // page and the API). `#case/<id>` opens a case in the panel, short verdict on top; `#card/<id>` and `#card/<id>/<host>` a
-// card's detail; `#cases` goes to the cases list; `#safe` opens the safe list (the fixes housekeepd runs by itself, and
-// the open offers) in the panel. Data comes from the same-origin JSON API
-// (hkcore/web.py); every POST that changes something carries the run code from /api/status.
+// card's detail; `#tool/<name>` runs a tool that only reads, at a tap; `#cases` goes to the cases list; `#safe` opens the safe
+// list (the fixes housekeepd runs by itself, and the open offers) in the panel. Data comes from the same-origin JSON API
+// (hkcore/web.py); every POST that changes something, and a run that only the page may start, carries the run code from /api/status.
 //
 // The page's own markup is built with DOM calls, and every text it writes itself goes through el(), setText() or
 // ask() (the tab's title through bidiEscaped), which write out hkcore/blocks.py BIDI as escapes (md.js bidiEscaped),
@@ -28,7 +28,7 @@ const $ = (id) => document.getElementById(id);
 
 let lastStatus = null;    // the last good /api/status and when it arrived (local ms)
 let lastAt = 0;
-let runCode = "";    // from every /api/status: a page run that changes something must carry it (hkcore/web.py)
+let runCode = "";    // from every /api/status: a page run that changes something, or is the page's alone, must carry it (hkcore/web.py)
 let toolsAt = 0;    // when /api/tools last answered (local ms)
 const toolCache = new Map();    // tool name -> {sig, el}: an unchanged tool keeps its form and what was typed
 const toolInfo = new Map();    // tool name -> its /api/tools entry (a fix's confirm reads its label and description)
@@ -1228,7 +1228,7 @@ function openPanel(title) {
   caseShown = null;    // whoever opens a case says so after this
   caseView = null;
   detailShown = false;    // and a card's detail
-  toolShown = null;    // and a tool
+  safeShown = false;    // and the safe list, whose polls would draw it over another panel
   setText($("panel-title"), title);
   const body = $("panel-body");
   body.replaceChildren();
@@ -1265,12 +1265,13 @@ function openDetail(card, hosts) {
   }
 }
 
-// The tool whose panel is open: {name, box, say, signal}; null for any other panel (a case, a card's detail, a button's run).
+// The tool whose own panel was opened last: {name, box, say, signal}. A button in its box can only be tapped while it is shown.
 let toolShown = null;
 
 // A run of the panel's own tool. The first is drawn as it comes; the next one (a tap on a button in its output, runAction)
 // takes the place of what is shown once it is whole and its pictures are there, so nothing stacks up and nothing jumps.
-// Until then what is shown stays, dimmed, and takes no tap. A run that never began leaves it as it was and says why.
+// Until then what is shown stays, dimmed, and takes no tap. A run that brought nothing (refused, cut off, out of time) leaves it
+// as it was and says why.
 async function runShown(req, tapped) {
   const { box, say, signal } = toolShown;
   if (!box.children.length) return streamRun(box, req, signal, { quietDone: true });
@@ -1283,10 +1284,10 @@ async function runShown(req, tapped) {
   const pictures = done ? [...next.querySelectorAll("img")] : [];
   await Promise.all(pictures.map((img) => {
     img.loading = "eager";    // a lazy one waits to be in view, which it can't be yet
-    return img.decode().catch(() => { img.src = img.src; });    // asked for again when in view: then its line says it is gone
+    return img.decode().catch(() => { img.src = img.src; });    // asked for once more, on the page: there it says that it is gone
   }));
   box.classList.toggle("waits", false);
-  if (done) {
+  if (done && next.children[0].innerHTML) {
     box.replaceChildren(...next.children);
     const same = [...box.querySelectorAll("button")].find((b) => b.dataset.action === tapped.dataset.action);
     if (same) same.focus({ preventScroll: true });    // the next Enter turns once more
@@ -1812,7 +1813,6 @@ export async function openCase(id) {
   if (!Number.isInteger(cid) || cid <= 0) return;
   const { body, signal } = openPanel(`case ${cid}`);
   caseShown = cid;
-  safeShown = false;
   body.append(el("p", { class: "dim" }, "Loading…"));
   await drawCase(cid, signal);
 }
@@ -2793,8 +2793,13 @@ function openCard(address) {
   else openPanel("No such card").body.append(el("p", {}, "It was turned off or removed, or the address is wrong."));
 }
 
+function dropAddress() {
+  if (window.history && window.history.replaceState) window.history.replaceState(null, "", window.location.pathname + window.location.search);
+}
+
 // `#tool/<name>` opens the panel on a tool that only reads, on the one host it runs on, and runs it at once. Any other tool is
-// run from the list, where its form and its confirm are: an address alone starts nothing that changes something.
+// run from the list, where its form and its confirm are. A page that loads there drops the address (below): a reload, or a phone
+// that brings a tab back, is nobody's tap.
 function openTool(address) {
   let name = "";
   try {
@@ -3197,11 +3202,8 @@ $("panel").addEventListener("close", () => {
   caseShown = null;
   caseView = null;
   detailShown = false;
-  toolShown = null;
   safeShown = false;
-  if (/^#(case\/|card\/|tool\/|safe$)/.test(String(window.location.hash || "")) && window.history && window.history.replaceState) {
-    window.history.replaceState(null, "", window.location.pathname + window.location.search);    // a link opens it again
-  }
+  if (/^#(case\/|card\/|tool\/|safe$)/.test(String(window.location.hash || ""))) dropAddress();    // a link opens it again
 });
 $("panel").addEventListener("click", (e) => {
   if (e.target === $("panel") && !selecting()) closePanel();    // a tap on the backdrop
@@ -3230,6 +3232,7 @@ document.addEventListener("error", (e) => {
 window.addEventListener("hashchange", route);
 
 poll();
+if (String(window.location.hash || "").startsWith("#tool/")) dropAddress();
 route();
 setInterval(poll, POLL_MS);
 setInterval(updateAges, 30000);

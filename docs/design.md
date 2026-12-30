@@ -3377,7 +3377,7 @@ when that changes, so a new version reaches a screen that nobody reloads.
 first is `Config.page_url`, which every push and link opens; the rest are `Config.page_also`, read only here, and an
 `Origin` is the page's when its scheme, host and port are those of one of them. From one of the page's addresses to another
 is still another origin (`same-site`), and refused. That stops browsers. Other clients send no such headers, so a page run
-of a tool that takes a confirm (`changes` or `needs_confirm`) must also carry the **run code**: a secret made at each start that only `/api/status` hands out, to page
+of a tool that takes a confirm (`changes` or `needs_confirm`) or is `page_only` must also carry the **run code**: a secret made at each start that only `/api/status` hands out, to page
 callers. `hk` needs no code. The push button's `/api/fix/<code>` runs exactly one fix, once (409 while an auto-fix
 holds its problem or another tapped fix runs for it, and the code is kept), and an offer's `/api/safe/<code>` approves exactly one offer, once.
 
@@ -3871,12 +3871,13 @@ opens the safe list (`GET /api/safe`): each entry with Pause or Resume and Remov
 offers with Approve (`via: "list"`). `#card/<id>` opens a card's detail on all its hosts and `#card/<id>/<host>` on that
 one, with `<id>` as the status sends it (a tool's name, or `host@web1` for a card a host); a page opened there waits for
 its first status.
-- `#tool/<name>` opens the panel on a tool that only reads (`reads`) and has one host, and runs it at once (`openTool`); a
-  page opened there waits for its first list of tools. Any other tool gets a line that names the Tools list, where its form and
-  its confirm are: an address alone starts nothing that changes something. In that panel a button of the same tool draws
-  its run in the old one's place, once it is whole and its pictures are decoded (`runShown`): until then what was shown stays,
-  dimmed, and its buttons take no tap, so a picture is always there and nothing moves. A run that never began leaves it and
-  says why under it. A link of the config to such an address (`/#...`) opens in the same tab.
+- `#tool/<name>` opens the panel on a tool that only reads (`reads`) and has one host, and runs it at once (`openTool`). Only a
+  tap on the page does: a page that loads at such an address (a reload with the panel open, a tab that a phone brings back)
+  drops it and shows home, since what the tool shows may be kept for a tap (`page_only`). Any other tool gets a line that names
+  the Tools list, where its form and its confirm are. In that panel a button of the same tool draws its run in the old one's
+  place, once it is whole and its pictures are decoded (`runShown`): until then what was shown stays, dimmed, and its buttons
+  take no tap, so a picture is always there and nothing moves. A run that brought nothing (refused, cut off, out of time)
+  leaves it and says why under it. A link of the config to such an address (`/#...`) opens in the same tab.
 - A finding's text leads to its case, and with none to its card's detail on its host (`cardHref`), where the thing
   itself is: a question for the person has its buttons there and nowhere in the row. With neither (a detector's tool has
   no card, or no card shows the host) it is text alone, with no `›`.
