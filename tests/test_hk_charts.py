@@ -245,7 +245,7 @@ def test_a_years_rows_are_cut_in_one_pass():
 def test_the_unit_is_the_names_own_ending():
     for name, unit in {"power.soc_pct": "%", "host.cpu_pressure": "%", "power.pack_v": "V", "power.v12_current_a": "A", "host.cpu_w": "W",
                        "host.cpu_temp_c": "°C", "backups.last_age_s": "s", "host.mem_used_bytes": "B", "housekeepd.db_mb": "MB",
-                       "host.net_rx_bps": "B/s", "power.pack_charge_ah": "Ah", "power.plug_1_wh": "Wh", "host.cpu_mhz": "MHz", "host.gen_tps": "tokens/s", "host.gpu_busy_pct.rx_6600m": "%", "host.gpu_power_w.780m": "W", "ai.month_usd": "$",
+                       "host.net_rx_bps": "B/s", "power.pack_charge_ah": "Ah", "power.plug_1_wh": "Wh", "room.some_ppm": "ppm", "host.cpu_mhz": "MHz", "host.gen_tps": "tokens/s", "host.gpu_busy_pct.rx_6600m": "%", "host.gpu_power_w.780m": "W", "ai.month_usd": "$",
                        "guests.cpu_pct.100": "%", "host.disk_pct.srv_v": "%", "host.nvme_written_bytes.X-1": "B",    # which one it is
                        "host.load1": "", "cve.known": "", "logins.logins_24h": "", "pct": "", "a_v.count": "", "x_w": "W"}.items():
         assert charts.unit_of(name) == unit, name

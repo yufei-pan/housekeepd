@@ -1155,7 +1155,7 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   `{"days": 14, "metrics": ["mytool.ok"], "names": [""]}`, for a metric that is 1 while the last run went well and 0 after
   one that failed: a row of squares for each host that has it, red for a failed day. A metric's
   unit is the ending of its name: `_pct`, `_v`, `_a`, `_w`, `_c` (°C), `_s`, `_bytes`, `_mb`, `_bps` (bytes a second), `_mhz`,
-  `_tps` (tokens a second), `_usd`, `_ah`, `_wh`. In a card's detail (`--detail`) a block over `24h`, `7d`, `30d` or `365d` gets a row to
+  `_tps` (tokens a second), `_usd`, `_ah`, `_wh`, `_ppm`. In a card's detail (`--detail`) a block over `24h`, `7d`, `30d` or `365d` gets a row to
   choose between those four, so its names say no time there.
 - Exit 0 when the run is whole. Exit 3 (`hktool.INCOMPLETE`) when one of its sources did not answer: housekeepd
   keeps the findings it printed but closes none for being missing, so a silent source never sends a false

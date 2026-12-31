@@ -3424,7 +3424,7 @@ long as history is kept. A metric no host has is a 404 for the whole request, as
 samples of 740,000 stored) take about 32 ms (measured 2026-12-26, on a loaded host).
 
 A metric's unit is its name's own ending (`charts.UNITS`: `_pct` and `_pressure` %, `_v`, `_a`, `_w`, `_c`, `_s`, `_bytes`,
-`_mb`, `_bps`, `_mhz`, `_tps`, `_usd`, `_ah`, `_wh`), read before the second dot (`disk_pct.root` is a percentage); any other name has none.
+`_mb`, `_bps`, `_mhz`, `_tps`, `_usd`, `_ah`, `_wh`, `_ppm`), read before the second dot (`disk_pct.root` is a percentage); any other name has none.
 The scale is 0 to 100 for percents (more when a value is over it), from 0 for amounts, and around the values for volts and
 degrees, never closer than a twentieth of the value, so a line that hardly moves looks as it is; below zero has its room.
 

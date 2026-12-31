@@ -226,7 +226,7 @@ export function spread(lo, hi, unit) {
 // hkcore/charts.py UNITS and unit_of(), held to them by a test: the page asks before a history is there, how many drawings a block will
 // have and which numbers meet in one.
 const UNITS = [["_pct", "%"], ["_pressure", "%"], ["_v", "V"], ["_a", "A"], ["_w", "W"], ["_c", "°C"], ["_s", "s"], ["_bytes", "B"], ["_mb", "MB"],
-  ["_bps", "B/s"], ["_mhz", "MHz"], ["_tps", "tokens/s"], ["_usd", "$"], ["_ah", "Ah"], ["_wh", "Wh"]];
+  ["_bps", "B/s"], ["_mhz", "MHz"], ["_tps", "tokens/s"], ["_usd", "$"], ["_ah", "Ah"], ["_wh", "Wh"], ["_ppm", "ppm"]];
 
 export function unitOf(metric) {
   const parts = metric.split(".");
