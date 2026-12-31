@@ -288,6 +288,24 @@ def test_cell_is_one_line_and_escapes_only_the_pipe():
     assert cell("a|" * 40, 10) == "a\\|a\\|a\\|a\\|a…" and "\n" not in cell("\n" * 100 + "x")
 
 
+@pytest.mark.parametrize("name", ["```", "`````", "```status security", "  ``` ", "~~~", "~~~~log", "```x```"])
+def test_no_block_begins_in_a_cell(name):
+    """A cell can be the first thing on a line (`<name>: link down`), at most three spaces in, where three backticks or
+    tildes open a block: it gets a space after the second, so the report behind it is read as written; no cut makes one."""
+    for limit in (3, 4, 5, 60):
+        said = cell(name, limit)
+        assert len(said) <= limit
+        for indent in ("", "   "):
+            text = "%s%s: link down\n\n```status\nfail [k] t\n```\n" % (indent, said)
+            assert [seg.kind for seg in segments(text)] == ["markdown", "status"], said
+            assert [f.key for f in parse(text).findings] == ["k"], said
+
+
+def test_a_cell_that_starts_with_backticks_or_tildes_stays_readable():
+    assert cell("```status") == "`` `status" and cell("~~~~") == "~~ ~~" and cell("`````") == "`` ```"
+    assert cell("``ok``") == "``ok``" and cell("~~ no") == "~~ no" and cell("a ``` b") == "a ``` b"
+
+
 # -- colour spans --------------------------------------------------------------------------------------------
 
 def test_color_marks_a_span_and_takes_the_status_synonyms():

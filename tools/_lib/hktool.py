@@ -282,6 +282,7 @@ _NOT_IN_A_FIELD = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\ud800-\\udfff]")    # con
 
 
 _NOT_IN_A_CELL = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\ud800-\\udfff\\s]+")    # _NOT_IN_A_FIELD's, and whitespace
+_OPENS_A_BLOCK = re.compile(r"^(``(?=`)|~~(?=~))")    # at the start of a line, at most three spaces in (hkcore/blocks.py)
 
 
 FIELD_MAX = 400    # characters; a block's field, as hkcore/inventory.py's FIELD_MAX takes it (a test holds them equal)
@@ -517,10 +518,12 @@ def cell(text, limit=60):
     """Untrusted text as one markdown table cell: every run of whitespace, control characters (newlines included) and
     what cannot be printed (a surrogate left by a name that is not UTF-8) becomes one space, the ends are trimmed, the
     text is cut at `limit` characters with an ellipsis, and `|` is written `\\|` (the page splits a row on an unescaped
-    `|` only), "{{" and "}}" become "{ {" and "} }" (so the text cannot forge a colour span), and "](" becomes "] (" (so
-    it cannot be a link or an image). Everything else is kept: it is text, and a cell or a status line is one line, so
-    backticks cannot open a block."""
+    `|` only), "{{" and "}}" become "{ {" and "} }" (so the text cannot forge a colour span), "](" becomes "] (" (so
+    it cannot be a link or an image), and three backticks or tildes at its start get a space after the second (a cell
+    can be the first thing on a line, where they open a block). Everything else is kept: it is text on one line, so no
+    block can begin in a cell."""
     s = _unbrace(" ".join(_NOT_IN_A_CELL.sub(" ", str(text)).split())).replace("](", "] (")
+    s = _OPENS_A_BLOCK.sub(r"\1 ", s)    # before the cut, which keeps the start: the space counts in `limit`
     if len(s) > limit:
         s = s[:max(0, limit - 1)] + "…"
     return s.replace("|", "\\|")

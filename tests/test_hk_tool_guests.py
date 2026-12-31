@@ -100,7 +100,7 @@ def test_guest_names_are_untrusted(tmp_path):
     row = [l for l in text.splitlines() if l.startswith("| 110 ")][0]
     import re
     assert len(re.split(r"(?<!\\)\|", row.strip()[1:-1])) == 6    # one row of six cells
-    assert "```\\| fail [x] <script>" in row
+    assert "`` `\\| fail [x] <script>" in row    # three backticks at its start open no block
 
 
 def test_no_guests(tmp_path):

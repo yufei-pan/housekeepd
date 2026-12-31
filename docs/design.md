@@ -1338,7 +1338,9 @@ last value. A new kind, or a new part of one, goes into that sample. Each has it
 bars in a terminal, with what it ranges over behind them, a button its `hk run` line, a picture the markdown line that names
 it.
 
-Fences follow CommonMark, so a block inside a `log` fence is text. Inline `{{level:text}}` spans colour card text
+Fences follow CommonMark, so a block inside a `log` fence is text. At the start of a line, at most three spaces in, three
+backticks or tildes open one, so `hktool.cell()` puts a space after the second of three that a name begins with: a cell
+can be the first thing on a line, and no block begins in it. Inline `{{level:text}}` spans colour card text
 on the page and in the terminal; pushes and the digest get the bare text. A span's text holds no `{{` and no `}}`
 (`hktool.color` breaks both up), so of a marker inside another every reader takes the inner one and leaves the outer
 one's characters as written: `{{warn:a {{fail:b}} c}}` reads `{{warn:a b c}}`, its `b` red on the page and in the terminal,

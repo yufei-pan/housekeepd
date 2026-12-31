@@ -1189,7 +1189,7 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
 - housekeepd keeps a run's first 500 metrics, and a tool has at most 1000 plain and 1000 security findings open on one
   host. A finding past that is on the card alone until there is room. A line on top of the card says so for either.
 - `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first, which leaves it no
-  colour span, bar, link or image.
+  colour span, bar, link, image or block, also where it is the first thing on a line.
 - `hktool.bar(93, kind="disk")` is a bar that shows how full something is, 0 to 100, in the colour of its kind (`cpu`, `memory`, `gpu`,
   `disk`, `plan`; none: blue), and `hktool.bar(93, 50)` has a line on it at 50 (where
   it should be by now), in card text or a table's cell; alone in its cell it takes the width the other columns leave. Write
