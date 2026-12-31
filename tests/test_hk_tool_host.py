@@ -71,6 +71,83 @@ def fake_run(table=None, calls=None):
     return run
 
 
+# -- a restart that nobody ordered -----------------------------------------------------------------
+
+BOOTED, CAME_BACK = 1798563490, 1798563540    # the log before ends, and 50 s later the host is back
+LAST = json.dumps({"__REALTIME_TIMESTAMP": "%d123456" % BOOTED, "MESSAGE": "[UFW BLOCK] IN=eth0"})
+# what a real journal has of the target: that the boot reached it (SD_MESSAGE_UNIT_STARTED), and that a shutdown stopped it
+REACHED = {"__REALTIME_TIMESTAMP": "%d000000" % (BOOTED - 86400), "_PID": "1", "UNIT": "multi-user.target",
+           "MESSAGE_ID": "39f53479d3a045ac8e11786248231fbf", "MESSAGE": "Reached target Multi-User System."}
+WAS_STOPPED = {**REACHED, "__REALTIME_TIMESTAMP": "%d000000" % (BOOTED - 3), "MESSAGE_ID": "9d1aaa27d60140bd96365438aad20286",
+               "MESSAGE": "Stopped target Multi-User System."}
+FORGED = {**WAS_STOPPED, "_PID": "4242"}    # any program can log a line with these fields, but not as the first process
+OTHER_UNIT = {**WAS_STOPPED, "UNIT": "sysinit.target"}    # an initramfs stops it at a start
+
+
+def journal(*entries):
+    """What journalctl answers to the tool's question about the boot's end when its journal holds these."""
+    fields = [word.split("=", 1) for word in host.STOPPED]
+    hits = [e for e in entries if all(e.get(k) == v for k, v in fields)]
+    return 0, "".join(json.dumps(e) + "\n" for e in hits[-1:]), ""
+
+
+def restarted(tmp_path, monkeypatch, up=600, last=(0, LAST, ""), stopped=None, calls=None):
+    """What the card says of a boot `up` seconds ago, given what the journal of the one before answers."""
+    root = build_root(tmp_path)
+    if up is not None:
+        write(root / "proc/stat", stat_line(100, 900) + "btime %d\n" % CAME_BACK)
+    monkeypatch.setenv("HK_HOST", "hub")
+    monkeypatch.setenv("TZ", "UTC")
+    time.tzset()
+    monkeypatch.setattr(host.time, "time", lambda: CAME_BACK + (up or 0))
+    out = io.StringIO()
+    asked = tuple(host.BOOT_BEFORE)
+    table = {**RUN_TABLE, asked: last, asked + tuple(host.STOPPED): stopped or journal(REACHED, FORGED, OTHER_UNIT)}
+    assert host.main([], root=root, run=fake_run(table, calls), interval=0, out=out) == 0
+    return [l for l in parse_output(out.getvalue()).get("status", [""])[0].splitlines() if "[restarted]" in l]
+
+
+@pytest.fixture
+def zone():
+    before = os.environ.get("TZ")
+    yield
+    os.environ.pop("TZ", None) if before is None else os.environ.update(TZ=before)
+    time.tzset()
+
+
+def test_a_restart_with_no_shutdown_before_it_is_a_note_for_a_day(tmp_path, monkeypatch, zone):
+    says = time.strftime("restarted %Y-%m-%d %H:%M UTC", time.gmtime(CAME_BACK))
+    for k, up in enumerate((30, 600, host.RESTART_S - 1)):
+        said = restarted(tmp_path / str(k), monkeypatch, up=up)
+        assert len(said) == 1 and said[0].startswith("note [restarted] %s with no shutdown before it: a crash, a power cut or a reset from outside" % says)
+        assert said[0].endswith("(its log before that ends %s)" % time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(BOOTED)))
+    calls = []
+    assert restarted(tmp_path / "later", monkeypatch, up=host.RESTART_S + 1, calls=calls) == []
+    assert not [c for c in calls if c[0] == "journalctl"]    # and nothing is asked any more
+
+
+def test_an_ordered_shutdown_is_no_news_and_an_absent_journal_says_nothing(tmp_path, monkeypatch, zone):
+    assert restarted(tmp_path / "a", monkeypatch, stopped=journal(REACHED, WAS_STOPPED)) == []
+    none = (1, "", "Data from the specified boot (-1) is not available: No such boot ID in journal")
+    own = LAST.replace(str(BOOTED), str(CAME_BACK + 9))    # a journal in memory answers with this boot's last entry
+    for k, last in enumerate((none, (127, "", "journalctl: not found"), (0, "", ""), (0, "[]", ""), (0, '{"MESSAGE": "x"}', ""), (0, own, ""))):
+        assert restarted(tmp_path / str(k), monkeypatch, last=last) == [], last
+    assert restarted(tmp_path / "no-btime", monkeypatch, up=None) == []    # a kernel that doesn't say when it booted
+
+
+def test_a_journal_that_does_not_answer_leaves_an_open_note_open(tmp_path, monkeypatch, zone):
+    late, unread = (124, "", "timed out"), (1, "", "Failed to iterate through journal: Input/output error")
+    for k, how in enumerate(({"last": late}, {"last": (126, "", "no memory")}, {"stopped": late}, {"stopped": unread})):
+        said = restarted(tmp_path / str(k), monkeypatch, **how)
+        assert said == ["unknown [restarted] the journal did not say how the boot before ended"], how
+
+
+def test_only_the_systems_first_process_can_say_that_it_was_shut_down():
+    # word for word, as the other tests take both from the tool: the id is systemd's SD_MESSAGE_UNIT_STOPPED (sd-messages.h)
+    assert host.STOPPED == ["_PID=1", "MESSAGE_ID=9d1aaa27d60140bd96365438aad20286", "UNIT=multi-user.target"]
+    assert host.BOOT_BEFORE == ["journalctl", "-b", "-1", "-q", "--no-pager", "-o", "json", "-n", "1"] and host.RESTART_S == 24 * 3600
+
+
 # -- hosts.txt -----------------------------------------------------------------------------------
 
 def test_hosts_txt_parses_for_all_seven():

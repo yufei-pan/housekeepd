@@ -266,6 +266,18 @@ since when. A host with no such GPU (which the kernel answers from memory) and n
 `sensors` is asked for the CPU's and the DIMMs' chips by name (`SENSOR_CHIPS`): with no name it reads the GPU's too, and would
 hang with its driver, the CPU's temperature with it.
 
+**A restart that nobody ordered** (`restarted_unasked`). A host that a crash, a power cut or its provider's reset took down is back
+a minute later with every service up, and looks as it does after an ordered reboot: on 2026-12-29 one was, its boot's kernel line
+was judged a routine reboot, and nobody heard of it. So for a day after each boot (`RESTART_S`) the card asks the journal of the boot
+before whether systemd stopped `multi-user.target` in it, the first thing of an ordered shutdown, whoever ordered it (`BOOT_BEFORE`,
+`STOPPED`: by the message's id, the unit and `_PID=1`, which no other program can write, so no language, version or log line of another
+program decides it; no earlier target would do, as an initramfs may stop `basic.target` and `sysinit.target` at every start). Where it
+did not, the note `restarted` says when the host came back and when that log ends (a crash can take the last minutes of it). It is a
+note, as nothing is asked of anybody: it stands in the digest, and can be dismissed. A host with no journal of the boot before (one
+kept in memory, as an appliance's) can't tell and says nothing; one whose journal can't be read, or gives no answer in 10 s, is
+`unknown`, so an open note holds. `reboot -f` stops nothing first and reads the same, and so does a reboot ordered before the boot
+got as far as that target.
+
 **The fullest disks** (`fullest`). A pool's own disks have no row where the pool is measured itself: their
 fill is its fill, and a mergerfs pool says which they are in its daemon's command line (`pool_members`: the branches, paths or
 globs, before its mount point, matched part by part as glob(3) expands them for mergerfs: a `*` stops at a `/`). Nor has a

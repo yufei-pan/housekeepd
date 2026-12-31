@@ -73,6 +73,14 @@ SWAP_PCT = 50    # 50% of swap: no host reached it but one, for 3 h on 2026-11-0
 # (2026-11-02 to 11-14, swap sizes read 2026-11-14)
 DIMM_TEMP_C = 50    # 4.6% on a host with DIMM sensors (its p95 49.5 °C)
 TOP_N = 30    # processes per detail table
+RESTART_S = 86400    # how long the card says that the host restarted unasked: a day, so that somebody who looks once a day sees it
+# The journal of the boot before, and in it systemd's own word that it stopped the target which a boot ends at and an ordered
+# shutdown stops first: the message's id and the unit are the same in each version and language, and only the system's first process
+# can write `_PID=1` (read on eight hosts, systemd 252 to 263, 2026-12-31: there for each of 96 ordered shutdowns, and missing for
+# the one reset from outside). No earlier target would do: an initramfs may stop `basic.target` and `sysinit.target` at every start.
+BOOT_BEFORE = ["journalctl", "-b", "-1", "-q", "--no-pager", "-o", "json", "-n", "1"]
+STOPPED = ["_PID=1", "MESSAGE_ID=9d1aaa27d60140bd96365438aad20286", "UNIT=multi-user.target"]
+JOURNAL_S = 10    # each took up to 0.2 s there
 LINES_MAX = 12    # of the detail's second block, as many as a client draws (web/chart.js MAX_METRICS): with two GPUs and a model server there are twelve
 # A disk health read's own timeout. At 8 s (smartctl) and 10 s (nvme) they made runs on a big host
 # "incomplete" in a week, most of them on two days of CPU saturation, the whole runs taking 11.7 to 27.2 s. 20 s, with run_cmd's 4 s to
@@ -1305,6 +1313,29 @@ def collect_units(core, run):
     return failed, (parse_show(out, units) if rc == 0 else None)
 
 
+def restarted_unasked(root, run):
+    """(when this boot began, when the journal of the one before ends) of a host that has restarted within a day with no
+    shutdown before it: a crash, a power cut, or a reset from outside. () when it was shut down, when its boot is older, and
+    where nothing can tell (no journal kept across boots); None when the journal gave no answer."""
+    booted = re.search(r"^btime (\d+)$", read_text(root / "proc/stat") or "", re.M)    # whole seconds, the same in every run
+    booted = int(booted.group(1)) if booted else 0
+    if not booted or time.time() - booted > RESTART_S:
+        return ()
+    code, last, _ = run(BOOT_BEFORE, JOURNAL_S)
+    if code in (124, 126):    # late, or it could not start
+        return None
+    try:
+        end = int(json.loads(last)["__REALTIME_TIMESTAMP"]) / 1e6
+    except (ValueError, KeyError, TypeError):    # no such boot, and no entry
+        return ()
+    if end > booted:    # this boot's own: a journal kept in memory has no boots to choose from, and answers all the same
+        return ()
+    code, stopped, _ = run(BOOT_BEFORE + STOPPED, JOURNAL_S)
+    if code:    # no such entry is an answer too, with exit 0: anything else could not look
+        return None
+    return () if stopped.strip() else (booted, end)
+
+
 NO_CONTAINER = re.compile(r'no such (?:container|object):? *"?([^"\s]+)', re.IGNORECASE)    # docker's words for a name
 
 
@@ -1485,6 +1516,15 @@ def update_running(states):
     """The host's update run is at work (`states`: {unit: State}): a container that isn't up is not judged then."""
     upd = states.get("update.service")
     return bool(upd and upd.active in ("activating", "active"))
+
+
+def judge_restart(when):
+    j = Judged()
+    if when:
+        at = lambda t: time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(t))
+        j.add("note", "restarted", "restarted %s with no shutdown before it: a crash, a power cut or a reset from outside "
+              "(its log before that ends %s)" % (at(when[0]), at(when[1])))
+    return j
 
 
 def judge_units(failed, states, core, containers=None):
@@ -1836,12 +1876,13 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
 
     ssds, hdds = list_sd_disks(root)
     statvfs = statvfs or real_statvfs(root, run, mounts)    # after the window: it reads the process table
-    with ThreadPoolExecutor(max_workers=7) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         f_sensors = pool.submit(run, ["sensors", "-j", *SENSOR_CHIPS], 10)
         f_nvme = pool.submit(collect_nvme, root, run)
         f_ssd = pool.submit(collect_ssd_health, ssds, run)
         f_units = pool.submit(collect_units, core, run)
         f_cont = pool.submit(collect_containers, containers, run)
+        f_boot = pool.submit(restarted_unasked, root, run)
         f_gpus = pool.submit(gpus.read_gpus, run, root, entry["gpus"] is not None, lambda: gpu_waits_since(root, os.geteuid()))
         sizes, inodes, unread, unasked = {}, {}, {}, []
         f_disks = pool.submit(collect_disks, mounts, statvfs, globs, sizes, inodes, unread, unasked)
@@ -1851,7 +1892,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         failed, states = f_units.result()
         if states is None:    # without the core units' states (their aliases: sshd -> ssh), failed units cannot be
             failed = None     # judged either: a core one would read as a warn and "resolve" its fail
-        cont = f_cont.result()
+        cont, restart = f_cont.result(), f_boot.result()
         usage = f_disks.result()
         try:
             (cards, models, more), no_read = f_gpus.result(), None
@@ -1902,9 +1943,11 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     judged = Judged()
     for j in (judge_stopped(d["stopped"]), judge_unread(unread), judge_fserrors(fserrors), judge_disks(usage),
               judge_inodes(inodes), judge_nvme(nvme_devs), judge_ssds(ssd),
-              judge_units(failed or {}, states or {}, core, cont)):
+              judge_units(failed or {}, states or {}, core, cont), judge_restart(restart)):
         judged.extend(j)
     apply(report, judged)
+    if restart is None:
+        report.unknown("restarted", "the journal did not say how the boot before ended")
     if no_read is None:
         for level, key, text in gpus.judge(cards, models, entry["gpus"] or 0):
             report.status(level, text, key)
