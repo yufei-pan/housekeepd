@@ -300,7 +300,7 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 own words say it all can push its fails at once (`push_at_once`).
 
 - A **rule fail** (seen in two runs in a row: a disk full, a host down) always pushes. One that clears during the
-  wait is not pushed. "Resolved" comes once when it clears, if its push reached the phone.
+  wait is not pushed (a tool with `push_at_once` has no wait, so its short ones push too). "Resolved" comes once when it clears, if its push reached the phone.
 - A **security alert** always pushes, once per new item: a new listener (its port and its program), setuid file (or
   container store that holds some, once for the whole store) or login address. What is there at the first run is the
   baseline and never pushes. A listener on a container network only (bound to a private address of a bridge with

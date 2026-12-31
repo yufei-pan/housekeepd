@@ -137,7 +137,7 @@ def test_an_ordered_shutdown_is_no_news_and_an_absent_journal_says_nothing(tmp_p
 
 def test_a_journal_that_does_not_answer_leaves_an_open_note_open(tmp_path, monkeypatch, zone):
     late, unread = (124, "", "timed out"), (1, "", "Failed to iterate through journal: Input/output error")
-    for k, how in enumerate(({"last": late}, {"last": (126, "", "no memory")}, {"stopped": late}, {"stopped": unread})):
+    for k, how in enumerate(({"last": late}, {"last": (126, "", "no memory")}, {"last": (-9, "", "")}, {"stopped": late}, {"stopped": unread})):
         said = restarted(tmp_path / str(k), monkeypatch, **how)
         assert said == ["unknown [restarted] the journal did not say how the boot before ended"], how
 

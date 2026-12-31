@@ -771,7 +771,8 @@ change takes it. Reviewers read this first and don't raise these again.
 - What the operator sees: an alert push waits up to 180 s (`WAIT_S`) for the local model's why, then pushes without
   it. A capture or hog that reaches 180 s with no verdict goes to the digest instead, and a later push verdict still
   pushes within 30 min (`LATE_PUSH_S`); a rule, security alert, urgent note or always-notify alert pushes at 180 s
-  without its why, which the case page shows once it lands.
+  without its why, which the case page shows once it lands. (A tool with `push_at_once` asks for no wait: its fails push without
+  their why by design, and count for nothing below.)
 - Why: a miss comes from a burst of alerts, or from an alert that arrives while a capture is mid-triage: rule,
   security and urgent cases already go first in the queue (`P_ALERT`, `P_URGENT`). A second triage lane doesn't help:
   the model server's throughput is fixed (two requests decode at about half speed each), so an alert run beside a

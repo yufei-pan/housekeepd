@@ -3790,3 +3790,14 @@ entries go last, in the same commit as the change:
 - Lesson: ask what the reader wants of the drawing. To compare, one unit and one scale. To see whether all is well, a scale each, named by who knows the
   limits, with the limit of each at one height. A scale taken from a line's own lowest and highest draws a number that hardly
   moves as one that jumps, and the same height means something else every day.
+
+## 2026-12-31 A wait that explains also filters, so who drops the one says what becomes of the other
+- Changed: a tool.toml takes `push_at_once = true`: a `fail` of the tool that two runs in a row have shown is due when its case
+  opens, without the wait of up to three minutes for the model's why, which lands on the case's page.
+- Why we had to change: for an alarm that somebody must hear now and whose own words say it all, the explanation adds nothing, and
+  the minutes count.
+- Original design was wrong because: the wait was made for the explanation (2026-11-03) and given to every push alike. It had come to
+  do a second thing that no one had asked it to: what cleared within it never rang. Nothing said so in one place, and a first
+  description of the switch left it out.
+- Lesson: before a delay becomes optional, list everything it does, not only what it is for, and say beside the switch what goes with
+  it: here that a short alarm rings too, and that an auto-fix, the notifier's window and its daily cap still hold.

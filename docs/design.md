@@ -95,8 +95,10 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
   under 2 s.
 - `push_at_once = true` (default false): a `fail` of the tool pushes as soon as two runs in a row have shown it, without the wait for
   the model's why (*The wait*, under Triage). It is for what somebody must hear now and whose own words say it all: water on
-  the floor, a room that burns. The model is asked as ever, and its why lands on the case's page. Security items, hogs and
-  detectors of the tool wait as any do: whether they push is the model's to say, or a minute changes nothing.
+  the floor, a room that burns. The model is asked as ever, and its why lands on the case's page. With the wait goes what it
+  filters: a `fail` that two runs show and that is over within the three minutes pushes too, and its "Resolved" follows. An auto-fix
+  that runs on it still holds it, and the notifier's window and daily cap count it as any push. Its security items and hogs wait as
+  any do; a detector's finding pushes only at `fail`, and then at once.
 - A bad value in any of the six (`triage`, `look`, `needs_confirm`, `events`, `keep_detail`, `push_at_once`) makes a broken tool naming the key, and so does `needs_confirm` with a card or an
   `every`: a confirm can't be scheduled, and a card tool goes on triage's belt, which can't give one.
 - A tool on the local host gets `HK_AGENT_COMMAND` (the `[agent] command`) and `HK_AGENT_PATH` (the `[agent] path` folders joined by `:`) when they are set; a remote host never does.

@@ -271,9 +271,9 @@ def test_a_fail_of_a_tool_that_pushes_at_once_waits_for_no_why(tmp_path):
     feed(engine, "host", "hub", [FRPS])
     feed(engine, "host", "hub", [FRPS])
     for _ in range(2):
-        feed(engine, "water", "hub", ["```", "```status security", sec, "```", "```status", fail])
+        feed(engine, "water", "hub", ["```", "```status security", sec, "```", "```status hog hold=1s", "note [hog:cpu:x] x is busy", "```", "```status", fail])
     late = [c for c in engine.store.cases() if c["id"] != case["id"]]
-    assert sorted(c["kind"] for c in late) == ["rule", "security"] and all(c["deadline"] == c["opened"] + WAIT_S for c in late)
+    assert sorted(c["kind"] for c in late) == ["hog", "rule", "security"] and all(c["deadline"] == c["opened"] + WAIT_S for c in late)
     engine.close()
     engine.store.close()
 

@@ -1054,7 +1054,15 @@ def gated(e):
     return e.runner.gate
 
 
-def test_fail_finding_held_while_fixing_closes_quietly_when_it_works(engine):
+@pytest.fixture(params=[False, True], ids=["waits", "at once"])
+def card(engine, request):
+    """The engine, its host card's fails waiting for their why or pushing at once: an auto-fix holds the push of both."""
+    engine.tools["host"].push_at_once = request.param
+    return engine
+
+
+def test_fail_finding_held_while_fixing_closes_quietly_when_it_works(card):
+    engine = card
     add_entry(engine)
     gate = gated(engine)
     sight(engine)
@@ -1087,7 +1095,8 @@ def test_a_problem_that_flaps_while_its_fix_still_runs_is_no_comeback(engine):
     settled(engine)
 
 
-def test_fail_finding_held_pushes_once_from_its_own_case_when_it_fails(engine):
+def test_fail_finding_held_pushes_once_from_its_own_case_when_it_fails(card):
+    engine = card
     add_entry(engine)
     gate = gated(engine)
     restart_script(engine, STILL)

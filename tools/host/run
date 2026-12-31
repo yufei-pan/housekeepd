@@ -1322,7 +1322,7 @@ def restarted_unasked(root, run):
     if not booted or time.time() - booted > RESTART_S:
         return ()
     code, last, _ = run(BOOT_BEFORE, JOURNAL_S)
-    if code in (124, 126):    # late, or it could not start
+    if code in (124, 126) or code < 0:    # late, or it could not start, or was killed
         return None
     try:
         end = int(json.loads(last)["__REALTIME_TIMESTAMP"]) / 1e6
