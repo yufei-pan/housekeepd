@@ -600,7 +600,7 @@ def _chart_lines(out, lines, room, window, wrap_to):
     the bars keep BARS_MIN. No numbers: the rows under it say them."""
     names = [clip(safe(name), max(1, room - 2 - BARS_MIN)) for name, _, _ in lines]
     wide = max(map(vwidth, names))
-    window, least = "  " + window if window else "", BARS_WITH_WORDS
+    window, least = "  " + safe(window) if window else "", BARS_WITH_WORDS    # the block's own words
     firsts = [data["first"] for _, _, data in lines]
     if all(firsts):
         window, least = "  since " + charts.when(min(firsts), time.time()), BARS_MIN

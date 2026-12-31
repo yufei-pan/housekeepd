@@ -294,6 +294,14 @@ def test_a_block_with_kinds_is_a_line_of_bars_for_each_metric_with_no_numbers():
     assert widths == [[54, 48], [40, 34], [38, 32], [37, 37], [20, 20], [16, 16]]
 
 
+def test_the_one_drawings_window_words_are_written_as_outside_text_is():
+    """A block's `since` is a tool's own words: a line break in it breaks no line of the drawing."""
+    five = history_answer([5] * 60, "host.cpu_pct")
+    lines = _machine([five, five], since="24\r\n\n  h")
+    assert [l.split("  ")[0] for l in lines] == ["CPU", "Memory"], lines
+    assert lines[0].endswith("24\ufffd\ufffd\ufffd  h"), lines
+
+
 def test_a_metric_with_no_history_has_no_line_and_one_that_is_no_percentage_its_own():
     five = history_answer([5] * 60, "host.cpu_pct")
     assert [l.split("  ")[0] for l in _machine([five, history_answer([], "host.mem_used_pct"), None])] == ["CPU"]
