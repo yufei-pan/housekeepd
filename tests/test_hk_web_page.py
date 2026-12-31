@@ -397,6 +397,8 @@ BLOCKS = [
                                      '"colors": ["blue", "pink"], "scales": [[0, 75], [150, 180]]}\n```\n'),
     ("chart, days", '```chart\n{"title": "Nights \u202e", "days": 5, "metrics": ["updates.ok", "backups.ok"], "names": ["", "copy"]}\n```\n'),
     ("chart, days nobody measured", '```chart\n{"days": 3, "metric": "gone.ok"}\n```\n'),
+    ("chart, days of more metrics than it draws", '```chart\n{"days": 1, "metrics": [%s]}\n```\n'
+                                                  % ", ".join('"d%d.ok"' % i for i in range(14))),
     ("chart, its own numbers", '```chart\n{"title": "Watts", "series": {"grid": [1, 5, 3], "sun": [0, 2]}}\n```\n'),
     ("chart, not JSON", '```chart\n{"title": "Pack",\n "metric": \n```\n'),
     ("log", "````log smbd.service, last 40 journal lines\n" + "\n".join(LOG_40) + "\n\n```action\n" + BUTTONS + "```\n\n````\n"),
@@ -521,7 +523,9 @@ def test_the_page_and_the_terminal_draw_the_same_of_every_block_kind():
                "tank.temp_c": history_answer([20, 21], "tank.temp_c", state=[1, 0]),
                "/api/days?days=5&metric=updates.ok&name=&metric=backups.ok&name=copy": {
                    "days": [1.7e9 + 86400 * k for k in range(5)], "words": charts.DAY_WORDS, "rows": [
-                       {"name": "gpu\u202e1", "days": ["none", "good", "failed", "mended", "good"]}, {"name": "copy", "days": ["good"] * 5}]}}
+                       {"name": "gpu\u202e1", "days": ["none", "good", "failed", "mended", "good"]}, {"name": "copy", "days": ["good"] * 5}]},
+               "/api/days?days=1" + "".join("&metric=d%d.ok&name=" % i for i in range(12)): {
+                   "days": [1.7e9], "words": charts.DAY_WORDS, "rows": [{"name": "hub", "days": ["good"]}]}}
     urls = {}    # the page's address of a chart of days, by the terminal's own request
 
     class Client:

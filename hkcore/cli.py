@@ -558,13 +558,14 @@ HISTORY_S = 60    # how long an answer of the history stands in a view that is d
 def history_values(client):
     """The `history` callback of term: GET /api/history's answer for a chart's metric, in as many slices as a line has bars,
     asked for once in HISTORY_S; Fail where the daemon gives none, which is not kept. With no metric: GET /api/days' answer for
-    the whole of a chart of days."""
+    a chart of days, its first term.MAX_METRICS metrics, as many as the server takes."""
     kept = {}    # address -> (when it was asked, the answer)
 
     def fetch(metric, spec):
         if metric is None:
             route, q, keys = "days", [("days", spec["days"])], ("host", "to")
-            q += [pair for named in zip(*term.chart_metrics(spec)) for pair in zip(("metric", "name"), named)]
+            named = list(zip(*term.chart_metrics(spec)))[:term.MAX_METRICS]
+            q += [pair for one in named for pair in zip(("metric", "name"), one)]
         else:
             route, q, keys = "history", [("metric", metric), ("points", term.BARS)], ("host", "since", "from", "to")
             if spec.get("state"):    # one of term.chart_states

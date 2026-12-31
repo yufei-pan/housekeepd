@@ -92,6 +92,17 @@ def test_a_history_chart_asks_for_the_pages_number_of_metrics_at_most_and_says_h
     assert "more not shown" not in render_stream('```chart\n{"metrics": ["a", "b"]}\n```\n', 80, False)
 
 
+def test_a_chart_of_days_says_how_many_metrics_it_left_out():
+    names = ["m%d.ok" % i for i in range(term.MAX_METRICS + 3)]
+    block = "```chart\n%s\n```\n" % json.dumps({"days": 2, "metrics": names})
+    said = {"days": [0, 0], "words": charts.DAY_WORDS, "rows": [{"name": "hub", "days": ["good", "failed"]}]}
+    for answer in (said, None):    # also where nothing could be had
+        out = render_stream(block, 80, False, lambda metric, spec: answer)
+        assert out.splitlines()[-1] == "… 3 more not shown", out
+    assert "more not shown" not in render_stream('```chart\n{"days": 2, "metrics": ["a.ok", "b.ok"]}\n```\n', 80, False,
+                                                 lambda metric, spec: said)
+
+
 def test_render_stream_action_and_chart():
     text = ('```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"unit": "smbd"}}\n```\n'
             '```chart\n{"title": "Pack voltage", "metric": "power.pack_v", "since": "24h"}\n```\n'

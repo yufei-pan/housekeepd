@@ -29,7 +29,8 @@ const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const DAY_S = 86400;
 const MAX_ROWS = 600;    // drawn of a tool's own numbers: more than a laptop's panel has pixels for, at two a value
 export const MAX_METRICS = 12;    // per chart, each a history request of about 5 ms: what a battery, its packs, its chargers and
-//   its loads have is eleven, in one block, as a card's detail has its row of ranges once a block
+//   its loads have is eleven, in one block, as a card's detail has its row of ranges once a block. A chart of days asks for
+//   them in one request, and the server takes no more (hkcore/charts.py)
 // The row over the charts of a card's detail: how far back they go, as /api/history takes it, and its button.
 export const RANGES = [["24h", "24 h"], ["7d", "7 days"], ["30d", "30 days"], ["365d", "1 year"]];
 
@@ -80,11 +81,11 @@ export function saidChart(seg) {
   return whole && !(spec.since && spec.from) ? spec : null;
 }
 
-// What a chart of days asks for, in one request.
+// What a chart of days asks for, in one request: its first MAX_METRICS metrics.
 export function daysUrl(spec) {
   const q = new URLSearchParams({ days: String(spec.days) });
   const [metrics, name] = namedMetrics(spec);
-  metrics.forEach((metric, i) => {
+  metrics.slice(0, MAX_METRICS).forEach((metric, i) => {
     q.append("metric", metric);
     q.append("name", name(i));
   });
@@ -558,6 +559,9 @@ function itemHtml(item, i, width, now, said) {
     `<div class="ch-p">${plot(item, width, `${item.name}: ${words.join(", ")}`)}</div>${source}</div>`;
 }
 
+// The line under a chart that says how many of its block's lines it does not draw, when any.
+const leftOut = (n) => (n ? `<p class="nodata">… ${n} more not shown</p>` : "");
+
 const DAY_SIGNS = { failed: "✕", mended: "!" };    // beside the colour
 const square = (day) => `<i class="d-${esc(day)}">${DAY_SIGNS[day] || ""}</i>`;
 
@@ -566,14 +570,16 @@ const square = (day) => `<i class="d-${esc(day)}">${DAY_SIGNS[day] || ""}</i>`;
 // host's own look (`hue`).
 function daysHtml(spec, { rows = [], days = [], words = {}, error } = {}, now, hue) {
   const title = typeof spec.title === "string" && spec.title ? `<p class="ch-t">${esc(spec.title)}</p>` : "";
-  if (!rows.length) return title + noData("", error);
+  const more = leftOut(chartMetrics(spec).more);
+  if (!rows.length) return title + noData("", error) + more;
   const bad = (row) => row.days.map((d, k) => (d === "good" ? "" : `${when(days[k], now, false)} ${words[d]}`)).filter(Boolean);
   const named = (row) => (row.name === row.host ? `<span class="fname${esc(hue(row.name))}">${esc(row.name)}</span>` : esc(row.name));
   const there = ["failed", "mended", "none"].filter((d) => rows.some((row) => row.days.includes(d)));
   return `${title}<div class="days">${rows.map((row, i) => `<div class="day-r" data-i="${i}"><span class="day-n">${named(row)}</span>` +
     `<span class="ch-p day-s" role="img" aria-label="${esc(`${row.name}: ${bad(row).join(", ") || words.good}`)}">` +
     `${row.days.map(square).join("")}</span></div>`).join("")}</div>` +
-    (there.length ? `<p class="ch-s day-w">${there.map((d) => `<span class="nowrap">${square(d)} ${esc(words[d])}</span>`).join(" ")}</p>` : "");
+    (there.length ? `<p class="ch-s day-w">${there.map((d) => `<span class="nowrap">${square(d)} ${esc(words[d])}</span>`).join(" ")}</p>` : "") +
+    more;
 }
 
 // What stands under a finger or the mouse in row `i` of a chart of days, on its square `k`.
@@ -610,8 +616,7 @@ export function renderChart(spec, data, { width = 346, now = Date.now() / 1000, 
   return (title && !headed ? `<p class="ch-t">${esc(title)}</p>` : "") +
     (range ? `<div class="ranges" role="group" aria-label="How far back">${RANGES.map(([since, label]) =>
       `<button type="button" class="range" data-since="${since}" aria-pressed="${since === range}">${label}</button>`).join("")}</div>` : "") +
-    drawings(spec, items, width, now, said) +
-    (more ? `<p class="nodata">… ${more} more not shown</p>` : "");
+    drawings(spec, items, width, now, said) + leftOut(more);
 }
 
 // What a slice ranges over, "" where that says the same as its value.

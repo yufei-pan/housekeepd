@@ -10,6 +10,10 @@ import statistics
 
 from hkcore.store import BUCKET_S
 
+# The metrics one chart draws, a history chart and a chart of days: web/chart.js's number, and its reason. Each is a read of
+# the store, a day chart's for each host that has it, and GET /api/days, which reads them all in one request, takes no more.
+MAX_METRICS = 12
+
 # A metric's unit, by how its name ends. `<tool>.<name>`, and after another dot which one of several (`disk_pct.root`):
 # that part says nothing of the unit. A name with none of these endings has no unit.
 UNITS = {"_pct": "%", "_pressure": "%", "_v": "V", "_a": "A", "_w": "W", "_c": "°C", "_s": "s", "_bytes": "B",

@@ -535,6 +535,9 @@ def test_a_chart_of_days_is_one_request_of_every_metric_and_its_name():
     days(None, {"days": 7, "metric": "updates.ok", "name": "Updates", "host": "hub", "to": 1793523600})
     assert asked == ["/api/days?days=14&metric=updates.ok&name=&metric=backups.ok&name=copy+%26+all",
                      "/api/days?days=7&metric=updates.ok&name=Updates&host=hub&to=1793523600"]
+    del asked[:]    # at most as many metrics as the server takes, the block's first, each with its own name
+    days(None, {"days": 3, "metrics": ["m%d.ok" % i for i in range(15)], "names": ["n%d" % i for i in range(15)]})
+    assert asked == ["/api/days?days=3" + "".join("&metric=m%d.ok&name=n%d" % (i, i) for i in range(12))]
 
 
 def test_history_sparkline_and_json(srv):

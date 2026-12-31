@@ -1287,8 +1287,8 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
 - `chart`: JSON, either a history chart (metrics from the store; of the host the output came from, unless it names one), data
   the tool computed, or how each of the last days ended: `{"title", "metric", "name", "host", "since", "to" | "from", "to"}`,
   with `metrics` and `names` for up to twelve, one drawing each; `{"title", "series": {"name": [numbers]}}`; or `{"title",
-  "days": 14, "metrics", "names", "host", "to"}`, a row of days for each metric and each host that has it (*How the last days
-  ended*). A `name` is what a person reads for its
+  "days": 14, "metrics", "names", "host", "to"}`, a row of days for each metric, up to twelve, and each host that has it
+  (*How the last days ended*). A `name` is what a person reads for its
   metric; without one it is the metric's own, and one chart alone goes by the block's `title`. A history chart may name a
   `state` too, a second metric of the host that is stored as 1 or 0, with a word for each: `{"metric": "tank.pump", "on":
   "filling", "off": "draining"}` (without words "on" and "off"), or beside `metrics` a list `states` in their order, null
@@ -3396,6 +3396,11 @@ own checks, so it is no part of this repo; what it may read is what the page rea
 `/api/days`. The status says `started`, when this daemon started: a page that stays open for weeks loads itself anew
 when that changes, so a new version reaches a screen that nobody reloads.
 
+**From another site.** A request under `/api/` or `/out/` of the page's listener that the browser says another site made
+(`Sec-Fetch-Site` `cross-site`, or `same-site`: another host of the tailnet's domain, or another of the page's own
+addresses) is a 403, a GET as a POST. `/`, `/static/…` and `/wall/…` are served to a link from anywhere. `hk`, the watchdog,
+the ntfy app and firewatcher send no such header, and the loopback listener's `/api/health` answers whoever asks.
+
 **POSTs.** Every POST must be `application/json` and must not come from another web origin (`Origin`,
 `Sec-Fetch-Site`). `page_url` names the page's own origins: one address, or a list when the page answers at several. The
 first is `Config.page_url`, which every push and link opens; the rest are `Config.page_also`, read only here, and an
@@ -3440,7 +3445,8 @@ day) failed, or one is overdue as it is judged now; 1 when nothing of that holds
 otherwise (`updates.ok`, `night_result`). A value that held the last run's result would stand in the next day's first hours
 too, and one failed night would be two red squares, or a failure across midnight a green one. So today is an outline until
 its run has come, a history of such a result has a gap each night, and a day whose run was missed is red once the job is
-overdue, and the next one red until its run has come, then amber. `metric` and `name` may stand several times, in pairs. The answer
+overdue, and the next one red until its run has come, then amber. `metric` and `name` may stand several times, in pairs, for at
+most 12 metrics, as many as a chart draws (`charts.MAX_METRICS`); more is a 400. The answer
 is `{days, rows, words}`: each day's start; a row `{name, metric, host, days}` for each metric and each host of the fleet
 that has it, in the fleet's order (with `host`, that one alone); and what a person reads for each of the four. A row goes by
 its metric's name, by its host where it has none, by both where a named metric has several hosts. `days` is at most 366, as
@@ -4116,8 +4122,9 @@ since the rows under it say them, and the window (`24 h`) stands behind the firs
 it; where every line began inside the window, `since 02:00` stands there instead, where the bars keep their least, 8. A line
 whose history could not be had is named under them with why, as on the page, and one the server has no history of (yet) says
 nothing; where no line has one, `(no data)` says it once, behind the title where that names an only line. In a box that
-`--watch` has to cut, they are the first rows to go, the graph's last first (`render_dashboard`). A history chart asks for at
-most 12 metrics, in the terminal as on the page, and says how many it left out: each is a request to the daemon (`term.MAX_METRICS`,
+`--watch` has to cut, they are the first rows to go, the graph's last first (`render_dashboard`). A chart asks for at
+most 12 metrics, in the terminal as on the page, and says how many it left out: a history chart asks for each in a request
+of its own, and a chart of days, which asks for all of its in one, gets no more from the daemon (`charts.MAX_METRICS`,
 `web/chart.js`). A dashboard of eight hosts with a graph each asks about 20 times, 0.1 s in all (measured 2026-12-29), and a view
 that is drawn again and again (`--watch`, `hk tui`) asks for each once a minute, as the page does (`cli.HISTORY_S`): at a frame
 every 2 s it would else keep the daemon busy for 5% of a core.

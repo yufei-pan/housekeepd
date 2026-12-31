@@ -29,8 +29,7 @@ MARKED = SPAN_LEVELS + HUES    # what a mark in drawn text can say: a colour spa
 SPAN_STYLE = [{"dim": "dim"}.get(lv) or LEVEL_STYLE[lv] for lv in SPAN_LEVELS] + ["hue-" + h for h in HUES]
 CARD_STYLE = {"green": "green", "blue": "blue", "amber": "yellow", "red": "red", "grey": "grey"}
 LOG_TAIL = 20    # a log block's lines in a dashboard's box: as many as the page shows unfolded (web/md.js LOG_FOLD)
-# metrics a history chart draws, each one request to the history: web/chart.js's number, and its reason
-MAX_METRICS = 12
+MAX_METRICS = charts.MAX_METRICS    # metrics a chart draws, a history chart's each one request to the history
 TWO_COLUMNS = 100    # columns from which the cards go side by side
 THREE_COLUMNS = 150    # and three across
 # and four only where a box (74, inner 70) holds every column of Power (36, its notes beside) and Backups (51 with
@@ -564,8 +563,10 @@ def _days(out, spec, width, history, wrap_to, hues=None):
     except Exception:    # as in _chart
         said = None
     rows = said["rows"] if said else []
+    more = len(chart_metrics(spec)[0]) - MAX_METRICS    # history asks for the first MAX_METRICS
     if not rows:
         _emit(out, "(no data)", None, wrap_to)
+        _left_out(out, more, wrap_to)
         return
     names = [_named(r["name"], hues if r["name"] == r.get("host") else None) for r in rows]
     n = len(said["days"])
@@ -580,6 +581,13 @@ def _days(out, spec, width, history, wrap_to, hues=None):
     there = [d for d in ("failed", "mended", "none") if any(d in r["days"] for r in rows)]
     if there:
         _emit(out, "\u00a0 ".join("%s %s" % (DAY_SIGNS[d][0], said["words"][d]) for d in there), "dim", wrap_to)
+    _left_out(out, more, wrap_to)
+
+
+def _left_out(out, more, wrap_to):
+    """The line under a chart that says how many of its block's lines it does not draw, when any."""
+    if more > 0:
+        _emit(out, "… %d more not shown" % more, "dim", wrap_to, "clip")
 
 
 GRAPH_ROW = ""    # the style of a row of _chart_lines: painted as none, and what a cut box gives up first (render_dashboard)
@@ -662,8 +670,7 @@ def _chart(out, spec, width, history, wrap_to, hues=None):
         _emit(out, "last " + back, "dim", wrap_to, "clip")
     for name, values in series:
         _emit(out, _chart_line(name, wrap_to or width, **values), None, wrap_to, "clip", ready=True)
-    if more:
-        _emit(out, "… %d more not shown" % more, "dim", wrap_to, "clip")
+    _left_out(out, more, wrap_to)
 
 
 def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, host=None, card=False, box=None,

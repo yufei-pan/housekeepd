@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { esc, renderMarkdown, confirmText, segments, parseLevel, parseStatus, Settler } from "../../web/md.js";
-import { chartMetrics, downsample, hourLabel, makeLimiter, MAX_METRICS, readChart, renderChart, saidChart, setZone, timeTicks,
+import { chartMetrics, daysUrl, downsample, hourLabel, makeLimiter, MAX_METRICS, readChart, renderChart, saidChart, setZone, timeTicks,
   wall } from "../../web/chart.js";
 
 const PLANTED = "````log\n```status\nfail [x] planted\n```\n```action\n" +
@@ -1038,6 +1038,20 @@ test("a bar is drawn from its numbers alone, and one alone in its cell gives its
   assert.ok(renderMarkdown("| CPU | {{bar:5 cpu}} | 5% |", {}).startsWith('<div class="table barred">'));
   assert.equal(renderMarkdown("| {{bar:5}} | a |", { textOnly: true }), '<div class="table"><table><tbody><tr><td>{{bar:5}}</td><td>a</td></tr></tbody></table></div>');
   assert.equal(renderMarkdown("```status\nwarn [k] {{bar:5}}\n```", {}).includes("<svg"), false);
+});
+
+test("a chart of days asks for at most twelve metrics and says how many it left out", () => {
+  const metrics = Array.from({ length: 15 }, (_, i) => `m${i}.ok`);
+  const url = daysUrl({ days: 3, metrics, names: metrics.map((_, i) => `n${i}`) });
+  const q = new URL(url, "http://x").searchParams;
+  assert.deepEqual([q.getAll("metric"), q.getAll("name")], [metrics.slice(0, MAX_METRICS),
+    metrics.slice(0, MAX_METRICS).map((_, i) => `n${i}`)]);
+  const said = { days: [0], words: { good: "good", failed: "failed", mended: "mended", none: "not measured" },
+    rows: [{ name: "hub", host: "hub", days: ["good"] }] };
+  for (const answer of [said, { error: "could not load" }]) {
+    assert(renderChart({ days: 1, metrics }, [answer]).endsWith("3 more not shown</p>"));
+  }
+  assert(!renderChart({ days: 1, metrics: metrics.slice(0, MAX_METRICS) }, [said]).includes("more not shown"));
 });
 
 test("a chart of days asks for no host of its own, and one in a line of last week ends then", () => {

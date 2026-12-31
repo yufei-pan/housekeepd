@@ -666,6 +666,24 @@ def test_api_days_says_what_each_of_the_hubs_calendar_days_ended_with(srv):
         assert get("metric=updates.ok&days=" + bad) == (400, {"error": "days: expected a whole number from 1 to 366"}), bad[:9]
 
 
+def test_api_days_takes_no_more_metrics_than_a_chart_draws(srv):
+    from hkcore.config import Host
+    e, names = srv.engine, ["m%d.ok" % i for i in range(charts.MAX_METRICS + 1)]
+    e.hosts = [Host("hub", True, "192.0.2.1", [], False, [])]
+    e.metric_hosts_result = {n: ["hub"] for n in names}
+
+    def ask(metrics):
+        q = "".join("&metric=" + m for m in metrics)
+        code, _, body = unix_request(srv.sock, "GET", "/api/days?days=1" + q, headers=user(srv))
+        return code, json.loads(body)
+    code, got = ask(names[:-1])
+    assert code == 200 and [r["metric"] for r in got["rows"]] == names[:-1]
+    e.calls.clear()
+    assert ask(names) == (400, {"error": "metric: at most 12 a request"})
+    assert ask([names[0]] * (charts.MAX_METRICS + 1))[0] == 400    # each is a read, the same name too
+    assert e.calls == []    # refused before anything is read
+
+
 def test_a_window_wholly_before_the_history_is_asked_as_it_was_and_has_no_data(srv):
     e, end = srv.engine, 1793523600
     e.metric_hosts_result = {"power.soc_pct": ["hub"]}
@@ -1118,6 +1136,34 @@ def test_cross_site_posts_are_refused(srv, headers, code):
         assert why in body and srv.engine.events == []
     got, _, _ = unix_request(srv.sock, "POST", "/api/run", body={"tool": "x"}, headers={**PHONE, **headers})
     assert got == (404 if code == 202 else 403)    # x is unknown to the FakeEngine
+
+
+# under /api/ and /out/: each answers the page itself, a link typed by hand and a client that is no browser
+ASKED = ("/api/status", "/api/tools", "/api/self", "/api/history?metric=m", "/api/days?days=2&metric=m", "/api/metrics",
+         "/api/health", "/out/1/x.png")
+
+
+@pytest.mark.parametrize("site", ["cross-site", "same-site", "Cross-Site "])
+def test_a_get_another_site_made_is_refused_under_api_and_out(srv, site):
+    put_wall(srv)
+    srv.engine.metric_hosts_result = {"m": ["hub"]}
+    refused = (403, ANY, b'{"error": "cross-site request refused"}')
+    srv.engine.calls.clear()
+    for path in ASKED + ("/api/cases", "/api/nope", "/out/2/x.png", "/api/events"):
+        assert unix_request(srv.sock, "GET", path, headers={**PHONE, "Sec-Fetch-Site": site}) == refused, path
+        assert unix_request(srv.sock, "GET", path, headers={**user(srv), "Sec-Fetch-Site": site}) == refused, path
+    assert srv.engine.calls == []
+    for path in ("/", "/static/app.js", "/wall", "/wall/", "/wall/wall.js"):    # a link from elsewhere opens the page
+        assert status_of(srv, "GET", path, {**PHONE, "Sec-Fetch-Site": site}) == 200, path
+    # the loopback listener is not the page's: its health is for whoever asks
+    assert tcp_request(srv, "GET", "/api/health", {"Sec-Fetch-Site": site})[0] == 200
+
+
+@pytest.mark.parametrize("headers", [{"Sec-Fetch-Site": "same-origin"}, {"Sec-Fetch-Site": "none"}, {}])
+def test_a_get_from_the_page_or_from_no_browser_is_answered(srv, headers):
+    srv.engine.metric_hosts_result = {"m": ["hub"]}
+    for path in ASKED:
+        assert status_of(srv, "GET", path, {**PHONE, **headers}) == 200, path
 
 
 def test_page_origin_with_its_default_port(srv):

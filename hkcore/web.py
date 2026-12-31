@@ -14,8 +14,13 @@ A device in `page_viewers` (a screen on a wall) with that login may only look: `
 page's files, the status, a metric's history and its days (`_VIEWED`), and refuses everything else.
 Event clients (firewatcher) send their own token from `[tokens]`; the client name is its key.
 
-Every POST must say `Content-Type: application/json` and must not come from another web origin (`Origin`
-other than one of page_url's addresses, or `Sec-Fetch-Site` cross-site/same-site): a web page the user opens elsewhere cannot
+No request under /api/ or /out/ of the page's listener is answered, a GET no more than a POST, when the browser says
+another site made it (`Sec-Fetch-Site` cross-site or same-site): who asks counts, not the method. The page's own requests
+say same-origin, an address typed by hand says none, and a client that is no browser says nothing. `/`, `/static/` and
+`/wall/` are served to a link from anywhere.
+
+Every POST must also say `Content-Type: application/json` and must not come from another web origin (`Origin`
+other than one of page_url's addresses, or that header): a web page the user opens elsewhere cannot
 send that without a CORS preflight, which is never answered. A request body is always read in full or the
 connection closes, so its bytes are never taken for a next request; after a chunked one it closes in any case. A
 caller who isn't let in is answered before its body is read: only one we know may have us wait for the rest of it.
@@ -394,12 +399,15 @@ class _Handler(BaseHTTPRequestHandler):
             return None, last[:64]
         return address, address
 
+    def _site_guard(self):
+        """A request the browser says another site made is refused (see the module text)."""
+        if self.headers.get("Sec-Fetch-Site", "").strip().lower() in ("cross-site", "same-site"):
+            raise _Reply(403, "cross-site request refused")
+
     def _post_guard(self):
         """POSTs from another web origin are refused, and every POST must be JSON (see the module text)."""
-        site = self.headers.get("Sec-Fetch-Site", "").strip().lower()
+        self._site_guard()
         origin = self.headers.get("Origin")
-        if site in ("cross-site", "same-site"):
-            raise _Reply(403, "cross-site request refused")
         config = self.server.config
         ours = {_origin(url) for url in (config.page_url, *config.page_also)} - {None}    # None is no address: it matches nothing
         if origin is not None and _origin(origin) not in ours:
@@ -504,6 +512,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _route(self, method, path, query):
         srv = self.server
+        if srv.full and path.startswith(("/api/", "/out/")):
+            self._site_guard()
         if path == "/api/health":
             self._method(method, "GET")
             why = srv.engine.health(srv.clock())
@@ -1315,7 +1325,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _days(self, query):
         """GET /api/days?metric=&name=&days=&host=&to=: what each of the last `days` days of the hub's calendar, today the last
-        (or the day of `to`), says of a result stored as 1 or 0 (charts.days). `{days, rows, words}`: each day's start; a row
+        (or the day of `to`), says of a result stored as 1 or 0 (charts.days). `metric`, at most charts.MAX_METRICS of them,
+        each with its `name`. `{days, rows, words}`: each day's start; a row
         `{name, metric, host, days}` for each metric asked and each host of the fleet that has it (`host`: that one alone),
         named by the metric's `name`, by its host, or by both where a metric with a name has several; and charts.DAY_WORDS."""
         q = parse_qs(query, keep_blank_values=True)
@@ -1323,6 +1334,8 @@ class _Handler(BaseHTTPRequestHandler):
         host, to, n = ((q.get(name) or [""])[0].strip() for name in ("host", "to", "days"))
         if not metrics or not all(metrics):
             raise _Reply(400, "metric: required")
+        if len(metrics) > charts.MAX_METRICS:
+            raise _Reply(400, "metric: at most %d a request" % charts.MAX_METRICS)
         if not re.fullmatch(r"0*[1-9][0-9]{0,2}", n) or int(n) > DAYS_MAX:
             raise _Reply(400, "days: expected a whole number from 1 to %d" % DAYS_MAX)
         until = self._when(to, "to") if to else self.server.clock()

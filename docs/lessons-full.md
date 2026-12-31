@@ -3801,3 +3801,12 @@ entries go last, in the same commit as the change:
   description of the switch left it out.
 - Lesson: before a delay becomes optional, list everything it does, not only what it is for, and say beside the switch what goes with
   it: here that a short alarm rings too, and that an auto-fix, the notifier's window and its daily cap still hold.
+
+## 2026-12-31 Who asks is checked for every request, and a route bounds its own work
+- Changed: a request under `/api/` or `/out/` of the page's listener that the browser marks `Sec-Fetch-Site: cross-site` or
+  `same-site` is a 403, a GET as a POST. `GET /api/days` takes at most 12 metrics (`charts.MAX_METRICS`), more is a 400; the
+  page and `hk` ask for a chart's first 12 and say how many more there are, as a history chart does.
+- Why we had to change: where a request may come from, and how much one request reads, are the server's to decide.
+- Original design was wrong because: it tied the first to the method, and the second to what the clients draw.
+- Lesson: decide who may ask where a request comes in, for every method, and give a route that reads many things in one
+  request a bound of its own, whatever its clients draw.
