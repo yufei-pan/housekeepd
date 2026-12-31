@@ -588,6 +588,72 @@ test("a block with colors is one drawing for each unit, its lines on one scale a
   assert.equal(attr(drawn[1], "svg", "aria-label").at(-1), "In: 1200 W, no change; Out: 600 W, no change");
 }));
 
+// All in one, each line on its own scale: how hard a tank's pump works, what it takes and how full the tank is.
+const PUMP_ROOM = { metrics: ["a_mhz", "a_w", "a_pct"], names: ["Speed", "Power", "Level"], colors: ["blue", "pink", "lime"], scales: [[200, 800], [0, 60], [10, 90]] };
+const pumpRoom = () => [inUnit("MHz", every(145, (i) => 500 + i)), inUnit("W", every(145, () => 30)), inUnit("%", every(145, () => 70))];
+const axis = (h, hue) => [...h.matchAll(new RegExp(`<text class="ylabel own ch-l h-${hue}" x="([\\d.]+)" y="([\\d.]+)" text-anchor="end">([^<]*)<`, "g"))].map((m) => m.slice(1));
+const words = (h, hue) => axis(h, hue).map(([, , said]) => said);
+const heights = (h, hue) => [...lineOf(h, hue)[0].matchAll(/[ML][\d.]+ ([\d.]+)/g)].map((m) => Number(m[1]));
+
+test("a block with scales is one drawing of all its lines, each on its own scale, whose words have its colour", () => inZone(() => {
+  const h = renderChart(PUMP_ROOM, pumpRoom(), { width: 326, now: NOON });
+  assert.deepEqual([...h.matchAll(/<div class="ch" data-i="([^"]*)">/g)].map((m) => m[1]), ["lines0"]);
+  assert.equal(texts(h), "Speed 500 to 644 MHz Power 30 W Level 70 %");
+  assert.deepEqual(["blue", "pink", "lime"].map((hue) => words(h, hue)), [["200", "500", "800"], ["0 W", "30 W", "60 W"], ["10 %", "50 %", "90 %"]]);
+  // three heights for all of them: the highest of each stands on the top line, the middle of each on the one under it
+  for (const hue of ["blue", "pink", "lime"]) assert.deepEqual(axis(h, hue).map(([, y]) => y), ["116.0", "64.0", "12.0"]);
+  assert.deepEqual([heights(h, "blue")[0], ...new Set(heights(h, "pink")), ...new Set(heights(h, "lime"))], [60, 60, 34]);
+  assert.equal(heights(h, "blue").at(-1), 35);
+  // the first line's words end before the drawing, the others' stand behind it, side by side and inside its width
+  const grid = [Number(attr(h, "line", "x1")[0]), Number(attr(h, "line", "x2")[0])];
+  const [speed, power, level] = ["blue", "pink", "lime"].map((hue) => Number(axis(h, hue)[0][0]));
+  assert.ok(speed < grid[0] && grid[1] + 4 * 6.7 < power && power + 4 * 6.7 < level && level <= 326 && grid[1] - grid[0] > 160, `${grid} ${speed} ${power} ${level}`);
+}));
+
+test("the scale of a line that goes over it ends at its highest, one that goes under it lies at the bottom", () => inZone(() => {
+  const draw = (...speeds) => {
+    const data = [inUnit("MHz", every(145, (i) => speeds[Math.floor((i * speeds.length) / 145)])), ...pumpRoom().slice(1)];
+    return [renderChart(PUMP_ROOM, data, { width: 326, now: NOON }), (px) => readChart(PUMP_ROOM, data, "lines0", px, { width: 326, now: NOON }).lines];
+  };
+  const said = (...speeds) => words(draw(...speeds)[0], "blue");
+  assert.deepEqual([said(300, 800), said(300, 801, 300), said(1400)], [["200", "500", "800"], ["200", "500.5", "801"], ["200", "800", "1400"]]);
+  const [h, read] = draw(650, 1100, 100);
+  assert.deepEqual([...new Set(heights(h, "blue"))], [60, 8, 112]);
+  assert.match(texts(h), /^Speed 100 to 1100 MHz/);
+  assert.deepEqual([words(h, "pink"), heights(h, "pink")[0]], [["0 W", "30 W", "60 W"], 60]);    // the others keep theirs
+  assert.deepEqual(read(0).map((l) => [l.name, l.value, l.y, l.hue]), [["Speed", "650 MHz", 60, " h-blue"], ["Power", "30 W", 60, " h-pink"], ["Level", "70 %", 34, " h-lime"]]);
+  assert.deepEqual([read(160), read(9999)].map(([l]) => [l.value, l.y]), [["1100 MHz", 8], ["100 MHz", 112]]);
+  // a short peak within a slice is said in the key and moves no scale, as in every drawing of several lines
+  const peak = [inUnit("MHz", every(145, () => 500).map((p, i) => (i === 72 ? [p[0], 500, 510, 3000] : p))), ...pumpRoom().slice(1)];
+  const spiked = renderChart(PUMP_ROOM, peak, { width: 326, now: NOON });
+  assert.deepEqual([words(spiked, "blue"), texts(spiked).includes("500 to 3000 MHz")], [["200", "500", "800"], true]);
+}));
+
+test("a line whose scale the block doesn't name has the round one of its values, and each keeps its own when another is missing", () => {
+  const power = (scales, data = pumpRoom()) => words(renderChart({ ...PUMP_ROOM, scales }, data, { width: 326, now: NOON }), "pink");
+  for (const odd of [null, undefined, 7, "0 60", [], [0], [0, 60, 90], ["0", "60"], [60, 0], [30, 30], [null, 60]]) {
+    assert.deepEqual(power([[200, 800], odd]), ["0 W", "15 W", "30 W"], JSON.stringify(odd));
+  }
+  // that of its unit: °C around its values, and sizes in powers of 1024 with their names
+  const unnamed = (unit, v) => words(renderChart({ ...PUMP_ROOM, scales: [] }, [pumpRoom()[0], inUnit(unit, every(145, () => v)), pumpRoom()[2]], { width: 326, now: NOON }), "pink");
+  assert.deepEqual([unnamed("°C", 25), unnamed("B/s", 2 ** 31)], [["24 °C", "25 °C", "26 °C"], ["0 B/s", "1 GiB/s", "2 GiB/s"]]);
+  assert.deepEqual(power(PUMP_ROOM.scales, [{ error: "404 no history for it" }, ...pumpRoom().slice(1)]), ["0 W", "30 W", "60 W"]);
+  // one that is alone is drawn, its words before it, and has the room at the right that every drawing has
+  const alone = renderChart(PUMP_ROOM, [answer([]), answer([]), pumpRoom()[2]], { width: 326, now: NOON });
+  assert.deepEqual([words(alone, "lime"), lineOf(alone, "lime").length, attr(alone, "line", "x2")[0]], [["10 %", "50 %", "90 %"], 1, "310"]);
+  const none = renderChart(PUMP_ROOM, [answer([]), answer([]), { error: "could not load" }], { width: 326, now: NOON });
+  assert.ok(!none.includes("<svg") && none.includes("Level: no data (could not load)"));
+  // in one drawing two lines of one colour are told apart by dashes, whatever their units
+  const alike = renderChart({ ...PUMP_ROOM, colors: ["pink", "pink", "lime"] }, pumpRoom(), { width: 326, now: NOON });
+  assert.deepEqual([...alike.matchAll(/<g class="ch-l([^"]*)">(.*?)<\/g>/g)].map((m) => [m[1], m[2].includes("dasharray")]),
+    [[" h-pink", false], [" h-pink", true], [" h-lime", false]]);
+  // as no list, or without `colors`, it says nothing
+  for (const spec of [{ ...PUMP_ROOM, scales: { a_mhz: [200, 800] } }, { ...PUMP_ROOM, scales: "own" }, { ...PUMP_ROOM, colors: undefined },
+    { ...PUMP_ROOM, colors: undefined, kinds: ["cpu", "memory", "gpu"] }]) {
+    assert.equal(renderChart(spec, pumpRoom(), { now: NOON }), renderChart({ ...spec, scales: undefined }, pumpRoom(), { now: NOON }));
+  }
+});
+
 test("lines of one unit and one colour are told apart by dashes, and a word that is no colour is blue", () => {
   const w = (v) => inUnit("W", every(20, () => v));
   const dashes = (h) => [...h.matchAll(/<g class="ch-l([^"]*)">(.*?)<\/g>/g)].map((m) => [m[1], m[2].includes("dasharray")]);

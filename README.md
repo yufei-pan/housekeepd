@@ -1150,7 +1150,9 @@ Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices
   `metrics`, the words a bar takes, makes the metrics in percent the lines of one graph from 0 to 100, each in the colour of its
   bar: put it over the rows that say the numbers, as it has no words of its own. `"colors": ["blue", "lime", "pink"]` beside
   `metrics`, the colours a host may have, makes those of each unit the lines of one graph on the page, with a key over it: the
-  shortest way to show many. Or the tool's own numbers,
+  shortest way to show many. `"scales": [[0, 60], [100, 300]]` beside `colors` puts them all in one graph, each on its own scale,
+  from the lowest to the highest named (or to the highest it is drawn at, where that is over it): name as the highest the value at which a
+  number asks for a look. Or the tool's own numbers,
   `{"title": ..., "series": {"grid": [1, 5, 3]}}`; or how each of the last days ended,
   `{"days": 14, "metrics": ["mytool.ok"], "names": [""]}`, for a metric that is 1 while the last run went well and 0 after
   one that failed: a row of squares for each host that has it, red for a failed day. A metric's

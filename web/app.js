@@ -800,7 +800,7 @@ const chartSizes = typeof ResizeObserver === "function" ? new ResizeObserver((se
 const CHART_PX = 186;    // a drawing with its words, the most common height: the text under a chart that loads doesn't jump
 const KEY_PX = 20;    // the line that says which colour is which, of a chart with a state
 const LINES_PX = 114;    // a drawing of several lines, which has no words over it
-const KEYED_PX = 160;    // one that has: its key is one line on a laptop and two on a phone
+const KEYED_PX = 160;    // one that has: its key is one line on a laptop and two on a phone. With `scales` three, as high as CHART_PX
 const RANGES_PX = 56;    // the row of ranges over a detail's charts, on a phone
 const DAY_PX = 21;    // and a row of days
 
@@ -944,7 +944,7 @@ function fillChart(fig, plot, ranged) {
   const hosts = lastStatus && lastStatus.hosts ? lastStatus.hosts.length : 1;    // one result of days is every host's, most often
   const { metrics, states } = chartMetrics(spec);
   const drawings = ofDays(spec) ? (hosts + metrics.length) * DAY_PX : Array.isArray(spec.kinds) ? LINES_PX
-    : Array.isArray(spec.colors) ? unitsIn(metrics) * KEYED_PX : metrics.length * CHART_PX + states.filter(Boolean).length * KEY_PX;
+    : Array.isArray(spec.colors) ? (Array.isArray(spec.scales) ? CHART_PX : unitsIn(metrics) * KEYED_PX) : metrics.length * CHART_PX + states.filter(Boolean).length * KEY_PX;
   plot.style.minHeight = `${drawings + (c.ranged ? RANGES_PX : 0)}px`;
   if (c.ranged) {
     // one window for the panel: a tap on any row sets every chart in it that has one, so that no row says another one

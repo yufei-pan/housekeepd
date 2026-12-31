@@ -2611,6 +2611,18 @@ test("the drawings of a block with colors hold the height of one for each unit",
   }, async () => (await held, {}));
 });
 
+test("the drawing of a block with scales holds the height of one", () => {
+  let release;
+  const held = new Promise((r) => { release = r; });
+  return withCharts(async ({ at }) => {
+    gets.keptAnswer = { ...KEPT, output: CHART({ metrics: ["un.a_pct", "un.fan_c", "un.b_w"], colors: ["blue", "pink"], scales: [[0, 90], [100, 300]] }) };
+    await openCve(true);
+    assert.equal(at(panelBody())[0].plot.style.minHeight, "242px");    // 186, and the row of ranges
+    release();
+    await settle();
+  }, async () => (await held, {}));
+});
+
 test("a chart asked for a while ago stands at once, while the new answer is on its way", () => {
   const realNow = Date.now;
   let ahead = 0;

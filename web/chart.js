@@ -5,7 +5,8 @@
 //     for none, beside "metrics") a line is coloured by what that metric, stored as 1 or 0, was, and says the word for it;
 //     With "kinds": ["cpu", "memory", "gpu"] beside "metrics", the words a bar takes, those in percent are the lines of one
 //     drawing, each in its kind's colour. With "colors": ["blue", "pink"] beside "metrics", a host's colours, those of each
-//     unit are the lines of one drawing, on one scale, and a key over it says which is which;
+//     unit are the lines of one drawing, on one scale, and a key over it says which is which. With "scales": [[0, 60], [100,
+//     300]] beside those, all are the lines of one, each on its own scale, whose words have its colour;
 //   {"title", "days": 14, "metric", "name" | "metrics", "names", "host", "to"}: what each day says of results stored as 1 or
 //     0, a row of squares for each host that has them, from /api/days;
 //   {"title", "series": {"name": [numbers, ...]}}: numbers the tool computed itself, drawn as given, with no times.
@@ -341,26 +342,42 @@ function rangeOf(lines) {
 // lines; one with no unit stands alone, as nothing says that it can be compared. Those are `keyed`: the colours are the block's own, so a key says them, and a line with a state is drawn in its tones; and
 // they begin at one `left`, so that a moment stands at one place in all of them. A metric with no history has no line. Lines of one drawing and one
 // colour (a word that names none is drawn blue, as the CPU's is) are `alike`: told apart by dashes and named in a key, both by each
-// metric's place in the block, so that a line that is missing this time leaves the others theirs.
+// metric's place in the block, so that a line that is missing this time leaves the others theirs. With `scales` there is one drawing
+// for all units: each line has its `ends`, the lowest, the middle and the highest of its own scale, and stands where it is between them.
 function drawnTogether(spec, items) {
   if (!shares(spec)) return [];
   const keyed = !Array.isArray(spec.kinds);
+  const scales = keyed && Array.isArray(spec.scales) ? spec.scales : null;
   const coloured = items.map((item, i) => (keyed ? { ...item, hue: hueClass(spec.colors[i]) }
     : { ...item, kind: String(spec.kinds[i] ?? "").toLowerCase(), hue: kindClass(spec.kinds[i]), coloured: false }));
-  const alike = (a, b) => (a.hue || " h-blue") === (b.hue || " h-blue") && (keyed ? Boolean(a.unit) && a.unit === b.unit
-    : !a.unit || !b.unit || a.unit === b.unit);
+  const alike = (a, b) => (a.hue || " h-blue") === (b.hue || " h-blue") && (Boolean(scales) || (keyed ? Boolean(a.unit) && a.unit === b.unit
+    : !a.unit || !b.unit || a.unit === b.unit));
   const lines = coloured.map((line, i) => {
     const before = coloured.slice(0, i).filter((other) => alike(other, line)).length;
-    return { ...line, alike: coloured.some((other, k) => k !== i && alike(other, line)), dash: DASHES[Math.min(before, DASHES.length - 1)] };
+    return { ...line, alike: coloured.some((other, k) => k !== i && alike(other, line)), dash: DASHES[Math.min(before, DASHES.length - 1)],
+      ends: scales && line.rows ? endsOf(line, scales[i]) : null };
   }).filter((line) => line.rows);
-  const together = keyed ? [...new Set(lines.map((line) => line.unit || line))].map((one) => lines.filter((line) => (line.unit || line) === one))
+  const together = scales ? [lines].filter((there) => there.length)
+    : keyed ? [...new Set(lines.map((line) => line.unit || line))].map((one) => lines.filter((line) => (line.unit || line) === one))
     : [lines.filter((line) => line.unit === "%")].filter((there) => there.length);
   const all = together.flat();    // a metric's window begins with its first sample, where that is inside the asked one
   const [from, to] = [Math.min(...all.map((l) => l.from)), Math.max(...all.map((l) => l.to))];
-  const drawn = together.map((there) => ({ keyed, lines: there, unit: there[0].unit, timed: true, from, to,
-    scale: keyed ? scale(...rangeOf(there), there[0].unit) : [0, 50, 100] }));
+  const drawn = together.map((there) => ({ keyed, own: Boolean(scales), lines: there, unit: there[0].unit, timed: true, from, to,
+    scale: keyed && !scales ? scale(...rangeOf(there), there[0].unit) : [0, 50, 100] }));
+  if (scales) return drawn;
   const left = Math.max(...drawn.map((one) => leftOf(labelsOf(one))));
   return drawn.map((one) => ({ ...one, left }));
+}
+
+// The ends of a line's own scale and its middle: those the block names, two numbers of which the second is higher, or those of the
+// round one of its values. The scale of a line that goes over the named highest ends at the highest it is drawn at, so that it doesn't
+// lie flat when it matters most.
+function endsOf(line, named) {
+  const [least, most] = rangeOf([line]);
+  const round = scale(least, most, line.unit);
+  const [low, high] = Array.isArray(named) && named.length === 2 && named.every(finite) && named[0] < named[1]
+    ? [named[0], Math.max(named[1], most)] : [round[0], round[round.length - 1]];
+  return [low, (low + high) / 2, high];
 }
 
 // The words of a drawing's scale, and how much room they take before it.
@@ -377,10 +394,26 @@ function placed(item, width) {
 
 // Where those of several lines do, in one: with no key they stand over their rows, and the scale's words at the right.
 function placedLines(one, width) {
+  if (one.own) return placedOwn(one, width);
   if (one.keyed) return placed(one, width);
   const place = placedIn(one, 0, 100, 1, width - LINES_RIGHT, LINES_HEIGHT);
   return { ...place, width, scale: one.scale, labels: labelsOf(one), labelX: width - LINES_RIGHT + 8, anchor: "" };
 }
+
+// Where those with a scale each do: its words are in its line's colour, the first line's before the drawing and the others' behind it. A
+// unit of one or two letters stands with them; the key says every one.
+function placedOwn(one, width) {
+  const axes = one.lines.map(({ hue, unit, ends }) => ({ hue, labels: ends.map((v) => amount(v, SIZES[unit] || unit.length < 3 ? unit : "")) }));
+  const [left, ...after] = axes.map(({ labels }) => leftOf(labels));
+  const right = width - after.reduce((sum, wide) => sum + wide, after.length ? 0 : RIGHT);
+  axes.forEach((axis, i) => {
+    axis.x = i ? right + after.slice(0, i).reduce((sum, wide) => sum + wide, 0) : left - 6;
+  });
+  return { ...placedIn(one, 0, 100, left, right, HEIGHT), width, scale: one.scale, axes };
+}
+
+// How high `v` of a line stands: on its own scale, or on the drawing's.
+const heightOf = ({ Y }, { ends }) => (v) => Y(ends ? (100 * (v - ends[0])) / (ends[2] - ends[0]) : v);
 
 function placedIn({ from, to, timed }, bottom, top, left, right, height) {
   const wide = Math.max(1, right - left);
@@ -391,13 +424,14 @@ function placedIn({ from, to, timed }, bottom, top, left, right, height) {
 const n1 = (v) => v.toFixed(1);
 
 // A drawing's markup: what every one has (its words for a screen reader, the scale's lines, the time), and in it `inner`.
-function svg({ width, height, left, right, wide, from, to, timed, scale, labels, labelX, anchor, X, Y }, words, inner) {
+function svg({ width, height, left, right, wide, from, to, timed, scale, labels, labelX, anchor, axes, X, Y }, words, inner) {
   const parts = [`<svg class="plot-svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" ` +
     `aria-label="${esc(words)}">`];
   scale.forEach((v, i) => {
     const y = n1(Y(v));
     parts.push(`<line class="grid" x1="${left}" y1="${y}" x2="${right}" y2="${y}"></line>`,
-      `<text class="ylabel" x="${labelX}" y="${n1(Y(v) + 4)}"${anchor}>${esc(labels[i])}</text>`);
+      ...(axes || [{ x: labelX, labels }]).map((axis) => `<text class="ylabel${axes ? ` own ch-l${axis.hue}` : ""}" x="${axis.x}" y="${n1(Y(v) + 4)}"` +
+        `${axes ? ' text-anchor="end"' : anchor}>${esc(axis.labels[i])}</text>`));
   });
   for (const { t, label, day } of timed ? timeTicks(from, to, wide) : []) {
     const x = X(t);
@@ -455,9 +489,9 @@ const dashed = (line) => (line.dash ? ` stroke-dasharray="${line.dash}"` : "");
 // Several lines in one drawing. Memory moves slowly: it has a light wash under it and stands behind the others.
 function plotLines(one, width, words) {
   const place = placedLines(one, width);
-  const at = pathAt(place);
   const ground = (line) => line.kind === "memory";
   return svg(place, words, [...one.lines.filter(ground), ...one.lines.filter((line) => !ground(line))].map((line) => {
+    const at = pathAt({ X: place.X, Y: heightOf(place, line) });
     const pieces = piecesOf(line.rows);
     const wash = ground(line) ? pieces.filter((g) => g.rows.length > 1).map((g) => under(at, place.X, g.rows, place.Y(0))).join("") : "";
     const tones = line.coloured ? [...new Set(pieces.map((g) => g.tone))] : [""];
@@ -609,7 +643,7 @@ export function readChart(spec, data, i, px, { width, now }) {
     const there = (line) => piecesOf(line.rows).find(({ rows: g }) => best.x >= g[0].x - slice && best.x <= g[g.length - 1].x + slice);
     return { x: X(best.x), time, lines: several.filter(there).map((line) => {
       const r = nearest(there(line).rows, X(best.x));
-      return { name: line.name, value: amount(r.avg, line.unit), y: Y(r.avg), hue: (line.coloured && r.tone) || line.hue,
+      return { name: line.name, value: amount(r.avg, line.unit), y: heightOf(place, line)(r.avg), hue: (line.coloured && r.tone) || line.hue,
         word: (line.coloured && r.word) || "", range: together.keyed ? within(r, line.unit) : "" };
     }) };
   }

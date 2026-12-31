@@ -3777,3 +3777,16 @@ entries go last, in the same commit as the change:
   habit of the first case.
 - Lesson: a mark that says who may start something says nothing else. When a rule asks for a second mark beside it, write the
   reason down as what must not happen (a run that never meets the door), and refuse that alone.
+
+## 2026-12-30 Lines of different units may share a drawing when each scale has a meaning of its own
+- Changed: a history chart block takes `scales` beside `metrics` and `colors`, a list of `[lowest, highest]` in the metrics' order: on
+  the page all its metrics are the lines of one drawing, each on its own scale, whose words stand at the drawing's sides in the
+  line's colour. A block without it is drawn as before, and a terminal draws a line for each metric either way.
+- Why we had to change: a card with a graph each for three numbers of three units was twice as high on a phone as it had been with
+  one, and the user asked "why not combine into one graph?".
+- Original design was wrong because: "whether series share an axis follows from their unit" (2026-12-29) took for granted that
+  lines stand together to be compared. On a card they stand there to show whether one of them needs a look, and for that a unit
+  doesn't matter: each has a value at which it does.
+- Lesson: ask what the reader wants of the drawing. To compare, one unit and one scale. To see whether all is well, a scale each, named by who knows the
+  limits, with the limit of each at one height. A scale taken from a line's own lowest and highest draws a number that hardly
+  moves as one that jumps, and the same height means something else every day.

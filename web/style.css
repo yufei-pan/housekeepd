@@ -460,6 +460,8 @@ figure.chart { margin: 8px 0; }
 .card .plot-svg { pointer-events: none; }    /* Firefox keeps the selection through a click on a drawn shape */
 .plot-svg { display: block; }
 .plot-svg text { font-size: 12px; fill: var(--muted); font-variant-numeric: tabular-nums; }
+/* the words of a scale that is one line's alone: its colour, and enough of the text's own to be read in light */
+.plot-svg .own { fill: color-mix(in srgb, var(--ink) 80%, var(--text)); }
 .plot-svg .grid { stroke: var(--line); stroke-width: 1; }
 .plot-svg .wash { fill: var(--ink); opacity: 0.1; }
 .plot-svg .band { fill: var(--ink); opacity: 0.25; }    /* more than the wash: a spike in it is one or two pixels wide */

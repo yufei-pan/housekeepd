@@ -393,6 +393,8 @@ BLOCKS = [
     ("chart, several lines and no data", '```chart\n{"metrics": ["no.samples", "none.either"], "names": ["CPU"], "kinds": ["cpu", "gpu"]}\n```\n'),
     ("chart, a drawing for each unit", '```chart\n{"metrics": ["tank.level_pct", "power.soc_pct", "power.pack_v", "no.samples"], "names": ["Tank", "Battery", '
                                        '"Pack"], "colors": ["blue", "pink", "lime"], "states": [{"metric": "tank.pump", "on": "filling"}]}\n```\n'),
+    ("chart, a scale for each line", '```chart\n{"metrics": ["tank.level_pct", "power.pack_v", "no.samples"], "names": ["Tank", "Pack"], '
+                                     '"colors": ["blue", "pink"], "scales": [[0, 75], [150, 180]]}\n```\n'),
     ("chart, days", '```chart\n{"title": "Nights \u202e", "days": 5, "metrics": ["updates.ok", "backups.ok"], "names": ["", "copy"]}\n```\n'),
     ("chart, days nobody measured", '```chart\n{"days": 3, "metric": "gone.ok"}\n```\n'),
     ("chart, its own numbers", '```chart\n{"title": "Watts", "series": {"grid": [1, 5, 3], "sun": [0, 2]}}\n```\n'),
@@ -639,6 +641,14 @@ def test_a_hosts_name_reads_on_its_tint_in_every_colour_on_every_ground():
                 tint = [h * part + g * (1 - part) for h, g in zip(rgb(colors[hue]), rgb(colors[ground]))]
                 lo, hi = sorted((luminance(rgb(colors[ink])), luminance(tint)))
                 assert (hi + 0.05) / (lo + 0.05) >= 4.5, (hue, ground, colors is light)
+    # so are the words of a scale that is one line's alone, on a card and in a panel
+    part = int(re.search(r"^\.plot-svg \.own \{ fill: color-mix\(in srgb, var\(--ink\) (\d+)%, var\(--text\)\); \}$", css, re.M)[1]) / 100
+    for colors in (light, {**light, **dark}):
+        for ground in ("bg", "surface"):
+            for hue in (name for name in colors if name.startswith("h-")):
+                ink = [h * part + t * (1 - part) for h, t in zip(rgb(colors[hue]), rgb(colors["text"]))]
+                lo, hi = sorted((luminance(ink), luminance(rgb(colors[ground]))))
+                assert (hi + 0.05) / (lo + 0.05) >= 4.5, ("own", hue, ground, colors is light)
 
 
 def test_the_page_has_the_cases_section_and_no_text_under_13px():

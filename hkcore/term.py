@@ -615,8 +615,8 @@ def _chart(out, spec, width, history, wrap_to, hues=None):
           the numbers come from the history store through the `history` callback; a name is what a person reads for its
           metric, which is its own name without one. With "state": {"metric": M, "on": W, "off": W} ("states": [...] beside
           "metrics") the last value has the word for what that second metric, stored as 1 or 0, was at it. With "kinds":
-          [K, ...], the words a bar takes, those in percent are the lines of one drawing (_chart_lines). "colors" is the page's
-          alone, which draws those of one unit in one: here each has its line, with its numbers, either way;
+          [K, ...], the words a bar takes, those in percent are the lines of one drawing (_chart_lines). "colors" and
+          "scales" are the page's alone, which draws those of one unit, or all, in one: here each has its line, with its numbers;
       {"title": T, "days": 14, "metrics": [M, ...], "names": [N, ...]}
           what each day says of results stored as 1 or 0, on every host that has them (_days);
       {"title": T, "series": {"name": [number, ...], ...}}

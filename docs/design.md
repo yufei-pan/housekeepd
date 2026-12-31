@@ -1275,8 +1275,9 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   where there is none; the line is then coloured by it. With `kinds` beside `metrics`, a list of the words a bar takes (`cpu`,
   `memory`, `gpu`, `disk`, `plan`), those of its metrics that are in percent are the lines of one drawing; one that isn't is
   drawn by itself, as without it. With `colors` beside `metrics`, a list of the colours a host may have, those of each unit are the
-  lines of one drawing on the page, on one scale, with a key; a terminal draws a line for each, as without it. A chart in Claude's
-  words has none of the three. What a chart says is under
+  lines of one drawing on the page, on one scale, with a key; a terminal draws a line for each, as without it. With `scales`
+  beside `colors`, a list of `[lowest, highest]` in the metrics' order, all of them are the lines of one drawing, each on its own
+  scale. A chart in Claude's words has none of the four. What a chart says is under
   *A metric's history*, how it is drawn under *Charts on the page*.
 - `log`: lines shown as they are, in a box, under the title that may follow the word (`log <title>`). The page folds all
   but the last 20 (`md.js` `LOG_FOLD`). A terminal draws every line of a run's output; only a box of `hk dashboard` cuts a
@@ -3655,6 +3656,18 @@ in its tones, the key has a mark and the word for each. Its last value, the time
 are not there: the card's rows say what is so now. Two lines of one unit and one colour are a whole and a dashed one; a word that is no colour is blue. A metric with nothing to draw is named
 under the drawings with why. The mouse or a finger reads all lines of the drawing it is on, a state's word with them. Which
 colours stand beside each other is the tool's to choose: blue, lime and pink are apart for every eye, blue and violet are not.
+
+A block with `colors` and `scales` (the user's words, 2026-12-30, of a card with a graph each for three numbers of three units: "why not
+combine into one graph?") is one such drawing for all its metrics, whatever their units. Each line stands on its own scale, from the
+lowest to the highest that the block names for it (one with none, or with anything but two numbers of which the second is higher, on
+the round scale of its values), and the drawing has three lines across: the lowest, the middle and the highest of every scale. Their
+words have the line's colour, mixed with enough of the text's to be read: the first line's before the drawing, the others' behind
+it, side by side, with a unit of one or two letters or a size in bytes; the key says every unit. The scale of a line
+that goes over its highest ends at the highest it is drawn at, so that it keeps its shape on the day it matters, and stands near the
+top. One that goes under its lowest lies at the bottom, and the key says how far it went. Two lines of one colour are a whole and a
+dashed one, of whatever unit. That two lines cross says nothing here, so the scales are the tool's to choose with a meaning: with the
+value at which each number asks for somebody as its highest, a line near the top is one to look at, in any unit. Three scales of
+short words fit a phone; each takes its words' width from the drawing.
 
 **A card's detail has the history of every stored number** (`app.js` `pickNumber`; the user's words, 2026-12-29: "I want to able to query
 all the info at one place without needing to run sql commands or ask agents about histories.. this may also apply to other
