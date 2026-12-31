@@ -992,6 +992,29 @@ def pool_members(pools, daemons, targets):
     return {t for t in targets if t not in pools and of_one(hktool._parts(t))}
 
 
+def pool_daemons(root, pids, uid):
+    """The command lines that say which disks are a pool's (`pool_members`): those of `pids`, processes named `mergerfs`,
+    that are of `uid`, in this run's mount namespace (`own_process`) and running a program file of that name. A process
+    takes any name and any arguments, so no other's arguments are read. A program file replaced under a running daemon
+    (an upgrade) reads "... (deleted)" and counts."""
+    try:
+        mnt = os.readlink(str(root / "proc" / "self" / "ns" / "mnt"))
+    except OSError:
+        return []
+    out = []
+    for pid in pids:
+        proc = root / "proc" / str(pid)
+        try:
+            if not own_process(proc, uid, mnt):
+                continue
+            program = os.path.basename(os.readlink(str(proc / "exe")))
+        except OSError:    # it has gone
+            continue
+        if program.removesuffix(" (deleted)") == "mergerfs":
+            out.append(hktool.read_cmdline(pid, root) or [])
+    return out
+
+
 def fullest(usage, sizes, members):
     """[(mount point, used, total)] of the FULLEST fullest disks, the fullest first: not the disks of a pool that is measured
     itself, whose fill is theirs, nor a filesystem under SMALL_FS. A finding is judged of each of them all the same."""
@@ -1067,6 +1090,12 @@ def _start_ticks(root, pid):
         return None
 
 
+def own_process(proc, uid, mnt):
+    """Whether the process at `proc` (<root>/proc/<pid>) is of `uid` and in the mount namespace `mnt`: another user's is
+    not, nor a container's. The link is read, never followed (`left_behind` says why). OSError when it has gone."""
+    return os.stat(str(proc)).st_uid == uid and os.readlink(str(proc / "ns" / "mnt")) == mnt
+
+
 def left_behind(root, uid, age):
     """[(start in clock ticks since boot, arguments)] of the processes that can be a child of an earlier run of this tool's
     that still waits, from the process table under `root`. Such a one is a process of `uid` that began at least `age` seconds
@@ -1099,12 +1128,10 @@ def left_behind(root, uid, age):
             continue
         proc = root / "proc" / entry
         try:
-            if os.stat(str(proc)).st_uid != uid:
+            if not own_process(proc, uid, mnt):
                 continue
             started = _start_ticks(root, entry)
             if started is None or started > latest:
-                continue
-            if os.readlink(str(proc / "ns" / "mnt")) != mnt:
                 continue
             if os.readlink(str(proc / "exe")) != exe:
                 continue
@@ -1921,7 +1948,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "stopped": stopped_filesystems(mounts, globs, root, stat, unread, unasked), "unread": unread,
         "fserrors": fserrors,
         "pooled": pool_members({m.target for m in mounts if m.fstype == "fuse.mergerfs" and m.target in usage},
-                               [hktool.read_cmdline(pid, root) or [] for pid, p in p2.items() if p[1] == "mergerfs"], usage),
+                               pool_daemons(root, [pid for pid, p in p2.items() if p[1] == "mergerfs"], os.geteuid()), usage),
         "nvme": nvme_devs, "nvme_mounts": nvme_mounts(mounts, usage), "ssd": ssd, "hdds": hdds,
         "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
         "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,

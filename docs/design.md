@@ -286,7 +286,9 @@ got as far as that target.
 
 **The fullest disks** (`fullest`). A pool's own disks have no row where the pool is measured itself: their
 fill is its fill, and a mergerfs pool says which they are in its daemon's command line (`pool_members`: the branches, paths or
-globs, before its mount point, matched part by part as glob(3) expands them for mergerfs: a `*` stops at a `/`). Nor has a
+globs, before its mount point, matched part by part as glob(3) expands them for mergerfs: a `*` stops at a `/`). Its daemon
+is a process named `mergerfs` of the tool's own uid, in the tool's mount namespace, running a program file of that name
+(`pool_daemons`): a process takes any name and arguments, so no other's are read. Nor has a
 filesystem under 2 GiB (`SMALL_FS`): boot partitions and the system's own mounts,
 which nobody fills. Findings are judged of all of them, as before. A host with no disk of its own (its root read-only) has no
 row. The detail has the same graph and rows, and under them a second block with a graph for each unit (`detail_lines`): the

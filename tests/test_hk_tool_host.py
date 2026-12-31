@@ -282,6 +282,9 @@ def test_the_card_has_a_row_for_each_of_the_three_fullest_disks(tmp_path, monkey
         ("mergerfs" if t == "/srv/pool" else "/dev/sd%c1" % (97 + i), t, "fuse.mergerfs" if t == "/srv/pool" else "f2fs", "rw", "8:%d" % i, "/")
         for i, t in enumerate(fills)]))
     monkeypatch.setenv("HK_HOST", "hub")
+    link(root / "proc/self/ns/mnt", MNT_NS)    # pid 31 is the pool's daemon, as the host's own runs
+    link(root / "proc/31/ns/mnt", MNT_NS)
+    link(root / "proc/31/exe", "/usr/bin/mergerfs")
 
     def card(argv=("mergerfs", "/srv/pool_data/*=RW,50G:/mnt/none", "/srv/pool", "-o", "rw,fsname=pool")):
         proc(root, 31, "mergerfs", 1, 1)
@@ -2205,6 +2208,36 @@ def test_the_scan_of_the_process_table_survives_odd_and_missing_entries(tmp_path
     (root / "proc/self/stat").unlink()    # this run's start unknown: the same
     assert host.waiting_asks(root, os.geteuid()) == set()
     assert host.waiting_asks(tmp_path / "nowhere", os.geteuid()) == set()
+
+
+@pytest.mark.parametrize("mnt, exe, another_user, pools_own", [
+    (MNT_NS, "/usr/bin/mergerfs", False, True),
+    (MNT_NS, "/usr/bin/mergerfs (deleted)", False, True),    # upgraded since the daemon started
+    ("mnt:[4026532000]", "/usr/bin/mergerfs", False, False),    # a container's, in its own mount namespace
+    (MNT_NS, "/usr/bin/sleep", False, False),    # another program under that name
+    (MNT_NS, "/usr/bin/mergerfs", True, False),
+])
+def test_a_pools_branches_are_taken_from_the_hosts_own_mergerfs_daemons_alone(tmp_path, monkeypatch, mnt, exe, another_user,
+                                                                              pools_own):
+    """A process called `mergerfs` says which disks are a pool's when it is of the tool's own uid, in its mount
+    namespace and running a program file of that name; else the disks keep their rows, as any disk's."""
+    root = build_root(tmp_path)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
+                                                   ("mergerfs", "/srv/pool", "fuse.mergerfs", "rw", "0:40", "/"),
+                                                   ("/dev/sdb1", "/srv/pool_data/a1", "f2fs", "rw", "8:17", "/")]))
+    proc(root, 31, "mergerfs", 1, 1)
+    cmdline(root, 31, ("mergerfs", "/srv/pool_data/*", "/srv/pool"))
+    link(root / "proc/self/ns/mnt", MNT_NS)
+    link(root / "proc/31/ns/mnt", mnt)
+    link(root / "proc/31/exe", exe)
+    if another_user:    # the fixture's processes are of the test's uid: the tool runs as another
+        uid = os.geteuid() + 1
+        monkeypatch.setattr(host.os, "geteuid", lambda: uid)
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out, globs=[], statvfs=lambda t: (GIB, 9 * GIB))
+    rows = [line.split()[1] for line in out.getvalue().split("\n") if line.startswith("| /")]
+    assert sorted(rows) == (["/", "/srv/pool"] if pools_own else ["/", "/srv/pool", "/srv/pool_data/a1"])
 
 
 def test_an_xfs_whose_fill_read_got_no_answer_is_never_statted_and_its_stop_is_unknown(tmp_path, monkeypatch):
