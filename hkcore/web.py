@@ -17,7 +17,8 @@ Event clients (firewatcher) send their own token from `[tokens]`; the client nam
 No request under /api/ or /out/ of the page's listener is answered, a GET no more than a POST, when the browser says
 another site made it (`Sec-Fetch-Site` cross-site or same-site): who asks counts, not the method. The page's own requests
 say same-origin, an address typed by hand says none, and a client that is no browser says nothing. `/`, `/static/` and
-`/wall/` are served to a link from anywhere.
+`/wall/` are served to a link from anywhere. Every answer says `Cross-Origin-Opener-Policy: same-origin`, so a page of
+another origin that opens ours holds no handle to its tab.
 
 Every POST must also say `Content-Type: application/json` and must not come from another web origin (`Origin`
 other than one of page_url's addresses, or that header): a web page the user opens elsewhere cannot
@@ -255,6 +256,7 @@ class _Handler(BaseHTTPRequestHandler):
     def end_headers(self):
         self.send_header("Content-Security-Policy", CSP)
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")    # see the module text
         super().end_headers()
 
     def log_request(self, code="-", size="-"):

@@ -3399,7 +3399,9 @@ when that changes, so a new version reaches a screen that nobody reloads.
 **From another site.** A request under `/api/` or `/out/` of the page's listener that the browser says another site made
 (`Sec-Fetch-Site` `cross-site`, or `same-site`: another host of the tailnet's domain, or another of the page's own
 addresses) is a 403, a GET as a POST. `/`, `/static/…` and `/wall/…` are served to a link from anywhere. `hk`, the watchdog,
-the ntfy app and firewatcher send no such header, and the loopback listener's `/api/health` answers whoever asks.
+the ntfy app and firewatcher send no such header, and the loopback listener's `/api/health` answers whoever asks. Every
+answer says `Cross-Origin-Opener-Policy: same-origin`, so a page of another origin that opens ours holds no handle to its
+tab; the page's own links out are `noopener` and lose nothing.
 
 **POSTs.** Every POST must be `application/json` and must not come from another web origin (`Origin`,
 `Sec-Fetch-Site`). `page_url` names the page's own origins: one address, or a list when the page answers at several. The

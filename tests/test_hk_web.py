@@ -1166,6 +1166,18 @@ def test_a_get_from_the_page_or_from_no_browser_is_answered(srv, headers):
         assert status_of(srv, "GET", path, {**PHONE, **headers}) == 200, path
 
 
+def test_every_answer_leaves_a_page_of_another_origin_no_handle_to_ours(srv):
+    """The opener policy: what opens a tab of ours from another origin can't reach it afterwards."""
+    put_wall(srv)
+    srv.engine.metric_hosts_result = {"m": ["hub"]}
+    asked = [("GET", path, PHONE) for path in ASKED + ("/", "/static/app.js", "/wall/", "/nope")]
+    asked += [("GET", "/api/status", {}), ("GET", "/", {**PHONE, "Sec-Fetch-Site": "cross-site"}), ("PUT", "/", PHONE),
+              ("POST", "/api/run", {**PHONE, **JSON})]
+    for method, path, headers in asked:
+        _, got, _ = unix_request(srv.sock, method, path, headers=headers, body=b"{}" if method == "POST" else None)
+        assert got["cross-origin-opener-policy"] == "same-origin", (method, path, headers)
+
+
 def test_page_origin_with_its_default_port(srv):
     srv.config.page_url = "https://HUB.example.ts.net/"
     for origin, code in (("https://hub.example.ts.net", 202), ("https://hub.example.ts.net:443", 202),
