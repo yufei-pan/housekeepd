@@ -3657,7 +3657,9 @@ again for a poll that brings nothing new, and not under a finger or the mouse, w
 it moves off the chart, wherever the chart then is). A card whose text changed is drawn anew with what was asked before in
 it, a chart that loads holds its height, a reader who follows the panel's end stays there when a chart in it is drawn, and
 a housekeepd that doesn't answer takes no drawing away. A tool's own numbers are drawn once. What one chart throws is said
-in that chart alone.
+in that chart alone. The widths of the charts being drawn are all read before any of them is written (`app.js` `measure`),
+and an answer is drawn for the width already read: a size read after a write has the browser lay the page out again, so
+reads and writes in turn would cost a layout a chart.
 
 **Several lines in one drawing** (`linesHtml`; the user's words, 2026-12-29: "should we show cpu, each gpu and memory in the same
 graph with different color? ... wanna to see it in a glance", and their pick that day, "graph and bars (Recommended)": the bars

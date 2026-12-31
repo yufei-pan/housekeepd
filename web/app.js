@@ -790,12 +790,16 @@ function updateAges() {
 const charts = new WeakMap();    // a figure's .plot -> what it is and shows (fillCharts)
 let reading = null;    // {c, els}: the chart a finger or the mouse is on, and what it drew over it
 const chartSizes = typeof ResizeObserver === "function" ? new ResizeObserver((seen) => requestAnimationFrame(() => {
-  for (const { target } of seen) {    // its place got a width (a fold opened), or another one: drawn for it
-    const c = charts.get(target);
+  const there = [];    // their places got a width (a fold opened), or another one: drawn for it
+  for (const { target } of seen) {
     if (!target.isConnected) chartSizes.unobserve(target);
-    else if (c.data || ownNumbers(c.spec)) drawChart(c);
-    else loadChart(c);
+    else there.push(charts.get(target));
   }
+  measure(there);
+  const unasked = there.filter((c) => !c.data && !ownNumbers(c.spec));
+  recall(unasked);
+  drawCharts(there);
+  for (const c of unasked) loadChart(c);
 })) : null;
 const CHART_PX = 186;    // a drawing with its words, the most common height: the text under a chart that loads doesn't jump
 const KEY_PX = 20;    // the line that says which colour is which, of a chart with a state
@@ -817,7 +821,7 @@ function historyUrl(metric, state, spec, since, points) {
 // /api/history's answer for each metric of a chart, in their order (a chart of days: the one of /api/days): {error} for a
 // refusal, and {error, lost: true} where nothing answered at all. As many slices as its place shows, one every two pixels.
 function askHistory(c, since) {
-  const points = Math.round((c.plot.clientWidth || 346) / 2);
+  const points = Math.round((c.width || 346) / 2);
   const { metrics, states } = chartMetrics(c.spec);
   const urls = ofDays(c.spec) ? [daysUrl(c.spec)] : metrics.map((metric, i) => historyUrl(metric, states[i], c.spec, since, points));
   return Promise.all(urls.map(async (url) => {
@@ -841,12 +845,12 @@ function keepCharts(from, to) {
 }
 
 // Shows a chart what its window has, asked for once a minute at most: where a figure is new and its history was asked for
-// before (a case drawn again, a card opened again), that is drawn at once and the new answer in its place. A daemon that
+// before (a case drawn again, a card opened again), that is drawn at once (recall) and the new answer in its place. A daemon that
 // doesn't answer (it restarts) takes no drawing away: the last answer stays, a card's chart is asked for again at the next
 // poll, and so is one in a case that has none yet. A figure with no width yet (a closed fold has none in some browsers)
 // asks when it gets one (chartSizes).
 async function loadChart(c) {
-  if (chartSizes && !c.plot.clientWidth) return;
+  if (chartSizes && !c.width) return;
   const { since } = c;
   const key = `${since} ${c.key}`;
   let hit = chartCache.get(key);
@@ -869,22 +873,43 @@ async function loadChart(c) {
 function showChart(c, data) {
   c.data = data;
   if (reading && reading.c === c) return;    // not under a finger: drawn when it goes (unread)
-  drawChart(c);
+  drawCharts([c]);
 }
 
-// Draws a chart for the width of its place, once for the same data and width.
+// The width of each chart's place. Every one is read before any chart is written, as in drawHeld (all read, then all written:
+// one layout): a width read after a chart was drawn has the browser lay the page out again, once for each chart. Drawing and
+// asking use what was read here, and read nothing.
+function measure(list) {
+  for (const c of list) c.width = c.plot.clientWidth;
+}
+
+// Gives each chart that has a place what its window was last answered with, so that they are drawn together; loadChart,
+// which shows the same, then has nothing to draw.
+function recall(list) {
+  for (const c of list) if (c.width && !ownNumbers(c.spec)) c.data = chartCache.get(`${c.since} ${c.key}`)?.data || c.data;
+}
+
+// Draws those of `list` that have something new to show. A reader who follows the panel's end stays there, as a drawn chart
+// is taller than the place held for it: asked once, before the first is written.
+function drawCharts(list) {
+  const panel = $("panel-body");
+  const moves = (c) => panel.contains(c.plot) && !c.plot.closest(".picked");    // a graph of picked numbers keeps its row
+  const stay = list.some(moves) && following(panel, ...(caseView && caseView.agent ? [caseView.agent] : []));
+  let grew = false;
+  for (const c of list) if (drawChart(c) && moves(c)) grew = true;
+  if (stay && grew) panel.scrollTop = panel.scrollHeight;
+}
+
+// Draws a chart for the width last read of its place (measure), once for the same data and width; true when it drew.
 function drawChart(c) {
-  const width = c.plot.clientWidth || (chartSizes ? 0 : 346);
+  const width = c.width || (chartSizes ? 0 : 346);
   const range = c.ranged ? c.since : "";
   const shows = [c.data, width, range];
-  if (!width || (!c.data && !ownNumbers(c.spec)) || (c.drawn && c.drawn.every((x, i) => x === shows[i]))) return;
+  if (!width || (!c.data && !ownNumbers(c.spec)) || (c.drawn && c.drawn.every((x, i) => x === shows[i]))) return false;
   if (reading && reading.c === c) reading = null;    // its marks go with the old drawing
   c.drawn = shows;
   const chosen = c.plot.contains(document.activeElement);    // a range's button, tapped with the keyboard
-  const panel = $("panel-body");
   const place = c.plot.closest(".picked");
-  // a reader who follows the panel's end stays there: a drawn chart is taller than the place held for it
-  const stay = !place && panel.contains(c.plot) && following(panel, ...(caseView && caseView.agent ? [caseView.agent] : []));
   const draw = () => {
     try {
       c.plot.innerHTML = renderChart(c.spec, c.data, { width, now: serverNow(), range, said: c.said, hue: hueOf });
@@ -896,7 +921,7 @@ function drawChart(c) {
   if (place) keepingRow(place, draw);
   else draw();
   if (chosen) c.plot.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true });
-  if (stay) panel.scrollTop = panel.scrollHeight;
+  return true;
 }
 
 // Draws every chart placeholder under `root`, which is on the page by then (a card, a finished run, new lines of a case), so
@@ -904,14 +929,20 @@ function drawChart(c) {
 // ranges over them where the block counts back one of those; the chosen one stays while this figure does.
 // What one chart throws stays that chart's: it never takes the page's draw or a case's poll with it.
 function fillCharts(root, ranged = false) {
+  const due = [];    // the new ones, and those that ask again
   for (const fig of root.querySelectorAll("figure.chart[data-spec]")) {
     const plot = fig.querySelector(".plot");
     try {
-      fillChart(fig, plot, ranged);
+      const c = fillChart(fig, plot, ranged);
+      if (c) due.push(c);
     } catch (err) {
       chartBroke(plot, err);
     }
   }
+  measure(due);    // after all that is set on any of them
+  recall(due);
+  drawCharts(due.filter((c) => !reading || reading.c !== c));    // one under a finger is drawn when it goes (unread)
+  for (const c of due) if (!ownNumbers(c.spec)) loadChart(c);
 }
 
 function chartBroke(plot, err) {
@@ -919,11 +950,11 @@ function chartBroke(plot, err) {
   setText(plot, `chart unavailable: ${err && err.message ? err.message : err}`);    // text, never markup
 }
 
+// A figure's chart, set up when it is new; null where there is nothing to draw or to ask for now.
 function fillChart(fig, plot, ranged) {
   let c = charts.get(plot);
   if (c) {    // a card's follows its metric (loadChart asks once a minute at most); any other stands as it was opened
-    if (!ownNumbers(c.spec) && (c.card || (c.data && c.data.some((d) => d.lost)))) loadChart(c);
-    return;
+    return !ownNumbers(c.spec) && (c.card || (c.data && c.data.some((d) => d.lost))) ? c : null;
   }
   const spec = JSON.parse(fig.dataset.spec);
   const since = typeof spec.since === "string" && spec.since ? spec.since : "24h";    // one that is no text is none
@@ -937,10 +968,7 @@ function fillChart(fig, plot, ranged) {
   // beside the page's own listener below: a mouse that leaves the window from a chart, or a page scrolled from under it,
   // moves over nothing else
   plot.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") unread(); });
-  if (ownNumbers(spec)) {
-    drawChart(c);
-    return;
-  }
+  if (ownNumbers(spec)) return c;
   const hosts = lastStatus && lastStatus.hosts ? lastStatus.hosts.length : 1;    // one result of days is every host's, most often
   const { metrics, states } = chartMetrics(spec);
   const drawings = ofDays(spec) ? (hosts + metrics.length) * DAY_PX : Array.isArray(spec.kinds) ? LINES_PX
@@ -951,16 +979,16 @@ function fillChart(fig, plot, ranged) {
     plot.addEventListener("click", (e) => {
       const b = e.target.closest(".range");
       if (!b) return;
-      for (const other of $("panel-body").querySelectorAll("figure.chart[data-spec]")) {
-        const o = charts.get(other.querySelector(".plot"));
-        if (!o || !o.ranged || o.since === b.dataset.since) continue;
-        o.since = b.dataset.since;
-        drawChart(o);    // the row says it at once; the old drawing stays until the new one is there
-        loadChart(o);
-      }
+      const set = [...$("panel-body").querySelectorAll("figure.chart[data-spec]")].map((other) => charts.get(other.querySelector(".plot")))
+        .filter((o) => o && o.ranged && o.since !== b.dataset.since);
+      for (const o of set) o.since = b.dataset.since;
+      measure(set);
+      recall(set);
+      drawCharts(set);    // the row says it at once; the old drawing stays until the new one is there
+      for (const o of set) loadChart(o);
     });
   }
-  loadChart(c);
+  return c;
 }
 
 // The colours of the picked numbers' lines, in the order they are given out: those that are apart for every eye first.
@@ -1071,7 +1099,7 @@ function unread() {
   const { c, els } = reading;
   reading = null;
   for (const e of els) e.remove();
-  drawChart(c);    // what came in the meantime
+  drawCharts([c]);    // what came in the meantime
 }
 
 document.addEventListener("pointerdown", (e) => { if (reading && !reading.c.plot.contains(e.target)) unread(); });

@@ -20,8 +20,15 @@ class FakeEl extends FakeNode {
     this.text = "";
     this.value = "";
     this.root = false;
-    this.style = {};
+    this.style = new Proxy({}, { set(style, name, v) { globalThis.onWrite?.(); style[name] = v; return true; } });
   }
+
+  get clientWidth() {    // a test says how wide, and may count the reads and the writes
+    globalThis.onRead?.();
+    return this.wide ?? globalThis.widthOf?.(this);
+  }
+
+  set clientWidth(v) { this.wide = v; }
 
   setAttribute(k, v) {
     this.attrs[k] = v;
@@ -101,6 +108,7 @@ class FakeEl extends FakeNode {
   set textContent(v) { this.replaceChildren(String(v)); }
 
   set innerHTML(v) {
+    globalThis.onWrite?.();
     this.replaceChildren();    // a browser drops the children (their buttons, a box in them) when it sets the markup
     this.text = String(v);
     this.html = String(v);    // what the page handed the browser as markup
@@ -2455,6 +2463,62 @@ test("a tap on one row of ranges sets every chart of the panel that has one, and
   await settle();
   assert.deepEqual([pressed(), asked.length], [["24h", "24h"], 3]);    // asked for less than a minute ago
 }));
+
+// How often a browser would lay the page out again: a size read after something was written does it. The count must not grow
+// with the charts, as a page of many is a large one to lay out.
+async function countingLayouts(run) {
+  let wrote = false, layouts = 0;
+  globalThis.onWrite = () => { wrote = true; };
+  globalThis.onRead = () => { if (wrote) layouts += 1; wrote = false; };
+  globalThis.widthOf = () => 300;
+  try {
+    await run(() => { const n = layouts; layouts = 0; return n; });
+  } finally {
+    delete globalThis.onWrite;
+    delete globalThis.onRead;
+    delete globalThis.widthOf;
+  }
+}
+
+const EACH = 8;    // of each kind: a layout a chart would be that many, and more
+const manyCharts = (name) => Array.from({ length: EACH },
+  (_, i) => CHART({ series: { [`${name}${i}`]: [1, 2] } }) + CHART({ metric: `${name}.${i}` })).join("");
+
+test("many charts are all measured before any is drawn: on a card, in its detail and at a tap on a range", () =>
+  countingLayouts((layouts) => withCharts(async ({ asked, at }) => {
+    const markdown = manyCharts("many");
+    const panel = panelBody();
+    const was = panel.scrollHeight;
+    Object.defineProperty(panel, "scrollHeight", { configurable: true, set() {}, get: () => { globalThis.onRead(); return 500; } });
+    try {
+      const whole = cveCard(true);    // the card that is tapped open below, on its own host
+      statuses.length = 0;
+      statuses.push({ ...status(T, []), run_code: "code-kept", cards: [{ ...whole, sections: [{ ...whole.sections[0], markdown }] }] });
+      await poll();
+      const card = at(document.getElementById("cards"));
+      assert.deepEqual([card.length, card.filter((f) => f.plot.html).length, layouts()], [2 * EACH, EACH, 1]);    // its own numbers
+      await settle();
+      assert.deepEqual([card.filter((f) => f.plot.html).length, asked.length, layouts()], [2 * EACH, EACH, 0]);    // the answers
+      // its detail: the history the card asked for is there at once, all of it drawn together
+      gets.keptAnswer = { ...KEPT, output: markdown };
+      const art = document.getElementById("cards").children.find((c) => c.dataset.id === "cve");
+      listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art : null) }, preventDefault() {} });
+      await settle();
+      await settle();
+      const detail = at(panel);
+      assert.equal(detail.filter((f) => f.plot.html).length, 2 * EACH);
+      let n = layouts();
+      assert.ok(n <= 3, `detail: ${n}`);    // the panel's own, then one for the widths and one to stay at its end
+      tapRange(detail[1], "7d");
+      n = layouts();
+      assert.ok(n <= 2, `tap: ${n}`);
+      await settle();
+    } finally {
+      Object.defineProperty(panel, "scrollHeight", { configurable: true, enumerable: true, writable: true, value: was });
+      document.getElementById("panel").close();
+      document.getElementById("panel").on.close();
+    }
+  })));
 
 test("of two ranges tapped, the last one is what is drawn, whichever answers last", () => {
   let release;
@@ -7047,6 +7111,45 @@ test("with a ResizeObserver a chart waits for a width before it asks, and is dra
     delete globalThis.getComputedStyle;
   }
 });
+
+test("charts whose places change at once are all measured before any is drawn", () => countingLayouts(async (layouts) => {
+  let observer;
+  const seen = [];
+  globalThis.ResizeObserver = class {
+    constructor(call) { this.call = call; observer = this; }
+    observe(e) { seen.push(e); }
+    unobserve() {}
+  };
+  globalThis.requestAnimationFrame = (f) => f();
+  globalThis.getComputedStyle = () => ({ gridTemplateColumns: "1fr" });
+  globalThis.widthOf = () => 0;    // no width yet, as in a closed fold
+  window.location.hash = "";
+  statuses.length = 0;
+  statuses.push({ ...status(T, []), cards: [{ id: "shut", tool: "shut", title: "Shut", order: 1, color: "green",
+    sections: [{ host: "hub", run_id: 1, updated: T, grey: null, color: "green", markdown: manyCharts("shut") }] }] });
+  try {
+    await withCharts(async ({ asked, at }) => {
+      await import("../../web/app.js?shut");
+      await settle();
+      const figs = at(document.getElementById("cards"));
+      const resized = async (width) => {
+        for (const f of figs) f.plot.clientWidth = width;
+        layouts();
+        observer.call(figs.map((f) => ({ target: f.plot })).filter((e) => seen.includes(e.target)));
+        await settle();
+        const drawn = figs.filter((f) => new RegExp(`<svg class="plot-svg" width="${width}"`).test(f.plot.html)).length;
+        assert.deepEqual([drawn, layouts()], [2 * EACH, 1], `${width}`);    // one layout for all the widths
+      };
+      await resized(400);
+      assert.equal(asked.length, EACH);
+      await resized(600);
+    });
+  } finally {
+    delete globalThis.ResizeObserver;
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.getComputedStyle;
+  }
+}));
 
 // -- the page loads itself anew (loadsAnew) ---------------------------------------------------------------------
 // Each page here is the module loaded once more on the same stand-in for the DOM, and takes over the page's listeners.
