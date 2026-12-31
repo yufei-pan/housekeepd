@@ -2171,6 +2171,8 @@ test("a card's chart is asked for once a minute, drawn once for each answer, and
       release();
       await settle();
       assert.equal(said(next), "Battery 2 %");
+      await shows("71 %");    // nor does the next poll draw it under the mouse
+      assert.equal(said(next), "Battery 2 %");
       next.plot.on.pointermove({ target, pointerType: "mouse", clientX: 5 });    // and it reads what it shows
       assert.match(tip().textContent, /^1 % /);
       // a move over the chart keeps the reading; off it, anywhere on the page, ends it: a card drawn anew under a still
@@ -2512,6 +2514,13 @@ test("many charts are all measured before any is drawn: on a card, in its detail
       tapRange(detail[1], "7d");
       n = layouts();
       assert.ok(n <= 2, `tap: ${n}`);
+      // the row says it at once, while the answers are still out
+      assert.deepEqual(detail.map((f) => (f.plot.html.match(/data-since="(\w+)" aria-pressed="true"/) || [])[1]).filter(Boolean), Array(EACH).fill("7d"));
+      await settle();
+      layouts();
+      tapRange(detail[1], "24h");    // and back: what was asked before is there, all of it drawn together
+      n = layouts();
+      assert.ok(n <= 2, `tap back: ${n}`);
       await settle();
     } finally {
       Object.defineProperty(panel, "scrollHeight", { configurable: true, enumerable: true, writable: true, value: was });

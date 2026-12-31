@@ -893,9 +893,10 @@ test("a chart's axis is the hub's wall clock, wherever the phone is", () => {
   assert.deepEqual(names(7, 290), ["Sat", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri"]);
   assert.deepEqual(names(30, 290), ["Dec 17", "Dec 24", "Dec 31", "Jan 7", "Jan 14"]);
   assert.equal(names(30, 850).length, 15);
-  const t0 = performance.now();
+  const t0 = process.cpuUsage();
   assert.deepEqual(names(365, 290), ["Mar", "May", "Jul", "Sep", "Nov", "Jan"]);
-  assert(performance.now() - t0 < 500);    // 20 ms
+  const { user, system } = process.cpuUsage(t0);
+  assert(user + system < 500_000);    // microseconds of CPU, not of a busy host's clock: 20 ms
   assert.equal(names(365, 850).length, 12);
   assert.deepEqual(names(56, 290), ["Nov 21", "Dec 5", "Dec 19", "Jan 2"]);
   assert.deepEqual(ticks("Europe/London", 5, 5), []);
