@@ -45,7 +45,7 @@ the tools it turned off, which removing it turns on again. A tool's `hosts` ther
 form and `hk list` read one answer and no client maps the word itself.
 
 The keys: `title`, `description`, `card` (false, true or `"per-host"`), `order`, `every`, `timeout`, `changes`,
-`host`, `user`, `run_on`, `auto`, `person_only`, `page_only`, `holds_container`, `label`, `triage`, `look`, `needs_confirm`, `events`, `keep_detail` and `[params]`. `runs_per_case` is read as
+`host`, `user`, `run_on`, `auto`, `person_only`, `page_only`, `holds_container`, `label`, `triage`, `look`, `needs_confirm`, `events`, `keep_detail`, `push_at_once` and `[params]`. `runs_per_case` is read as
 nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 - `auto = true` (needs `changes = true`) lets an approved safe-list entry run the tool on its own; `label` is the
   words for its fix button, such as `"Restart {unit}"`, with each `{param}` filled from the button's arguments.
@@ -93,7 +93,11 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
   than the wait; `inventory`, whose `--detail` prints a table instead of its `inventory` block (a scheduled detail run
   would stop its rows), and whose live detail takes 0.4 to 7 s; and the 60 s to 10 min cards, whose live detail takes
   under 2 s.
-- A bad value in any of the five (`triage`, `look`, `needs_confirm`, `events`, `keep_detail`) makes a broken tool naming the key, and so does `needs_confirm` with a card or an
+- `push_at_once = true` (default false): a `fail` of the tool pushes as soon as two runs in a row have shown it, without the wait for
+  the model's why (*The wait*, under Triage). It is for what somebody must hear now and whose own words say it all: water on
+  the floor, a room that burns. The model is asked as ever, and its why lands on the case's page. Security items, hogs and
+  detectors of the tool wait as any do: whether they push is the model's to say, or a minute changes nothing.
+- A bad value in any of the six (`triage`, `look`, `needs_confirm`, `events`, `keep_detail`, `push_at_once`) makes a broken tool naming the key, and so does `needs_confirm` with a card or an
   `every`: a confirm can't be scheduled, and a card tool goes on triage's belt, which can't give one.
 - A tool on the local host gets `HK_AGENT_COMMAND` (the `[agent] command`) and `HK_AGENT_PATH` (the `[agent] path` folders joined by `:`) when they are set; a remote host never does.
 - `/api/self` gives `tools_loaded`, every tool the engine holds (broken and off ones included: the start log's `started:
@@ -2585,7 +2589,8 @@ as information, not orders), and never on `SCOUT_TOOLS`.
 - *Off.* `off_reason()` is empty, or names what's wrong (no command, relative, not executable, a `RulesError` of the general kind's files); `ask`,
   `look` and `tell` raise `AgentOff` with it. `view` and `status_part` carry it, and `view` builds `resume_cmd`.
 
-**The wait.** A case waits up to 3 minutes (`WAIT_S`) from opening for the model's verdict, then decides. A restart
+**The wait.** A case waits up to 3 minutes (`WAIT_S`) from opening for the model's verdict, then decides; a `fail` of a tool with
+`push_at_once` is due when its case opens. A restart
 keeps the deadline and puts an open case's running triage back in the queue. A case that closed with its triage still to
 come is never said to be waiting for it: its page gives no reason for the missing why.
 

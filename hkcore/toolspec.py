@@ -122,6 +122,7 @@ class Tool:
     events: bool = False    # what it finds happened (a login) and stays in its window: no fix clears it, no Resolve check
     keep_detail: bool = False    # its scheduled runs pass --detail: the stored output is the detail view's, the card
     #   leaves out its `detail` blocks
+    push_at_once: bool = False    # a `fail` of it pushes without waiting for the model's why: its words say it all
     holds_container: str = ""    # the param naming a container this tool holds back from its update: run_now's door
     #   refuses an exposed container and one with an open CVE finding (needs changes, never auto)
 
@@ -287,6 +288,7 @@ def _fill(tool, data, host_names, today, local=None):
     tool.keep_detail = _flag(data, "keep_detail")
     if tool.keep_detail and tool.every is None:
         raise _SpecError("keep_detail needs a schedule (every, or a card): only a scheduled run keeps its detail")
+    tool.push_at_once = _flag(data, "push_at_once")
     tool.holds_container = _holds_container(data.get("holds_container"), tool)
     # `runs_per_case` (2026-11-07) is read as nothing: its one user, the scout's web reader, is gone
 

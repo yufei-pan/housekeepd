@@ -600,12 +600,13 @@ class CaseBook:
 
     # -- opening -------------------------------------------------------------------------------------
 
-    def open_for_finding(self, finding, kind, now, *, card="", actions=None):
+    def open_for_finding(self, finding, kind, now, *, card="", actions=None, at_once=False):
         """The open case of this finding, or a new one. `finding` is its store row; `card` is its card's title
         and `actions` its card's buttons for it (the engine passes both). The ident is `<tool>/<ident>`:
         findings are unique per tool, cases per (source, host, ident). A `finding` case (Engine.finding_case: a tap on
         a finding with no case) is decided from the start, so it never pushes, and gets no triage. It gives way to the
-        case that would have opened without it, which then pushes as ever; a detector case wouldn't push, so it stays."""
+        case that would have opened without it, which then pushes as ever; a detector case wouldn't push, so it stays.
+        `at_once`: a new case is due now, so the next tick pushes it, and the model's why lands on its page."""
         ident = "%s/%s" % (finding["tool"], finding["ident"])
         with self._locked():
             case = self.store.open_case_for("finding", finding["host"], ident)
@@ -619,7 +620,7 @@ class CaseBook:
                     self.store.update_case(case["id"], finding_id=finding["id"])
                 return case["id"]
             due = ({"decided": "none", "decided_at": now, "triage": "off"} if kind == FINDING_CASE else
-                   {"deadline": now + WAIT_S, "triage": "queued" if self.triage_on else "off"})
+                   {"deadline": now if at_once else now + WAIT_S, "triage": "queued" if self.triage_on else "off"})
             cid = self.store.add_case(
                 host=finding["host"], source="finding", kind=kind, title=finding["text"], ident=ident,
                 finding_id=finding["id"], evidence="%s %s: %s" % (finding["level"], card or finding["tool"],

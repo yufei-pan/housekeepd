@@ -880,7 +880,7 @@ def test_needs_confirm_with_a_card_or_every_is_a_broken_tool_that_says_why(tmp_p
     assert belt({"t": t}) == []    # a broken tool is not on triage's belt, where a confirm can never be given
 
 
-@pytest.mark.parametrize("line", ['needs_confirm = "maybe"', 'triage = 3', 'look = "maybe"'])
+@pytest.mark.parametrize("line", ['needs_confirm = "maybe"', 'triage = 3', 'look = "maybe"', 'push_at_once = "maybe"'])
 def test_a_bad_key_makes_a_broken_tool_naming_it(tmp_path, line):
     make_tool(tmp_path, "t", 'title = "T"\n%s\n' % line, RUN)
     assert line.split(" ")[0] in load_tools(tmp_path, HOSTS)["t"].error

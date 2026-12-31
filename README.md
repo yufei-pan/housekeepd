@@ -296,7 +296,8 @@ Every alert becomes a case: a rule `fail`, a new security item, an event from an
 a detector's finding, or a note in the inbox. Plain `warn` and `note` findings don't open cases; they go to the
 daily digest.
 
-A push waits up to 3 minutes from the case opening, for the model's why. With no why by then it goes without one.
+A push waits up to 3 minutes from the case opening, for the model's why. With no why by then it goes without one. A tool whose
+own words say it all can push its fails at once (`push_at_once`).
 
 - A **rule fail** (seen in two runs in a row: a disk full, a host down) always pushes. One that clears during the
   wait is not pushed. "Resolved" comes once when it clears, if its push reached the phone.
@@ -1108,6 +1109,8 @@ A tool is a folder in a tools folder: `tool.toml` and an executable `run`. Copy 
     #                     # findings aren't the model's to raise again under Needs you; set triage = false too)
     # keep_detail = true  # scheduled runs pass --detail and keep it: a tap on the card shows it at once (print the
     #                     # --detail part with Report.detail, which the card leaves out); needs a schedule
+    # push_at_once = true # a fail pushes as soon as two runs in a row have shown it, with no wait for the model's why
+    #                     # (water on the floor: its words say it all); the why comes to the case's page
     # run_on = "local"    # each host's instance runs on the hub (for tools that read housekeepd's history)
     # auto = true         # with changes = true: the safe list may run it by itself, once you approve a rule
     # person_only = true  # with changes = true: no automatic path starts it (a fix code, a rule, triage); its button on a finding,

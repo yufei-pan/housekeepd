@@ -24,6 +24,7 @@ from hkcore.runner import RunResult
 from hkcore.store import Store
 from hkcore.term import render_dashboard
 from hkcore.toolspec import CONFIRM_REQUIRED, INVENTORY_TOOL, TAMPERED, ArgError, ToolOff, folder_digest, load_tools
+from hkcore.triage import Verdict
 
 NOW = 1793520000.0
 HOSTS = load_hosts(HOSTS_TOML)
@@ -247,6 +248,34 @@ def test_fail_pushes_only_after_two_runs(engine):
     feed(engine, "host", "vps", [])
     assert kinds(engine) == ["fail", "resolved"]
     assert calls(engine)[1][1:] == ("Resolved: vps: frps.service failed", "vps · since 08:01\n" + PAGE, 3)
+
+
+def test_a_fail_of_a_tool_that_pushes_at_once_waits_for_no_why(tmp_path):
+    """Two runs in a row still confirm it; the model is asked all the same, and its why lands on the case with no second push."""
+    folder = tmp_path / "tools"
+    make_tool(folder, "water", 'title = "Water"\nevery = "60s"\nhost = "hub"\npush_at_once = "yes"\n', RUN)
+    engine = make_engine(tmp_path, tools=make_tools(folder),
+                         triage_url="http://127.0.0.1:9/v1", triage_key="k")
+    fail, note, sec = "fail [leak] There is water on the floor", "warn [battery] Its battery is low", "warn [listen:tcp/4444] new"
+    feed(engine, "water", "hub", [fail, note])
+    engine.cases.tick(engine.clock.t)
+    assert engine.store.cases() == [] and calls(engine) == []
+    feed(engine, "water", "hub", [fail, note])
+    [case] = engine.store.cases()    # a warn opens none, as ever
+    assert (case["kind"], case["triage"], case["deadline"]) == ("rule", "queued", engine.clock.t)
+    engine.cases.tick(engine.clock.t)
+    assert calls(engine) == [("fail", "hub: There is water on the floor", "Water · since 08:01", 4)]
+    engine.cases.verdict(case["id"], Verdict(["wet since 08:02"]), None, engine.clock.t + 50)
+    assert len(calls(engine)) == 1 and "wet since 08:02" in [l["text"] for l in engine.store.lines(case["id"])]
+    # nothing else is pushed sooner: another tool's fail, and what is no fail of this one
+    feed(engine, "host", "hub", [FRPS])
+    feed(engine, "host", "hub", [FRPS])
+    for _ in range(2):
+        feed(engine, "water", "hub", ["```", "```status security", sec, "```", "```status", fail])
+    late = [c for c in engine.store.cases() if c["id"] != case["id"]]
+    assert sorted(c["kind"] for c in late) == ["rule", "security"] and all(c["deadline"] == c["opened"] + WAIT_S for c in late)
+    engine.close()
+    engine.store.close()
 
 
 def test_fail_opens_a_case_after_two_runs_and_pushes_after_the_wait(engine):

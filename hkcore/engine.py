@@ -1312,8 +1312,9 @@ class Engine:
             case_kind = "detector" if passed and not self.cases.closed_by_user(self.store.finding(fid)) else None
         if case_kind:
             # the case pushes (or not) within WAIT_S (cases.py); open_for_finding finds the open one
-            row = self.store.finding(fid)
-            self.cases.open_for_finding(row, case_kind, now, card=self._card_title(tool, host), actions=buttons(row))
+            row, spec = self.store.finding(fid), self.tools.get(tool)
+            self.cases.open_for_finding(row, case_kind, now, card=self._card_title(tool, host), actions=buttons(row),
+                                        at_once=case_kind == "rule" and spec is not None and spec.push_at_once)
             if case_kind == "security":
                 for k, t in fresh:
                     self.store.set_item(tool, host, k, "seen", t, now)    # it has been new once
