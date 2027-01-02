@@ -22,7 +22,8 @@ AROUND = ("V", "°C")    # units whose zero says nothing: the scale stands aroun
 FLAT = 0.05    # and is at least this part of the value high, so that a line that hardly moves looks as it is: a battery's volts
 #   move about 13 % on an ordinary day, and under 1 % on one it stands still
 HOLE = 5    # times how often the metric comes (_due): a longer silence is a hole, and a slow or a failed run or two is none
-SIZES = {"B": (1024, ("B", "KiB", "MiB", "GiB", "TiB", "PiB")), "B/s": (1024, ("B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s", "PiB/s"))}
+SIZES = {"B": (1024, ("B", "KiB", "MiB", "GiB", "TiB", "PiB")), "B/s": (1024, ("B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s", "PiB/s")),
+         "Wh": (1000, ("Wh", "kWh", "MWh"))}    # what one size has of the one below it, and their names
 TIMES = ((86400, "d"), (3600, "h"), (60, "min"), (1, "s"))
 
 
@@ -140,8 +141,9 @@ def scale(lo, hi, unit):
         return [lo, hi]
     size, most = 1, max(abs(lo), abs(hi))    # a round number of what the words say it in: GiB, hours
     if unit in SIZES:
-        while most >= 1024 * size and size < 1024 ** 5:
-            size *= 1024
+        by, names = SIZES[unit]
+        while most >= by * size and size < by ** (len(names) - 1):
+            size *= by
     elif unit == "s":
         size = next((s for s, _ in TIMES if most >= s), 1)
     lo, hi = lo / size, hi / size
@@ -185,14 +187,15 @@ def _digits(v, places):
 
 
 def amount(v, unit):
-    """`v` as a person reads it: about four digits, percents and degrees at most one decimal, bytes and seconds in the size
-    that fits."""
+    """`v` as a person reads it: about four digits, percents and degrees at most one decimal, bytes, watt-hours and seconds in the
+    size that fits."""
     a = abs(v)
     if unit in SIZES:
+        by, names = SIZES[unit]
         k = 0
-        while a >= 1024 and k < 5:
-            a, k = a / 1024, k + 1
-        number, unit = _digits(a, 1), SIZES[unit][1][k]
+        while a >= by and k < len(names) - 1:
+            a, k = a / by, k + 1
+        number, unit = _digits(a, 1), names[k]
     elif unit == "s":
         size, unit = next((x for x in TIMES if a >= x[0]), TIMES[-1])
         number = _digits(a / size, 1 if size > 1 else 0)

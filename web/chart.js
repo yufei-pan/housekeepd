@@ -192,7 +192,8 @@ export function timeTicks(t0, t1, width) {
 // -- the words ------------------------------------------------------------------------------------------------
 
 // hkcore/charts.py amount(), spread() and beyond(), held to them by a test: the terminal writes the same.
-const SIZES = { B: ["B", "KiB", "MiB", "GiB", "TiB", "PiB"], "B/s": ["B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s", "PiB/s"] };
+const SIZES = { B: [1024, ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]], "B/s": [1024, ["B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s", "PiB/s"]],
+  Wh: [1000, ["Wh", "kWh", "MWh"]] };
 const TIMES = [[DAY_S, "d"], [3600, "h"], [60, "min"], [1, "s"]];
 const fixed = (v, places) => (v >= 1e15 ? v.toExponential(3) : v.toFixed(places));
 const digits = (v, places) => {
@@ -205,9 +206,10 @@ export function amount(v, unit) {
   let number;
   let of = unit;
   if (SIZES[unit]) {
+    const [by, names] = SIZES[unit];
     let k = 0;
-    for (; a >= 1024 && k < 5; k += 1) a /= 1024;
-    [number, of] = [digits(a, 1), SIZES[unit][k]];
+    for (; a >= by && k < names.length - 1; k += 1) a /= by;
+    [number, of] = [digits(a, 1), names[k]];
   } else if (unit === "s") {
     const [size, name] = TIMES.find(([s]) => a >= s) || TIMES[TIMES.length - 1];
     [number, of] = [digits(a / size, size > 1 ? 1 : 0), name];
@@ -256,8 +258,10 @@ export function scale(lo, hi, unit) {
   if (!Number.isFinite(b - a)) return [a, b];
   let size = 1;
   const most = Math.max(Math.abs(a), Math.abs(b));
-  if (SIZES[unit]) while (most >= 1024 * size && size < 1024 ** 5) size *= 1024;
-  else if (unit === "s") [size] = TIMES.find(([s]) => most >= s) || [1];
+  if (SIZES[unit]) {
+    const [by, names] = SIZES[unit];
+    while (most >= by * size && size < by ** (names.length - 1)) size *= by;
+  } else if (unit === "s") [size] = TIMES.find(([s]) => most >= s) || [1];
   [a, b] = [a / size, b / size];
   const power = Math.floor(Math.log10(b - a)) - 1;
   const near = (v) => Number(v.toFixed(9));
