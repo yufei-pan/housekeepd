@@ -422,7 +422,7 @@ def test_a_full_card_alone_leaves_the_disks_line_ok():
 
 
 @pytest.mark.parametrize("opts, card, key", [
-    ("ro,errors=remount-ro", (GIB, GIB, 2 * GIB), "readonly:/run/media/ann/CARD"),    # the kernel stopped it after an error
+    ("ro,errors=remount-ro", (99 * GIB, GIB, 100 * GIB), "readonly:/run/media/ann/CARD"),    # full, and stopped by the kernel
     ("rw,errors=remount-ro", OSError(errno.EIO, "x"), "unread:/run/media/ann/CARD")])
 def test_a_card_that_fails_is_a_finding_as_any_disks(tmp_path, monkeypatch, opts, card, key):
     def statvfs(target):
