@@ -290,7 +290,10 @@ globs, before its mount point, matched part by part as glob(3) expands them for 
 is a process named `mergerfs` of the tool's own uid, in the tool's mount namespace, running a program file of that name
 (`pool_daemons`): a process takes any name and arguments, so no other's are read. Nor has a
 filesystem under 2 GiB (`SMALL_FS`): boot partitions and the system's own mounts,
-which nobody fills. Findings are judged of all of them, as before. A host with no disk of its own (its root read-only) has no
+which nobody fills. Findings are judged of all of them, as before, but for one: a card or a stick that the desktop mounted
+(below `/run/media/`, `REMOVABLE`) is never short of space or inodes (`fill_level`), as a full one is normal and often why it
+is plugged in. It keeps its row, its line in the detail and its metrics, in no colour, and its other findings (`readonly:`,
+`unread:`, `fserrors:`). A host with no disk of its own (its root read-only) has no
 row. The detail has the same graph and rows, and under them a second block with a graph for each unit (`detail_lines`): the
 temperatures of the CPU, the DIMMs and each GPU; the CPU's and each GPU's watts; how full each GPU's memory is; a model server's
 tokens a second; what the network receives and sends. Each has what the host has, at most twelve lines in all (`LINES_MAX`).

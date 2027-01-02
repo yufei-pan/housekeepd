@@ -45,6 +45,7 @@ SKIP_FS = {"proc", "sysfs", "tmpfs", "devtmpfs", "overlay", "squashfs", "nfs", "
            "functionfs", "gadgetfs", "ocfs2_dlmfs", "apparmorfs", "fuse.vmware-vmblock"}
 UPDATE_UNITS = ("update.service", "apt-daily-upgrade.service", "dnf-automatic.service")
 WARN_PCT, FAIL_PCT = 90, 95    # a disk's fill: in the measured week no real filesystem reached 90%, so it never misfired
+REMOVABLE = "/run/media/"    # where a desktop mounts a card or a stick that is plugged in (udisks: /run/media/<user>/<name>)
 FULLEST = 3    # the disks a card shows as bars: a person looks for the one that fills up
 SMALL_FS = 2 << 30    # bytes. A filesystem under it is no disk that anyone fills but the system's own: the boot partitions of a
 # real fleet have 447 to 1022 MiB, a FUSE mount of the hypervisor's settings 128, and the smallest disk 19 GiB (2026-12-26)
@@ -1385,11 +1386,20 @@ def collect_containers(names, run):
 
 # -- judges -------------------------------------------------------------------------------------------
 
+def fill_level(mount, pct):
+    """The level of the finding that `mount` is `pct` full, of its space or its inodes, or None for no finding; the card's
+    colours follow it. A photo card or a stick (below REMOVABLE) has none however full it is: that is normal, and often why it
+    is plugged in. What else can be wrong with it (stopped, no answer, recorded errors) is judged as any disk's."""
+    if mount.startswith(REMOVABLE):
+        return None
+    return "fail" if pct >= FAIL_PCT else "warn" if pct >= WARN_PCT else None
+
+
 def judge_disks(usage):
     j = Judged()
     for mount, (used, total) in sorted(usage.items()):
         pct = used / total * 100.0
-        level = "fail" if pct >= FAIL_PCT else "warn" if pct >= WARN_PCT else None
+        level = fill_level(mount, pct)
         if level:
             j.add(level, "disk:" + mount, "%s at %d%% (%s free)" % (cell(mount, 80), int(pct), fmt_bytes(total - used)))
     return j
@@ -1448,7 +1458,7 @@ def judge_inodes(inodes):
     j = Judged()
     for mount, (used, total) in sorted(inodes.items()):
         pct = used / total * 100.0
-        level = "fail" if pct >= FAIL_PCT else "warn" if pct >= WARN_PCT else None
+        level = fill_level(mount, pct)
         if level:
             j.add(level, "inodes:" + mount, "%s inodes at %d%% (%s free)" % (cell(mount, 80), int(pct), format(total - used, ",")))
     return j
@@ -1635,13 +1645,6 @@ def table(headers, rows):
     return "\n".join(lines)
 
 
-def graded(text, value, limits):
-    """`text` amber at or above the first limit, red at or above the second, else plain (the disks' findings)."""
-    if value is None:
-        return text
-    return color("fail", text) if value >= limits[1] else color("warn", text) if value >= limits[0] else text
-
-
 def amber(text, value, limit, above=False):
     """A vital with no finding of its own: amber at or above `limit` (`above`: only past it), never red."""
     over = value is not None and (value > limit if above else value >= limit)
@@ -1661,15 +1664,15 @@ def disk_summary(usage, inodes, stopped=None, unread=None, errors=None):
     (`stopped_filesystems`), not read (`collect_disks`), with recorded errors (`fs_errors`), short of space or of
     inodes); within a level the stopped and the unread ones first, by mount point, then those with errors, then the
     fullest. A mount both stopped and unread is stopped (its `readonly:` finding is a fail)."""
-    rows = [(u / t * 100.0, cell(m, 30)) for m, (u, t) in usage.items()]
-    rows += [(u / t * 100.0, cell(m, 30) + " inodes") for m, (u, t) in inodes.items()]
+    rows = [(u / t * 100.0, cell(m, 30), m) for m, (u, t) in usage.items()]
+    rows += [(u / t * 100.0, cell(m, 30) + " inodes", m) for m, (u, t) in inodes.items()]
     named = {m: (u.level, u.words.card) for m, u in (unread or {}).items()}
     named.update((m, ("fail", how)) for m, (_, how) in (stopped or {}).items())
     bad = [(level == "fail", color(level, "%s %s" % (cell(m, 30), how))) for m, (level, how) in sorted(named.items())]
     bad += [(False, color("warn", "%s %d error%s" % (cell(m, 30), n, "" if n == 1 else "s")))
             for m, (_, n) in sorted((errors or {}).items())]
-    bad += [(p >= FAIL_PCT, graded("%s %d%%" % (name, int(p)), p, (WARN_PCT, FAIL_PCT)))
-            for p, name in sorted((r for r in rows if r[0] >= WARN_PCT), reverse=True)]
+    bad += [(fill_level(m, p) == "fail", color(fill_level(m, p), "%s %d%%" % (name, int(p))))
+            for p, name, m in sorted(rows, reverse=True) if fill_level(m, p)]
     bad = [text for _, text in sorted(bad, key=lambda entry: not entry[0])]    # red first; the sort keeps each level's order
     return ", ".join(bad[:3]) if bad else ok_count(len(usage))
 
@@ -1719,8 +1722,9 @@ def render(report, d, detail):
         rows.append(("Memory", bar(d["mem_pct"], kind="memory"),
                      amber("%d%%" % round(d["mem_pct"]), d.get("mem_pressure"), MEM_PRESSURE_FULL, above=True), free))
     rows += gpus.rows(cards)
-    rows += [(cell(m, 30), bar(u / t * 100, kind="disk"), graded("%d%%" % int(u / t * 100), u / t * 100, (WARN_PCT, FAIL_PCT)),
-              color("dim", size(t - u) + " free")) for m, u, t in fullest(d["usage"], d.get("sizes") or {}, d.get("pooled") or ())]
+    for m, u, t in fullest(d["usage"], d.get("sizes") or {}, d.get("pooled") or ()):
+        pct, level = "%d%%" % int(u / t * 100), fill_level(m, u / t * 100)
+        rows.append((cell(m, 30), bar(u / t * 100, kind="disk"), color(level, pct) if level else pct, color("dim", size(t - u) + " free")))
     report.md("\n".join("| %s |" % " | ".join(r) for r in rows))
     lines, cpu = [], []
     if d.get("mhz"):

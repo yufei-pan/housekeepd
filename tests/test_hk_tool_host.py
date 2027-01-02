@@ -386,6 +386,53 @@ def test_inode_levels_follow_the_disks():
     assert text["inodes:/big"] == "/big inodes at 99% (3,200 free)"
 
 
+def card_and_disk(tmp_path, monkeypatch, statvfs, card_opts="rw"):
+    """The findings {key: level}, and the text, of a run with --detail on a host with a built-in disk (/srv/data) and a photo
+    card the desktop mounted (/run/media/ann/CARD), its filesystem's own options `card_opts`."""
+    root = build_root(tmp_path)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
+                                                   ("/dev/sdb1", "/srv/data", "ext4", "rw", "8:17", "/")])
+          + "40 1 179:1 / /run/media/ann/CARD rw,nosuid,nodev - vfat /dev/mmcblk0p1 %s\n" % card_opts)
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    host.main(["--detail"], root=root, run=fake_run(RUN_TABLE), interval=0, out=out, statvfs=statvfs)
+    return {f.key: f.level for f in parse(out.getvalue()).findings}, out.getvalue()
+
+
+def test_a_full_card_is_no_finding_and_a_full_disk_is_one(tmp_path, monkeypatch):
+    """A photo card is often plugged in because it is full. It keeps its row, its line in the table and its metrics, in no
+    colour, as red means that a finding exists."""
+    full = (99 * GIB, GIB, 100 * GIB, 97, 100)    # 99% of its space, 97% of its inodes
+    found, text = card_and_disk(tmp_path, monkeypatch, lambda t: (GIB, 99 * GIB, 100 * GIB, 1, 100) if t == "/" else full)
+    assert {k: v for k, v in found.items() if k.startswith(("disk:", "inodes:"))} == {"disk:/srv/data": "fail", "inodes:/srv/data": "fail"}
+    assert "| /run/media/ann/CARD | {{bar:99 disk}} | 99% | {{dim:1.0 GiB free}} |" in text
+    assert "| /srv/data | {{bar:99 disk}} | {{fail:99%}} | {{dim:1.0 GiB free}} |" in text
+    assert "| /run/media/ann/CARD | vfat | 100 GiB | 99 GiB | 1.0 GiB | 99% | 97% |" in text
+    assert "disks {{fail:/srv/data 99%}}, {{fail:/srv/data inodes 97%}} ·" in text
+    metrics = parse(text).metrics
+    card = host.metric_name("/run/media/ann/CARD")
+    assert (metrics["disk_pct." + card], metrics["inode_pct." + card]) == (99, 97)
+
+
+def test_a_full_card_alone_leaves_the_disks_line_ok():
+    card, disk = {"/run/media/ann/CARD": (99, 100)}, {"/run/media-store": (91, 100)}    # the second: not below /run/media
+    assert host.disk_summary(card, card) == "{{ok:ok}} (1)" and keys(host.judge_disks(card)) == keys(host.judge_inodes(card)) == []
+    assert host.disk_summary(disk, {}) == "{{warn:/run/media-store 91%}}"
+    assert keys(host.judge_disks(disk)) == [("warn", "disk:/run/media-store")]
+
+
+@pytest.mark.parametrize("opts, card, key", [
+    ("ro,errors=remount-ro", (GIB, GIB, 2 * GIB), "readonly:/run/media/ann/CARD"),    # the kernel stopped it after an error
+    ("rw,errors=remount-ro", OSError(errno.EIO, "x"), "unread:/run/media/ann/CARD")])
+def test_a_card_that_fails_is_a_finding_as_any_disks(tmp_path, monkeypatch, opts, card, key):
+    def statvfs(target):
+        if target == "/run/media/ann/CARD" and isinstance(card, OSError):
+            raise card
+        return card if target == "/run/media/ann/CARD" else (GIB, 99 * GIB, 100 * GIB)
+    found, _ = card_and_disk(tmp_path, monkeypatch, statvfs, opts)
+    assert key in found and not [k for k in found if k.startswith("disk:")]
+
+
 def test_inodes_count_like_df():
     class St:    # room for data and no inodes: df -i says 37404672 inodes, 37401472 used, 3200 free
         f_blocks, f_bfree, f_bavail, f_frsize = 1000, 250, 250, 1
