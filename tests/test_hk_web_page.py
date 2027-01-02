@@ -45,8 +45,10 @@ def test_node_renderer_tests_pass():
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is not installed")
+    # The limit is there to end a node that hangs: the tests take 8 s of CPU and 20 s alone, but on a host at a load of 300 they
+    # were still running after 120 s, twice (2026-12-31). So five times that.
     r = subprocess.run([node, "--test", str(HK / "tests" / "web" / "md.test.mjs"), str(HK / "tests" / "web" / "app.test.mjs")],
-                       capture_output=True, text=True, timeout=120, cwd=HK)
+                       capture_output=True, text=True, timeout=600, cwd=HK)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "# fail 0" in r.stdout or "ℹ fail 0" in r.stdout, r.stdout
 
