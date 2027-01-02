@@ -280,9 +280,9 @@ before whether systemd stopped `multi-user.target` in it, the first thing of an 
 program decides it; no earlier target would do, as an initramfs may stop `basic.target` and `sysinit.target` at every start). Where it
 did not, the note `restarted` says when the host came back and when that log ends (a crash can take the last minutes of it). It is a
 note, as nothing is asked of anybody: it stands in the digest, and can be dismissed. A host with no journal of the boot before (one
-kept in memory, as an appliance's) can't tell and says nothing; one whose journal can't be read, or gives no answer in 10 s, is
-`unknown`, so an open note holds. `reboot -f` stops nothing first and reads the same, and so does a reboot ordered before the boot
-got as far as that target.
+kept in memory, as an appliance's) can't tell and says nothing, and nor does one whose journal can't be read, as journalctl gives
+the same answer for both (exit 1, no entry); one that gives no answer in 10 s is `unknown`, so an open note holds. `reboot -f` stops
+nothing first and reads the same, and so does a reboot ordered before the boot got as far as that target.
 
 **The fullest disks** (`fullest`). A pool's own disks have no row where the pool is measured itself: their
 fill is its fill, and a mergerfs pool says which they are in its daemon's command line (`pool_members`: the branches, paths or
